@@ -1,7 +1,7 @@
 {
   "name": "Conversor de temperaturas",
   "short_name": "Temperaturas",
-  "description": "Convierte temperaturas entre Celsius, Fahrenheit y Kelvin. Funciona sin conexión.",
+  "description": "Convierte temperaturas entre Celsius, Fahrenheit, Kelvin y Rankine. Funciona sin conexión.",
   "lang": "es",
   "dir": "ltr",
   "id": "./",

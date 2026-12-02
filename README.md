@@ -25,6 +25,7 @@ Y pide una tarea, p. ej.: *"Crea un conversor de temperaturas Celsius/Fahrenheit
 
 ## Conversor de temperaturas
 
+- Escalas: Celsius (`C`), Fahrenheit (`F`), Kelvin (`K`) y Rankine (`R`, alias `rankine`).
 - Biblioteca Python: `src/temperatura.py` (tests en `tests/`).
 - PWA estática (JS sin build) en `web/`, con la misma lógica en `web/temperatura.js` (tests en `tests-js/`, incluida la paridad bit a bit con Python).
 

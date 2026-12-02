@@ -13,6 +13,8 @@ test("máximo 2 decimales, coma decimal, símbolo de la unidad", () => {
     [26.850000000000023, "C", "26,85 °C"],
     [2.5555555555555562, "C", "2,56 °C"],
     [-40, "C", "-40 °C"],
+    [491.67, "R", "491,67 °R"],
+    [0, "R", "0 °R"],
   ];
   for (const [valor, unidad, esperado] of casos) {
     assert.equal(formatearTemperatura(valor, unidad), esperado);

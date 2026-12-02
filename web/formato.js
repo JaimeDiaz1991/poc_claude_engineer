@@ -1,6 +1,6 @@
 // Formateo para mostrar. La lógica no redondea; el redondeo es solo presentación.
 
-const SIMBOLOS = { C: "°C", F: "°F", K: "K" };
+const SIMBOLOS = { C: "°C", F: "°F", K: "K", R: "°R" };
 
 const normal = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2, useGrouping: false });
 const cientifico = new Intl.NumberFormat("es-ES", { notation: "scientific", maximumFractionDigits: 2 });

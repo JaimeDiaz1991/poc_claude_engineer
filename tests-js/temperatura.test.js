@@ -36,7 +36,7 @@ describe("jerarquía", () => {
   });
 
   test("constante CERO_ABSOLUTO", () => {
-    assert.deepEqual({ ...CERO_ABSOLUTO }, { C: -273.15, F: -459.67, K: 0 });
+    assert.deepEqual({ ...CERO_ABSOLUTO }, { C: -273.15, F: -459.67, K: 0, R: 0 });
     assert.ok(Object.isFrozen(CERO_ABSOLUTO));
   });
 });
@@ -50,6 +50,8 @@ describe("unidades", () => {
       // Alias aprobados: ordinal masculino U+00BA y símbolos ℃ / ℉
       "ºC": "C", "ºF": "F", "ºc": "C", " ºf ": "F",
       "℃": "C", "℉": "F", " ℃ ": "C",
+      // Rankine (CONV-4): solo "R" y "rankine", sin distinguir mayúsculas
+      R: "R", r: "R", rankine: "R", RANKINE: "R", " Rankine ": "R",
     };
     for (const [entrada, esperado] of Object.entries(casos)) {
       assert.equal(normalizarUnidad(entrada), esperado, JSON.stringify(entrada));
@@ -69,7 +71,8 @@ describe("unidades", () => {
 
   test("desconocidas", () => {
     const entradas = [
-      "", "   ", "X", "°K", "ºK", "Rankine", "R", "cel",
+      "", "   ", "X", "°K", "ºK", "cel", "Réaumur", " Réaumur ", "Re",
+      "°R", "ºR", // decisión CONV-4: Rankine no acepta alias con grado
       "constructor", "__proto__", "toString", "hasOwnProperty",
       "﻿C", // BOM: lo quita trim() de JS pero no strip() de Python
       "​C", // espacio de ancho cero: no es espacio en ninguno de los dos
@@ -114,9 +117,9 @@ describe("tipos", () => {
     assertCerca(convertir(10.5, "C", "C"), 10.5);
   });
 
-  test("el resultado es number en las 9 combinaciones", () => {
-    for (const desde of "CFK") {
-      for (const hacia of "CFK") {
+  test("el resultado es number en las 16 combinaciones", () => {
+    for (const desde of "CFKR") {
+      for (const hacia of "CFKR") {
         assert.equal(typeof convertir(300, desde, hacia), "number");
       }
     }
@@ -164,6 +167,8 @@ describe("desbordamiento", () => {
       [1e308, "C", "F"],
       [1e308, "K", "F"],
       [Number.MAX_VALUE, "F", "C"], // (f - 32) * 5 desborda
+      [1e308, "K", "R"], // k * 9 desborda
+      [1e308, "C", "R"], // (c + 273.15) * 9 desborda
     ]) {
       assert.throws(
         () => convertir(valor, desde, hacia),
@@ -194,10 +199,17 @@ const REFERENCIAS = [
   [0, "K", "C", -273.15], [0, "K", "F", -459.67],
   [-459.67, "F", "K", 0.0], [-273.15, "C", "K", 0.0],
   [37, "C", "F", 98.6], [300, "K", "C", 26.85],
+  // Rankine
+  [0, "K", "R", 0.0], [273.15, "K", "R", 491.67],
+  [0, "C", "R", 491.67], [100, "C", "R", 671.67],
+  [32, "F", "R", 491.67], [212, "F", "R", 671.67],
+  [491.67, "R", "C", 0.0], [491.67, "R", "F", 32.0],
+  [491.67, "R", "K", 273.15], [671.67, "R", "C", 100.0],
+  [0, "R", "F", -459.67], [0, "R", "C", -273.15], [0, "R", "K", 0.0],
 ];
 
 describe("valores de referencia", () => {
-  test("18 referencias (abs 1e-9)", () => {
+  test("31 referencias (abs 1e-9)", () => {
     for (const [valor, desde, hacia, esperado] of REFERENCIAS) {
       assertCerca(convertir(valor, desde, hacia), esperado, {}, `${valor} ${desde}->${hacia}`);
     }
@@ -207,12 +219,14 @@ describe("valores de referencia", () => {
     assert.equal(convertir(25, "C", "C"), 25);
     assert.equal(convertir(-459.67, "F", "F"), -459.67);
     assert.equal(convertir(0, "K", "K"), 0);
+    assert.equal(convertir(0, "R", "R"), 0);
   });
 });
 
 // Resultados exactos de la biblioteca Python (repr() del float), generados con:
-//   valores de REFERENCIAS + {36.6, 1e6, -273.15, 1e300, 0.1, -40.5} en las 6 rutas
-//   (omitiendo los que quedan bajo el cero absoluto de origen).
+//   valores de REFERENCIAS + {36.6, 1e6, -273.15, 1e300, 0.1, -40.5} en las 12 rutas
+//   (las 6 de Rankine con {0, 32, 100, 273.15, 491.67, 36.6, 1e6, -273.15, 1e300, 0.1, -40.5};
+//   omitiendo los que quedan bajo el cero absoluto de origen).
 // Si una fórmula JS se reordena o "simplifica", alguno de estos deja de coincidir.
 const PARIDAD_PYTHON = [
   [0.0, "C", "F", 32.0],
@@ -267,6 +281,72 @@ const PARIDAD_PYTHON = [
   // int de Python > 2**53/9: Python debe operar en float igual que JS
   [10000000000000004, "C", "F", 1.8000000000000038e+16],
   [10000000000000004, "K", "F", 1.7999999999999546e+16],
+  // Rankine (CONV-4)
+  [0.0, "K", "R", 0.0],
+  [0.0, "R", "K", 0.0],
+  [0.0, "F", "R", 459.67],
+  [0.0, "R", "F", -459.67],
+  [0.0, "C", "R", 491.66999999999996],
+  [0.0, "R", "C", -273.15],
+  [32.0, "K", "R", 57.6],
+  [32.0, "R", "K", 17.77777777777778],
+  [32.0, "F", "R", 491.67],
+  [32.0, "R", "F", -427.67],
+  [32.0, "C", "R", 549.27],
+  [32.0, "R", "C", -255.3722222222222],
+  [100.0, "K", "R", 180.0],
+  [100.0, "R", "K", 55.55555555555556],
+  [100.0, "F", "R", 559.6700000000001],
+  [100.0, "R", "F", -359.67],
+  [100.0, "C", "R", 671.67],
+  [100.0, "R", "C", -217.59444444444443],
+  [273.15, "K", "R", 491.66999999999996],
+  [273.15, "R", "K", 151.75],
+  [273.15, "F", "R", 732.8199999999999],
+  [273.15, "R", "F", -186.52000000000004],
+  [273.15, "C", "R", 983.3399999999999],
+  [273.15, "R", "C", -121.39999999999998],
+  [491.67, "K", "R", 885.006],
+  [491.67, "R", "K", 273.15],
+  [491.67, "F", "R", 951.34],
+  [491.67, "R", "F", 32.0],
+  [491.67, "C", "R", 1376.676],
+  [491.67, "R", "C", 0.0],
+  [36.6, "K", "R", 65.88000000000001],
+  [36.6, "R", "K", 20.333333333333332],
+  [36.6, "F", "R", 496.27000000000004],
+  [36.6, "R", "F", -423.07],
+  [36.6, "C", "R", 557.55],
+  [36.6, "R", "C", -252.81666666666663],
+  [1000000.0, "K", "R", 1800000.0],
+  [1000000.0, "R", "K", 555555.5555555555],
+  [1000000.0, "F", "R", 1000459.67],
+  [1000000.0, "R", "F", 999540.33],
+  [1000000.0, "C", "R", 1800491.67],
+  [1000000.0, "R", "C", 555282.4055555555],
+  [-273.15, "F", "R", 186.52000000000004],
+  [-273.15, "C", "R", 0.0],
+  [1e+300, "K", "R", 1.8e+300],
+  [1e+300, "R", "K", 5.555555555555556e+299],
+  [1e+300, "F", "R", 1e+300],
+  [1e+300, "R", "F", 1e+300],
+  [1e+300, "C", "R", 1.8e+300],
+  [1e+300, "R", "C", 5.555555555555556e+299],
+  [0.1, "K", "R", 0.18],
+  [0.1, "R", "K", 0.05555555555555555],
+  [0.1, "F", "R", 459.77000000000004],
+  [0.1, "R", "F", -459.57],
+  [0.1, "C", "R", 491.85],
+  [0.1, "R", "C", -273.09444444444443],
+  [-40.5, "F", "R", 419.17],
+  [-40.5, "C", "R", 418.77],
+  // int > 2**53/9 en las rutas de Rankine
+  [10000000000000004, "K", "R", 1.8000000000000006e+16],
+  [10000000000000004, "R", "K", 5555555555555557.0],
+  [10000000000000004, "F", "R", 1.0000000000000464e+16],
+  [10000000000000004, "R", "F", 9999999999999544.0],
+  [10000000000000004, "C", "R", 1.80000000000005e+16],
+  [10000000000000004, "R", "C", 5555555555555284.0],
 ];
 
 test("paridad bit a bit con Python", () => {
@@ -281,7 +361,7 @@ test("paridad bit a bit con Python", () => {
 describe("cero absoluto", () => {
   test("el valor exacto del límite no lanza hacia ningún destino", () => {
     for (const [unidad, limite] of Object.entries(CERO_ABSOLUTO)) {
-      for (const hacia of "CFK") {
+      for (const hacia of "CFKR") {
         assert.doesNotThrow(() => convertir(limite, unidad, hacia), `${unidad}->${hacia}`);
       }
     }
@@ -291,9 +371,19 @@ describe("cero absoluto", () => {
     assertCerca(convertir(-459.67, "F", "C"), -273.15);
   });
 
+  test("límites exactos en Rankine", () => {
+    assert.equal(convertir(-459.67, "F", "R"), 0);
+    assert.equal(convertir(-273.15, "C", "R"), 0);
+    assert.equal(convertir(0, "K", "R"), 0);
+    assert.equal(convertir(0, "R", "F"), -459.67);
+    assert.equal(convertir(0, "R", "C"), -273.15);
+    assert.equal(convertir(0, "R", "K"), 0);
+  });
+
   test("por debajo rechazados, con datos estructurados", () => {
     for (const [valor, unidad] of [
       [-0.0001, "K"], [-273.16, "C"], [-459.68, "F"], [-1000, "C"], [-273.15000000000003, "C"],
+      [-0.0001, "R"],
     ]) {
       assert.throws(
         () => convertir(valor, unidad, "K"),
@@ -313,15 +403,21 @@ describe("cero absoluto", () => {
       () => convertir(-300, " celsius ", "K"),
       (e) => e instanceof TemperaturaBajoCeroAbsolutoError && e.unidad === "C" && e.limite === -273.15,
     );
+    assert.throws(
+      () => convertir(-1, "rankine", "K"),
+      (e) => e instanceof TemperaturaBajoCeroAbsolutoError && e.unidad === "R" && e.limite === 0,
+    );
   });
 });
 
 describe("ida y vuelta", () => {
-  test("seis rutas sin recortes", () => {
+  test("doce rutas sin recortes", () => {
     for (const c of [-273.15, -40, 0, 36.6, 1000, 1e6]) {
-      const porUnidad = { C: c, F: convertir(c, "C", "F"), K: convertir(c, "C", "K") };
-      for (const desde of "CFK") {
-        for (const hacia of "CFK") {
+      const porUnidad = {
+        C: c, F: convertir(c, "C", "F"), K: convertir(c, "C", "K"), R: convertir(c, "C", "R"),
+      };
+      for (const desde of "CFKR") {
+        for (const hacia of "CFKR") {
           if (desde === hacia) continue;
           const valor = porUnidad[desde];
           const vuelta = convertir(convertir(valor, desde, hacia), hacia, desde);
@@ -333,7 +429,7 @@ describe("ida y vuelta", () => {
 
   test("desde el cero absoluto exacto no lanza", () => {
     for (const [desde, limite] of Object.entries(CERO_ABSOLUTO)) {
-      for (const hacia of "CFK") {
+      for (const hacia of "CFKR") {
         if (desde === hacia) continue;
         const vuelta = convertir(convertir(limite, desde, hacia), hacia, desde);
         assertCerca(vuelta, limite);
