@@ -76,11 +76,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
-          VEREDICTO: ${{ fromJSON(steps.claude.outputs.structured_output).veredicto }}
-          RESUMEN: ${{ fromJSON(steps.claude.outputs.structured_output).resumen }}
+          # Sin fromJSON() aquí: GitHub evalúa el env aunque la salida venga vacía y rompe el job.
+          SALIDA: ${{ steps.claude.outputs.structured_output }}
         shell: bash
         run: |
           set -euo pipefail
+          VEREDICTO="$(jq -r '.veredicto // empty' <<<"${SALIDA:-}" 2>/dev/null || true)"
+          RESUMEN="$(jq -r '.resumen // empty' <<<"${SALIDA:-}" 2>/dev/null || true)"
+          if [[ -z "$VEREDICTO" ]]; then
+            echo "::error::Claude no devolvió veredicto (revisa el paso «Revisión»)."
+            exit 1
+          fi
           cuerpo="$(printf '### Revisión de Claude: %s\n\n%s' "$VEREDICTO" "$RESUMEN")"
           { echo "## Revisión de Claude: $VEREDICTO"; echo; echo "$RESUMEN"; } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$VEREDICTO" == "APROBADO" ]]; then
