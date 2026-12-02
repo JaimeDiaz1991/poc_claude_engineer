@@ -1,0 +1,540 @@
+"""Tests del despachador (CONV-5): login de Jira por entorno y merge con puerta de CI.
+
+Sin red: los comandos (`sh`, `sh_resultado`), el reloj y el sueño se inyectan o se parchean.
+`scripts/` no es un paquete, así que el módulo se carga desde su ruta.
+"""
+
+import importlib.util
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+RAIZ = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("despachador", RAIZ / "scripts" / "despachador.py")
+d = importlib.util.module_from_spec(_spec)
+sys.modules["despachador"] = d
+_spec.loader.exec_module(d)
+
+URL_PR = "https://github.com/dueno/repo/pull/7"
+SHA_HEAD = "a" * 40
+SHA_MERGE = "b" * 40
+
+
+# --- Utilidades de los tests ---------------------------------------------------------------
+def check(bucket, nombre="tests", inicio="2026-12-01T10:00:00Z", link="https://ci/run/1"):
+    return {"name": nombre, "bucket": bucket, "state": bucket.upper(), "link": link,
+            "workflow": "Tests", "startedAt": inicio}
+
+
+class Reloj:
+    """Reloj falso: avanza solo cuando se «duerme»."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def dormir(self, segundos):
+        self.t += segundos
+
+
+class EjecutorFalso:
+    """Simula `gh`: devuelve, en orden, los estados del PR y de los checks indicados.
+
+    Cuando se acaban las respuestas, repite la última. Registra todas las llamadas.
+    """
+
+    def __init__(self, estados_pr, respuestas_checks, merge_auto=(0, "", ""), reglas=None,
+                 auto_merge_activo=True, respuestas=None):
+        self.estados_pr = list(estados_pr)
+        self.reglas = REGLAS_CON_TESTS if reglas is None else reglas
+        self.auto_merge_activo = auto_merge_activo
+        # {prefijo de comando (tupla): (código, stdout, stderr)} para el resto de comandos
+        self.respuestas = respuestas or {}
+        self.respuestas_checks = list(respuestas_checks)
+        self.merge_auto = merge_auto
+        self.llamadas = []
+
+    @staticmethod
+    def _siguiente(lista):
+        return lista.pop(0) if len(lista) > 1 else lista[0]
+
+    def __call__(self, *args, cwd=None, timeout=None):
+        self.llamadas.append(args)
+        if args[:3] == ("gh", "pr", "view"):
+            estado = self._siguiente(self.estados_pr)
+            datos = {"state": estado, "mergedAt": None, "mergeCommit": None,
+                     "autoMergeRequest": {"mergeMethod": "SQUASH"} if self.auto_merge_activo else None}
+            if estado == "MERGED":
+                datos.update(mergedAt="2026-12-01T10:05:00Z", mergeCommit={"oid": SHA_MERGE})
+            return 0, json.dumps(datos), ""
+        if args[:3] == ("gh", "pr", "checks"):
+            return self._siguiente(self.respuestas_checks)
+        if args[:2] == ("gh", "api") and "/rules/branches/" in args[-1]:
+            return self.reglas
+        if args[:3] == ("gh", "pr", "merge") and "--auto" in args:
+            return self.merge_auto
+        for prefijo, respuesta in self.respuestas.items():
+            if args[:len(prefijo)] == prefijo:
+                return respuesta
+        return 0, "", ""
+
+    def comandos(self, *prefijo):
+        return [a for a in self.llamadas if a[:len(prefijo)] == prefijo]
+
+
+def checks_json(*checks, codigo=0):
+    return codigo, json.dumps(list(checks)), ""
+
+
+REGLAS_CON_TESTS = (0, json.dumps([
+    {"type": "deletion"},
+    {"type": "required_status_checks", "parameters": {
+        "strict_required_status_checks_policy": False,
+        "required_status_checks": [{"context": "tests", "integration_id": 15368}]}},
+]), "")
+SIN_REGLAS = (0, "[]", "")
+
+SIN_CHECKS = (1, "", "no checks reported on the 'CONV-9-x' branch")
+
+
+# --- resolver_login ------------------------------------------------------------------------
+class TestResolverLogin(unittest.TestCase):
+    CONFIG = "installation: Cloud\nlogin: {valor}\nproject:\n  key: CONV\n"
+
+    def test_entorno_tiene_prioridad(self):
+        texto = self.CONFIG.format(valor="del-config@ejemplo.test")
+        self.assertEqual(d.resolver_login({"JIRA_LOGIN": "del-entorno@ejemplo.test"}, texto),
+                         "del-entorno@ejemplo.test")
+
+    def test_lee_config_sin_comillas(self):
+        texto = self.CONFIG.format(valor="persona@ejemplo.test")
+        self.assertEqual(d.resolver_login({}, texto), "persona@ejemplo.test")
+
+    def test_lee_config_con_comillas_dobles_y_simples(self):
+        for valor in ('"persona@ejemplo.test"', "'persona@ejemplo.test'"):
+            with self.subTest(valor=valor):
+                texto = self.CONFIG.format(valor=valor)
+                self.assertEqual(d.resolver_login({}, texto), "persona@ejemplo.test")
+
+    def test_ignora_comentario_final(self):
+        texto = self.CONFIG.format(valor="persona@ejemplo.test  # cuenta principal")
+        self.assertEqual(d.resolver_login({}, texto), "persona@ejemplo.test")
+
+    def test_entorno_vacio_cae_al_config(self):
+        texto = self.CONFIG.format(valor="persona@ejemplo.test")
+        self.assertEqual(d.resolver_login({"JIRA_LOGIN": "  "}, texto), "persona@ejemplo.test")
+
+    def test_sin_ninguno_lanza_error(self):
+        for texto in (None, "", "installation: Cloud\n", "login:\n"):
+            with self.subTest(texto=texto):
+                with self.assertRaisesRegex(RuntimeError, "Falta JIRA_LOGIN"):
+                    d.resolver_login({}, texto)
+
+    def test_no_queda_constante_login(self):
+        self.assertFalse(hasattr(d, "LOGIN"))
+
+    def test_codigo_publicado_no_contiene_correos(self):
+        """Seguridad: el repo es público; ni el código ni la documentación llevan correos.
+
+        Se excluyen notas/ (registros de los agentes) y los binarios (iconos).
+        """
+        patron = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+        binarios = {".png", ".ico", ".jpg", ".jpeg", ".webp", ".gif", ".woff", ".woff2"}
+        rutas = [RAIZ / "README.md", RAIZ / "CLAUDE.md"]
+        for carpeta in ("scripts", "src", "web", ".github"):
+            rutas += sorted((RAIZ / carpeta).rglob("*"))
+        revisados = 0
+        for ruta in rutas:
+            if not ruta.is_file() or ruta.suffix.lower() in binarios or "__pycache__" in ruta.parts:
+                continue
+            texto = ruta.read_text(errors="ignore")
+            revisados += 1
+            with self.subTest(archivo=str(ruta.relative_to(RAIZ))):
+                self.assertNotIn("@gmail.com", texto.lower())
+                self.assertIsNone(patron.search(texto), f"correo en {ruta}")
+        self.assertGreater(revisados, 5)
+
+
+# --- clasificar_checks ---------------------------------------------------------------------
+class TestClasificarChecks(unittest.TestCase):
+    REQ = ("tests",)
+
+    def test_lista_vacia_es_pendiente(self):
+        estado, problemas = d.clasificar_checks([], self.REQ)
+        self.assertEqual(estado, "pendiente")
+        self.assertEqual([p["name"] for p in problemas], ["tests"])
+
+    def test_solo_no_requeridos_fallando_no_bloquea(self):
+        checks = [check("fail", "Analyze (python)"), check("fail", "claude-review")]
+        self.assertEqual(d.clasificar_checks(checks, self.REQ)[0], "pendiente")
+        checks.append(check("pass"))
+        self.assertEqual(d.clasificar_checks(checks, self.REQ), ("ok", []))
+
+    def test_buckets(self):
+        esperado = {"pending": "pendiente", "pass": "ok", "skipping": "ok",
+                    "fail": "fallo", "cancel": "fallo"}
+        for bucket, resultado in esperado.items():
+            with self.subTest(bucket=bucket):
+                self.assertEqual(d.clasificar_checks([check(bucket)], self.REQ)[0], resultado)
+
+    def test_fallo_devuelve_el_check_problematico(self):
+        estado, problemas = d.clasificar_checks([check("fail", link="https://ci/x")], self.REQ)
+        self.assertEqual(estado, "fallo")
+        self.assertEqual(problemas[0]["link"], "https://ci/x")
+
+    def test_requerido_duplicado_por_rerun_manda_el_mas_reciente(self):
+        viejo_fallo = check("fail", inicio="2026-12-01T10:00:00Z")
+        nuevo_ok = check("pass", inicio="2026-12-01T10:10:00Z")
+        nuevo_pendiente = check("pending", inicio=None)
+        self.assertEqual(d.clasificar_checks([viejo_fallo, nuevo_ok], self.REQ)[0], "ok")
+        self.assertEqual(d.clasificar_checks([nuevo_ok, viejo_fallo], self.REQ)[0], "ok")
+        self.assertEqual(d.clasificar_checks([viejo_fallo, nuevo_pendiente], self.REQ)[0], "pendiente")
+
+    def test_fecha_cero_o_vacia_cuenta_como_la_mas_nueva(self):
+        viejo_fallo = check("fail", inicio="2026-12-01T10:00:00Z")
+        for inicio in ("0001-01-01T00:00:00Z", "", None):
+            with self.subTest(inicio=inicio):
+                en_cola = check("pending", inicio=inicio)
+                self.assertEqual(d.clasificar_checks([en_cola, viejo_fallo], self.REQ)[0], "pendiente")
+                self.assertEqual(d.clasificar_checks([viejo_fallo, en_cola], self.REQ)[0], "pendiente")
+
+    def test_solo_cuenta_el_check_del_workflow_de_ci(self):
+        impostor_ok = dict(check("pass"), workflow="Otro")
+        impostor_fallo = dict(check("fail"), workflow="Otro")
+        self.assertEqual(d.clasificar_checks([impostor_ok], self.REQ)[0], "pendiente")
+        self.assertEqual(d.clasificar_checks([impostor_fallo, check("pass")], self.REQ), ("ok", []))
+        sin_workflow = dict(check("pass"), workflow="")
+        self.assertEqual(d.clasificar_checks([sin_workflow], self.REQ)[0], "pendiente")
+
+    def test_varios_requeridos(self):
+        req = ("tests", "lint")
+        self.assertEqual(d.clasificar_checks([check("pass")], req)[0], "pendiente")
+        self.assertEqual(d.clasificar_checks([check("pass"), check("pass", "lint")], req)[0], "ok")
+        self.assertEqual(d.clasificar_checks([check("pending"), check("fail", "lint")], req)[0], "fallo")
+
+
+# --- estado_pr y es_error_sin_automerge ----------------------------------------------------
+class TestEstadoPr(unittest.TestCase):
+    def test_ramas(self):
+        self.assertEqual(d.estado_pr({"state": "MERGED"}), "fusionado")
+        self.assertEqual(d.estado_pr({"state": "CLOSED", "mergedAt": "2026-12-01T10:00:00Z"}), "fusionado")
+        self.assertEqual(d.estado_pr({"state": "CLOSED", "mergedAt": None}), "cerrado")
+        self.assertEqual(d.estado_pr({"state": "OPEN"}), "abierto")
+        self.assertEqual(d.estado_pr({}), "abierto")
+
+
+class TestErrorSinAutomerge(unittest.TestCase):
+    def test_mensajes_que_activan_el_fallback(self):
+        for msg in (
+            "GraphQL: Pull request Protected branch rules not configured for this branch "
+            "(enablePullRequestAutoMerge)",
+            "GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)",
+            "auto-merge is not allowed",
+        ):
+            with self.subTest(msg=msg):
+                self.assertTrue(d.es_error_sin_automerge(msg))
+
+    def test_otros_errores_no(self):
+        for msg in ("", "HTTP 401: Bad credentials", "Head branch was modified. Review and try the merge again."):
+            with self.subTest(msg=msg):
+                self.assertFalse(d.es_error_sin_automerge(msg))
+
+
+class TestRuleset(unittest.TestCase):
+    def test_repo_de_url_pr(self):
+        self.assertEqual(d.repo_de_url_pr(URL_PR), "dueno/repo")
+        with self.assertRaises(ValueError):
+            d.repo_de_url_pr("https://ejemplo.test/x")
+
+    def test_checks_requeridos_en_reglas(self):
+        self.assertEqual(d.checks_requeridos_en_reglas(json.loads(REGLAS_CON_TESTS[1])), {"tests"})
+        self.assertEqual(d.checks_requeridos_en_reglas([]), set())
+        self.assertEqual(d.checks_requeridos_en_reglas([{"type": "deletion"}]), set())
+
+
+# --- esperar_fusion ------------------------------------------------------------------------
+class TestEsperarFusion(unittest.TestCase):
+    def esperar(self, ejecutor, **kw):
+        reloj = Reloj()
+        return d.esperar_fusion(URL_PR, Path("."), ejecutar=ejecutor, dormir=reloj.dormir,
+                                reloj=reloj, **kw), reloj
+
+    def test_sin_checks_luego_pending_luego_merged(self):
+        ej = EjecutorFalso(["OPEN", "OPEN", "MERGED"],
+                           [SIN_CHECKS, checks_json(check("pending"), codigo=8)])
+        sha, _ = self.esperar(ej)
+        self.assertEqual(sha, SHA_MERGE)
+
+    def test_fail_lanza_error_ci_aunque_el_pr_siga_abierto(self):
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("fail", link="https://ci/fallo"), codigo=1)])
+        with self.assertRaises(d.ErrorCI) as ctx:
+            self.esperar(ej)
+        self.assertIn("https://ci/fallo", str(ctx.exception))
+        self.assertIn(URL_PR, str(ctx.exception))
+
+    def test_fallo_de_check_no_requerido_no_aborta(self):
+        ej = EjecutorFalso(["OPEN", "MERGED"],
+                           [checks_json(check("fail", "Analyze (python)"), check("pass"), codigo=1)])
+        self.assertEqual(self.esperar(ej)[0], SHA_MERGE)
+
+    def test_sin_checks_mas_de_tres_minutos_no_arranco(self):
+        ej = EjecutorFalso(["OPEN"], [SIN_CHECKS])
+        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó") as ctx:
+            _, reloj = self.esperar(ej)
+        self.assertNotIsInstance(ctx.exception, d.ErrorCI)
+
+    def test_no_arranco_respeta_la_espera(self):
+        ej = EjecutorFalso(["OPEN"], [SIN_CHECKS])
+        reloj = Reloj()
+        with self.assertRaises(d.ErrorFusion):
+            d.esperar_fusion(URL_PR, Path("."), ejecutar=ej, dormir=reloj.dormir, reloj=reloj)
+        self.assertGreater(reloj.t, d.ESPERA_APARICION_CHECKS)
+        self.assertLess(reloj.t, d.TIEMPO_MAX_FUSION)
+
+    def test_pending_eterno_timeout(self):
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("pending"), codigo=8)])
+        reloj = Reloj()
+        with self.assertRaisesRegex(d.ErrorFusion, "[Tt]iempo"):
+            d.esperar_fusion(URL_PR, Path("."), ejecutar=ej, dormir=reloj.dormir, reloj=reloj)
+        self.assertGreater(reloj.t, d.TIEMPO_MAX_FUSION)
+
+    def test_closed_lanza_error(self):
+        ej = EjecutorFalso(["CLOSED"], [checks_json(check("pending"), codigo=8)])
+        with self.assertRaisesRegex(d.ErrorFusion, "cerrado"):
+            self.esperar(ej)
+
+    def test_error_transitorio_de_gh_no_aborta(self):
+        ej = EjecutorFalso(["OPEN", "MERGED"], [(1, "", "HTTP 502"), checks_json(check("pass"))])
+        self.assertEqual(self.esperar(ej)[0], SHA_MERGE)
+
+    def test_al_pasar_checks_se_llama_hasta_que_actua(self):
+        ej = EjecutorFalso(["OPEN", "OPEN", "OPEN", "OPEN", "MERGED"], [checks_json(check("pass"))])
+        llamadas = []
+
+        def al_pasar(datos):
+            llamadas.append(datos["state"])
+            return len(llamadas) == 2  # la segunda vez «fusiona»
+
+        sha, _ = self.esperar(ej, al_pasar_checks=al_pasar)
+        self.assertEqual(sha, SHA_MERGE)
+        self.assertEqual(llamadas, ["OPEN", "OPEN"])
+
+    def test_pide_auto_merge_request_en_el_estado(self):
+        ej = EjecutorFalso(["MERGED"], [checks_json(check("pass"))])
+        self.esperar(ej)
+        llamada = ej.comandos("gh", "pr", "view")[0]
+        self.assertIn("autoMergeRequest", llamada[llamada.index("--json") + 1].split(","))
+
+    def test_consulta_checks_con_los_campos_esperados(self):
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))])
+        self.esperar(ej)
+        llamada = ej.comandos("gh", "pr", "checks")[0]
+        campos = llamada[llamada.index("--json") + 1].split(",")
+        for campo in ("name", "bucket", "state", "link", "workflow"):
+            self.assertIn(campo, campos)
+
+
+# --- publicar ------------------------------------------------------------------------------
+class TestPublicar(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ruta = Path(self.tmp.name)
+        (self.ruta / "VERSION").write_text("1.1.0\n")
+        self.ticket = {"clave": "CONV-9", "resumen": "Algo", "tipo": "Task"}
+        self.orden = []  # orden global de comandos de sh y sh_resultado
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def sh_falso(self, *args, cwd=None, timeout=600, check=True):
+        self.orden.append(args)
+        if args[:3] == ("gh", "pr", "create"):
+            return URL_PR
+        if args[:2] == ("git", "rev-parse"):
+            return SHA_HEAD
+        return ""
+
+    def publicar(self, ejecutor):
+        def ejecutar(*args, cwd=None, timeout=None):
+            self.orden.append(args)
+            return ejecutor(*args, cwd=cwd, timeout=timeout)
+
+        reloj = Reloj()
+        with mock.patch.object(d, "sh", self.sh_falso), \
+                mock.patch.object(d, "sh_resultado", ejecutar), \
+                mock.patch.object(d.time, "sleep", reloj.dormir), \
+                mock.patch.object(d.time, "monotonic", reloj):
+            return d.publicar(self.ticket, self.ruta, "CONV-9-algo", {"resumen": "r"})
+
+    def indice(self, predicado):
+        return next(i for i, a in enumerate(self.orden) if predicado(a))
+
+    def merges(self):
+        return [a for a in self.orden if a[:3] == ("gh", "pr", "merge")]
+
+    def cierres(self):
+        return [a for a in self.orden if a[:3] == ("gh", "pr", "close")]
+
+    def borrados_remotos(self):
+        return [a for a in self.orden if a[:4] == ("git", "push", "origin", "--delete")]
+
+    def test_orden_create_merge_auto_esperar(self):
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))])
+        version, url = self.publicar(ej)
+        self.assertEqual((version, url), ("1.2.0", URL_PR))
+        i_create = self.indice(lambda a: a[:3] == ("gh", "pr", "create"))
+        i_merge = self.indice(lambda a: a[:3] == ("gh", "pr", "merge"))
+        i_view = self.indice(lambda a: a[:3] == ("gh", "pr", "view"))
+        self.assertLess(i_create, i_merge)
+        self.assertLess(i_merge, i_view)
+        merge = self.orden[i_merge]
+        self.assertIn("--auto", merge)
+        self.assertIn("--squash", merge)
+        self.assertEqual(merge[merge.index("--match-head-commit") + 1], SHA_HEAD)
+        self.assertEqual(len(self.merges()), 1)
+        # El tag se crea después de que el PR esté fusionado
+        i_tag = self.indice(lambda a: a[:2] == ("git", "tag"))
+        self.assertGreater(i_tag, i_view)
+
+    def test_sin_automerge_toma_el_fallback(self):
+        error = (1, "", "GraphQL: Pull request Protected branch rules not configured for this branch "
+                        "(enablePullRequestAutoMerge)")
+        ej = EjecutorFalso(["OPEN", "OPEN", "MERGED"],
+                           [checks_json(check("pending"), codigo=8), checks_json(check("pass"))],
+                           merge_auto=error)
+        self.publicar(ej)
+        merges = self.merges()
+        self.assertEqual(len(merges), 2)
+        self.assertIn("--auto", merges[0])
+        self.assertNotIn("--auto", merges[1])
+        self.assertIn("--squash", merges[1])
+        self.assertEqual(merges[1][merges[1].index("--match-head-commit") + 1], SHA_HEAD)
+        # El merge manual llega solo después de ver el check en verde
+        i_merge_manual = self.orden.index(merges[1])
+        checks = [i for i, a in enumerate(self.orden) if a[:3] == ("gh", "pr", "checks")]
+        self.assertGreaterEqual(len([i for i in checks if i < i_merge_manual]), 2)
+
+    def test_sin_ruleset_no_usa_auto_y_espera_a_los_checks(self):
+        ej = EjecutorFalso(["OPEN", "OPEN", "MERGED"],
+                           [checks_json(check("pending"), codigo=8), checks_json(check("pass"))],
+                           reglas=SIN_REGLAS)
+        self.publicar(ej)
+        merges = self.merges()
+        self.assertEqual(len(merges), 1)
+        self.assertNotIn("--auto", merges[0])
+        i_merge = self.orden.index(merges[0])
+        checks = [i for i, a in enumerate(self.orden) if a[:3] == ("gh", "pr", "checks")]
+        self.assertGreaterEqual(len([i for i in checks if i < i_merge]), 2)
+
+    def test_reglas_ilegibles_toman_el_camino_seguro(self):
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))], reglas=(1, "", "HTTP 404"))
+        self.publicar(ej)
+        self.assertTrue(all("--auto" not in m for m in self.merges()))
+
+    def test_con_ruleset_y_auto_merge_desactivado_fusiona_al_pasar(self):
+        ej = EjecutorFalso(["OPEN", "OPEN", "MERGED"], [checks_json(check("pass"))], auto_merge_activo=False)
+        self.publicar(ej)
+        merges = self.merges()
+        self.assertEqual(len(merges), 2)
+        self.assertIn("--auto", merges[0])
+        self.assertNotIn("--auto", merges[1])
+        self.assertEqual(merges[1][merges[1].index("--match-head-commit") + 1], SHA_HEAD)
+
+    def test_con_auto_merge_activo_no_fusiona_por_su_cuenta(self):
+        ej = EjecutorFalso(["OPEN", "OPEN", "OPEN", "MERGED"], [checks_json(check("pass"))])
+        self.publicar(ej)
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_fallo_de_merge_propio_tras_checks_verdes(self):
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("pass"))], reglas=SIN_REGLAS,
+                           respuestas={("gh", "pr", "merge"): (1, "", "Head branch was modified")})
+        with self.assertRaisesRegex(RuntimeError, "Head branch was modified"):
+            self.publicar(ej)
+        self.assertTrue(self.cierres())
+        self.assertTrue(self.borrados_remotos())
+
+    def test_pr_cerrado_por_otro_lanza_error_y_limpia(self):
+        ej = EjecutorFalso(["CLOSED"], [checks_json(check("pending"), codigo=8)])
+        with self.assertRaisesRegex(d.ErrorFusion, "cerrado"):
+            self.publicar(ej)
+        self.assertTrue(self.borrados_remotos())
+
+    def test_timeout_en_publicar_limpia(self):
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("pending"), codigo=8)])
+        with self.assertRaisesRegex(d.ErrorFusion, "[Tt]iempo"):
+            self.publicar(ej)
+        self.assertTrue(self.cierres())
+        self.assertTrue(self.borrados_remotos())
+
+    def test_ci_que_no_arranca_en_publicar_limpia(self):
+        ej = EjecutorFalso(["OPEN"], [SIN_CHECKS])
+        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó"):
+            self.publicar(ej)
+        self.assertTrue(self.cierres())
+
+    def test_limpieza_borra_rama_remota_aunque_falle_gh(self):
+        error_worktree = (1, "", "fatal: 'main' is already used by worktree at '/x/agentes-lab'")
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("fail"), codigo=1)], respuestas={
+            ("gh", "pr", "close"): error_worktree,
+            ("gh", "pr", "merge", URL_PR, "--disable-auto"): (1, "", "no auto-merge"),
+        })
+        with self.assertRaises(d.ErrorCI):  # se conserva la excepción original
+            self.publicar(ej)
+        cierre = self.cierres()[0]
+        self.assertNotIn("--delete-branch", cierre)
+        self.assertIn("--comment", cierre)
+        self.assertEqual(self.borrados_remotos(), [("git", "push", "origin", "--delete", "CONV-9-algo")])
+        self.assertLess(self.orden.index(cierre), self.orden.index(self.borrados_remotos()[0]))
+
+    def test_no_cierra_un_pr_que_ya_se_fusiono(self):
+        # El check falla, pero al ir a limpiar resulta que el PR ya está fusionado
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("fail"), codigo=1)])
+        version, url = self.publicar(ej)
+        self.assertEqual((version, url), ("1.2.0", URL_PR))
+        self.assertFalse(self.cierres())
+        self.assertFalse(any("--disable-auto" in m for m in self.merges()))
+
+    def test_otro_error_de_merge_auto_no_fusiona_a_ciegas(self):
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("pass"))], merge_auto=(1, "", "HTTP 401"))
+        with self.assertRaises(RuntimeError):
+            self.publicar(ej)
+        self.assertTrue(all("--auto" in m or "--disable-auto" in m for m in self.merges()))
+        self.assertTrue(any(a[:3] == ("gh", "pr", "close") for a in self.orden))
+
+    def test_error_ci_cierra_el_pr_y_no_fusiona_sin_auto(self):
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("fail"), codigo=1)])
+        with self.assertRaises(d.ErrorCI):
+            self.publicar(ej)
+        self.assertEqual(len(self.cierres()), 1)
+        self.assertNotIn("--delete-branch", self.cierres()[0])
+        self.assertEqual(len(self.borrados_remotos()), 1)
+        self.assertTrue(any("--disable-auto" in m for m in self.merges()))
+        self.assertTrue(all("--auto" in m or "--disable-auto" in m for m in self.merges()))
+        # Ni tag ni release ni despliegue
+        self.assertFalse(any(a[:2] == ("git", "tag") for a in self.orden))
+        self.assertFalse(any(str(a[0]).endswith("publicar.sh") for a in self.orden))
+
+
+# --- Regresión -----------------------------------------------------------------------------
+class TestRegresion(unittest.TestCase):
+    def test_subir_version(self):
+        self.assertEqual(d.subir_version("1.1.0", "Bug"), "1.1.1")
+        self.assertEqual(d.subir_version("1.1.3", "error"), "1.1.4")
+        self.assertEqual(d.subir_version("1.1.3", "Task"), "1.2.0")
+        self.assertEqual(d.subir_version("1.9.0", "Historia"), "1.10.0")
+
+    def test_slug(self):
+        self.assertEqual(d.slug("Añadir la escala Rankine"), "anadir-la-escala-rankine")
+        self.assertEqual(d.slug("¡¡!!"), "tarea")
+        self.assertLessEqual(len(d.slug("x" * 100)), 40)
+        self.assertFalse(d.slug("a" * 39 + " b").endswith("-"))
+
+
+if __name__ == "__main__":
+    unittest.main()

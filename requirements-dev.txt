@@ -1,0 +1,3 @@
+# Dependencias de desarrollo y CI. Fijadas: este archivo es la clave de la caché de pip
+# del workflow de tests y Dependabot propone las actualizaciones.
+pytest==9.2.0

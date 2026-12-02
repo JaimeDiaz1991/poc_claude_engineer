@@ -1,0 +1,25 @@
+# Actualizaciones automáticas de dependencias. Los PRs pasan por la puerta (check «tests»);
+# los de parche y menor se fusionan solos (dependabot-automerge.yml) si la ruleset de main
+# exige «tests»; las mayores, a mano.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    cooldown:
+      default-days: 7 # no proponer versiones con menos de una semana publicadas
+    groups:
+      acciones:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    cooldown:
+      default-days: 7 # no proponer versiones con menos de una semana publicadas

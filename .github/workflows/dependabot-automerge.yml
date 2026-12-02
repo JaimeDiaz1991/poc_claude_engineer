@@ -1,0 +1,65 @@
+# Auto-merge de los PRs de Dependabot con actualizaciones de parche o menor.
+# Solo ACTIVA el auto-merge, y solo si la ruleset de main exige el check «tests»: GitHub fusiona
+# cuando pasa. Las actualizaciones mayores quedan para revisión humana.
+#
+# Seguridad: evento `pull_request` (nunca `pull_request_target`), no se hace checkout del
+# código del PR y solo corre si el actor es Dependabot y el PR viene de este mismo repo.
+# En los PRs de Dependabot, GitHub da el GITHUB_TOKEN con los permisos declarados aquí.
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  automerge:
+    name: dependabot-automerge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Metadatos de Dependabot
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Activar auto-merge (parche y menor) si main exige «tests»
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+          steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Sin una ruleset que exija «tests», `gh pr merge --auto` fusionaría el PR en el acto
+          # (si ya se puede fusionar), sin esperar al CI. En ese caso no se hace nada.
+          requeridos="$(gh api "repos/$REPO/rules/branches/main" \
+            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | join(",")' \
+            || echo "")"
+          if [[ ",$requeridos," != *",tests,"* ]]; then
+            {
+              echo "## Auto-merge de Dependabot: no activado"
+              echo
+              echo "\`main\` no exige el check \`tests\` (sin ruleset o no se pudo leer). Revisión manual."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh pr merge "$PR_URL" --auto --squash --match-head-commit "$HEAD_SHA"
+          {
+            echo "## Auto-merge de Dependabot: activado"
+            echo
+            echo "Actualización \`$UPDATE_TYPE\`: se fusionará cuando pase \`tests\`."
+          } >> "$GITHUB_STEP_SUMMARY"
