@@ -56,4 +56,19 @@ Iconos: `npm run iconos` (regenera `web/iconos/` con `scripts/generar_iconos.py`
 
 ### Publicación
 
-La web se publica desde un repo público aparte y limpio: https://github.com/JaimeDiaz1991/conversor-temperaturas (GitHub Pages: https://jaimediaz1991.github.io/conversor-temperaturas/). Allí `.github/workflows/pages.yml` ejecuta los tests y publica `web/` en cada push a `main`.
+La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.workers.dev. La publica `scripts/publicar.sh` (tests + `wrangler deploy`), que ejecuta el despachador automáticamente al cerrar cada ticket.
+
+Existe además una copia pública en GitHub Pages (https://jaimediaz1991.github.io/conversor-temperaturas/, repo https://github.com/JaimeDiaz1991/conversor-temperaturas). **El despachador no la actualiza**: puede quedarse atrás.
+
+En este repo, `.github/workflows/ci.yml` solo ejecuta los tests en cada PR y push a `main`.
+
+## Desarrollo autónomo desde Jira
+
+Los tickets del proyecto Jira `CONV` en «Tareas por hacer» se desarrollan solos: `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, etiqueta la release, despliega y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`.
+
+```bash
+./scripts/despachador-control.sh encender   # cada 10 min mientras el Mac esté encendido
+./scripts/despachador-control.sh apagar
+./scripts/despachador-control.sh log
+python3 scripts/despachador.py --simular    # qué ticket cogería, sin hacer nada
+```
