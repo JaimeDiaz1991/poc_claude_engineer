@@ -1,7 +1,13 @@
 # Integración continua: tests de Python y JS en cada PR y en cada push a main.
 # Es la PUERTA de main: el job «tests» es el check requerido de la ruleset de la rama, y el
 # despachador (scripts/despachador.py) activa el auto-merge para que GitHub fusione solo
-# cuando pasa. La publicación (tag, release y Cloudflare) la hace todavía el despachador.
+# cuando pasa. La publicación (Cloudflare, tag y release) la hace publicar.yml, que reutiliza
+# este workflow (workflow_call) antes de desplegar.
+#
+# Se conserva `push: main` aunque publicar.yml también ejecute los tests: publicar.yml solo los
+# pasa cuando hay una VERSION nueva que publicar, y sin este trigger los pushes a main sin
+# release (Dependabot, fusiones manuales) se quedarían sin CI. El coste es ejecutar los tests
+# dos veces en los commits de release.
 #
 # `pull_request` (no `pull_request_target`) es seguro con forks: sin secretos y con un token
 # de solo lectura. No se usan filtros `paths`: un check requerido que no se ejecuta deja el
@@ -13,7 +19,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  workflow_call: # para reutilizarlo desde otros workflows (publicación, CONV-6)
+  workflow_call: # lo reutiliza publicar.yml (CONV-6)
 
 permissions:
   contents: read
