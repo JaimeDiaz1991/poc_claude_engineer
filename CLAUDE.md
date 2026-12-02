@@ -31,9 +31,12 @@ Se usa `jira` (jira-cli), ya configurado con `CONV` como proyecto por defecto.
 Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
 ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`, y:
 reclama → worktree en `../agentes-lab-worktrees/CONV-N` → `claude -p` con `scripts/prompt-agente.md` →
-verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR fusionado → tag y release `vX.Y.Z` →
+verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) → tag y release `vX.Y.Z` →
 despliegue en Cloudflare → versión publicada en Jira como fixVersion → «Finalizada».
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
+
+- **Puerta de CI**: `main` tiene (o debe tener; ver «Puesta en marcha de la puerta» en el README) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, cierra el PR, borra la rama remota y bloquea el ticket con el enlace al check.
+- **Login de Jira por entorno**: `JIRA_LOGIN` o la línea `login:` de `~/.config/.jira/.config.yml`. No escribas correos ni datos personales en el repo (es público; un test lo vigila en `scripts/`).
 
 - Si te lanza el despachador, sigue `scripts/prompt-agente.md`: no esperes aprobaciones y no hagas push, merge, despliegue ni cambies `VERSION`.
 - En una sesión interactiva, no toques tickets «En curso» que esté procesando el despachador. Para trabajar a mano un ticket pendiente, ponle antes la etiqueta `bloqueado` para que el despachador no lo coja.

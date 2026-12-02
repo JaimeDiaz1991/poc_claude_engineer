@@ -9,7 +9,10 @@ y más antiguo, sin la etiqueta «bloqueado») y lo lleva hasta producción sin 
   3. Lanza Claude Code sin ventana (claude -p, modo auto) con el flujo
      planificador → programador → revisor. El agente comenta en el ticket y hace commit.
   4. Comprueba de forma independiente que los tests pasan.
-  5. Sube la versión (Bug → parche, resto → menor), abre el PR y lo fusiona.
+  5. Sube la versión (Bug → parche, resto → menor), abre el PR y activa el auto-merge:
+     GitHub lo fusiona solo cuando el check requerido «tests» pasa (ruleset de main).
+     Si el repo no tiene ruleset o auto-merge, espera él mismo a los checks y después
+     fusiona. Nunca fusiona a ciegas. Si el CI falla, cierra el PR y borra la rama.
   6. Etiqueta la versión en GitHub, despliega en Cloudflare y publica la versión en Jira
      (fixVersion del ticket) y mueve el ticket a «Finalizada».
 
@@ -19,6 +22,10 @@ comentario con el motivo. Para reintentarlo, quita la etiqueta.
 Uso:
   python3 scripts/despachador.py            # procesa un ticket, si hay
   python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería
+
+Login de Jira: variable de entorno JIRA_LOGIN o, si no está, la línea «login:» del config
+de jira-cli (~/.config/.jira/.config.yml o $JIRA_CONFIG_FILE). El correo no va en el repo.
+Requiere gh >= 2.40 (gh pr checks --json con el campo «bucket»).
 """
 
 from __future__ import annotations
@@ -32,14 +39,15 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Callable, Mapping, Optional
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
-LOGIN = "Jaime7.inf@gmail.com"
 PROYECTO = "CONV"
 WEB_PUBLICA = "https://poc-conversor.agentes-lab.workers.dev"
 REPO = Path(__file__).resolve().parent.parent           # ~/agentes-lab
@@ -48,6 +56,15 @@ LOGS = REPO / "logs"
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
+CONFIG_JIRA_CLI = Path.home() / ".config" / ".jira" / ".config.yml"
+
+# Puerta de CI. «tests» es el `name` del job de .github/workflows/ci.yml y el check requerido
+# de la ruleset de main: si se renombra allí, hay que cambiarlo aquí y en la ruleset.
+CHECKS_REQUERIDOS = ("tests",)
+WORKFLOW_CI = "Tests"                                    # `name:` de ci.yml (filtra checks homónimos)
+TIEMPO_MAX_FUSION = 25 * 60                              # segundos esperando a que se fusione
+ESPERA_APARICION_CHECKS = 3 * 60                         # si el check no aparece: el CI no arrancó
+INTERVALO_SONDEO = 15
 
 # Transiciones (nombres para `jira issue move`; no coinciden con los estados del tablero)
 T_EN_CURSO, T_POR_HACER, T_LISTO = "En curso", "Por hacer", "Listo"
@@ -77,6 +94,38 @@ def sh(*args: str, cwd: Path | None = None, timeout: int = 600, check: bool = Tr
     return r.stdout.strip()
 
 
+def sh_resultado(*args: str, cwd: Path | None = None, timeout: int = 120) -> tuple[int, str, str]:
+    """Como sh(), pero nunca lanza: devuelve (código, stdout, stderr). Es el ejecutor inyectable."""
+    try:
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout tras {timeout} s"
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def resolver_login(env: Mapping[str, str], texto_config_jira: Optional[str]) -> str:
+    """Login (correo) de Jira: primero JIRA_LOGIN del entorno; si no, la línea `login:` del YAML
+    de jira-cli. Así el correo no tiene que estar en el código (el repo es público)."""
+    login = (env.get("JIRA_LOGIN") or "").strip()
+    if login:
+        return login
+    for linea in (texto_config_jira or "").splitlines():
+        m = re.match(r"""^login:\s*(?:"([^"]*)"|'([^']*)'|([^\s#]*))""", linea)
+        if m:
+            valor = next((g for g in m.groups() if g is not None), "").strip()
+            if valor:
+                return valor
+    raise RuntimeError("Falta JIRA_LOGIN (ni en el entorno ni en el config de jira-cli)")
+
+
+def leer_config_jira(env: Mapping[str, str] = os.environ) -> Optional[str]:
+    ruta = Path(env.get("JIRA_CONFIG_FILE") or CONFIG_JIRA_CLI)
+    try:
+        return ruta.read_text()
+    except OSError:
+        return None
+
+
 def cargar_token() -> None:
     if not os.environ.get("JIRA_API_TOKEN"):
         os.environ["JIRA_API_TOKEN"] = sh("security", "find-generic-password", "-s", "jira-cli", "-w")
@@ -85,7 +134,8 @@ def cargar_token() -> None:
 def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None = None):
     url = JIRA + ruta + ("?" + urllib.parse.urlencode(params) if params else "")
     datos = json.dumps(cuerpo).encode() if cuerpo is not None else None
-    cred = base64.b64encode(f"{LOGIN}:{os.environ['JIRA_API_TOKEN']}".encode()).decode()
+    login = resolver_login(os.environ, leer_config_jira())
+    cred = base64.b64encode(f"{login}:{os.environ['JIRA_API_TOKEN']}".encode()).decode()
     req = urllib.request.Request(url, data=datos, method=metodo, headers={
         "Authorization": f"Basic {cred}", "Accept": "application/json",
         "Content-Type": "application/json"})
@@ -112,6 +162,218 @@ def subir_version(version: str, tipo: str) -> str:
     if tipo.lower() in TIPOS_PARCHE:
         return f"{mayor}.{menor}.{parche + 1}"
     return f"{mayor}.{menor + 1}.0"
+
+
+# --- Puerta de CI ---------------------------------------------------------------------------
+class ErrorFusion(RuntimeError):
+    """El PR no llegó a fusionarse (CI que no arranca, timeout, PR cerrado...)."""
+
+
+class ErrorCI(ErrorFusion):
+    """Un check requerido falló."""
+
+
+def _inicio_check(c: dict) -> tuple[bool, str]:
+    """Clave para ordenar re-runs. Un check en cola (sin fecha o con la fecha cero de gh,
+    0001-01-01...) todavía no ha empezado, así que cuenta como el más nuevo."""
+    inicio = c.get("startedAt") or ""
+    en_cola = not inicio or inicio.startswith("0001-01-01")
+    return en_cola, inicio
+
+
+def clasificar_checks(checks: list[dict], requeridos=CHECKS_REQUERIDOS,
+                      workflow: str = WORKFLOW_CI) -> tuple[str, list[dict]]:
+    """Devuelve ("ok" | "fallo" | "pendiente", checks problemáticos). Solo cuentan los requeridos,
+    y solo si vienen del workflow de CI (un check homónimo de otro workflow no cuenta).
+
+    Si un requerido aparece varias veces (re-run), manda el más reciente.
+    """
+    fallos, pendientes = [], []
+    for nombre in requeridos:
+        propios = [c for c in checks if c.get("name") == nombre and c.get("workflow") == workflow]
+        if not propios:
+            pendientes.append({"name": nombre, "bucket": "ausente", "link": ""})
+            continue
+        ultimo = max(propios, key=_inicio_check)
+        bucket = ultimo.get("bucket")
+        if bucket in ("fail", "cancel"):
+            fallos.append(ultimo)
+        elif bucket not in ("pass", "skipping"):
+            pendientes.append(ultimo)
+    if fallos:
+        return "fallo", fallos
+    if pendientes:
+        return "pendiente", pendientes
+    return "ok", []
+
+
+def estado_pr(datos: dict) -> str:
+    """Estado del JSON de `gh pr view --json state,mergedAt,mergeCommit`."""
+    if datos.get("state") == "MERGED" or datos.get("mergedAt"):
+        return "fusionado"
+    if datos.get("state") == "CLOSED":
+        return "cerrado"
+    return "abierto"
+
+
+def es_error_sin_automerge(stderr: str) -> bool:
+    """¿Falló `gh pr merge --auto` porque el repo no tiene ruleset o auto-merge activado?"""
+    texto = stderr.lower()
+    return any(m in texto for m in (
+        "protected branch rules not configured",
+        "auto merge is not allowed",
+        "auto-merge is not allowed",
+    ))
+
+
+def repo_de_url_pr(url_pr: str) -> str:
+    """https://github.com/dueno/repo/pull/7 → "dueno/repo"."""
+    m = re.match(r"^https://github\.com/([^/]+/[^/]+)/pull/\d+", url_pr)
+    if not m:
+        raise ValueError(f"URL de PR inesperada: {url_pr}")
+    return m.group(1)
+
+
+def checks_requeridos_en_reglas(reglas: list[dict]) -> set[str]:
+    """Contextos de checks requeridos en la salida de GET /repos/{repo}/rules/branches/{rama}."""
+    return {
+        c.get("context")
+        for r in reglas if r.get("type") == "required_status_checks"
+        for c in (r.get("parameters") or {}).get("required_status_checks", [])
+    }
+
+
+def _leer_json(codigo: int, salida: str, error: str, que: str):
+    """Interpreta la salida de gh. Devuelve None si no hay datos fiables (se reintenta)."""
+    if salida:
+        try:
+            return json.loads(salida)
+        except json.JSONDecodeError:
+            pass
+    if que == "checks" and "no checks reported" in error.lower():
+        return []
+    log(f"No pude leer {que} del PR (código {codigo}): {error[-300:]}")
+    return None
+
+
+CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest"
+
+
+def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
+                   dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
+                   al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None) -> str:
+    """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
+
+    - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
+    - Si el check requerido no aparece en ESPERA_APARICION_CHECKS: «el CI no arrancó».
+    - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
+    - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
+      devuelve True (ha fusionado). Lo usa el despachador para fusionar él mismo cuando no hay
+      auto-merge.
+    Los errores puntuales de gh se registran y se reintenta en el siguiente sondeo.
+    """
+    ejecutar = ejecutar or sh_resultado
+    dormir = dormir or time.sleep
+    reloj = reloj or time.monotonic
+    inicio = reloj()
+    fusionado_por_mi = False
+    while True:
+        datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
+        if isinstance(datos, dict):
+            estado = estado_pr(datos)
+            if estado == "fusionado":
+                return (datos.get("mergeCommit") or {}).get("oid", "")
+            if estado == "cerrado":
+                raise ErrorFusion(f"El PR {url_pr} se ha cerrado sin fusionar.")
+
+        checks = _leer_json(*ejecutar("gh", "pr", "checks", url_pr, "--json",
+                                      "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
+        transcurrido = reloj() - inicio
+        if isinstance(checks, list):
+            resultado, problemas = clasificar_checks(checks)
+            if resultado == "fallo":
+                enlaces = ", ".join(f"{c.get('name')}: {c.get('link') or '(sin enlace)'}" for c in problemas)
+                raise ErrorCI(f"Falló el CI del PR {url_pr} → {enlaces}")
+            if resultado == "ok" and al_pasar_checks and not fusionado_por_mi:
+                fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
+            ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
+            if ausentes and transcurrido > ESPERA_APARICION_CHECKS:
+                raise ErrorFusion(f"El CI no arrancó: no aparece el check {', '.join(ausentes)} "
+                                  f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min.")
+        if transcurrido > TIEMPO_MAX_FUSION:
+            raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando a que "
+                              f"se fusione {url_pr}.")
+        dormir(INTERVALO_SONDEO)
+
+
+def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str:
+    """Activa el auto-merge (GitHub fusiona cuando «tests» pasa) y espera. Devuelve el SHA del merge.
+
+    - Solo usa --auto si la ruleset de main exige los checks: con gh >= 2.x, `--auto` sobre un PR
+      sin requisitos pendientes lo fusiona al momento, sin esperar al CI.
+    - Sin ruleset o sin auto-merge, espera a los checks y fusiona él mismo (--match-head-commit).
+    - Con auto-merge, si los checks pasan pero el PR no tiene auto-merge activo, fusiona él mismo.
+    Ante cualquier fallo limpia (ver _limpiar_pr) y re-lanza, salvo que el PR ya esté fusionado.
+    """
+    def ejecutar(*args, **kw):
+        return sh_resultado(*args, **kw)  # se resuelve en cada llamada (los tests lo parchean)
+
+    def fusionar_yo(_datos=None) -> bool:
+        c, _, e = ejecutar("gh", "pr", "merge", url_pr, "--squash", "--match-head-commit", sha_head, cwd=cwd)
+        if c != 0:
+            raise RuntimeError(f"Falló el merge de {url_pr} tras pasar los checks: {e[-500:]}")
+        return True
+
+    def fusionar_si_no_hay_auto(datos: Optional[dict]) -> bool:
+        if not datos or datos.get("autoMergeRequest") or estado_pr(datos) != "abierto":
+            return False  # GitHub se encarga (o no sabemos): se vuelve a mirar en el siguiente sondeo
+        log(f"Checks en verde pero {url_pr} no tiene auto-merge activo: fusiono yo.")
+        return fusionar_yo()
+
+    try:
+        codigo, salida, error = ejecutar("gh", "api", f"repos/{repo_de_url_pr(url_pr)}/rules/branches/main",
+                                         cwd=cwd)
+        reglas = _leer_json(codigo, salida, error, "las reglas de main")
+        puerta = isinstance(reglas, list) and set(CHECKS_REQUERIDOS) <= checks_requeridos_en_reglas(reglas)
+
+        if puerta:
+            codigo, salida, error = ejecutar("gh", "pr", "merge", url_pr, "--auto", "--squash",
+                                             "--match-head-commit", sha_head, cwd=cwd)
+            if codigo == 0:
+                al_pasar = fusionar_si_no_hay_auto
+            elif es_error_sin_automerge(error + salida):
+                log(f"Auto-merge no disponible ({error[-200:]}). Espero a los checks y fusiono yo.")
+                al_pasar = fusionar_yo
+            else:
+                raise RuntimeError(f"No se pudo activar el auto-merge de {url_pr}: {error[-500:]}")
+        else:
+            log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
+            al_pasar = fusionar_yo
+        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, al_pasar_checks=al_pasar)
+    except Exception as e:
+        datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
+        if isinstance(datos, dict) and estado_pr(datos) == "fusionado":
+            log(f"{e} — pero el PR {url_pr} ya está fusionado: sigo.")
+            return (datos.get("mergeCommit") or {}).get("oid", "")
+        _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar)
+        raise
+
+
+def _limpiar_pr(url_pr: str, cwd: Path, rama: str, motivo: str, ejecutar: Callable) -> None:
+    """Desactiva el auto-merge, cierra el PR y borra la rama remota para que un reintento pueda
+    volver a hacer push. No usa `gh pr close --delete-branch`: en un worktree intenta hacer
+    checkout de main (ocupado por la copia principal) y falla antes de borrar la rama remota."""
+    log(f"Cierro el PR {url_pr}: {motivo}")
+    pasos = [
+        ("gh", "pr", "merge", url_pr, "--disable-auto"),
+        ("gh", "pr", "close", url_pr, "--comment",
+         f"Cerrado por el despachador: no se pudo fusionar.\n\n{motivo[:1000]}"),
+        ("git", "push", "origin", "--delete", rama),
+    ]
+    for comando in pasos:
+        codigo, _, error = ejecutar(*comando, cwd=cwd)
+        if codigo != 0:
+            log(f"Limpieza: `{' '.join(comando[:4])}` terminó con código {codigo}: {error[-300:]}")
 
 
 # --- Pasos ---------------------------------------------------------------------------------
@@ -191,7 +453,9 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
               "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
-    sh("gh", "pr", "merge", url_pr, "--squash", cwd=ruta, timeout=300)
+    # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
+    sha_merge = fusionar_con_puerta(url_pr, ruta, sh("git", "rev-parse", "HEAD", cwd=ruta), rama)
+    log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
     sh("git", "push", "origin", "--delete", rama, cwd=ruta, check=False)
 
     # Etiqueta y release sobre el main fusionado, y despliegue desde ese mismo estado

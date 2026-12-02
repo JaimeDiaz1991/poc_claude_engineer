@@ -1,5 +1,11 @@
 # Integración continua: tests de Python y JS en cada PR y en cada push a main.
-# La publicación la hace scripts/despachador.py (Cloudflare Workers), no GitHub.
+# Es la PUERTA de main: el job «tests» es el check requerido de la ruleset de la rama, y el
+# despachador (scripts/despachador.py) activa el auto-merge para que GitHub fusione solo
+# cuando pasa. La publicación (tag, release y Cloudflare) la hace todavía el despachador.
+#
+# `pull_request` (no `pull_request_target`) es seguro con forks: sin secretos y con un token
+# de solo lectura. No se usan filtros `paths`: un check requerido que no se ejecuta deja el
+# PR bloqueado para siempre.
 name: Tests
 
 on:
@@ -7,26 +13,71 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call: # para reutilizarlo desde otros workflows (publicación, CONV-6)
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tests:
+    # No renombrar: acoplado a la ruleset de main y a CHECKS_REQUERIDOS del despachador.
+    name: tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      # Sin caché de npm: no hay package-lock.json ni dependencias, y `cache: npm` falla sin lock.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+          package-manager-cache: false
+
+      - name: Dependencias de Python
+        run: python -m pip install -r requirements-dev.txt
+
       - name: Tests Python
-        run: python -m unittest discover -s tests -t . -v
+        run: |
+          mkdir -p reports
+          python -m pytest -q --junitxml=reports/pytest.xml
+
       - name: Tests JS (incluye paridad con Python y vigilancia de VERSION del SW)
-        run: npm test
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p reports
+          npm test 2>&1 | tee reports/npm.txt
+
+      - name: Resumen
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Tests"
+            echo
+            if [ -f reports/pytest.xml ]; then
+              python -c 'import xml.etree.ElementTree as E; r=E.parse("reports/pytest.xml").getroot(); s=r if r.tag=="testsuite" else r[0]; print("**pytest**: {} tests, {} fallos, {} errores, {} omitidos ({} s)".format(*(s.get(k) for k in ("tests","failures","errors","skipped","time"))))'
+            else
+              echo "**pytest**: sin informe (no llegó a ejecutarse)"
+            fi
+            echo
+            echo "**npm test** (final de la salida):"
+            echo
+            echo '```'
+            if [ -f reports/npm.txt ]; then tail -n 15 reports/npm.txt; else echo "(no llegó a ejecutarse)"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
