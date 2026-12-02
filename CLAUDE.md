@@ -2,16 +2,55 @@
 
 Proyecto para aprender desarrollo de software agéntico. Responde siempre en español.
 
-## Flujo de trabajo (orquestación)
+## Jira: la fuente de las demandas
 
-Tú (la sesión principal) eres el ORQUESTADOR. Para cada tarea nueva:
+Todo el trabajo sale de un ticket del proyecto Jira `CONV` (https://jaime-is-a-dev.atlassian.net, tablero "CONV board").
+Se usa `jira` (jira-cli), ya configurado con `CONV` como proyecto por defecto.
 
-1. Delega en el subagente `planificador` → genera `notas/plan.md`.
-2. Muestra el plan al usuario y espera su visto bueno.
-3. Delega en el subagente `programador` → implementa con tests.
-4. Delega en el subagente `revisor` → revisa sin haber visto la implementación.
-5. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 3 con sus hallazgos (máximo 2 vueltas).
-6. Resume al usuario qué hizo cada agente.
+- Si el usuario pide algo sin dar un ticket, crea antes uno y díselo:
+  `jira issue create --no-input -tTask -s "<resumen>" -b "<descripción>"`
+- Leer un ticket: `jira issue view CONV-N --plain --comments 5`
+- Ver pendientes: `jira issue list --plain -s "To Do"` (el filtro `-s` usa los nombres en inglés: `To Do`, `In Progress`, `In Review`, `Done`)
+- Comentar: `jira issue comment add CONV-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
+- Mover: `jira issue move CONV-N "<transición>"`. Las transiciones se llaman distinto que los estados:
+
+  | Transición (para `move`) | Estado que se ve en el tablero |
+  |---|---|
+  | `Por hacer` | Tareas por hacer |
+  | `En curso` | En curso |
+  | `In Review` | En revisión |
+  | `Listo` | Finalizada |
+
+- Si `jira` falla por autenticación, carga el token del llavero en el mismo comando:
+  `export JIRA_API_TOKEN="$(security find-generic-password -s jira-cli -w)" && jira ...`
+  Nunca muestres el token ni lo escribas en archivos, comentarios o commits.
+- Solo el orquestador usa `jira`; los subagentes no tocan Jira.
+
+## Modo autónomo (despachador)
+
+Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
+ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`, y:
+reclama → worktree en `../agentes-lab-worktrees/CONV-N` → `claude -p` con `scripts/prompt-agente.md` →
+verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR fusionado → tag y release `vX.Y.Z` →
+despliegue en Cloudflare → versión publicada en Jira como fixVersion → «Finalizada».
+Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
+
+- Si te lanza el despachador, sigue `scripts/prompt-agente.md`: no esperes aprobaciones y no hagas push, merge, despliegue ni cambies `VERSION`.
+- En una sesión interactiva, no toques tickets «En curso» que esté procesando el despachador. Para trabajar a mano un ticket pendiente, ponle antes la etiqueta `bloqueado` para que el despachador no lo coja.
+
+## Flujo de trabajo interactivo (orquestación)
+
+Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `CONV-N`:
+
+1. Lee el ticket. Muévelo a `En curso`.
+2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → genera `notas/plan.md`.
+3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno.
+4. Crea la rama `CONV-N-descripcion-corta`.
+5. Delega en el subagente `programador` → implementa con tests.
+6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` → revisa sin haber visto la implementación.
+7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
+8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
+9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CONV-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
 ## Estructura
 - `src/` código Python

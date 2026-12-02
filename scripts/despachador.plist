@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.agentes-lab.despachador</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/jdt/agentes-lab/scripts/despachador.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/jdt/agentes-lab</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/Users/jdt/.local/bin:/Users/jdt/.local/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key><integer>600</integer>
+  <key>StandardOutPath</key><string>/Users/jdt/agentes-lab/logs/despachador.log</string>
+  <key>StandardErrorPath</key><string>/Users/jdt/agentes-lab/logs/despachador.log</string>
+</dict>
+</plist>
