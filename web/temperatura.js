@@ -1,11 +1,11 @@
-// Conversor de temperaturas C/F/K con validación.
+// Conversor de temperaturas C/F/K/R con validación.
 // Adaptación de src/temperatura.py con el mismo comportamiento (paridad vigilada por
 // tests-js/temperatura.test.js). Equivalencias de nombres:
 //   normalizar_unidad -> normalizarUnidad
 //   ValueError        -> RangeError (base nativa de ErrorTemperatura)
 // Cualquier cambio de reglas debe hacerse en ambas versiones.
 
-export const CERO_ABSOLUTO = Object.freeze({ C: -273.15, F: -459.67, K: 0 });
+export const CERO_ABSOLUTO = Object.freeze({ C: -273.15, F: -459.67, K: 0, R: 0 });
 
 // Map y no objeto literal: así "constructor" o "__proto__" no resuelven por el prototipo.
 // Debe coincidir con _ALIAS en src/temperatura.py.
@@ -13,6 +13,8 @@ const ALIAS = new Map([
   ["c", "C"], ["celsius", "C"], ["°c", "C"], ["ºc", "C"], ["℃", "C"],
   ["f", "F"], ["fahrenheit", "F"], ["°f", "F"], ["ºf", "F"], ["℉", "F"],
   ["k", "K"], ["kelvin", "K"],
+  // Rankine sin alias con grado ("°R"/"ºR"): decisión de CONV-4
+  ["r", "R"], ["rankine", "R"],
 ]);
 
 // Mismo conjunto de espacios que str.isspace()/str.strip() de Python.
@@ -29,6 +31,12 @@ const FORMULAS = new Map([
   ["K>C", (k) => k - 273.15],
   ["F>K", (f) => (f + 459.67) * 5 / 9],
   ["K>F", (k) => k * 9 / 5 - 459.67],
+  ["K>R", (k) => k * 9 / 5],
+  ["R>K", (r) => r * 5 / 9],
+  ["F>R", (f) => f + 459.67],
+  ["R>F", (r) => r - 459.67],
+  ["C>R", (c) => (c + 273.15) * 9 / 5],
+  ["R>C", (r) => r * 5 / 9 - 273.15],
 ]);
 
 /** Base de los errores de valor; se lanza directamente si el valor o el resultado no son finitos. */
@@ -57,7 +65,7 @@ export class TemperaturaBajoCeroAbsolutoError extends ErrorTemperatura {
   }
 }
 
-/** Devuelve "C", "F" o "K" a partir de la unidad o de uno de sus alias. */
+/** Devuelve "C", "F", "K" o "R" a partir de la unidad o de uno de sus alias. */
 export function normalizarUnidad(unidad) {
   if (typeof unidad !== "string") {
     throw new TypeError(`La unidad debe ser string, no ${tipo(unidad)}`);

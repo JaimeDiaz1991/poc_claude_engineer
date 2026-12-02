@@ -24,7 +24,7 @@ class TestJerarquia(unittest.TestCase):
         self.assertTrue(issubclass(ErrorTemperatura, ValueError))
 
     def test_constante_cero_absoluto(self):
-        self.assertEqual(CERO_ABSOLUTO, {"C": -273.15, "F": -459.67, "K": 0.0})
+        self.assertEqual(CERO_ABSOLUTO, {"C": -273.15, "F": -459.67, "K": 0.0, "R": 0.0})
 
 
 class TestUnidades(unittest.TestCase):
@@ -38,13 +38,17 @@ class TestUnidades(unittest.TestCase):
             # Ordinal masculino (teclado español) y símbolos Unicode de grado
             "ºC": "C", "ºF": "F", "ºc": "C", " ºf ": "F",
             "\u2103": "C", "\u2109": "F", " \u2103 ": "C",
+            # Rankine (CONV-4): solo "R" y "rankine", sin distinguir mayúsculas
+            "R": "R", "r": "R", "rankine": "R", "RANKINE": "R", " Rankine ": "R",
         }
         for entrada, esperado in casos.items():
             with self.subTest(entrada=entrada):
                 self.assertEqual(normalizar_unidad(entrada), esperado)
 
     def test_unidades_desconocidas(self):
-        for entrada in ("", "   ", "X", "°K", "ºK", "Rankine", "R", "cel"):
+        for entrada in ("", "   ", "X", "°K", "ºK", "cel", "Réaumur", "Re",
+                        # Decisión CONV-4: Rankine no acepta alias con grado
+                        "°R", "ºR"):
             with self.subTest(entrada=entrada):
                 with self.assertRaises(UnidadDesconocidaError):
                     normalizar_unidad(entrada)
@@ -101,8 +105,8 @@ class TestTipos(unittest.TestCase):
         self.assertAlmostEqual(convertir(-0.0, "C", "K"), 273.15, places=9)
 
     def test_resultado_es_float(self):
-        for desde in "CFK":
-            for hacia in "CFK":
+        for desde in "CFKR":
+            for hacia in "CFKR":
                 with self.subTest(desde=desde, hacia=hacia):
                     self.assertIsInstance(convertir(300, desde, hacia), float)
 
@@ -128,6 +132,8 @@ class TestDesbordamiento(unittest.TestCase):
             (10**400, "C", "F"),        # int que no cabe en float
             (10**400, "K", "K"),        # misma unidad: float(valor) desborda
             (-10**400, "C", "F"),
+            (1e308, "K", "R"),          # k * 9 desborda a inf
+            (1e308, "C", "R"),          # (c + 273.15) * 9 desborda a inf
         )
         for valor, desde, hacia in casos:
             with self.subTest(valor=valor if isinstance(valor, float) else "int enorme",
@@ -147,8 +153,8 @@ class TestDesbordamiento(unittest.TestCase):
         # con float (y en JS) se redondea en cada operación. Deben coincidir bit a bit.
         valores = (10000000000000004, 2**53 + 1, 3 * 10**17 + 7, -(2**60) + 3, 10**300 + 1)
         for valor in valores:
-            for desde in "CFK":
-                for hacia in "CFK":
+            for desde in "CFKR":
+                for hacia in "CFKR":
                     if valor < CERO_ABSOLUTO[desde]:
                         continue
                     with self.subTest(valor=valor, desde=desde, hacia=hacia):
@@ -191,6 +197,13 @@ class TestValoresReferencia(unittest.TestCase):
         (0, "K", "C", -273.15), (0, "K", "F", -459.67),
         (-459.67, "F", "K", 0.0), (-273.15, "C", "K", 0.0),
         (37, "C", "F", 98.6), (300, "K", "C", 26.85),
+        # Rankine
+        (0, "K", "R", 0.0), (273.15, "K", "R", 491.67),
+        (0, "C", "R", 491.67), (100, "C", "R", 671.67),
+        (32, "F", "R", 491.67), (212, "F", "R", 671.67),
+        (491.67, "R", "C", 0.0), (491.67, "R", "F", 32.0),
+        (491.67, "R", "K", 273.15), (671.67, "R", "C", 100.0),
+        (0, "R", "F", -459.67), (0, "R", "C", -273.15), (0, "R", "K", 0.0),
     ]
 
     def test_referencias(self):
@@ -205,6 +218,7 @@ class TestValoresReferencia(unittest.TestCase):
         self.assertEqual(convertir(25, "C", "C"), 25.0)
         self.assertEqual(convertir(-459.67, "F", "F"), -459.67)
         self.assertEqual(convertir(0, "K", "K"), 0.0)
+        self.assertEqual(convertir(0, "R", "R"), 0.0)
 
 
 class TestCeroAbsoluto(unittest.TestCase):
@@ -212,7 +226,7 @@ class TestCeroAbsoluto(unittest.TestCase):
         # El valor exacto del cero absoluto en cada escala de origen no lanza,
         # hacia cualquier destino (incluido -0.0 K)
         for unidad, limite in CERO_ABSOLUTO.items():
-            for hacia in "CFK":
+            for hacia in "CFKR":
                 with self.subTest(unidad=unidad, hacia=hacia):
                     convertir(limite, unidad, hacia)
         convertir(-0.0, "K", "C")
@@ -223,9 +237,17 @@ class TestCeroAbsoluto(unittest.TestCase):
         self.assertEqual(convertir(-459.67, "F", "K"), 0.0)
         self.assertAlmostEqual(convertir(-459.67, "F", "C"), -273.15, places=9)
 
+    def test_cero_absoluto_en_rankine_exacto(self):
+        self.assertEqual(convertir(-459.67, "F", "R"), 0.0)
+        self.assertEqual(convertir(-273.15, "C", "R"), 0.0)
+        self.assertEqual(convertir(0, "K", "R"), 0.0)
+        self.assertEqual(convertir(0, "R", "F"), -459.67)
+        self.assertEqual(convertir(0, "R", "C"), -273.15)
+        self.assertEqual(convertir(0, "R", "K"), 0.0)
+
     def test_por_debajo_rechazados(self):
         casos = (
-            (-0.0001, "K"), (-273.16, "C"), (-459.68, "F"), (-1000, "C"),
+            (-0.0001, "K"), (-273.16, "C"), (-459.68, "F"), (-1000, "C"), (-0.0001, "R"),
             # Fruto típico de un cálculo previo: un ulp por debajo del límite
             (-273.15000000000003, "C"),
         )
@@ -245,13 +267,17 @@ class TestCeroAbsoluto(unittest.TestCase):
             convertir(-300, " celsius ", "K")
         self.assertEqual(ctx.exception.unidad, "C")
         self.assertEqual(ctx.exception.limite, -273.15)
+        with self.assertRaises(TemperaturaBajoCeroAbsolutoError) as ctx:
+            convertir(-1, "rankine", "K")
+        self.assertEqual(ctx.exception.unidad, "R")
+        self.assertEqual(ctx.exception.limite, 0.0)
 
 
 class TestDatosDeLosErrores(unittest.TestCase):
     def test_unidad_desconocida_guarda_la_entrada_original(self):
         with self.assertRaises(UnidadDesconocidaError) as ctx:
-            normalizar_unidad(" Rankine ")
-        self.assertEqual(ctx.exception.unidad, " Rankine ")
+            normalizar_unidad(" Réaumur ")
+        self.assertEqual(ctx.exception.unidad, " Réaumur ")
 
     def test_no_finito_guarda_el_valor(self):
         with self.assertRaises(ErrorTemperatura) as ctx:
@@ -262,7 +288,7 @@ class TestDatosDeLosErrores(unittest.TestCase):
 class TestIdaYVuelta(unittest.TestCase):
     VALORES_C = (-273.15, -40, 0, 36.6, 1000, 1e6)
 
-    def test_ida_y_vuelta_seis_rutas(self):
+    def test_ida_y_vuelta_doce_rutas(self):
         for c in self.VALORES_C:
             # Valores equivalentes en cada escala (derivados del Celsius), sin
             # recortar: si el redondeo los dejara bajo el cero absoluto, el test falla.
@@ -270,9 +296,10 @@ class TestIdaYVuelta(unittest.TestCase):
                 "C": c,
                 "F": convertir(c, "C", "F"),
                 "K": convertir(c, "C", "K"),
+                "R": convertir(c, "C", "R"),
             }
-            for desde in "CFK":
-                for hacia in "CFK":
+            for desde in "CFKR":
+                for hacia in "CFKR":
                     if desde == hacia:
                         continue
                     valor = por_unidad[desde]
@@ -288,7 +315,7 @@ class TestIdaYVuelta(unittest.TestCase):
         # Partiendo del cero absoluto exacto, ni la ida ni la vuelta pueden
         # quedar por debajo del límite por redondeo
         for desde, limite in CERO_ABSOLUTO.items():
-            for hacia in "CFK":
+            for hacia in "CFKR":
                 if desde == hacia:
                     continue
                 with self.subTest(desde=desde, hacia=hacia):

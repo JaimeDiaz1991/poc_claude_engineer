@@ -154,6 +154,25 @@ test("intercambiar unidades", () => {
   el.intercambiar.disparar("click");
 });
 
+test("Rankine: 100 °C -> 671,67 °R y cero absoluto en °R", () => {
+  try {
+    el.desde.value = "C";
+    el.hacia.value = "R";
+    escribir("100");
+    assert.equal(el.resultado.textContent, "671,67 °R");
+    el.desde.value = "R";
+    escribir("-1");
+    assert.equal(el.error.hidden, false);
+    assert.match(el.error.textContent, /cero absoluto \(0 °R\)/);
+  } finally {
+    // Restaurar para no afectar a los demás tests
+    el.desde.value = "C";
+    el.hacia.value = "F";
+    escribir("");
+    perderFoco();
+  }
+});
+
 test("botón Instalar aparece con beforeinstallprompt", () => {
   el.instalar.hidden = true;
   let prevenido = false;

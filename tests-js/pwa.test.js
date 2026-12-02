@@ -72,6 +72,15 @@ test("una sola región viva: el <output> no se anuncia por sí mismo (lo hace #a
   assert.equal((html.match(/aria-live="polite"/g) || []).length, 1);
 });
 
+test("los desplegables De y A ofrecen Rankine (°R)", () => {
+  const html = leer("index.html");
+  for (const id of ["desde", "hacia"]) {
+    const select = html.match(new RegExp(`<select id="${id}"[\\s\\S]*?</select>`));
+    assert.ok(select, `falta <select id="${id}">`);
+    assert.match(select[0], /<option value="R"[^>]*>Rankine \(°R\)<\/option>/, id);
+  }
+});
+
 test("VERSION del service worker subida tras cualquier cambio en web/", () => {
   assert.ok(existsSync(SELLO), "Falta tests-js/sello-sw.json: ejecuta `npm run sellar-sw`");
   const sello = JSON.parse(readFileSync(SELLO, "utf8"));

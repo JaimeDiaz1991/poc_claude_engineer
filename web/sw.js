@@ -1,7 +1,7 @@
 // Service worker: precache de toda la app y respuesta desde caché (funciona sin conexión).
 // IMPORTANTE: cualquier cambio en web/ exige subir VERSION y ejecutar `npm run sellar-sw`
 // (lo vigila tests-js/pwa.test.js). Si no, los usuarios seguirían con la versión cacheada.
-const VERSION = "v2";
+const VERSION = "v3";
 
 // Prefijo propio: en GitHub Pages todos los proyectos de un usuario comparten origen
 const PREFIJO = "conversor-temperaturas-";
