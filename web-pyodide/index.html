@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversor de temperaturas · POC agentes</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fondo: #f6f5f2; --tarjeta: #ffffff; --texto: #1d1d1b; --suave: #6b6a66;
+    --borde: #dedcd6; --acento: #c2410c; --error: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fondo: #171716; --tarjeta: #222220; --texto: #f1f0ec; --suave: #a3a29c;
+            --borde: #3a3936; --acento: #fb923c; --error: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--fondo); color: var(--texto); }
+  main { width: 100%; max-width: 460px; background: var(--tarjeta); border: 1px solid var(--borde);
+         border-radius: 14px; padding: 28px; }
+  h1 { font-size: 1.35rem; margin: 0 0 4px; }
+  .sub { color: var(--suave); margin: 0 0 24px; font-size: .92rem; }
+  .fila { display: flex; gap: 10px; }
+  input, select { font: inherit; color: inherit; background: transparent; padding: 10px 12px;
+                  border: 1px solid var(--borde); border-radius: 8px; }
+  input { flex: 1; min-width: 0; font-size: 1.2rem; }
+  input:focus, select:focus { outline: 2px solid var(--acento); outline-offset: 1px; }
+  ul { list-style: none; padding: 0; margin: 22px 0 0; }
+  li { display: flex; justify-content: space-between; align-items: baseline; padding: 12px 0;
+       border-top: 1px solid var(--borde); }
+  li span:first-child { color: var(--suave); }
+  li span:last-child { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+  li.origen span:last-child { color: var(--acento); }
+  #estado { min-height: 1.5em; margin: 14px 0 0; font-size: .92rem; color: var(--suave); }
+  #estado.error { color: var(--error); }
+  footer { margin-top: 24px; font-size: .8rem; color: var(--suave); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Conversor de temperaturas</h1>
+  <p class="sub">Celsius, Fahrenheit y Kelvin, con validación del cero absoluto.</p>
+
+  <div class="fila">
+    <input id="valor" type="number" step="any" value="25" aria-label="Temperatura" disabled>
+    <select id="unidad" aria-label="Unidad de origen" disabled>
+      <option value="C">°C</option>
+      <option value="F">°F</option>
+      <option value="K">K</option>
+    </select>
+  </div>
+
+  <p id="estado">Cargando Python en el navegador…</p>
+
+  <ul id="resultados" hidden>
+    <li data-u="C"><span>Celsius</span><span>–</span></li>
+    <li data-u="F"><span>Fahrenheit</span><span>–</span></li>
+    <li data-u="K"><span>Kelvin</span><span>–</span></li>
+  </ul>
+
+  <footer>POC de desarrollo agéntico: el módulo <code>temperatura.py</code>, escrito y testeado
+    por subagentes de Claude Code, se ejecuta aquí tal cual gracias a Pyodide.</footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+<script>
+(async () => {
+  const $valor = document.getElementById("valor");
+  const $unidad = document.getElementById("unidad");
+  const $estado = document.getElementById("estado");
+  const $res = document.getElementById("resultados");
+  const SUFIJO = { C: " °C", F: " °F", K: " K" };
+
+  let calcular;
+  try {
+    const py = await loadPyodide();
+    const codigo = await (await fetch("temperatura.py")).text();
+    py.FS.writeFile("temperatura.py", codigo);
+    py.runPython(`
+import temperatura
+
+def calcular(valor, desde):
+    try:
+        return {"ok": True, "res": {u: temperatura.convertir(valor, desde, u) for u in "CFK"}}
+    except (TypeError, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+`);
+    const fn = py.globals.get("calcular");
+    calcular = (v, u) => {
+      const r = fn(v, u);
+      const js = r.toJs({ dict_converter: Object.fromEntries });
+      r.destroy();
+      return js;
+    };
+  } catch (e) {
+    $estado.textContent = "No se pudo cargar Python: " + e.message;
+    $estado.className = "error";
+    return;
+  }
+
+  const fmt = (n) => (Math.round(n * 100) / 100).toLocaleString("es-ES", { maximumFractionDigits: 2 });
+
+  function actualizar() {
+    const texto = $valor.value.trim();
+    if (texto === "" || !Number.isFinite(Number(texto))) {
+      $res.hidden = true;
+      $estado.textContent = "Escribe una temperatura.";
+      $estado.className = "";
+      return;
+    }
+    const u = $unidad.value;
+    const r = calcular(Number(texto), u);
+    if (!r.ok) {
+      $res.hidden = true;
+      $estado.textContent = r.error;
+      $estado.className = "error";
+      return;
+    }
+    $estado.textContent = "";
+    $estado.className = "";
+    $res.hidden = false;
+    for (const li of $res.children) {
+      const k = li.dataset.u;
+      li.className = k === u ? "origen" : "";
+      li.lastElementChild.textContent = fmt(r.res[k]) + SUFIJO[k];
+    }
+  }
+
+  $valor.disabled = $unidad.disabled = false;
+  $valor.addEventListener("input", actualizar);
+  $unidad.addEventListener("change", actualizar);
+  actualizar();
+  $valor.focus();
+})();
+</script>
+</body>
+</html>
