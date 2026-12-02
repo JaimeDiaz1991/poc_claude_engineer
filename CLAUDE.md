@@ -32,9 +32,13 @@ Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachad
 ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`
 de `CONV` (este repo) o de `BOLO` (`~/bolometro`; tabla `PROYECTOS` del despachador), y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
-verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) → tag y release `vX.Y.Z` →
-despliegue en Cloudflare → versión publicada en Jira como fixVersion → «Finalizada».
+verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
+`.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
+versión publicada en Jira como fixVersion → «Finalizada». En los repos sin `publicar.yml` (BOLO), el despachador etiqueta, crea la release y ejecuta `scripts/publicar.sh`.
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
+Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
+
+- **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver «Puesta en marcha de la publicación» en el README. No interpolar `${{ }}` dentro de `run:` (usar `env`).
 
 - **Puerta de CI**: `main` tiene (o debe tener; ver «Puesta en marcha de la puerta» en el README) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, cierra el PR, borra la rama remota y bloquea el ticket con el enlace al check.
 - **Login de Jira por entorno**: `JIRA_LOGIN` o la línea `login:` de `~/.config/.jira/.config.yml`. No escribas correos ni datos personales en el repo (es público; un test lo vigila en `scripts/`).

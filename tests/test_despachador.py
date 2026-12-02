@@ -1,4 +1,5 @@
-"""Tests del despachador (CONV-5): login de Jira por entorno y merge con puerta de CI.
+"""Tests del despachador (CONV-5 y CONV-6): login de Jira por entorno, merge con puerta de CI
+y espera a la publicación en GitHub Actions.
 
 Sin red: los comandos (`sh`, `sh_resultado`), el reloj y el sueño se inyectan o se parchean.
 `scripts/` no es un paquete, así que el módulo se carga desde su ruta.
@@ -341,7 +342,9 @@ class TestEsperarFusion(unittest.TestCase):
 
 
 # --- publicar ------------------------------------------------------------------------------
-class TestPublicar(unittest.TestCase):
+class BasePublicar:
+    """Utilidades comunes a los tests de publicar() (mixin; no tiene tests propios)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.ruta = Path(self.tmp.name)
@@ -352,8 +355,13 @@ class TestPublicar(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    fallar_en = None  # prefijo de comando (o nombre de script) con el que sh_falso lanza RuntimeError
+
     def sh_falso(self, *args, cwd=None, timeout=600, check=True):
         self.orden.append(args)
+        f = self.fallar_en
+        if f and (args[:len(f)] == f or (len(f) == 1 and str(args[0]).endswith(f[0]))):
+            raise RuntimeError(f"Falló `{' '.join(map(str, args[:4]))}…` (código 1):\nboom original")
         if args[:3] == ("gh", "pr", "create"):
             return URL_PR
         if args[:2] == ("git", "rev-parse"):
@@ -384,6 +392,8 @@ class TestPublicar(unittest.TestCase):
     def borrados_remotos(self):
         return [a for a in self.orden if a[:4] == ("git", "push", "origin", "--delete")]
 
+
+class TestPublicar(BasePublicar, unittest.TestCase):
     def test_orden_create_merge_auto_esperar(self):
         ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))])
         version, url = self.publicar(ej)
@@ -519,6 +529,296 @@ class TestPublicar(unittest.TestCase):
         # Ni tag ni release ni despliegue
         self.assertFalse(any(a[:2] == ("git", "tag") for a in self.orden))
         self.assertFalse(any(str(a[0]).endswith("publicar.sh") for a in self.orden))
+
+    def test_fallo_tras_fusionar_es_error_publicacion(self):
+        """Camino antiguo: si algo falla con el PR ya fusionado, el código está en main:
+        ErrorPublicacion con el mensaje original, sin cerrar el PR ni devolver el ticket."""
+        for prefijo in (("publicar.sh",), ("git", "fetch"), ("git", "checkout", "--detach"), ("git", "tag")):
+            with self.subTest(prefijo=prefijo):
+                self.orden.clear()
+                self.fallar_en = prefijo
+                ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))])
+                with self.assertRaises(d.ErrorPublicacion) as ctx:
+                    self.publicar(ej)
+                self.assertIn("boom original", str(ctx.exception))
+                self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
+                self.assertFalse(self.cierres())
+                self.assertFalse(d.debe_devolver(ctx.exception))
+
+    def test_fallo_antes_de_fusionar_no_es_error_publicacion(self):
+        self.fallar_en = ("git", "push", "-u")
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))])
+        with self.assertRaises(RuntimeError) as ctx:
+            self.publicar(ej)
+        self.assertNotIsInstance(ctx.exception, d.ErrorPublicacion)
+        self.assertTrue(d.debe_devolver(ctx.exception))
+
+
+
+class TestPublicarConActions(BasePublicar, unittest.TestCase):
+    """CONV-6: si el main fusionado tiene .github/workflows/publicar.yml, el despachador no
+    etiqueta ni despliega: espera al run de Actions."""
+
+    def setUp(self):
+        super().setUp()
+        flujos = self.ruta / ".github" / "workflows"
+        flujos.mkdir(parents=True)
+        (flujos / "publicar.yml").write_text("name: Publicar\n")
+
+    def ejecutor(self, conclusion="success", release=(0, "{}", ""), sha=SHA_MERGE):
+        return EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))], respuestas={
+            ("gh", "run", "list"): runs_json(run_publicar(conclusion=conclusion, sha=sha)),
+            ("gh", "release", "view"): release,
+        })
+
+    def test_no_etiqueta_ni_despliega(self):
+        version, url = self.publicar(self.ejecutor())
+        self.assertEqual((version, url), ("1.2.0", URL_PR))
+        self.assertFalse(any(a[:2] == ("git", "tag") for a in self.orden))
+        self.assertFalse(any(a[:3] == ("gh", "release", "create") for a in self.orden))
+        self.assertFalse(any(str(a[0]).endswith("publicar.sh") for a in self.orden))
+
+    def test_espera_al_run_del_merge_despues_de_fusionar(self):
+        self.publicar(self.ejecutor())
+        i_run = self.indice(lambda a: a[:3] == ("gh", "run", "list"))
+        run_list = self.orden[i_run]
+        self.assertEqual(run_list[run_list.index("--commit") + 1], SHA_MERGE)
+        self.assertEqual(run_list[run_list.index("--workflow") + 1], "publicar.yml")
+        vistas = [i for i, a in enumerate(self.orden) if a[:3] == ("gh", "pr", "view")]
+        self.assertGreater(i_run, max(vistas))
+        i_checkout = self.indice(lambda a: a[:3] == ("git", "checkout", "--detach"))
+        self.assertLess(i_checkout, i_run)
+        # Comprueba la release de la versión nueva
+        self.assertIn(("gh", "release", "view", "v1.2.0"),
+                      [a[:4] for a in self.orden if a[:3] == ("gh", "release", "view")])
+
+    def test_run_fallido_lanza_error_publicacion_sin_cerrar_el_pr(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.orden.clear()
+                with self.assertRaises(d.ErrorPublicacion) as ctx:
+                    self.publicar(self.ejecutor(conclusion=conclusion))
+                self.assertIn(URL_RUN, str(ctx.exception))
+                self.assertEqual(ctx.exception.url_run, URL_RUN)
+                self.assertFalse(self.cierres())
+                self.assertFalse(any("--disable-auto" in m for m in self.merges()))
+
+    def test_fallo_de_git_tras_fusionar_es_error_publicacion(self):
+        for prefijo in (("git", "fetch"), ("git", "checkout", "--detach")):
+            with self.subTest(prefijo=prefijo):
+                self.orden.clear()
+                self.fallar_en = prefijo
+                with self.assertRaises(d.ErrorPublicacion) as ctx:
+                    self.publicar(self.ejecutor())
+                self.assertIn("boom original", str(ctx.exception))
+                self.assertFalse(self.cierres())
+                self.assertFalse(any(a[:3] == ("gh", "run", "list") for a in self.orden))
+
+    def test_sha_vacio_usa_origin_main(self):
+        ej = self.ejecutor(sha=SHA_HEAD)  # SHA_HEAD es lo que devuelve el `git rev-parse` falso
+
+        def sin_sha(*args, cwd=None, timeout=None):
+            codigo, salida, error = ej(*args, cwd=cwd, timeout=timeout)
+            if args[:3] == ("gh", "pr", "view") and "MERGED" in salida:
+                salida = json.dumps(dict(json.loads(salida), mergeCommit=None))
+            return codigo, salida, error
+
+        self.publicar(sin_sha)
+        self.assertIn(("git", "rev-parse", "origin/main"), self.orden)
+        run_list = next(a for a in self.orden if a[:3] == ("gh", "run", "list"))
+        self.assertEqual(run_list[run_list.index("--commit") + 1], SHA_HEAD)  # lo que da rev-parse
+
+
+# --- CONV-6: espera a publicar.yml ---------------------------------------------------------
+URL_RUN = "https://github.com/dueno/repo/actions/runs/123"
+
+
+def run_publicar(status="completed", conclusion="success", sha=SHA_MERGE, event="push",
+                 creado="2026-12-01T10:10:00Z", url=URL_RUN):
+    return {"databaseId": 123, "headSha": sha, "event": event, "status": status,
+            "conclusion": conclusion if status == "completed" else "", "createdAt": creado, "url": url}
+
+
+def runs_json(*runs, codigo=0):
+    return codigo, json.dumps(list(runs)), ""
+
+
+class EjecutorRuns:
+    """Simula `gh run list` (respuestas en orden; repite la última) y `gh release view`."""
+
+    def __init__(self, respuestas_runs, release=(0, "{}", "")):
+        self.respuestas_runs = list(respuestas_runs)
+        self.release = release
+        self.llamadas = []
+
+    def __call__(self, *args, cwd=None, timeout=None):
+        self.llamadas.append(args)
+        if args[:3] == ("gh", "run", "list"):
+            lista = self.respuestas_runs
+            return lista.pop(0) if len(lista) > 1 else lista[0]
+        if args[:3] == ("gh", "release", "view"):
+            return self.release
+        return 0, "", ""
+
+
+class TestPublicaEnActions(unittest.TestCase):
+    def test_segun_exista_publicar_yml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp)
+            self.assertFalse(d.publica_en_actions(ruta))
+            flujos = ruta / ".github" / "workflows"
+            flujos.mkdir(parents=True)
+            (flujos / "ci.yml").write_text("name: Tests\n")
+            self.assertFalse(d.publica_en_actions(ruta))
+            (flujos / "publicar.yml").write_text("name: Publicar\n")
+            self.assertTrue(d.publica_en_actions(ruta))
+
+    def test_este_repo_publica_en_actions(self):
+        self.assertTrue(d.publica_en_actions(RAIZ))
+
+
+class TestElegirRun(unittest.TestCase):
+    def test_sin_runs(self):
+        self.assertIsNone(d.elegir_run([], SHA_MERGE))
+
+    def test_ignora_otro_sha_y_workflow_dispatch(self):
+        self.assertIsNone(d.elegir_run([run_publicar(sha=SHA_HEAD)], SHA_MERGE))
+        self.assertIsNone(d.elegir_run([run_publicar(event="workflow_dispatch")], SHA_MERGE))
+
+    def test_gana_el_mas_reciente(self):
+        viejo = run_publicar(conclusion="failure", creado="2026-12-01T10:00:00Z")
+        nuevo = run_publicar(conclusion="success", creado="2026-12-01T10:20:00Z")
+        manual = run_publicar(event="workflow_dispatch", creado="2026-12-01T10:30:00Z")
+        self.assertIs(d.elegir_run([viejo, nuevo, manual], SHA_MERGE), nuevo)
+        self.assertIs(d.elegir_run([nuevo, viejo], SHA_MERGE), nuevo)
+
+
+class TestEstadoRun(unittest.TestCase):
+    def test_estados(self):
+        for status in ("queued", "in_progress", "waiting", "requested"):
+            with self.subTest(status=status):
+                self.assertEqual(d.estado_run(run_publicar(status=status)), "pendiente")
+        self.assertEqual(d.estado_run(run_publicar(conclusion="success")), "ok")
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped", "startup_failure", "", None):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(d.estado_run(run_publicar(conclusion=conclusion)), "fallo")
+
+
+class TestEsperarPublicacion(unittest.TestCase):
+    def esperar(self, ejecutor):
+        reloj = Reloj()
+        try:
+            return d.esperar_publicacion(SHA_MERGE, "1.2.0", Path("."), ejecutar=ejecutor,
+                                         dormir=reloj.dormir, reloj=reloj)
+        finally:
+            self.reloj = reloj
+
+    def test_aparece_tarde_y_termina_bien(self):
+        ej = EjecutorRuns([runs_json(), runs_json(), runs_json(run_publicar(status="in_progress")),
+                           runs_json(run_publicar())])
+        self.assertEqual(self.esperar(ej), URL_RUN)
+        self.assertIn(("gh", "release", "view", "v1.2.0"),
+                      [a[:4] for a in ej.llamadas if a[:3] == ("gh", "release", "view")])
+        llamada = next(a for a in ej.llamadas if a[:3] == ("gh", "run", "list"))
+        campos = llamada[llamada.index("--json") + 1].split(",")
+        for campo in ("headSha", "event", "status", "conclusion", "createdAt", "url"):
+            self.assertIn(campo, campos)
+
+    def test_no_aparece_nunca(self):
+        with self.assertRaisesRegex(d.ErrorPublicacion, "no apareci"):
+            self.esperar(EjecutorRuns([runs_json()]))
+        self.assertGreater(self.reloj.t, d.ESPERA_APARICION_PUBLICACION)
+        self.assertLess(self.reloj.t, d.TIEMPO_MAX_PUBLICACION)
+
+    def test_run_fallido_o_cancelado(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                ej = EjecutorRuns([runs_json(run_publicar(status="in_progress")),
+                                   runs_json(run_publicar(conclusion=conclusion))])
+                with self.assertRaises(d.ErrorPublicacion) as ctx:
+                    self.esperar(ej)
+                self.assertIn(URL_RUN, str(ctx.exception))
+                self.assertIn(conclusion, str(ctx.exception))
+                self.assertEqual(ctx.exception.url_run, URL_RUN)
+
+    def test_gh_falla_siempre_lo_dice(self):
+        with self.assertRaises(d.ErrorPublicacion) as ctx:
+            self.esperar(EjecutorRuns([(1, "", "HTTP 502: Bad Gateway")]))
+        mensaje = str(ctx.exception)
+        self.assertIn("gh run list", mensaje)
+        self.assertIn("HTTP 502", mensaje)
+        self.assertNotIn("no apareci", mensaje)
+        self.assertGreater(self.reloj.t, d.ESPERA_APARICION_PUBLICACION)
+
+    def test_gh_falla_y_luego_lista_vacia_es_que_no_aparecio(self):
+        with self.assertRaisesRegex(d.ErrorPublicacion, "no apareci"):
+            self.esperar(EjecutorRuns([(1, "", "HTTP 502"), runs_json()]))
+
+    def test_timeout_de_45_minutos(self):
+        self.assertEqual(d.TIEMPO_MAX_PUBLICACION, 45 * 60)
+
+    def test_en_curso_eterno_timeout(self):
+        with self.assertRaisesRegex(d.ErrorPublicacion, "[Tt]iempo"):
+            self.esperar(EjecutorRuns([runs_json(run_publicar(status="in_progress"))]))
+        self.assertGreater(self.reloj.t, d.TIEMPO_MAX_PUBLICACION)
+
+    def test_ok_pero_sin_release(self):
+        ej = EjecutorRuns([runs_json(run_publicar())], release=(1, "", "release not found"))
+        with self.assertRaisesRegex(d.ErrorPublicacion, "v1.2.0") as ctx:
+            self.esperar(ej)
+        self.assertEqual(ctx.exception.url_run, URL_RUN)
+
+    def test_error_puntual_de_gh_no_aborta(self):
+        ej = EjecutorRuns([(1, "", "HTTP 502"), runs_json(run_publicar())])
+        self.assertEqual(self.esperar(ej), URL_RUN)
+
+    def test_error_puntual_al_ver_la_release_no_aborta(self):
+        respuestas = [(1, "", "HTTP 502"), (0, "{}", "")]
+        ej = EjecutorRuns([runs_json(run_publicar())])
+        ej.release = None
+
+        def llamar(*args, cwd=None, timeout=None):
+            if args[:3] == ("gh", "release", "view"):
+                return respuestas.pop(0)
+            return ej(*args, cwd=cwd, timeout=timeout)
+
+        self.assertEqual(self.esperar(llamar), URL_RUN)
+
+
+class TestBloquear(unittest.TestCase):
+    def bloquear(self, **kw):
+        llamadas, comentarios = [], []
+        with mock.patch.object(d, "jira", lambda *a: llamadas.append(a) or ""), \
+                mock.patch.object(d, "comentar", lambda clave, texto: comentarios.append(texto)):
+            d.bloquear({"clave": "CONV-9"}, f"Falló la publicación: {URL_RUN}", Path("/tmp/x.log"), **kw)
+        return llamadas, comentarios
+
+    def test_devolver_por_defecto_vuelve_a_por_hacer(self):
+        llamadas, comentarios = self.bloquear()
+        self.assertIn(("issue", "move", "CONV-9", d.T_POR_HACER), llamadas)
+        self.assertTrue(any("--label" in a and d.ETIQUETA_BLOQUEO in a for a in llamadas))
+        self.assertEqual(len(comentarios), 1)
+
+    def test_sin_devolver_no_mueve_pero_etiqueta_y_comenta(self):
+        llamadas, comentarios = self.bloquear(devolver=False)
+        self.assertFalse(any(a[:2] == ("issue", "move") for a in llamadas))
+        self.assertTrue(any("--label" in a and d.ETIQUETA_BLOQUEO in a for a in llamadas))
+        self.assertEqual(len(comentarios), 1)
+        texto = comentarios[0]
+        self.assertIn(URL_RUN, texto)
+        self.assertIn("main", texto)
+        self.assertIn("gh run rerun 123", texto)
+        self.assertIn("forzar", texto)
+        self.assertIn("Listo", texto)
+
+    def test_debe_devolver_segun_la_excepcion(self):
+        self.assertTrue(d.debe_devolver(RuntimeError("x")))
+        self.assertTrue(d.debe_devolver(d.ErrorCI("x")))
+        self.assertFalse(d.debe_devolver(d.ErrorPublicacion("x", url_run=URL_RUN)))
+
+    def test_id_de_run(self):
+        self.assertEqual(d.id_de_run(f"bla {URL_RUN} bla"), "123")
+        self.assertIsNone(d.id_de_run("sin enlace"))
 
 
 # --- Regresión -----------------------------------------------------------------------------

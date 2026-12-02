@@ -1,0 +1,153 @@
+# Publicación (CONV-6): en cada push a main con una VERSION que aún no tiene release, pasa los
+# tests, despliega en Cloudflare Workers con el environment «produccion» y DESPUÉS crea el tag y
+# la GitHub Release vX.Y.Z (el tag significa «desplegado»). El despachador espera a este run.
+#
+# - Sin pull_request: este workflow maneja secretos de producción y solo corre sobre main.
+# - Los secretos (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID) son del environment «produccion»,
+#   limitado a la rama main: solo los ve el job «publicar». Los tests no reciben secretos.
+# - Nada de ${{ }} dentro de `run:`: todo pasa por `env` (contra la inyección de scripts).
+# - Relanzar: `gh workflow run publicar.yml -f forzar=true` (despliega aunque la release exista;
+#   la release es idempotente) o `gh run rerun <id>`.
+name: Publicar
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      forzar:
+        description: "Desplegar aunque la release de esta VERSION ya exista"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # Versión exacta (Dependabot no la actualiza: mantenimiento manual, ver README)
+  WRANGLER_VERSION: "4.170.0"
+
+jobs:
+  comprobar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.decidir.outputs.version }}
+      publicar: ${{ steps.decidir.outputs.publicar }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: ¿Hay que publicar?
+        id: decidir
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORZAR: ${{ inputs.forzar }}
+        run: |
+          set -euo pipefail
+          V=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION no es X.Y.Z: '$V'"
+            exit 1
+          fi
+          publicar=false
+          if gh release view "v$V" > /dev/null 2> error.txt; then
+            echo "La release v$V ya existe."
+          elif grep -qi "not found" error.txt; then
+            echo "La release v$V no existe: hay que publicar."
+            publicar=true
+          else
+            echo "::error::No pude consultar la release v$V: $(cat error.txt)"
+            exit 1
+          fi
+          if [ "$FORZAR" = "true" ]; then
+            echo "Forzado desde workflow_dispatch."
+            publicar=true
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "publicar=$publicar" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: comprobar
+    if: needs.comprobar.outputs.publicar == 'true'
+    # Mismo CI que la puerta de los PR. Sin `secrets: inherit`: los tests no ven secretos.
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publicar:
+    needs: [comprobar, tests]
+    if: needs.comprobar.outputs.publicar == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Un solo despliegue a la vez. Va en el job (no en el workflow) para que los pushes sin
+    # release, cuyo job se salta, no ocupen el grupo ni cancelen un despliegue pendiente.
+    # Ojo: GitHub solo guarda UN job pendiente por grupo; con tres despliegues seguidos, el del
+    # medio se cancela (se relanza con workflow_dispatch y forzar).
+    concurrency:
+      group: produccion
+      cancel-in-progress: false
+    permissions:
+      contents: write # crear el tag y la release
+    environment:
+      name: produccion
+      url: https://poc-conversor.agentes-lab.workers.dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Montar dist
+        run: ./scripts/montar-dist.sh
+
+      - name: Desplegar en Cloudflare Workers
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes "wrangler@$WRANGLER_VERSION" deploy
+
+      # Idempotente: un re-run o un `forzar` no falla si la release ya existe
+      - name: Tag y release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          V: ${{ needs.comprobar.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "v$V" > /dev/null 2>&1; then
+            echo "La release v$V ya existía: no se crea."
+            echo "release=ya existía" >> "$GITHUB_OUTPUT"
+          else
+            gh release create "v$V" --target "$GITHUB_SHA" --title "v$V" --generate-notes
+            echo "release=creada" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resumen
+        if: always()
+        shell: bash
+        env:
+          V: ${{ needs.comprobar.outputs.version }}
+          RELEASE: ${{ steps.release.outputs.release }}
+          URL: https://poc-conversor.agentes-lab.workers.dev
+        run: |
+          {
+            echo "## Publicación v$V"
+            echo
+            echo "- **SHA**: \`$GITHUB_SHA\`"
+            echo "- **URL**: $URL"
+            echo "- **Release**: ${RELEASE:-no se llegó a crear}"
+          } >> "$GITHUB_STEP_SUMMARY"
