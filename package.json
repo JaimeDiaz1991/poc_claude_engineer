@@ -1,0 +1,10 @@
+{
+  "name": "conversor-temperaturas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test 'tests-js/*.test.js'",
+    "sellar-sw": "node scripts/sellar-sw.mjs",
+    "iconos": "python3 scripts/generar_iconos.py"
+  }
+}

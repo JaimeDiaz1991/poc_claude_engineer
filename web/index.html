@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Conversor de temperaturas</title>
+<meta name="description" content="Convierte temperaturas entre Celsius, Fahrenheit y Kelvin. Funciona sin conexión.">
+<meta name="theme-color" content="#c2410c" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1917" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="iconos/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="iconos/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Temperaturas">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="estilos.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main>
+  <h1>Conversor de temperaturas</h1>
+
+  <form id="formulario" novalidate>
+    <div class="campo">
+      <label for="valor">Temperatura</label>
+      <div class="fila">
+        <input id="valor" name="valor" type="text" inputmode="decimal" autocomplete="off"
+               enterkeyhint="done" spellcheck="false" placeholder="p. ej. 36,6">
+        <button type="button" id="signo" class="boton-icono" aria-label="Cambiar el signo">±</button>
+      </div>
+    </div>
+
+    <div class="unidades">
+      <div class="campo">
+        <label for="desde">De</label>
+        <select id="desde" name="desde">
+          <option value="C" selected>Celsius (°C)</option>
+          <option value="F">Fahrenheit (°F)</option>
+          <option value="K">Kelvin (K)</option>
+        </select>
+      </div>
+      <button type="button" id="intercambiar" class="boton-icono" aria-label="Intercambiar unidades">⇄</button>
+      <div class="campo">
+        <label for="hacia">A</label>
+        <select id="hacia" name="hacia">
+          <option value="C">Celsius (°C)</option>
+          <option value="F" selected>Fahrenheit (°F)</option>
+          <option value="K">Kelvin (K)</option>
+        </select>
+      </div>
+    </div>
+
+    <p id="error" class="error" hidden></p>
+    <p class="resultado"><output id="resultado" for="valor desde hacia" aria-live="off"></output></p>
+    <!-- Anuncio para lectores de pantalla, con retardo para no leer cada pulsación -->
+    <p id="anuncio" class="solo-lector" aria-live="polite"></p>
+  </form>
+
+  <button type="button" id="instalar" class="boton" hidden>Instalar app</button>
+
+  <aside id="ayuda-ios" class="ayuda" hidden>
+    <p>Para instalarla en el iPhone: pulsa <strong>Compartir</strong> y después
+      <strong>Añadir a pantalla de inicio</strong>.</p>
+    <button type="button" id="cerrar-ayuda" class="boton-secundario">Entendido</button>
+  </aside>
+
+  <noscript><p class="error">Este conversor necesita JavaScript activado.</p></noscript>
+</main>
+</body>
+</html>
