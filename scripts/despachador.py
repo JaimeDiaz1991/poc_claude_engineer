@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Despachador de tickets de Jira para el equipo de agentes.
 
-Cada ejecución toma UN ticket del proyecto CONV en «Tareas por hacer» (el de más prioridad
-y más antiguo, sin la etiqueta «bloqueado») y lo lleva hasta producción sin intervención:
+Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proyectos de PROYECTOS
+(CONV → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
+«bloqueado», y lo lleva hasta producción sin intervención en el repo de su proyecto:
 
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
-  2. Crea una rama CONV-N-... en un worktree aparte (no toca tu copia de trabajo).
+  2. Crea una rama CLAVE-N-... en un worktree aparte (no toca tu copia de trabajo).
   3. Lanza Claude Code sin ventana (claude -p, modo auto) con el flujo
-     planificador → programador → revisor. El agente comenta en el ticket y hace commit.
+     planificador → programador → revisor (el prompt es scripts/prompt-agente.md del repo
+     del proyecto). El agente comenta en el ticket y hace commit.
   4. Comprueba de forma independiente que los tests pasan.
   5. Sube la versión (Bug → parche, resto → menor), abre el PR y activa el auto-merge:
      GitHub lo fusiona solo cuando el check requerido «tests» pasa (ruleset de main).
@@ -43,16 +45,33 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
-PROYECTO = "CONV"
-WEB_PUBLICA = "https://poc-conversor.agentes-lab.workers.dev"
-REPO = Path(__file__).resolve().parent.parent           # ~/agentes-lab
-WORKTREES = REPO.parent / "agentes-lab-worktrees"        # fuera del repo
-LOGS = REPO / "logs"
+RAIZ_DESPACHADOR = Path(__file__).resolve().parent.parent  # ~/agentes-lab
+LOGS = RAIZ_DESPACHADOR / "logs"                         # logs y cerrojo comunes a todos
+
+
+@dataclass(frozen=True)
+class Proyecto:
+    """Un proyecto de Jira y el repo donde se desarrollan sus tickets. Cada repo debe tener
+    VERSION, scripts/prompt-agente.md, scripts/publicar.sh y el job «tests» de CI."""
+    clave: str
+    repo: Path
+    web: str
+
+    @property
+    def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
+        return self.repo.parent / f"{self.repo.name}-worktrees"
+
+
+PROYECTOS = {p.clave: p for p in (
+    Proyecto("CONV", RAIZ_DESPACHADOR, "https://poc-conversor.agentes-lab.workers.dev"),
+    Proyecto("BOLO", RAIZ_DESPACHADOR.parent / "bolometro", "https://bolometro.agentes-lab.workers.dev"),
+)}
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
@@ -70,7 +89,7 @@ INTERVALO_SONDEO = 15
 T_EN_CURSO, T_POR_HACER, T_LISTO = "En curso", "Por hacer", "Listo"
 
 JQL_PENDIENTES = (
-    f'project = {PROYECTO} AND status = "To Do" '
+    f'project IN ({", ".join(PROYECTOS)}) AND status = "To Do" '
     f'AND (labels IS EMPTY OR labels NOT IN ({ETIQUETA_BLOQUEO})) '
     "ORDER BY priority DESC, created ASC"
 )
@@ -155,6 +174,14 @@ def comentar(clave: str, texto: str) -> None:
 def slug(texto: str) -> str:
     t = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:40].strip("-") or "tarea"
+
+
+def proyecto_de(clave: str) -> Proyecto:
+    """BOLO-3 → el Proyecto BOLO."""
+    nombre = clave.rsplit("-", 1)[0]
+    if nombre not in PROYECTOS:
+        raise ValueError(f"{clave} no es de ningún proyecto configurado ({', '.join(PROYECTOS)})")
+    return PROYECTOS[nombre]
 
 
 def subir_version(version: str, tipo: str) -> str:
@@ -400,19 +427,21 @@ def reclamar(t: dict) -> None:
 
 
 def preparar_worktree(t: dict) -> tuple[Path, str]:
+    p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
-    ruta = WORKTREES / t["clave"]
-    sh("git", "fetch", "origin", "main", cwd=REPO)
+    ruta = p.worktrees / t["clave"]
+    p.worktrees.mkdir(exist_ok=True)
+    sh("git", "fetch", "origin", "main", cwd=p.repo)
     if ruta.exists():
-        sh("git", "worktree", "remove", "--force", str(ruta), cwd=REPO, check=False)
+        sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
         shutil.rmtree(ruta, ignore_errors=True)
-    sh("git", "branch", "-D", rama, cwd=REPO, check=False)
-    sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=REPO)
+    sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
+    sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=p.repo)
     return ruta, rama
 
 
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
-    plantilla = (REPO / "scripts" / "prompt-agente.md").read_text()
+    plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
     prompt = plantilla.format(resultado=resultado, **t)
     resultado.unlink(missing_ok=True)
     log(f"Lanzando agente en {ruta} (log: {log_agente})")
@@ -471,7 +500,8 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
 
 def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
     nombre = f"v{version}"
-    proyecto = api("GET", f"/rest/api/3/project/{PROYECTO}")
+    p = proyecto_de(t["clave"])
+    proyecto = api("GET", f"/rest/api/3/project/{p.clave}")
     if nombre not in {v["name"] for v in proyecto.get("versions", [])}:
         api("POST", "/rest/api/3/version", {
             "name": nombre, "projectId": int(proyecto["id"]), "released": True,
@@ -479,7 +509,7 @@ def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
             "description": f"{t['clave']}: {t['resumen']}"})
     jira("issue", "edit", t["clave"], "--fix-version", nombre, "--no-input")
     jira("issue", "move", t["clave"], T_LISTO)
-    comentar(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}\nWeb: {WEB_PUBLICA}")
+    comentar(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}\nWeb: {p.web}")
 
 
 def bloquear(t: dict, motivo: str, log_agente: Path) -> None:
@@ -493,15 +523,15 @@ def bloquear(t: dict, motivo: str, log_agente: Path) -> None:
         log(f"Además falló al actualizar Jira: {e}")
 
 
-def limpiar(ruta: Path, rama: str) -> None:
-    sh("git", "worktree", "remove", "--force", str(ruta), cwd=REPO, check=False)
-    sh("git", "branch", "-D", rama, cwd=REPO, check=False)
+def limpiar(t: dict, ruta: Path, rama: str) -> None:
+    repo = proyecto_de(t["clave"]).repo
+    sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
+    sh("git", "branch", "-D", rama, cwd=repo, check=False)
 
 
 # --- Principal -----------------------------------------------------------------------------
 def main() -> int:
     LOGS.mkdir(exist_ok=True)
-    WORKTREES.mkdir(exist_ok=True)
     cerrojo = open(LOGS / "despachador.lock", "w")
     try:
         fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -534,7 +564,7 @@ def main() -> int:
         return 1
     finally:
         if ruta is not None:
-            limpiar(ruta, rama)
+            limpiar(t, ruta, rama)
     return 0
 
 

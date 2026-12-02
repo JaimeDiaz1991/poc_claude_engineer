@@ -79,7 +79,7 @@ Existe además una copia pública en GitHub Pages (https://jaimediaz1991.github.
 
 ## Desarrollo autónomo desde Jira
 
-Los tickets del proyecto Jira `CONV` en «Tareas por hacer» se desarrollan solos: `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, etiqueta la release, despliega y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`.
+Los tickets de los proyectos Jira `CONV` (este repo) y `BOLO` (`~/bolometro`) en «Tareas por hacer» se desarrollan solos, uno por ejecución y por orden de prioridad y antigüedad entre ambos. La tabla `PROYECTOS` de `scripts/despachador.py` asocia cada clave a su repo (worktrees en `../<repo>-worktrees`) y a su web; el prompt de los agentes es el `scripts/prompt-agente.md` de cada repo. `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, etiqueta la release, despliega y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`.
 
 ```bash
 ./scripts/despachador-control.sh encender   # cada 10 min mientras el Mac esté encendido

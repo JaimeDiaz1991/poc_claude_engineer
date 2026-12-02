@@ -536,5 +536,35 @@ class TestRegresion(unittest.TestCase):
         self.assertFalse(d.slug("a" * 39 + " b").endswith("-"))
 
 
+# --- Multiproyecto -------------------------------------------------------------------------
+class TestProyectos(unittest.TestCase):
+    def test_cada_clave_va_a_su_repo(self):
+        self.assertEqual(d.proyecto_de("CONV-12").repo, RAIZ)
+        bolo = d.proyecto_de("BOLO-3")
+        self.assertEqual(bolo.repo, RAIZ.parent / "bolometro")
+        self.assertEqual(bolo.worktrees, RAIZ.parent / "bolometro-worktrees")
+        self.assertEqual(d.proyecto_de("CONV-1").worktrees, RAIZ.parent / f"{RAIZ.name}-worktrees")
+        self.assertIn("bolometro", bolo.web)
+
+    def test_proyecto_desconocido_lanza_error(self):
+        with self.assertRaises(ValueError):
+            d.proyecto_de("OTRO-1")
+
+    def test_jql_incluye_todos_los_proyectos(self):
+        self.assertIn("project IN (CONV, BOLO)", d.JQL_PENDIENTES)
+        self.assertIn("bloqueado", d.JQL_PENDIENTES)
+
+    def test_worktree_en_el_repo_del_proyecto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            falso = d.Proyecto("BOLO", Path(tmp) / "bolometro", "https://x")
+            llamadas = []
+            with mock.patch.dict(d.PROYECTOS, {"BOLO": falso}), \
+                    mock.patch.object(d, "sh", lambda *a, **kw: llamadas.append((a, kw.get("cwd"))) or ""):
+                ruta, rama = d.preparar_worktree({"clave": "BOLO-3", "resumen": "Más conciertos"})
+            self.assertEqual(ruta, Path(tmp) / "bolometro-worktrees" / "BOLO-3")
+            self.assertEqual(rama, "BOLO-3-mas-conciertos")
+            self.assertTrue(all(cwd == falso.repo for _, cwd in llamadas))
+
+
 if __name__ == "__main__":
     unittest.main()
