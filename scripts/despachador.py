@@ -560,6 +560,9 @@ def verificar(ruta: Path) -> None:
         raise RuntimeError("El agente no hizo ningún commit en la rama.")
     sh("python3", "-m", "pytest", "-q", cwd=ruta, timeout=900)
     if (ruta / "package.json").exists():
+        # El worktree es nuevo y no trae node_modules: instalar según el lockfile
+        if (ruta / "package-lock.json").exists():
+            sh("npm", "ci", cwd=ruta, timeout=900)
         sh("npm", "test", cwd=ruta, timeout=900)
 
 

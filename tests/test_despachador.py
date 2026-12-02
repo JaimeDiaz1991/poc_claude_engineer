@@ -866,5 +866,49 @@ class TestProyectos(unittest.TestCase):
             self.assertTrue(all(cwd == falso.repo for _, cwd in llamadas))
 
 
+class TestVerificarNpm(unittest.TestCase):
+    """verificar() instala dependencias con npm ci antes de npm test."""
+
+    def ejecutar(self, archivos, fallar_ci=False):
+        llamadas = []
+
+        def sh_falso(*args, cwd=None, timeout=600, check=True):
+            llamadas.append(args)
+            if args[:2] == ("git", "rev-list"):
+                return "1"
+            if fallar_ci and args[:2] == ("npm", "ci"):
+                raise RuntimeError("npm ci falló")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for nombre in archivos:
+                (Path(tmp) / nombre).write_text("{}")
+            with mock.patch.object(d, "sh", sh_falso):
+                try:
+                    d.verificar(Path(tmp))
+                    error = None
+                except RuntimeError as e:
+                    error = e
+        return [a[:2] for a in llamadas if a[0] == "npm"], error
+
+    def test_con_lock_ci_antes_de_test(self):
+        npm, error = self.ejecutar(["package.json", "package-lock.json"])
+        self.assertIsNone(error)
+        self.assertEqual(npm, [("npm", "ci"), ("npm", "test")])
+
+    def test_sin_lock_solo_test(self):
+        npm, _ = self.ejecutar(["package.json"])
+        self.assertEqual(npm, [("npm", "test")])
+
+    def test_sin_package_json_no_usa_npm(self):
+        npm, _ = self.ejecutar([])
+        self.assertEqual(npm, [])
+
+    def test_si_ci_falla_no_se_ejecuta_test(self):
+        npm, error = self.ejecutar(["package.json", "package-lock.json"], fallar_ci=True)
+        self.assertIsNotNone(error)
+        self.assertEqual(npm, [("npm", "ci")])
+
+
 if __name__ == "__main__":
     unittest.main()
