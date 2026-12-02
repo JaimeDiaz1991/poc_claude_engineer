@@ -54,7 +54,6 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          show_full_output: true # TEMPORAL: depuración
           prompt: |
             Eres el revisor del repositorio ${{ github.repository }}. Revisa el PR #${{ github.event.pull_request.number }}.
             Responde siempre en español. Lee CLAUDE.md para el contexto del proyecto.
