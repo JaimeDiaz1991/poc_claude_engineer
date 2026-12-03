@@ -15,3 +15,7 @@ dist/
 
 # despachador de agentes
 logs/
+
+# Local: evitar que el Mac se duerma (no se versiona)
+scripts/insomnio.plist
+scripts/insomnio-control.sh
