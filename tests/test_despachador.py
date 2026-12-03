@@ -785,6 +785,214 @@ class TestEsperarPublicacion(unittest.TestCase):
         self.assertEqual(self.esperar(llamar), URL_RUN)
 
 
+# --- CONV-10: un solo camino de despliegue (job deploy de ci.yml / publish.sh) ---------------
+CI_CON_DEPLOY = """name: Tests
+on: [push]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+  deploy:  # despliega
+    needs: tests
+"""
+
+
+def escribir_ci(ruta, texto):
+    flujos = Path(ruta) / ".github" / "workflows"
+    flujos.mkdir(parents=True, exist_ok=True)
+    (flujos / "ci.yml").write_text(texto)
+
+
+class TestScriptPublicacion(unittest.TestCase):
+    def test_prefiere_publish_y_cae_en_publicar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp)
+            (ruta / "scripts").mkdir()
+            self.assertEqual(d.script_publicacion(ruta), ruta / "scripts" / "publicar.sh")  # ninguno
+            (ruta / "scripts" / "publicar.sh").write_text("")
+            self.assertEqual(d.script_publicacion(ruta), ruta / "scripts" / "publicar.sh")
+            (ruta / "scripts" / "publish.sh").write_text("")
+            self.assertEqual(d.script_publicacion(ruta), ruta / "scripts" / "publish.sh")
+
+
+class TestTieneJobDeploy(unittest.TestCase):
+    def detecta(self, texto):
+        with tempfile.TemporaryDirectory() as tmp:
+            if texto is not None:
+                escribir_ci(tmp, texto)
+            return d.tiene_job_deploy(Path(tmp))
+
+    def test_con_job(self):
+        self.assertTrue(self.detecta(CI_CON_DEPLOY))
+
+    def test_sin_job(self):
+        self.assertFalse(self.detecta("name: Tests\njobs:\n  tests:\n    runs-on: x\n"))
+
+    def test_sin_ci_yml(self):
+        self.assertFalse(self.detecta(None))
+
+    def test_deploy_en_comentario_o_otro_nivel(self):
+        self.assertFalse(self.detecta("jobs:\n  tests:\n    # deploy:\n    steps:\n      deploy:\n"))
+        self.assertFalse(self.detecta("# jobs:\n#   deploy:\njobs:\n  tests:\n    runs-on: x\n"))
+        self.assertFalse(self.detecta("jobs:\n  tests:\n    runs-on: x\nenv:\n  deploy: 1\n"))
+        self.assertFalse(self.detecta("jobs:\n  deployer:\n    runs-on: x\n"))
+
+
+def jobs_json(**conclusiones):
+    jobs = [{"name": n, "status": "completed", "conclusion": c} for n, c in conclusiones.items()]
+    return 0, json.dumps({"jobs": jobs}), ""
+
+
+class EjecutorJobs(EjecutorRuns):
+    """Como EjecutorRuns, más `gh run view <id> --json jobs`."""
+
+    def __init__(self, respuestas_runs, jobs=None, **kw):
+        super().__init__(respuestas_runs, **kw)
+        self.jobs = jobs or jobs_json(tests="success", deploy="success")
+
+    def __call__(self, *args, cwd=None, timeout=None):
+        if args[:3] == ("gh", "run", "view"):
+            self.llamadas.append(args)
+            return self.jobs
+        return super().__call__(*args, cwd=cwd, timeout=timeout)
+
+
+class TestEsperarPublicacionConJob(unittest.TestCase):
+    def esperar(self, ejecutor):
+        reloj = Reloj()
+        try:
+            return d.esperar_publicacion(SHA_MERGE, "1.2.0", Path("."), ejecutar=ejecutor,
+                                         dormir=reloj.dormir, reloj=reloj, workflow="ci.yml", job="deploy")
+        finally:
+            self.reloj = reloj
+
+    def test_ok_sin_exigir_release(self):
+        ej = EjecutorJobs([runs_json(run_publicar())], release=(1, "", "release not found"))
+        self.assertEqual(self.esperar(ej), URL_RUN)
+        run_list = next(a for a in ej.llamadas if a[:3] == ("gh", "run", "list"))
+        self.assertEqual(run_list[run_list.index("--workflow") + 1], "ci.yml")
+        self.assertNotIn("jobs", run_list[run_list.index("--json") + 1].split(","))  # gh run list no lo admite
+        vista = next(a for a in ej.llamadas if a[:3] == ("gh", "run", "view"))
+        self.assertEqual(vista[:4], ("gh", "run", "view", "123"))
+        self.assertIn("jobs", vista)
+        self.assertFalse(any(a[:3] == ("gh", "release", "view") for a in ej.llamadas))
+
+    def test_job_deploy_en_fallo_o_saltado(self):
+        for conclusion in ("failure", "skipped", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                ej = EjecutorJobs([runs_json(run_publicar())], jobs=jobs_json(tests="failure", deploy=conclusion))
+                with self.assertRaises(d.ErrorPublicacion) as ctx:
+                    self.esperar(ej)
+                self.assertIn("deploy", str(ctx.exception))
+                self.assertEqual(ctx.exception.url_run, URL_RUN)
+
+    def test_run_sin_job_deploy(self):
+        ej = EjecutorJobs([runs_json(run_publicar())], jobs=jobs_json(tests="success"))
+        with self.assertRaisesRegex(d.ErrorPublicacion, "deploy"):
+            self.esperar(ej)
+
+    def test_run_pendiente_y_luego_ok(self):
+        ej = EjecutorJobs([runs_json(), runs_json(run_publicar(status="in_progress")), runs_json(run_publicar())])
+        self.assertEqual(self.esperar(ej), URL_RUN)
+
+    def test_run_fallido_lanza_error(self):
+        ej = EjecutorJobs([runs_json(run_publicar(conclusion="failure"))])
+        with self.assertRaises(d.ErrorPublicacion):
+            self.esperar(ej)
+
+    def test_run_ausente_timeout(self):
+        with self.assertRaisesRegex(d.ErrorPublicacion, "ci.yml.*no apareci"):
+            self.esperar(EjecutorJobs([runs_json()]))
+
+    def test_gh_run_list_falla(self):
+        with self.assertRaisesRegex(d.ErrorPublicacion, "gh run list"):
+            self.esperar(EjecutorJobs([(1, "", "HTTP 502")]))
+
+    def test_error_puntual_al_leer_jobs_se_reintenta(self):
+        ej = EjecutorJobs([runs_json(run_publicar())])
+        respuestas = [(1, "", "HTTP 502"), jobs_json(deploy="success")]
+        ej.jobs = None
+
+        def llamar(*args, cwd=None, timeout=None):
+            if args[:3] == ("gh", "run", "view"):
+                return respuestas.pop(0)
+            return ej(*args, cwd=cwd, timeout=timeout)
+
+        self.assertEqual(self.esperar(llamar), URL_RUN)
+
+    def test_gh_falla_siempre_al_leer_jobs_da_timeout(self):
+        ej = EjecutorJobs([runs_json(run_publicar())], jobs=(1, "", "HTTP 502"))
+        with self.assertRaisesRegex(d.ErrorPublicacion, "[Tt]iempo"):
+            self.esperar(ej)
+
+
+class TestPublicarConJobDeploy(BasePublicar, unittest.TestCase):
+    """CONV-10: con un job deploy en ci.yml el despachador crea tag y release, espera al run
+    de ci.yml y no ejecuta ningún script."""
+
+    def setUp(self):
+        super().setUp()
+        escribir_ci(self.ruta, CI_CON_DEPLOY)
+
+    def ejecutor(self, jobs=None):
+        return EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))], respuestas={
+            ("gh", "run", "list"): runs_json(run_publicar()),
+            ("gh", "run", "view"): jobs or jobs_json(tests="success", deploy="success"),
+        })
+
+    def test_tag_release_espera_y_no_ejecuta_scripts(self):
+        version, url = self.publicar(self.ejecutor())
+        self.assertEqual((version, url), ("1.2.0", URL_PR))
+        self.assertTrue(any(a[:2] == ("git", "tag") for a in self.orden))
+        self.assertTrue(any(a[:3] == ("gh", "release", "create") for a in self.orden))
+        self.assertFalse(any(str(a[0]).endswith((".sh")) for a in self.orden))
+        i_tag = self.indice(lambda a: a[:2] == ("git", "tag"))
+        i_release = self.indice(lambda a: a[:3] == ("gh", "release", "create"))
+        i_run = self.indice(lambda a: a[:3] == ("gh", "run", "list"))
+        self.assertLess(i_tag, i_release)
+        self.assertLess(i_release, i_run)
+        run_list = self.orden[i_run]
+        self.assertEqual(run_list[run_list.index("--workflow") + 1], "ci.yml")
+        self.assertEqual(run_list[run_list.index("--commit") + 1], SHA_MERGE)
+
+    def test_deploy_en_fallo_es_error_publicacion(self):
+        with self.assertRaises(d.ErrorPublicacion) as ctx:
+            self.publicar(self.ejecutor(jobs=jobs_json(tests="failure", deploy="skipped")))
+        self.assertFalse(d.debe_devolver(ctx.exception))
+        self.assertFalse(self.cierres())
+        self.assertFalse(any(str(a[0]).endswith(".sh") for a in self.orden))
+
+    def test_publicar_yml_tiene_prioridad(self):
+        (self.ruta / ".github" / "workflows" / "publicar.yml").write_text("name: Publicar\n")
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))], respuestas={
+            ("gh", "run", "list"): runs_json(run_publicar()), ("gh", "release", "view"): (0, "{}", "")})
+        self.publicar(ej)
+        run_list = next(a for a in self.orden if a[:3] == ("gh", "run", "list"))
+        self.assertEqual(run_list[run_list.index("--workflow") + 1], "publicar.yml")
+        self.assertFalse(any(a[:2] == ("git", "tag") for a in self.orden))
+
+
+class TestPublicarCaminoAntiguo(BasePublicar, unittest.TestCase):
+    def scripts_ejecutados(self):
+        return [str(a[0]) for a in self.orden if str(a[0]).endswith(".sh")]
+
+    def ejecutor(self):
+        return EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))])
+
+    def test_usa_publicar_sh_si_no_hay_publish_sh(self):
+        (self.ruta / "scripts").mkdir()
+        (self.ruta / "scripts" / "publicar.sh").write_text("")
+        self.publicar(self.ejecutor())
+        self.assertEqual(self.scripts_ejecutados(), [str(self.ruta / "scripts" / "publicar.sh")])
+
+    def test_prefiere_publish_sh(self):
+        (self.ruta / "scripts").mkdir()
+        for nombre in ("publicar.sh", "publish.sh"):
+            (self.ruta / "scripts" / nombre).write_text("")
+        self.publicar(self.ejecutor())
+        self.assertEqual(self.scripts_ejecutados(), [str(self.ruta / "scripts" / "publish.sh")])
+        self.assertTrue(any(a[:2] == ("git", "tag") for a in self.orden))
+
+
 class TestBloquear(unittest.TestCase):
     def bloquear(self, **kw):
         llamadas, comentarios = [], []

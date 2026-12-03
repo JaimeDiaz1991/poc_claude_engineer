@@ -15,11 +15,14 @@ Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proy
      GitHub lo fusiona solo cuando el check requerido «tests» pasa (ruleset de main).
      Si el repo no tiene ruleset o auto-merge, espera él mismo a los checks y después
      fusiona. Nunca fusiona a ciegas. Si el CI falla, cierra el PR y borra la rama.
-  6. Publica. Si el main fusionado tiene .github/workflows/publicar.yml (CONV), GitHub Actions
-     pasa los tests, despliega en Cloudflare y crea el tag y la release; el despachador solo
-     espera a que ese run termine bien. Si no lo tiene (BOLO), el despachador etiqueta la
-     versión, crea la release y ejecuta scripts/publicar.sh desde el Mac. Después publica la
-     versión en Jira (fixVersion del ticket) y mueve el ticket a «Finalizada».
+  6. Publica, con un solo camino según lo que tenga el main fusionado:
+       a) .github/workflows/publicar.yml (CONV): GitHub Actions pasa los tests, despliega en
+          Cloudflare y crea el tag y la release; el despachador solo espera a ese run.
+       b) un job «deploy» en .github/workflows/ci.yml: el despachador crea el tag y la release y
+          espera a que el run de ci.yml termine con el job deploy en verde (no ejecuta scripts).
+       c) ninguno de los dos: el despachador etiqueta, crea la release y ejecuta
+          scripts/publish.sh (o scripts/publicar.sh si no existe) desde el Mac.
+     Después publica la versión en Jira (fixVersion del ticket) y mueve el ticket a «Finalizada».
 
 Si algo falla, devuelve el ticket a «Tareas por hacer» con la etiqueta «bloqueado» y un
 comentario con el motivo. Para reintentarlo, quita la etiqueta. Excepción: si falla algo
@@ -83,7 +86,8 @@ LOGS = ruta_logs(os.environ)
 class Proyecto:
     """Un proyecto de Jira y el repo donde se desarrollan sus tickets. Cada repo debe tener
     VERSION, scripts/prompt-agente.md, el job «tests» de CI y, para publicar,
-    .github/workflows/publicar.yml o, si no lo tiene, scripts/publicar.sh."""
+    .github/workflows/publicar.yml, un job «deploy» en ci.yml o, si no, scripts/publish.sh
+    (o scripts/publicar.sh)."""
     clave: str
     repo: Path
     web: str
@@ -127,6 +131,8 @@ INTERVALO_SONDEO = 15
 
 # Publicación en GitHub Actions (CONV-6)
 WORKFLOW_PUBLICAR = "publicar.yml"                       # .github/workflows/publicar.yml
+ARCHIVO_CI = "ci.yml"                                    # .github/workflows/ci.yml (puede tener job deploy)
+JOB_DEPLOY = "deploy"
 ESPERA_APARICION_PUBLICACION = 3 * 60                    # si el run no aparece: no se disparó
 TIEMPO_MAX_PUBLICACION = 45 * 60                         # los jobs suman 30 min de timeout, más la cola
 CAMPOS_RUN = "databaseId,headSha,event,status,conclusion,createdAt,url"
@@ -503,8 +509,32 @@ class ErrorPublicacion(RuntimeError):
 
 
 def publica_en_actions(ruta: Path) -> bool:
-    """¿Publica este repo con GitHub Actions? (si no, se usa scripts/publicar.sh)"""
+    """¿Publica este repo con publicar.yml? (si no, job deploy de ci.yml o script del Mac)"""
     return (ruta / ".github" / "workflows" / WORKFLOW_PUBLICAR).is_file()
+
+
+def tiene_job_deploy(ruta: Path) -> bool:
+    """¿Tiene .github/workflows/ci.yml un job «deploy»? Sin dependencias: se busca la línea
+    `  deploy:` (sangrada 2 espacios) dentro de la sección `jobs:` de primer nivel."""
+    try:
+        texto = (ruta / ".github" / "workflows" / ARCHIVO_CI).read_text()
+    except OSError:
+        return False
+    en_jobs = False
+    for linea in texto.splitlines():
+        if re.match(r"^jobs:\s*(#.*)?$", linea):
+            en_jobs = True
+        elif en_jobs and re.match(rf"^  {JOB_DEPLOY}:\s*(#.*)?$", linea):
+            return True
+        elif en_jobs and re.match(r"^[^\s#]", linea):
+            en_jobs = False  # otra clave de primer nivel: se acabó `jobs:`
+    return False
+
+
+def script_publicacion(ruta: Path) -> Path:
+    """scripts/publish.sh si existe; si no, scripts/publicar.sh (aunque tampoco exista)."""
+    nuevo = ruta / "scripts" / "publish.sh"
+    return nuevo if nuevo.is_file() else ruta / "scripts" / "publicar.sh"
 
 
 def elegir_run(runs: list[dict], sha: str) -> Optional[dict]:
@@ -526,11 +556,29 @@ def id_de_run(texto: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def _estado_job(run: dict, job: str, cwd: Path, ejecutar: Callable) -> tuple[str, str]:
+    """("ok" | "fallo" | "error", detalle) del job `job` de un run terminado. `gh run list --json`
+    no admite `jobs`; se pide con `gh run view <id> --json jobs`."""
+    codigo, salida, error = ejecutar("gh", "run", "view", str(run.get("databaseId")), "--json", "jobs", cwd=cwd)
+    datos = _leer_json(codigo, salida, error, f"los jobs del run {run.get('databaseId')}")
+    if not isinstance(datos, dict):
+        return "error", error or salida or f"código {codigo}"
+    propios = [j for j in datos.get("jobs", []) if j.get("name") == job]
+    if not propios:
+        return "fallo", "no tiene ese job"
+    conclusion = propios[-1].get("conclusion") or "sin conclusión"
+    return ("ok", "") if conclusion == "success" else ("fallo", conclusion)
+
+
 def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
-                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None) -> str:
-    """Espera al run de publicar.yml del push `sha` y comprueba que existe la release v{version}.
-    Devuelve la URL del run. Lanza ErrorPublicacion si no aparece, falla, no termina a tiempo o
-    termina sin release. Los errores puntuales de gh se registran y se reintenta."""
+                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
+                        workflow: str = WORKFLOW_PUBLICAR, job: Optional[str] = None) -> str:
+    """Espera al run de `workflow` (publicar.yml por defecto) del push `sha`.
+    Sin `job`, comprueba además que existe la release v{version} (la crea el workflow).
+    Con `job`, exige que ese job (p. ej. deploy de ci.yml) termine en success; la release ya
+    la creó el despachador. Devuelve la URL del run. Lanza ErrorPublicacion si no aparece,
+    falla, no termina a tiempo o termina sin release. Los errores puntuales de gh se
+    registran y se reintenta."""
     if ejecutar is None:
         def ejecutar(*args, **kw):
             return sh_resultado(*args, **kw)  # se resuelve en cada llamada (los tests lo parchean)
@@ -539,9 +587,9 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
     inicio = reloj()
     error_gh = ""  # último error de `gh run list` (vacío si la última consulta fue legible)
     while True:
-        respuesta = ejecutar("gh", "run", "list", "--workflow", WORKFLOW_PUBLICAR, "--commit", sha,
+        respuesta = ejecutar("gh", "run", "list", "--workflow", workflow, "--commit", sha,
                              "--json", CAMPOS_RUN, cwd=cwd)
-        runs = _leer_json(*respuesta, f"los runs de {WORKFLOW_PUBLICAR}")
+        runs = _leer_json(*respuesta, f"los runs de {workflow}")
         error_gh = "" if runs is not None else (respuesta[2] or respuesta[1] or f"código {respuesta[0]}")
         transcurrido = reloj() - inicio
         run = elegir_run(runs, sha) if isinstance(runs, list) else None
@@ -551,7 +599,15 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
             if estado == "fallo":
                 raise ErrorPublicacion(f"Falló la publicación de v{version} en Actions "
                                        f"({run.get('conclusion') or 'sin conclusión'}): {url_run}", url_run)
-            if estado == "ok":
+            if estado == "ok" and job:
+                veredicto, detalle = _estado_job(run, job, cwd, ejecutar)
+                if veredicto == "ok":
+                    return url_run
+                if veredicto == "fallo":
+                    raise ErrorPublicacion(f"El run {url_run} de {workflow} terminó, pero el job {job} "
+                                           f"no salió bien ({detalle}): v{version} no se desplegó.", url_run)
+                log(f"No pude leer los jobs del run (reintento): {detalle[-300:]}")
+            elif estado == "ok":
                 codigo, _, error = ejecutar("gh", "release", "view", f"v{version}", "--json", "tagName", cwd=cwd)
                 if codigo == 0:
                     return url_run
@@ -561,10 +617,10 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
                 log(f"No pude comprobar la release v{version} (código {codigo}): {error[-300:]}")
         elif transcurrido > ESPERA_APARICION_PUBLICACION:
             if error_gh:  # no sabemos si el run existe: lo que falla es gh, no el workflow
-                raise ErrorPublicacion(f"No pude consultar los runs de {WORKFLOW_PUBLICAR} para {sha[:12]} "
+                raise ErrorPublicacion(f"No pude consultar los runs de {workflow} para {sha[:12]} "
                                        f"en {ESPERA_APARICION_PUBLICACION // 60} min: falló `gh run list` "
                                        f"({error_gh[-300:]}).")
-            raise ErrorPublicacion(f"El run de {WORKFLOW_PUBLICAR} para {sha[:12]} no apareció "
+            raise ErrorPublicacion(f"El run de {workflow} para {sha[:12]} no apareció "
                                    f"en {ESPERA_APARICION_PUBLICACION // 60} min.")
         if transcurrido > TIEMPO_MAX_PUBLICACION:
             raise ErrorPublicacion(f"Tiempo agotado ({TIEMPO_MAX_PUBLICACION // 60} min) esperando a "
@@ -679,18 +735,28 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
         log(f"Publicación en GitHub Actions ({WORKFLOW_PUBLICAR}): espero al run de {sha_merge[:12]}")
         url_run = esperar_publicacion(sha_merge, nueva, ruta)
         log(f"Publicado v{nueva} por Actions: {url_run}")
+    elif tiene_job_deploy(ruta):
+        log(f"Job {JOB_DEPLOY} en {ARCHIVO_CI}: creo el tag y la release y espero al run de {sha_merge[:12]}")
+        crear_tag_y_release(t, ruta, nueva, url_pr)
+        url_run = esperar_publicacion(sha_merge, nueva, ruta, workflow=ARCHIVO_CI, job=JOB_DEPLOY)
+        log(f"Publicado v{nueva} por el job {JOB_DEPLOY} de {ARCHIVO_CI}: {url_run}")
     else:
-        log("Sin publicar.yml: etiqueto y despliego desde el Mac (scripts/publicar.sh)")
+        log("Sin publicar.yml ni job deploy: etiqueto y despliego desde el Mac (scripts/publish.sh o publicar.sh)")
         publicar_desde_el_mac(t, ruta, nueva, url_pr)
 
 
-def publicar_desde_el_mac(t: dict, ruta: Path, nueva: str, url_pr: str) -> None:
-    """Camino antiguo (repos sin publicar.yml): tag, release y publicar.sh sobre el main fusionado."""
+def crear_tag_y_release(t: dict, ruta: Path, nueva: str, url_pr: str) -> None:
+    """Tag v{nueva} sobre el main fusionado y su GitHub Release."""
     sh("git", "tag", f"v{nueva}", cwd=ruta)
     sh("git", "push", "origin", f"v{nueva}", cwd=ruta)
     sh("gh", "release", "create", f"v{nueva}", "--title", f"v{nueva}",
        "--notes", f"{t['clave']}: {t['resumen']}\n\n{url_pr}", cwd=ruta)
-    sh(str(ruta / "scripts" / "publicar.sh"), cwd=ruta, timeout=900)
+
+
+def publicar_desde_el_mac(t: dict, ruta: Path, nueva: str, url_pr: str) -> None:
+    """Camino antiguo (sin publicar.yml ni job deploy): tag, release y publish.sh (o publicar.sh)."""
+    crear_tag_y_release(t, ruta, nueva, url_pr)
+    sh(str(script_publicacion(ruta)), cwd=ruta, timeout=900)
 
 
 def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
@@ -728,8 +794,9 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True) -> N
             rerun = f"`gh run rerun {id_run}`" if id_run else "`gh run rerun <id del run>`"
             texto = (f"⚠️ El código ya está en main, pero falló su publicación.\n\n{motivo[:1500]}\n\n"
                      f"Para relanzarla: {rerun}, o Actions → Publicar → Run workflow con «forzar» "
-                     f"(`gh workflow run {WORKFLOW_PUBLICAR} -f forzar=true`); en los repos sin "
-                     f"{WORKFLOW_PUBLICAR}, tag, release y `scripts/publicar.sh` a mano.\n"
+                     f"(`gh workflow run {WORKFLOW_PUBLICAR} -f forzar=true`); con el job {JOB_DEPLOY} de "
+                     f"{ARCHIVO_CI}, relanzar el run (`gh run rerun`); en los repos sin ninguno, "
+                     "tag, release y `scripts/publish.sh` (o `publicar.sh`) a mano.\n"
                      "Después hay que cerrar el ticket a mano: fixVersion con la versión publicada y "
                      f"mover a «Listo».\n\n{descripcion_log(log_agente, os.environ)}")
         comentar(t["clave"], texto)
