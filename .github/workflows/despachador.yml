@@ -1,0 +1,166 @@
+# Despachador de tickets en la nube (CONV-8): ejecuta scripts/despachador.py en un runner de
+# GitHub Actions en lugar de (o además de) launchd en el Mac. Solo atiende tickets de CONV.
+#
+# - El cron solo corre desde main, con retrasos posibles (GitHub no garantiza los 10 min).
+# - Interruptor: la variable de repo DESPACHADOR_NUBE=true activa el cron. Sin ella solo corre
+#   el lanzamiento manual (workflow_dispatch). Ver «Despachador en la nube» en el README.
+# - Concurrencia 1: GitHub guarda a lo sumo un run pendiente; el cron lo repite.
+# - Git y gh usan el PAT DESPACHADOR_GH_TOKEN, no GITHUB_TOKEN: con GITHUB_TOKEN ni el PR ni la
+#   fusión dispararían tests ni publicar.yml. Ese token no se pasa al agente (lo quita el script).
+# - Secretos del environment «despachador» (limitado a main). Nada de ${{ }} dentro de `run:`.
+name: Despachador
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      simular:
+        description: "Solo buscar el siguiente ticket (no toca nada)"
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: despachador
+  cancel-in-progress: false
+
+env:
+  # Versiones exactas (mantenimiento manual, ver README)
+  CLAUDE_CODE_VERSION: "2.1.335"
+  JIRA_CLI_VERSION: "1.7.0"
+  JIRA_CLI_SHA256: b5e0ba4804f3f11f92c483d9a6ea9ebccec1c735cd2e12b0440cab9d7afd626a
+
+jobs:
+  buscar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.ref == 'refs/heads/main' && (vars.DESPACHADOR_NUBE == 'true' || github.event_name == 'workflow_dispatch')
+    environment: despachador
+    permissions: {}
+    outputs:
+      hay_ticket: ${{ steps.buscar.outputs.hay_ticket }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Buscar ticket
+        id: buscar
+        env:
+          DESPACHADOR_PROYECTOS: CONV
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+        run: python scripts/despachador.py --simular
+
+  despachar:
+    needs: buscar
+    if: needs.buscar.outputs.hay_ticket == 'true' && github.ref == 'refs/heads/main' && !inputs.simular
+    runs-on: ubuntu-latest
+    # agente 60 min + fusión 25 + publicación 45 + margen
+    timeout-minutes: 180
+    environment: despachador
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Comprobar secretos
+        env:
+          TIENE_GH: ${{ secrets.DESPACHADOR_GH_TOKEN != '' }}
+          TIENE_JIRA: ${{ secrets.JIRA_API_TOKEN != '' }}
+          TIENE_LOGIN: ${{ secrets.JIRA_LOGIN != '' }}
+          TIENE_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          faltan=""
+          [ "$TIENE_GH" = "true" ] || faltan="$faltan DESPACHADOR_GH_TOKEN"
+          [ "$TIENE_JIRA" = "true" ] || faltan="$faltan JIRA_API_TOKEN"
+          [ "$TIENE_LOGIN" = "true" ] || faltan="$faltan JIRA_LOGIN"
+          [ "$TIENE_CLAUDE" = "true" ] || faltan="$faltan CLAUDE_CODE_OAUTH_TOKEN"
+          if [ -n "$faltan" ]; then
+            echo "::error::Faltan secretos en el environment despachador:$faltan"
+            exit 1
+          fi
+
+      - name: Dependencias de Python
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Instalar Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+
+      - name: Instalar jira-cli (sha256 verificado)
+        run: |
+          set -euo pipefail
+          archivo="jira_${JIRA_CLI_VERSION}_linux_x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archivo" \
+            "https://github.com/ankitpokhrel/jira-cli/releases/download/v${JIRA_CLI_VERSION}/$archivo"
+          echo "$JIRA_CLI_SHA256  $RUNNER_TEMP/$archivo" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/jira-cli"
+          tar -xzf "$RUNNER_TEMP/$archivo" -C "$RUNNER_TEMP/jira-cli"
+          mkdir -p "$HOME/.local/bin"
+          install "$RUNNER_TEMP/jira-cli/jira_${JIRA_CLI_VERSION}_linux_x86_64/bin/jira" "$HOME/.local/bin/jira"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Configurar jira-cli
+        env:
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/.jira"
+          cat > "$HOME/.config/.jira/.config.yml" <<YAML
+          installation: Cloud
+          server: https://jaime-is-a-dev.atlassian.net
+          login: $JIRA_LOGIN
+          auth_type: basic
+          project:
+            key: CONV
+            type: classic
+          board:
+            name: CONV board
+          YAML
+
+      - name: Configurar git
+        env:
+          GH_TOKEN: ${{ secrets.DESPACHADOR_GH_TOKEN }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+
+      - name: Despachador
+        env:
+          GH_TOKEN: ${{ secrets.DESPACHADOR_GH_TOKEN }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          DESPACHADOR_PROYECTOS: CONV
+          DESPACHADOR_LOGS: ${{ runner.temp }}/logs
+          DESPACHADOR_WORKTREES: ${{ runner.temp }}/worktrees
+        run: python scripts/despachador.py
+
+      - name: Logs del despachador
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-despachador
+          path: ${{ runner.temp }}/logs
+          retention-days: 7
+          if-no-files-found: ignore
