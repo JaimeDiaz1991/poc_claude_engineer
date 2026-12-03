@@ -866,5 +866,150 @@ class TestProyectos(unittest.TestCase):
             self.assertTrue(all(cwd == falso.repo for _, cwd in llamadas))
 
 
+# --- Modo nube (CONV-8) --------------------------------------------------------------------
+class TestFiltroProyectos(unittest.TestCase):
+    def test_sin_variable_todos(self):
+        self.assertEqual(list(d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {})), ["CONV", "BOLO"])
+
+    def test_solo_conv(self):
+        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "CONV"})
+        self.assertEqual(list(r), ["CONV"])
+
+    def test_espacios_y_minusculas(self):
+        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": " conv , bolo "})
+        self.assertEqual(list(r), ["CONV", "BOLO"])
+
+    def test_vacia_equivale_a_todos(self):
+        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "  "})
+        self.assertEqual(list(r), ["CONV", "BOLO"])
+
+    def test_clave_desconocida(self):
+        with self.assertRaises(ValueError) as cm:
+            d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "CONV,XXX"})
+        self.assertIn("XXX", str(cm.exception))
+
+    def test_construir_jql(self):
+        jql = d.construir_jql(["CONV"])
+        self.assertIn("project IN (CONV)", jql)
+        self.assertIn("bloqueado", jql)
+        self.assertNotIn("BOLO", jql)
+
+
+class TestRutasPorEntorno(unittest.TestCase):
+    def test_logs_por_defecto_y_por_entorno(self):
+        self.assertEqual(d.ruta_logs({}), d.RAIZ_DESPACHADOR / "logs")
+        self.assertEqual(d.ruta_logs({"DESPACHADOR_LOGS": "/tmp/l"}), Path("/tmp/l"))
+
+    def test_worktrees_por_defecto_y_por_entorno(self):
+        p = d.TODOS_LOS_PROYECTOS["CONV"]
+        self.assertEqual(d.ruta_worktrees(p, {}), p.repo.parent / f"{p.repo.name}-worktrees")
+        self.assertEqual(d.ruta_worktrees(p, {"DESPACHADOR_WORKTREES": "/tmp/w"}), Path("/tmp/w"))
+
+    def test_proyecto_worktrees_respeta_el_entorno(self):
+        p = d.Proyecto("CONV", Path("/x/repo"), "https://x")
+        with mock.patch.dict(d.os.environ, {"DESPACHADOR_WORKTREES": "/tmp/w"}):
+            self.assertEqual(p.worktrees, Path("/tmp/w"))
+
+    def test_sin_filtro_en_el_entorno_del_test_todo_igual(self):
+        # En el Mac (sin variables) los valores de import son los de siempre
+        if not any(k.startswith("DESPACHADOR_") for k in d.os.environ):
+            self.assertEqual(list(d.PROYECTOS), ["CONV", "BOLO"])
+            self.assertEqual(d.LOGS, RAIZ / "logs")
+
+
+class TestCargarToken(unittest.TestCase):
+    def test_con_variable_no_llama_a_security(self):
+        env = {"JIRA_API_TOKEN": "abc"}
+        with mock.patch.object(d, "sh") as sh:
+            d.cargar_token(env, "darwin")
+        sh.assert_not_called()
+        self.assertEqual(env["JIRA_API_TOKEN"], "abc")
+
+    def test_sin_variable_en_macos_usa_el_llavero(self):
+        env = {}
+        with mock.patch.object(d, "sh", return_value="del-llavero") as sh:
+            d.cargar_token(env, "darwin")
+        self.assertEqual(sh.call_args.args[0], "security")
+        self.assertEqual(env["JIRA_API_TOKEN"], "del-llavero")
+
+    def test_sin_variable_en_linux_error_claro(self):
+        with mock.patch.object(d, "sh") as sh:
+            with self.assertRaises(RuntimeError) as cm:
+                d.cargar_token({}, "linux")
+        sh.assert_not_called()
+        self.assertIn("JIRA_API_TOKEN", str(cm.exception))
+
+
+class TestEntornoAgente(unittest.TestCase):
+    ENV = {"GH_TOKEN": "g", "GITHUB_TOKEN": "h", "DESPACHADOR_GH_TOKEN": "i",
+           "JIRA_API_TOKEN": "j", "CLAUDE_CODE_OAUTH_TOKEN": "c", "PATH": "/bin"}
+
+    def test_quita_tokens_de_github_y_conserva_el_resto(self):
+        r = d.entorno_agente(self.ENV)
+        for k in ("GH_TOKEN", "GITHUB_TOKEN", "DESPACHADOR_GH_TOKEN"):
+            self.assertNotIn(k, r)
+        for k in ("JIRA_API_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "PATH"):
+            self.assertEqual(r[k], self.ENV[k])
+        self.assertIn("GH_TOKEN", self.ENV)  # no muta el original
+
+    def test_lanzar_agente_pasa_ese_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp)
+            (ruta / "scripts").mkdir()
+            (ruta / "scripts" / "prompt-agente.md").write_text("{clave} {resultado}")
+            resultado = ruta / "res.json"
+            t = {"clave": "CONV-1"}
+
+            def falso(*a, **kw):
+                resultado.write_text('{"resultado": "ok"}')
+                return mock.Mock(returncode=0)
+
+            with mock.patch.dict(d.os.environ, self.ENV, clear=True), \
+                    mock.patch.object(d.subprocess, "run", side_effect=falso) as run:
+                d.lanzar_agente(t, ruta, resultado, ruta / "a.log")
+            kw = run.call_args.kwargs
+            self.assertNotIn("GH_TOKEN", kw["env"])
+            self.assertIn("JIRA_API_TOKEN", kw["env"])
+            self.assertIn("auto", run.call_args.args[0])  # permisos por defecto
+
+    def test_permisos_configurables(self):
+        self.assertEqual(d.modo_permisos({}), "auto")
+        self.assertEqual(d.modo_permisos({"DESPACHADOR_PERMISOS": "bypassPermissions"}), "bypassPermissions")
+
+
+class TestSimularGithubOutput(unittest.TestCase):
+    def test_escribe_hay_ticket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            salida = Path(tmp) / "out"
+            env = {"GITHUB_OUTPUT": str(salida)}
+            d.escribir_salida({"clave": "CONV-3"}, env)
+            self.assertEqual(salida.read_text().splitlines(), ["hay_ticket=true", "clave=CONV-3"])
+            salida.write_text("")
+            d.escribir_salida(None, env)
+            self.assertEqual(salida.read_text().splitlines(), ["hay_ticket=false"])
+
+    def test_sin_variable_no_escribe(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("builtins.open") as abrir:
+            d.escribir_salida({"clave": "CONV-3"}, {})
+            abrir.assert_not_called()
+
+
+class TestDescripcionLog(unittest.TestCase):
+    def test_local(self):
+        self.assertEqual(d.descripcion_log(Path("/tmp/x.log"), {}), "Log: /tmp/x.log")
+
+    def test_en_actions(self):
+        env = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r",
+               "GITHUB_RUN_ID": "99"}
+        self.assertEqual(d.descripcion_log(Path("/tmp/x.log"), env),
+                         "Log (artefacto del run): https://github.com/o/r/actions/runs/99")
+
+
+class TestPlistPorDefecto(unittest.TestCase):
+    def test_plist_no_define_filtro(self):
+        texto = (RAIZ / "scripts" / "despachador.plist").read_text()
+        self.assertNotIn("DESPACHADOR_", texto)
+
+
 if __name__ == "__main__":
     unittest.main()

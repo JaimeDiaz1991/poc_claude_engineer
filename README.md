@@ -101,3 +101,24 @@ python3 scripts/despachador.py --simular    # qué ticket cogería, sin hacer na
 ```
 
 Login de Jira: el despachador **no lleva el correo en el código** (el repo es público). Lo toma de la variable de entorno `JIRA_LOGIN` o, si no está, de la línea `login:` del config de jira-cli (`~/.config/.jira/.config.yml`, o `$JIRA_CONFIG_FILE`), así que en el Mac funciona sin tocar nada. El token sigue saliendo de `JIRA_API_TOKEN` o del llavero. Requiere `gh` >= 2.40 (`gh pr checks --json` con el campo `bucket`, y `gh run list --commit`).
+
+### Despachador en la nube
+
+`.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `CONV` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.
+
+Cómo funciona: el job `buscar` (solo Python) ejecuta `--simular` y publica `hay_ticket`; el job `despachar` solo se monta si hay ticket (instala `claude` y `jira-cli` con versión fijada; el sha256 de jira-cli se verifica), ejecuta el despachador y sube los logs como artefacto (7 días). Concurrencia 1. Git y `gh` usan un PAT propio (`DESPACHADOR_GH_TOKEN`), no `GITHUB_TOKEN`, porque con este último ni el PR ni la fusión dispararían los tests ni `publicar.yml`. El script quita los tokens de GitHub del entorno del agente `claude`, que lee texto de tickets y no debe poder hacer push.
+
+Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `CONV`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES`, `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
+
+#### Puesta en marcha (manual, antes de activar el cron)
+
+1. Fusionar el PR a `main` (el cron solo corre desde `main`).
+2. Settings, Environments: crear `despachador` con «Deployment branches: main».
+3. Crear un PAT fine-grained solo para este repo: Contents RW, Pull requests RW, Actions RW, Metadata R (más Workflows RW solo si la nube debe procesar tickets que editen `.github/workflows/`). Guardarlo como secreto del environment: `DESPACHADOR_GH_TOKEN`. No debe estar en la lista de bypass de la ruleset.
+4. Otros secretos del environment: `JIRA_API_TOKEN`, `JIRA_LOGIN` (correo; secreto, no variable) y `CLAUDE_CODE_OAUTH_TOKEN` (copiarlo también aquí si ya existe como secreto de repo).
+5. Comprobar la ruleset de `main` (check `tests`) y «Allow auto-merge» (ver «Puesta en marcha de la puerta»).
+6. Probar a mano: Actions, «Despachador», Run workflow con `simular=true`; después un ticket pequeño con `simular=false`. Comprobar que el PR del PAT dispara `Tests` y que la fusión dispara `Publicar`; si no, pasar a una GitHub App.
+7. Decidir qué hace el Mac para no duplicar: `./scripts/despachador-control.sh apagar`, o dejarlo solo con BOLO añadiendo `DESPACHADOR_PROYECTOS=BOLO` en `EnvironmentVariables` de `scripts/despachador.plist` (el plist del repo no lo trae).
+8. Activar el cron con la variable de repo `DESPACHADOR_NUBE=true`. Para detenerlo, borrarla o deshabilitar el workflow.
+
+Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de CONV); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).

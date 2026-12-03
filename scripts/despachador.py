@@ -31,6 +31,11 @@ Uso:
   python3 scripts/despachador.py            # procesa un ticket, si hay
   python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería
 
+Variables de entorno opcionales (sin ellas, comportamiento de siempre en el Mac; las usa el
+workflow .github/workflows/despachador.yml): DESPACHADOR_PROYECTOS (p. ej. CONV), DESPACHADOR_LOGS,
+DESPACHADOR_WORKTREES, DESPACHADOR_PERMISOS (por defecto «auto»), JIRA_API_TOKEN (si no está,
+llavero de macOS) y GITHUB_OUTPUT (--simular escribe hay_ticket=true|false).
+
 Login de Jira: variable de entorno JIRA_LOGIN o, si no está, la línea «login:» del config
 de jira-cli (~/.config/.jira/.config.yml o $JIRA_CONFIG_FILE). El correo no va en el repo.
 Requiere gh >= 2.40 (gh pr checks --json con el campo «bucket»; gh run list --commit).
@@ -58,7 +63,20 @@ from typing import Callable, Mapping, Optional
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
 RAIZ_DESPACHADOR = Path(__file__).resolve().parent.parent  # ~/agentes-lab
-LOGS = RAIZ_DESPACHADOR / "logs"                         # logs y cerrojo comunes a todos
+
+
+def ruta_logs(env: Mapping[str, str]) -> Path:
+    """Logs y cerrojo comunes a todos. DESPACHADOR_LOGS permite fijarlos (artefactos en Actions)."""
+    return Path(env.get("DESPACHADOR_LOGS") or RAIZ_DESPACHADOR / "logs")
+
+
+def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str]) -> Path:
+    """Por defecto ~/<repo>-worktrees; DESPACHADOR_WORKTREES lo cambia (runner de Actions)."""
+    fija = env.get("DESPACHADOR_WORKTREES")
+    return Path(fija) if fija else proyecto.repo.parent / f"{proyecto.repo.name}-worktrees"
+
+
+LOGS = ruta_logs(os.environ)
 
 
 @dataclass(frozen=True)
@@ -72,13 +90,28 @@ class Proyecto:
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
-        return self.repo.parent / f"{self.repo.name}-worktrees"
+        return ruta_worktrees(self, os.environ)
 
 
-PROYECTOS = {p.clave: p for p in (
+TODOS_LOS_PROYECTOS = {p.clave: p for p in (
     Proyecto("CONV", RAIZ_DESPACHADOR, "https://poc-conversor.agentes-lab.workers.dev"),
     Proyecto("BOLO", RAIZ_DESPACHADOR.parent / "bolometro", "https://bolometro.agentes-lab.workers.dev"),
 )}
+
+
+def filtrar_proyectos(todos: dict, env: Mapping[str, str]) -> dict:
+    """DESPACHADOR_PROYECTOS (p. ej. «CONV») limita los proyectos atendidos. Sin ella, todos."""
+    pedidos = [c.strip().upper() for c in (env.get("DESPACHADOR_PROYECTOS") or "").split(",") if c.strip()]
+    if not pedidos:
+        return dict(todos)
+    desconocidos = [c for c in pedidos if c not in todos]
+    if desconocidos:
+        raise ValueError(f"DESPACHADOR_PROYECTOS: proyecto desconocido {', '.join(desconocidos)} "
+                         f"(válidos: {', '.join(todos)})")
+    return {c: todos[c] for c in pedidos}
+
+
+PROYECTOS = filtrar_proyectos(TODOS_LOS_PROYECTOS, os.environ)
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
@@ -101,11 +134,17 @@ CAMPOS_RUN = "databaseId,headSha,event,status,conclusion,createdAt,url"
 # Transiciones (nombres para `jira issue move`; no coinciden con los estados del tablero)
 T_EN_CURSO, T_POR_HACER, T_LISTO = "En curso", "Por hacer", "Listo"
 
-JQL_PENDIENTES = (
-    f'project IN ({", ".join(PROYECTOS)}) AND status = "To Do" '
-    f'AND (labels IS EMPTY OR labels NOT IN ({ETIQUETA_BLOQUEO})) '
-    "ORDER BY priority DESC, created ASC"
-)
+
+
+def construir_jql(claves) -> str:
+    return (
+        f'project IN ({", ".join(claves)}) AND status = "To Do" '
+        f'AND (labels IS EMPTY OR labels NOT IN ({ETIQUETA_BLOQUEO})) '
+        "ORDER BY priority DESC, created ASC"
+    )
+
+
+JQL_PENDIENTES = construir_jql(PROYECTOS)
 
 
 # --- Utilidades ----------------------------------------------------------------------------
@@ -158,9 +197,46 @@ def leer_config_jira(env: Mapping[str, str] = os.environ) -> Optional[str]:
         return None
 
 
-def cargar_token() -> None:
-    if not os.environ.get("JIRA_API_TOKEN"):
-        os.environ["JIRA_API_TOKEN"] = sh("security", "find-generic-password", "-s", "jira-cli", "-w")
+def cargar_token(env=os.environ, plataforma: str = sys.platform) -> None:
+    """JIRA_API_TOKEN del entorno; si no está, el llavero de macOS; si no, error claro."""
+    if env.get("JIRA_API_TOKEN"):
+        return
+    if plataforma != "darwin":
+        raise RuntimeError("Falta JIRA_API_TOKEN en el entorno (el llavero solo existe en macOS)")
+    env["JIRA_API_TOKEN"] = sh("security", "find-generic-password", "-s", "jira-cli", "-w")
+
+
+def descripcion_log(log_agente: Path, env: Mapping[str, str]) -> str:
+    """Dónde mirar el log: la ruta en local, el enlace al run en GitHub Actions."""
+    if env.get("GITHUB_RUN_ID") and env.get("GITHUB_REPOSITORY"):
+        servidor = env.get("GITHUB_SERVER_URL") or "https://github.com"
+        return (f"Log (artefacto del run): {servidor}/{env['GITHUB_REPOSITORY']}"
+                f"/actions/runs/{env['GITHUB_RUN_ID']}")
+    return f"Log: {log_agente}"
+
+
+def escribir_salida(t: Optional[dict], env: Mapping[str, str]) -> None:
+    """En Actions, publica hay_ticket (y clave) en $GITHUB_OUTPUT. Sin la variable, no hace nada."""
+    ruta = env.get("GITHUB_OUTPUT")
+    if not ruta:
+        return
+    with open(ruta, "a") as f:
+        f.write(f"hay_ticket={'true' if t else 'false'}\n")
+        if t:
+            f.write(f"clave={t['clave']}\n")
+
+
+TOKENS_GITHUB = ("GH_TOKEN", "GITHUB_TOKEN", "DESPACHADOR_GH_TOKEN")
+
+
+def entorno_agente(env: Mapping[str, str]) -> dict:
+    """Entorno del subproceso claude sin tokens de GitHub: el agente lee texto de tickets
+    (posible inyección de prompt) y no debe poder hacer push; eso lo hace el despachador."""
+    return {k: v for k, v in env.items() if k not in TOKENS_GITHUB}
+
+
+def modo_permisos(env: Mapping[str, str]) -> str:
+    return env.get("DESPACHADOR_PERMISOS") or "auto"
 
 
 def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None = None):
@@ -523,7 +599,7 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
     ruta = p.worktrees / t["clave"]
-    p.worktrees.mkdir(exist_ok=True)
+    p.worktrees.mkdir(parents=True, exist_ok=True)
     sh("git", "fetch", "origin", "main", cwd=p.repo)
     if ruta.exists():
         sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
@@ -540,9 +616,10 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     log(f"Lanzando agente en {ruta} (log: {log_agente})")
     with open(log_agente, "w") as salida:
         r = subprocess.run(
-            ["claude", "-p", prompt, "--permission-mode", "auto", "--permission-prompts", "none",
+            ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
              "--add-dir", str(LOGS), "--output-format", "json"],
-            cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE)
+            cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
+            env=entorno_agente(os.environ))
     if r.returncode != 0:
         raise RuntimeError(f"El agente terminó con código {r.returncode}. Ver {log_agente}")
     if not resultado.exists():
@@ -645,7 +722,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True) -> N
         jira("issue", "edit", t["clave"], "--label", ETIQUETA_BLOQUEO, "--no-input")
         if devolver:
             texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500]}\n\n"
-                     f"Log en el Mac: {log_agente}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
+                     f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
         else:
             id_run = id_de_run(motivo)
             rerun = f"`gh run rerun {id_run}`" if id_run else "`gh run rerun <id del run>`"
@@ -654,7 +731,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True) -> N
                      f"(`gh workflow run {WORKFLOW_PUBLICAR} -f forzar=true`); en los repos sin "
                      f"{WORKFLOW_PUBLICAR}, tag, release y `scripts/publicar.sh` a mano.\n"
                      "Después hay que cerrar el ticket a mano: fixVersion con la versión publicada y "
-                     f"mover a «Listo».\n\nLog en el Mac: {log_agente}")
+                     f"mover a «Listo».\n\n{descripcion_log(log_agente, os.environ)}")
         comentar(t["clave"], texto)
     except Exception as e:  # no ocultar el error original si Jira también falla
         log(f"Además falló al actualizar Jira: {e}")
@@ -668,7 +745,7 @@ def limpiar(t: dict, ruta: Path, rama: str) -> None:
 
 # --- Principal -----------------------------------------------------------------------------
 def main() -> int:
-    LOGS.mkdir(exist_ok=True)
+    LOGS.mkdir(parents=True, exist_ok=True)
     cerrojo = open(LOGS / "despachador.lock", "w")
     try:
         fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -678,6 +755,8 @@ def main() -> int:
 
     cargar_token()
     t = siguiente_ticket()
+    if "--simular" in sys.argv:
+        escribir_salida(t, os.environ)
     if t is None:
         log("No hay tickets pendientes.")
         return 0
