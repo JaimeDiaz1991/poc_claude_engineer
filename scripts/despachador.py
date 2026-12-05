@@ -32,7 +32,13 @@ con el motivo (y el enlace al run, si lo hay) y cómo relanzar la publicación.
 
 Uso:
   python3 scripts/despachador.py            # procesa un ticket, si hay
-  python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería
+  python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería y el consumo
+  python3 scripts/despachador.py --estado   # consumo de hoy, de las últimas 5 h y de la semana
+
+Ritmo: solo coge tickets con etiqueta de talla (talla-xs, talla-s, talla-m, talla-l; talla-xl
+no se despacha) y solo si su coste medio cabe en los presupuestos de día, ventana de 5 h y
+semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
+pausa hasta la hora de reinicio (logs/pausa-hasta).
 
 Variables de entorno opcionales (sin ellas, comportamiento de siempre en el Mac; las usa el
 workflow .github/workflows/despachador.yml): DESPACHADOR_PROYECTOS (p. ej. CONV), DESPACHADOR_LOGS,
@@ -80,6 +86,8 @@ def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str]) -> Path:
 
 
 LOGS = ruta_logs(os.environ)
+CONSUMO = LOGS / "consumo.jsonl"
+PAUSA = LOGS / "pausa-hasta"
 
 
 @dataclass(frozen=True)
@@ -141,11 +149,183 @@ CAMPOS_RUN = "databaseId,headSha,event,status,conclusion,createdAt,url"
 T_EN_CURSO, T_POR_HACER, T_LISTO = "En curso", "Por hacer", "Listo"
 
 
+# --- Ritmo y presupuesto ----------------------------------------------------------------------
+# Las cuentas van en «$ equivalentes»: el total_cost_usd que devuelve `claude -p --output-format
+# json`. Con suscripción no se paga, pero mide bien el consumo y es lo que se gasta de la cuota
+# semanal. Medido del 2 al 5 de dic de 2026 (94 tickets): una ventana de 5 h se agota con ~8-11 $eq
+# y la semana con ~110-130 $eq. Recalibra los presupuestos con /usage tras la primera semana.
+@dataclass(frozen=True)
+class Talla:
+    nombre: str
+    puntos: int
+    coste_medio: float      # $eq medio medido de los tickets de esa talla
+    tope: float             # --max-budget-usd: corta el agente si se dispara
+    flujo: str              # instrucciones de flujo para esa talla
+
+
+TALLAS = {
+    "talla-xs": Talla("XS", 1, 0.25, 0.60,
+                      "Trabaja tú solo, SIN subagentes (ni planificador, ni programador, ni revisor). "
+                      "Haz el cambio mínimo, pasa los tests y revisa tú mismo el diff."),
+    "talla-s": Talla("S", 2, 0.55, 1.10,
+                     "Sin planificador: implementa tú o con `programador`, y UNA sola pasada de `revisor`."),
+    "talla-m": Talla("M", 3, 0.90, 1.80,
+                     "Flujo completo planificador → programador → revisor, con UNA vuelta de cambios como máximo."),
+    "talla-l": Talla("L", 5, 1.60, 3.00,
+                     "Flujo completo, máximo 2 vueltas de revisión. Si ves que no cabe en el tope, entrega "
+                     "una primera parte útil y propón el resto como tickets nuevos en el JSON (campo «pendiente»)."),
+}
+ETIQUETA_XL = "talla-xl"                                 # no se despacha: hay que partirlo
+
+MODELO_AGENTE = "sonnet"                                 # nunca Opus en automático
+DESCANSO_ENTRE_TICKETS = 20 * 60                         # segundos entre el inicio de dos tickets
+DIAS = {"lun": 0, "mar": 1, "mie": 2, "jue": 3, "vie": 4, "sab": 5, "dom": 6}
+
+
+@dataclass(frozen=True)
+class Presupuesto:
+    dia: float = 6.0          # $eq por día natural
+    semana: float = 35.0      # $eq por semana de cuota (≈30 % de la semana; el resto es para ti)
+    ventana_5h: float = 4.0   # $eq por ventana móvil de 5 h (≈ la mitad de lo que da una ventana)
+    reinicio: tuple = (4, 9)  # día de la semana (0=lunes) y hora del reinicio semanal de la cuota
+
+
+def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
+    """DESPACHADOR_PRESUPUESTO_DIA / _SEMANA / _5H y DESPACHADOR_REINICIO («vie 09»)."""
+    def num(clave, defecto):
+        v = (env.get(clave) or "").strip().replace(",", ".")
+        return float(v) if v else defecto
+    reinicio = Presupuesto.reinicio
+    texto = (env.get("DESPACHADOR_REINICIO") or "").strip().lower()
+    if texto:
+        dia, _, hora = texto.partition(" ")
+        reinicio = (DIAS[dia[:3]], int(hora.split(":")[0] or 0))
+    return Presupuesto(num("DESPACHADOR_PRESUPUESTO_DIA", Presupuesto.dia),
+                       num("DESPACHADOR_PRESUPUESTO_SEMANA", Presupuesto.semana),
+                       num("DESPACHADOR_PRESUPUESTO_5H", Presupuesto.ventana_5h), reinicio)
+
+
+def talla_de(etiquetas) -> Optional[Talla]:
+    for e in etiquetas or ():
+        if e.lower() in TALLAS:
+            return TALLAS[e.lower()]
+    return None
+
+
+def inicio_semana(ahora: dt.datetime, reinicio: tuple) -> dt.datetime:
+    """Último reinicio semanal de la cuota anterior o igual a `ahora`."""
+    dia, hora = reinicio
+    base = ahora.replace(hour=hora, minute=0, second=0, microsecond=0)
+    base -= dt.timedelta(days=(ahora.weekday() - dia) % 7)
+    return base if base <= ahora else base - dt.timedelta(days=7)
+
+
+def gastado(registros: list[dict], desde: dt.datetime) -> float:
+    return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
+
+
+def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> tuple[bool, str]:
+    """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?"""
+    if registros:
+        ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
+        if (ahora - ultimo).total_seconds() < DESCANSO_ENTRE_TICKETS:
+            return False, "descanso entre tickets"
+    medio = talla.coste_medio
+    limites = (
+        ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia),
+        ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h),
+        ("semana", inicio_semana(ahora, p.reinicio), p.semana),
+    )
+    for nombre, desde, tope in limites:
+        g = gastado(registros, desde)
+        if g + medio > tope:
+            return False, f"presupuesto de {nombre} ({g:.2f} + {medio:.2f} > {tope:.2f} $eq)"
+    return True, "ok"
+
+
+def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
+    return (f"Consumo: hoy {gastado(registros, ahora.replace(hour=0, minute=0, second=0)):.2f}/{p.dia:.2f}, "
+            f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{p.ventana_5h:.2f}, "
+            f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{p.semana:.2f} $eq")
+
+
+def leer_consumo(ruta: Path) -> list[dict]:
+    if not ruta.exists():
+        return []
+    registros = []
+    for linea in ruta.read_text().splitlines():
+        try:
+            registros.append(json.loads(linea))
+        except json.JSONDecodeError:
+            continue
+    return registros
+
+
+def anotar_consumo(ruta: Path, registro: dict) -> None:
+    with open(ruta, "a") as f:
+        f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+
+def leer_salida_claude(log_agente: Path) -> dict:
+    """El objeto JSON final de `claude -p --output-format json` (o {} si no hay)."""
+    try:
+        texto = log_agente.read_text()
+    except OSError:
+        return {}
+    i = texto.find("{")
+    if i < 0:
+        return {}
+    try:
+        return json.JSONDecoder().raw_decode(texto[i:])[0]
+    except json.JSONDecodeError:
+        return {}
+
+
+class ErrorLimiteUso(RuntimeError):
+    """Claude devolvió usage_limit_reached: no es culpa del ticket, se pausa el despachador."""
+    def __init__(self, mensaje: str, hasta: dt.datetime):
+        super().__init__(mensaje)
+        self.hasta = hasta
+
+
+def hora_de_reinicio(texto: str, ahora: dt.datetime) -> dt.datetime:
+    """«You've hit your 5-hour limit · resets 12:50pm (Europe/Madrid)» → ese momento (hora local).
+    Si el texto trae una fecha («resets Dec 11, 9am») o no se entiende, por seguridad 6 h."""
+    m = re.search(r"resets (\d{1,2})(?::(\d{2}))?\s*(am|pm)", texto or "", re.I)
+    if not m or re.search(r"resets [A-Za-z]{3,} \d", texto or ""):
+        return ahora + dt.timedelta(hours=6)
+    hora = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
+    t = ahora.replace(hour=hora, minute=int(m.group(2) or 0), second=0, microsecond=0)
+    return (t if t > ahora else t + dt.timedelta(days=1)) + dt.timedelta(minutes=5)
+
+
+def leer_pausa(ruta: Path) -> Optional[dt.datetime]:
+    try:
+        return dt.datetime.fromisoformat(ruta.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def normas_de_consumo(talla: Talla) -> str:
+    return (
+        "\n\n## NORMAS DE CONSUMO (mandan sobre lo anterior)\n"
+        f"- Talla del ticket: {talla.nombre}. Tope de gasto: {talla.tope:.2f} $eq; si lo pasas, te cortan.\n"
+        f"- Flujo para esta talla: {talla.flujo}\n"
+        "- NO uses la CLI `jira` (ni comentar ni mover): el despachador publicará en el ticket tu "
+        "resumen, el veredicto y los tests a partir del JSON de resultado.\n"
+        "- No dejes comandos ni subagentes en segundo plano: espera a que terminen.\n"
+        "- Lee solo los archivos que necesites; no recorras el repo entero ni repitas lecturas.\n"
+        "- No busques en la web salvo que el ticket lo pida expresamente.\n"
+        "- Escribe el JSON de resultado en cuanto acabes y termina: no hagas comprobaciones extra.\n"
+    )
+
 
 def construir_jql(claves) -> str:
+    """Solo tickets con talla asumible (XS-L). Sin talla o XL, el despachador no los toca."""
     return (
         f'project IN ({", ".join(claves)}) AND status = "To Do" '
-        f'AND (labels IS EMPTY OR labels NOT IN ({ETIQUETA_BLOQUEO})) '
+        f'AND labels IN ({", ".join(TALLAS)}) '
+        f'AND labels NOT IN ({ETIQUETA_BLOQUEO}) '
         "ORDER BY priority DESC, created ASC"
     )
 
@@ -629,19 +809,44 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
 
 
 # --- Pasos ---------------------------------------------------------------------------------
-def siguiente_ticket() -> dict | None:
+def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
+                  p: Presupuesto) -> tuple[Optional[dict], str]:
+    """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
+    los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
+    motivo = "no hay tickets con talla"
+    for c in candidatos:
+        talla = talla_de(c["etiquetas"])
+        if talla is None:
+            continue
+        ok, motivo = cabe(talla, registros, ahora, p)
+        if ok:
+            return c, "ok"
+        if motivo == "descanso entre tickets":
+            break
+    return None, motivo
+
+
+def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
+                     ahora: Optional[dt.datetime] = None) -> dict | None:
     r = api("GET", "/rest/api/3/search/jql", params={
-        "jql": JQL_PENDIENTES, "fields": "summary", "maxResults": "1"})
-    if not r["issues"]:
+        "jql": JQL_PENDIENTES, "fields": "summary,labels", "maxResults": "20"})
+    candidatos = [{"clave": i["key"], "etiquetas": i["fields"].get("labels", [])} for i in r["issues"]]
+    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p)
+    if elegido is None:
+        if candidatos:
+            log(f"Hay {len(candidatos)} tickets, pero espero: {motivo}.")
+        else:
+            log("No hay tickets pendientes.")
         return None
-    clave = r["issues"][0]["key"]
+    clave = elegido["clave"]
     f = api("GET", f"/rest/api/2/issue/{clave}", params={
         "fields": "summary,description,issuetype,priority,comment"})["fields"]
     comentarios = "\n\n".join(
-        f"- {c['author']['displayName']}: {c['body']}" for c in f["comment"]["comments"][-10:])
+        f"- {c['author']['displayName']}: {c['body']}" for c in f["comment"]["comments"][-5:])
     return {
         "clave": clave, "resumen": f["summary"], "descripcion": f.get("description") or "(sin descripción)",
         "tipo": f["issuetype"]["name"], "comentarios": comentarios or "(sin comentarios)",
+        "talla": talla_de(elegido["etiquetas"]),
     }
 
 
@@ -667,15 +872,30 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
 
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
     plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
-    prompt = plantilla.format(resultado=resultado, **t)
+    talla = t.get("talla") or TALLAS["talla-m"]
+    prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k != "talla"})
+    prompt += normas_de_consumo(talla)
     resultado.unlink(missing_ok=True)
-    log(f"Lanzando agente en {ruta} (log: {log_agente})")
+    log(f"Lanzando agente [{talla.nombre}, tope {talla.tope:.2f} $eq] en {ruta} (log: {log_agente})")
+    inicio = dt.datetime.now()
     with open(log_agente, "w") as salida:
         r = subprocess.run(
             ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
+             "--model", MODELO_AGENTE, "--max-budget-usd", f"{talla.tope:.2f}",
              "--add-dir", str(LOGS), "--output-format", "json"],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
             env=entorno_agente(os.environ))
+    salida_json = leer_salida_claude(log_agente)
+    limite = salida_json.get("api_error") == "usage_limit_reached"
+    anotar_consumo(CONSUMO, {
+        "inicio": inicio.isoformat(timespec="seconds"), "clave": t["clave"], "talla": talla.nombre,
+        "coste": round(float(salida_json.get("total_cost_usd") or 0), 4),
+        "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
+        "limite": limite, "subagentes": (salida_json.get("subagent_stats") or {}).get("by_type", {}),
+    })
+    if limite:
+        texto = salida_json.get("result", "")
+        raise ErrorLimiteUso(texto, hora_de_reinicio(texto, dt.datetime.now()))
     if r.returncode != 0:
         raise RuntimeError(f"El agente terminó con código {r.returncode}. Ver {log_agente}")
     if not resultado.exists():
@@ -683,7 +903,21 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     datos = json.loads(resultado.read_text())
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
+    comentar(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
+                         f"{salida_json.get('total_cost_usd') or 0:.2f} $eq):\n\n{datos.get('resumen', '')}\n\n"
+                         f"Veredicto del revisor: {datos.get('veredicto', '-')}")
     return datos
+
+
+def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
+    """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
+    despachador no lanza nada hasta la hora de reinicio."""
+    PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
+    log(f"LÍMITE DE USO con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
+    try:
+        jira("issue", "move", t["clave"], T_POR_HACER)
+    except Exception as err:
+        log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
 
 
 def verificar(ruta: Path) -> None:
@@ -820,14 +1054,25 @@ def main() -> int:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
 
+    ahora = dt.datetime.now()
+    pausa = leer_pausa(PAUSA)
+    if pausa and ahora < pausa and "--simular" not in sys.argv:
+        log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
+        return 0
+    presupuesto = presupuesto_desde_env(os.environ)
+    registros = leer_consumo(CONSUMO)
+    if "--estado" in sys.argv:
+        print(estado_presupuesto(registros, ahora, presupuesto))
+        return 0
+
     cargar_token()
-    t = siguiente_ticket()
+    t = siguiente_ticket(registros, presupuesto, ahora)
     if "--simular" in sys.argv:
+        log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
     if t is None:
-        log("No hay tickets pendientes.")
         return 0
-    log(f"Siguiente ticket: {t['clave']} [{t['tipo']}] {t['resumen']}")
+    log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
     if "--simular" in sys.argv:
         return 0
 
@@ -842,6 +1087,9 @@ def main() -> int:
         version, url_pr = publicar(t, ruta, rama, datos)
         cerrar_en_jira(t, version, url_pr)
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
+    except ErrorLimiteUso as e:
+        soltar_por_limite(t, e)
+        return 0
     except Exception as e:
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1
