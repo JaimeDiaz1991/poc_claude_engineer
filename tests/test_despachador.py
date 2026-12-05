@@ -1173,6 +1173,8 @@ class TestEntornoAgente(unittest.TestCase):
                 return mock.Mock(returncode=0)
 
             with mock.patch.dict(d.os.environ, self.ENV, clear=True), \
+                    mock.patch.object(d, "CONSUMO", ruta / "consumo.jsonl"), \
+                    mock.patch.object(d, "comentar"), \
                     mock.patch.object(d.subprocess, "run", side_effect=falso) as run:
                 d.lanzar_agente(t, ruta, resultado, ruta / "a.log")
             kw = run.call_args.kwargs

@@ -1,0 +1,156 @@
+"""Tests del ritmo y presupuesto del despachador."""
+import datetime as dt
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import sys
+
+RAIZ = Path(__file__).resolve().parent.parent
+if "despachador" in sys.modules:
+    d = sys.modules["despachador"]
+else:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("despachador", RAIZ / "scripts" / "despachador.py")
+    d = importlib.util.module_from_spec(_spec)
+    sys.modules["despachador"] = d
+    _spec.loader.exec_module(d)
+
+T = dt.datetime
+
+
+def reg(inicio, coste, clave="BOLO-1"):
+    return {"inicio": inicio.isoformat(), "coste": coste, "clave": clave}
+
+
+class TestTallas(unittest.TestCase):
+    def test_talla_de(self):
+        self.assertEqual(d.talla_de(["ux", "talla-m"]).nombre, "M")
+        self.assertEqual(d.talla_de(["Talla-XS"]).nombre, "XS")
+        self.assertIsNone(d.talla_de(["talla-xl"]))
+        self.assertIsNone(d.talla_de([]))
+
+    def test_jql_exige_talla_y_excluye_bloqueados(self):
+        jql = d.construir_jql(["BOLO"])
+        self.assertIn("labels IN (talla-xs, talla-s, talla-m, talla-l)", jql)
+        self.assertIn("NOT IN (bloqueado)", jql)
+        self.assertNotIn("talla-xl", jql)
+
+
+class TestPresupuesto(unittest.TestCase):
+    P = d.Presupuesto(dia=6, semana=35, ventana_5h=4, reinicio=(4, 9))
+
+    def test_inicio_semana(self):
+        # sábado 5 dic 2026 → viernes 4 dic 09:00
+        self.assertEqual(d.inicio_semana(T(2026, 12, 5, 8), (4, 9)), T(2026, 12, 4, 9))
+        # viernes antes de las 9 → viernes anterior
+        self.assertEqual(d.inicio_semana(T(2026, 12, 11, 8), (4, 9)), T(2026, 12, 4, 9))
+        self.assertEqual(d.inicio_semana(T(2026, 12, 11, 9), (4, 9)), T(2026, 12, 11, 9))
+
+    def test_cabe_sin_consumo(self):
+        self.assertEqual(d.cabe(d.TALLAS["talla-l"], [], T(2026, 12, 5, 10), self.P), (True, "ok"))
+
+    def test_descanso_entre_tickets(self):
+        ok, motivo = d.cabe(d.TALLAS["talla-xs"], [reg(T(2026, 12, 5, 9, 50), 0.2)], T(2026, 12, 5, 10), self.P)
+        self.assertFalse(ok)
+        self.assertIn("descanso", motivo)
+
+    def test_ventana_5h(self):
+        r = [reg(T(2026, 12, 5, 7), 3.5)]
+        ok, motivo = d.cabe(d.TALLAS["talla-m"], r, T(2026, 12, 5, 10), self.P)
+        self.assertFalse(ok)
+        self.assertIn("5 h", motivo)
+        # pasadas 5 h ya cabe
+        self.assertTrue(d.cabe(d.TALLAS["talla-m"], r, T(2026, 12, 5, 12, 1), self.P)[0])
+
+    def test_dia(self):
+        r = [reg(T(2026, 12, 5, h), 1.4) for h in (1, 2, 3, 4)]  # 5,6 hoy
+        ok, motivo = d.cabe(d.TALLAS["talla-l"], r, T(2026, 12, 5, 23), self.P)
+        self.assertFalse(ok)
+        self.assertIn("día", motivo)
+
+    def test_semana(self):
+        r = [reg(T(2026, 12, 4, 10) + dt.timedelta(hours=8 * i), 2.04) for i in range(17)]  # 34 $eq
+        ok, motivo = d.cabe(d.TALLAS["talla-s"], r, T(2026, 12, 10, 23), self.P)
+        self.assertFalse(ok)
+        self.assertIn("semana", motivo)
+        # tras el reinicio del viernes, vuelve a caber
+        self.assertTrue(d.cabe(d.TALLAS["talla-s"], r, T(2026, 12, 11, 9, 30), self.P)[0])
+
+    def test_elegir_prueba_uno_mas_pequeno(self):
+        r = [reg(T(2026, 12, 5, 6), 3.3)]
+        cands = [{"clave": "BOLO-1", "etiquetas": ["talla-l"]}, {"clave": "BOLO-2", "etiquetas": ["talla-xs"]}]
+        t, _ = d.elegir_ticket(cands, r, T(2026, 12, 5, 10), self.P)
+        self.assertEqual(t["clave"], "BOLO-2")
+
+    def test_presupuesto_desde_env(self):
+        p = d.presupuesto_desde_env({"DESPACHADOR_PRESUPUESTO_DIA": "8,5", "DESPACHADOR_REINICIO": "jue 18"})
+        self.assertEqual(p.dia, 8.5)
+        self.assertEqual(p.reinicio, (3, 18))
+        self.assertEqual(d.presupuesto_desde_env({}), d.Presupuesto())
+
+
+class TestLimiteDeUso(unittest.TestCase):
+    def test_hora_de_reinicio(self):
+        ahora = T(2026, 12, 4, 11, 35)
+        self.assertEqual(d.hora_de_reinicio("You've hit your 5-hour limit · resets 12:50pm (Europe/Madrid)", ahora),
+                         T(2026, 12, 4, 12, 55))
+        self.assertEqual(d.hora_de_reinicio("resets 3:50am", T(2026, 12, 5, 3, 1)), T(2026, 12, 5, 3, 55))
+        self.assertEqual(d.hora_de_reinicio("resets 9pm", T(2026, 12, 5, 22)), T(2026, 12, 6, 21, 5))
+        self.assertEqual(d.hora_de_reinicio("resets Dec 11, 9am", ahora), ahora + dt.timedelta(hours=6))
+        self.assertEqual(d.hora_de_reinicio("???", ahora), ahora + dt.timedelta(hours=6))
+
+    def _lanzar(self, salida_claude: dict, escribe_resultado: bool):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ruta = Path(tmp.name)
+        (ruta / "scripts").mkdir()
+        (ruta / "scripts" / "prompt-agente.md").write_text("{clave} {resultado}")
+        resultado, log_agente = ruta / "res.json", ruta / "a.log"
+
+        def falso(args, **kw):
+            kw["stdout"].write(json.dumps(salida_claude))
+            if escribe_resultado:
+                resultado.write_text('{"resultado": "ok", "resumen": "hecho"}')
+            return mock.Mock(returncode=0 if escribe_resultado else 1)
+
+        consumo = ruta / "consumo.jsonl"
+        with mock.patch.object(d.subprocess, "run", side_effect=falso) as run, \
+                mock.patch.object(d, "CONSUMO", consumo), mock.patch.object(d, "comentar") as com:
+            try:
+                d.lanzar_agente({"clave": "BOLO-9", "talla": d.TALLAS["talla-s"]}, ruta, resultado, log_agente)
+                err = None
+            except Exception as e:  # noqa: BLE001
+                err = e
+        return err, run, com, d.leer_consumo(consumo)
+
+    def test_lanza_con_sonnet_tope_y_normas(self):
+        err, run, com, regs = self._lanzar({"total_cost_usd": 0.5}, True)
+        self.assertIsNone(err)
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--model") + 1], "sonnet")
+        self.assertEqual(args[args.index("--max-budget-usd") + 1], "1.10")
+        self.assertIn("NORMAS DE CONSUMO", args[2])
+        self.assertEqual(regs[0]["coste"], 0.5)
+        self.assertEqual(regs[0]["talla"], "S")
+        com.assert_called_once()  # el resumen lo publica el despachador
+
+    def test_limite_de_uso(self):
+        err, _, com, regs = self._lanzar({"api_error": "usage_limit_reached", "total_cost_usd": 0,
+                                          "result": "You've hit your 5-hour limit · resets 3:50am"}, False)
+        self.assertIsInstance(err, d.ErrorLimiteUso)
+        self.assertTrue(regs[0]["limite"])
+        com.assert_not_called()
+
+    def test_pausa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pausa"
+            self.assertIsNone(d.leer_pausa(p))
+            p.write_text("2026-12-05T12:55")
+            self.assertEqual(d.leer_pausa(p), T(2026, 12, 5, 12, 55))
+
+
+if __name__ == "__main__":
+    unittest.main()

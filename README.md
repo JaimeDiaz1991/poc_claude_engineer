@@ -99,9 +99,28 @@ Los tickets de los proyectos Jira `CONV` (este repo) y `BOLO` (`~/bolometro`) en
 ./scripts/despachador-control.sh apagar
 ./scripts/despachador-control.sh log
 python3 scripts/despachador.py --simular    # qué ticket cogería, sin hacer nada
+python3 scripts/despachador.py --estado     # consumo de hoy, de las últimas 5 h y de la semana
 ```
 
 Login de Jira: el despachador **no lleva el correo en el código** (el repo es público). Lo toma de la variable de entorno `JIRA_LOGIN` o, si no está, de la línea `login:` del config de jira-cli (`~/.config/.jira/.config.yml`, o `$JIRA_CONFIG_FILE`), así que en el Mac funciona sin tocar nada. El token sigue saliendo de `JIRA_API_TOKEN` o del llavero. Requiere `gh` >= 2.40 (`gh pr checks --json` con el campo `bucket`, y `gh run list --commit`).
+
+### Ritmo y presupuesto (tallas)
+
+Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste medio cabe en el presupuesto:
+
+| Etiqueta | Coste medio | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
+|---|---|---|---|
+| `talla-xs` | 0,25 $eq | 0,60 | Solo, sin subagentes |
+| `talla-s` | 0,55 $eq | 1,10 | Sin planificador, una revisión |
+| `talla-m` | 0,90 $eq | 1,80 | Completo, una vuelta de cambios |
+| `talla-l` | 1,60 $eq | 3,00 | Completo, máx. 2 vueltas |
+| `talla-xl` | — | — | No se despacha: hay que partirlo |
+
+- «$eq» es el `total_cost_usd` que devuelve `claude -p`: con suscripción no se paga, pero mide el consumo de cuota. Cada ejecución se anota en `logs/consumo.jsonl`.
+- Presupuestos por defecto: 6 $eq al día, 4 $eq por ventana móvil de 5 h y 35 $eq por semana (reinicio el viernes a las 9). Se cambian con `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` (p. ej. `vie 09`). Entre el inicio de dos tickets hay 20 min de descanso. Si el primer ticket no cabe, prueba con uno más pequeño.
+- El agente usa siempre `--model sonnet`, recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
+- Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
+- En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
 
 ### Despachador en la nube
 
