@@ -3,7 +3,7 @@
 
 Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proyectos de PROYECTOS
 (CONV → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
-«bloqueado», y lo lleva hasta producción sin intervención en el repo de su proyecto:
+«bloqueado» y sin enlaces «is blocked by» pendientes, y lo lleva hasta producción sin intervención en el repo de su proyecto:
 
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
   2. Crea una rama CLAVE-N-... en un worktree aparte (no toca tu copia de trabajo).
@@ -809,6 +809,20 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
 
 
 # --- Pasos ---------------------------------------------------------------------------------
+def bloqueantes_pendientes(enlaces) -> list[str]:
+    """Claves de los tickets sin terminar que bloquean a este («is blocked by»), a partir del campo
+    `issuelinks` de Jira. Solo cuenta el tipo Blocks entrante: «relates to», «duplicates», etc. no."""
+    pendientes = []
+    for e in enlaces or ():
+        otro = e.get("inwardIssue")
+        if (e.get("type") or {}).get("name") != "Blocks" or not otro:
+            continue
+        estado = (otro.get("fields") or {}).get("status") or {}
+        if (estado.get("statusCategory") or {}).get("key") != "done":
+            pendientes.append(otro["key"])
+    return pendientes
+
+
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                   p: Presupuesto) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
@@ -829,8 +843,14 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None) -> dict | None:
     r = api("GET", "/rest/api/3/search/jql", params={
-        "jql": JQL_PENDIENTES, "fields": "summary,labels", "maxResults": "20"})
-    candidatos = [{"clave": i["key"], "etiquetas": i["fields"].get("labels", [])} for i in r["issues"]]
+        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks", "maxResults": "100"})
+    candidatos = []
+    for i in r["issues"]:
+        bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
+        if bloqueantes:
+            log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
+        else:
+            candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", [])})
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p)
     if elegido is None:
         if candidatos:
