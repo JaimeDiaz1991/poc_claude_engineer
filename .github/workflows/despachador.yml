@@ -50,6 +50,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Proponer tallas
+        if: ${{ !inputs.simular }}
+        env:
+          DESPACHADOR_PROYECTOS: CONV
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+        run: python scripts/despachador.py --estimar
+
       - name: Buscar ticket
         id: buscar
         env:

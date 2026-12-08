@@ -1,0 +1,12 @@
+{
+  "plan": "pro",
+  "presupuestos": {},
+  "reinicio": "vie 09",
+  "descanso_minutos": 20,
+  "modelo": "sonnet",
+  "tareas": {},
+  "franjas": {},
+  "reserva_pct": 40,
+  "pausa_sesion_interactiva": false,
+  "aceptar_talla_auto": false
+}

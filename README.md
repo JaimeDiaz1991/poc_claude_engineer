@@ -106,9 +106,9 @@ Login de Jira: el despachador **no lleva el correo en el código** (el repo es p
 
 ### Ritmo y presupuesto (tallas)
 
-Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste medio cabe en el presupuesto:
+Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste estimado cabe en el presupuesto:
 
-| Etiqueta | Coste medio | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
+| Etiqueta | Coste por defecto | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
 |---|---|---|---|
 | `talla-xs` | 0,25 $eq | 0,60 | Solo, sin subagentes |
 | `talla-s` | 0,55 $eq | 1,10 | Sin planificador, una revisión |
@@ -117,10 +117,96 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 | `talla-xl` | — | — | No se despacha: hay que partirlo |
 
 - «$eq» es el `total_cost_usd` que devuelve `claude -p`: con suscripción no se paga, pero mide el consumo de cuota. Cada ejecución se anota en `logs/consumo.jsonl`.
-- Presupuestos por defecto: 6 $eq al día, 4 $eq por ventana móvil de 5 h y 35 $eq por semana (reinicio el viernes a las 9). Se cambian con `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` (p. ej. `vie 09`). Entre el inicio de dos tickets hay 20 min de descanso. Si el primer ticket no cabe, prueba con uno más pequeño.
-- El agente usa siempre `--model sonnet`, recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
+- **Calibración:** la estimación de cada talla es la media móvil del coste real de sus últimos 10 tickets (la última ejecución de cada uno, sin las cortadas por límite), sin pasar del tope. Con menos de 3 se usa el valor de la tabla. Los topes no cambian.
+- Cada registro guarda además `tope`, `tokens`, `rondas_revisor`, `resultado` (`ok`/`fallo`/`limite`) y `verde_primera`.
+- `./scripts/despachador-control.sh consumo` muestra por talla muestras, media, desviación, estimación, tope y % del tope.
+- Si 2 de las últimas 3 muestras de una talla llegan al tope, o un mismo ticket llega al tope 2 o más veces, el log avisa de «posible talla mal asignada».
+- **Equivalencia $eq → % de cuota Pro: pendiente de medir.** Anota el % semanal de Ajustes > Uso al empezar y al acabar una semana, sin uso interactivo (o descontándolo), y divide la diferencia entre los $eq de `consumo.jsonl` en esas fechas.
+- Los presupuestos, el reinicio semanal, el descanso entre tickets y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
+- El agente usa el modelo configurado (`sonnet` por defecto), recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
+
+### Configuración y perfil de plan
+
+`config/despachador.json` se lee en cada arranque. El repo es público: no pongas datos personales. Si está mal (JSON roto, clave desconocida, número negativo, reinicio mal escrito), el despachador no arranca y dice qué corregir. Para comprobarlo: `python3 scripts/despachador.py --estado` (sin una pausa activa ni otro despachador en marcha, que salen antes de leer la configuración).
+
+| Clave | Qué es | Por defecto |
+|---|---|---|
+| `plan` | `pro`, `max5`, `max20` o `api` | `pro` |
+| `presupuestos` | `dia`, `5h` y `semana` en $eq; solo lo que quieras cambiar del perfil | `{}` |
+| `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 09` | el del perfil |
+| `descanso_minutos` | Entre el inicio de dos tickets | 20 |
+| `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
+| `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
+
+| Perfil | Día | 5 h | Semana | Reinicio |
+|---|---|---|---|---|
+| `pro` | 6 | 4 | 35 | viernes 9 |
+| `max5` | 30 | 20 | 175 | viernes 9 |
+| `max20` | 120 | 80 | 700 | viernes 9 |
+| `api` | 5 | sin ventana | 25 | no hay cuota (la semana de gasto empieza el lunes) |
+
+**El perfil `pro`** (el de por defecto) deja al despachador gastar como mucho 6 $eq al día, 4 $eq en cualquier ventana de 5 h (≈ la mitad de lo que da una ventana) y 35 $eq por semana (≈ 30 % de la cuota semanal); el resto queda para tu uso. Las cifras de `max5` y `max20` son las de `pro` multiplicadas por 5 y por 20: son orientativas, recalíbralas con tu consumo real. En `api` solo hay topes de gasto (día y semana) y no se admite `presupuestos.5h`.
+
+**Hora de reinicio real**: el despachador no puede consultarla. Mírala en Claude, **Ajustes > Uso** (límite semanal), y anótala a mano en `reinicio` como día y hora local en punto (si cae a y pico, redondea hacia arriba). Revísala si cambias de plan.
+
+Las variables `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` mandan sobre el fichero (útil en Actions), también en `api`: si defines allí la de 5 h o la de reinicio, se aplican.
+
+### Horarios y reserva de cuota
+
+Todo en `config/despachador.json`. Solo impiden **arrancar**: un ticket ya en marcha termina.
+
+- `franjas`: `permitidas` y `prohibidas`, en hora de `Europe/Madrid` (`{}` = sin restricción; las prohibidas mandan). Cada franja admite `dias` (`lun`...`dom`; sin él, todos), `desde` y `hasta` (`HH:MM`, `hasta` incluso `24:00`; sin ellas, el día entero). El intervalo es `[desde, hasta)` y, si cruza medianoche, `dias` es el día en que empieza.
+  - Solo noches y fines de semana: `{"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}`
+  - Fuera del horario laboral: `{"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}`
+- `reserva_pct` (40): parte de la cuota del plan que queda para ti. El tope real de 5 h y de semana es `min(presupuesto, cuota × (1 − reserva_pct/100))`. Cuotas totales estimadas en $eq (5 h / semana): `pro` 8/110, `max5` 40/550, `max20` 160/2200 (extrapoladas); `api` no tiene reserva. Con los presupuestos por defecto y 40 % no recorta nada (`pro`: 4,8 y 66 frente a 4 y 35); actúa si subes los presupuestos o la reserva. Solo cuenta el gasto del despachador, no el tuyo en web o escritorio.
+- `pausa_sesion_interactiva` (`false`): no arranca si hay un `claude` abierto en una terminal (aunque esté inactivo).
+- `aceptar_talla_auto` (`false`): antes de buscar trabajo, el despachador estima la talla de los tickets pendientes sin ninguna etiqueta `talla-*` (heurística sin coste: longitud, puntos de lista y palabras clave; `scripts/estimar_talla.py`), les pone `talla-propuesta-x` y comenta el motivo. Confírmala cambiándola a `talla-x`. Con `true`, XS y S se aceptan solas (salvo tickets sin descripción). XL solo se propone, con la recomendación de partirlo. `--estimar` hace únicamente este paso.
+- `./scripts/despachador-control.sh pausar 3` / `reanudar`: pausa manual (admite decimales). `estado` muestra consumo, reserva, franja, pausas y sesión.
+
+La pausa manual y la detección de sesión son locales: el despachador en la nube solo aplica franjas y reserva.
+
+### Coste por ticket (presupuesto y real)
+
+El despachador rellena en cada ticket de `CONV` y `BOLO` lo presupuestado y lo gastado. La lógica está en `scripts/costes.py`.
+
+- **Al reclamar** el ticket fija el presupuesto según su talla: previsto = coste medio y tope = tope de la tabla anterior. Se fija una sola vez, con los factores de conversión de ese momento; cambiar después la talla o los factores no lo altera, y el coste real de ese ticket usa los mismos factores.
+- **Al terminar cada ejecución** (bien, con error, publicación fallida, límite de uso o tiempo agotado) anota su coste y sus tokens (la suma de `modelUsage`). El real de un ticket suma todas sus ejecuciones, así que uno reintentado puede superar el tope, que es por ejecución.
+- El detalle (presupuesto, tope y cada ejecución con los cuatro tipos de tokens) va en la propiedad de incidencia `consumo-agentes`. Un fallo al anotar costes solo se registra en el log: no cambia el resultado del ticket.
+
+| Campo numérico en Jira | Contenido |
+|---|---|
+| `Presupuesto (EUR)` | Previsto de la talla (si ya tiene valor, no se toca) |
+| `Coste real (EUR)` | Suma de las ejecuciones, en EUR imputados |
+| `Cuota real (%)` | Lo mismo como % de la cuota semanal |
+| `Tokens` | Entrada + salida + lectura y creación de caché (domina la lectura de caché) |
+
+Los campos se crean a mano (administrador de Jira) y se añaden a las pantallas de edición y vista de ambos proyectos; se localizan por nombre. En proyectos team-managed no hay pantallas: cada campo se añade a **cada tipo de ticket** (tarea, error, historia…). Si no existen, el dato queda igualmente en la propiedad.
+
+Parámetros (variables de entorno; admiten coma decimal):
+
+| Variable | Por defecto |
+|---|---|
+| `DESPACHADOR_PRO_EUR_MES` | 18 |
+| `DESPACHADOR_IVA` | 21 |
+| `DESPACHADOR_CAPACIDAD_SEMANAL` | 120 ($eq) |
+
+El workflow de la nube (`despachador.yml`) no pasa estas tres variables, así que usa los valores por defecto; si se cambian en el Mac, hay que añadirlas también al workflow.
+
+Fórmulas: EUR/semana = mes × (1 + IVA/100) / (365,25 / 84) = 5,009; EUR por $eq = EUR/semana / capacidad = 0,04174; % de cuota = $eq / capacidad × 100 (0,833 por $eq).
+
+**Recuperar el histórico** desde los logs de ejecución (`CLAVE-N-FECHA-HORA.log`):
+
+```bash
+python3 scripts/recuperar_costes.py                              # simula: tabla por ticket, sin red
+python3 scripts/recuperar_costes.py --aplicar --ticket CONV-1    # probar antes con un ticket
+python3 scripts/recuperar_costes.py --aplicar                    # escribe en Jira; se puede repetir sin duplicar
+```
+
+`--logs DIR` (repetible, incluye subcarpetas) añade, por ejemplo, artefactos de la nube descargados; si se usa, hay que indicar también la carpeta local. Los tickets antiguos quedan sin presupuesto.
+
+Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones interactivas; las ejecuciones en la nube anteriores a este cambio solo se recuperan mientras exista el artefacto (7 días); con ejecuciones `sin-dato` (log sin resultado) el coste real es un mínimo; los EUR son imputados (reparto de la cuota fija), no un gasto adicional; y la capacidad de 120 $eq (rango 110-130) no está contrastada, así que EUR y % pueden desviarse en torno a un 10 %.
 
 ### Despachador en la nube
 

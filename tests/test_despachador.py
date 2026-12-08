@@ -1221,5 +1221,123 @@ class TestPlistPorDefecto(unittest.TestCase):
         self.assertNotIn("DESPACHADOR_", texto)
 
 
+def reg(clave, coste, dia=1, talla="S", **extra):
+    return {"clave": clave, "talla": talla, "coste": coste, "inicio": f"2026-12-{dia:02d}T10:00:00", **extra}
+
+
+class TestCalibracion(unittest.TestCase):
+    S = d.TALLAS["talla-s"]
+
+    def test_media_con_minimo_de_muestras(self):
+        r = [reg("A-1", 0.2, 1), reg("A-2", 0.3, 2)]
+        self.assertEqual(d.coste_estimado(self.S, []), 0.55)
+        self.assertEqual(d.coste_estimado(self.S, r), 0.55)
+        self.assertAlmostEqual(d.coste_estimado(self.S, r + [reg("A-3", 0.4, 3)]), 0.3)
+
+    def test_solo_las_ultimas_n(self):
+        r = [reg("V-1", 1.0, 1)] + [reg(f"A-{i}", 0.2, i + 1) for i in range(1, 11)]
+        self.assertAlmostEqual(d.coste_estimado(self.S, r), 0.2)
+
+    def test_filtra_y_cuenta_una_vez_por_clave(self):
+        r = [reg("A-1", 0.9, 1), reg("A-1", 0.3, 2), reg("A-1", 0, 3), reg("A-2", 0.5, 4, limite=True),
+             reg("A-3", 0.5, 5, talla="M"), {"inicio": "2026-12-01T00:00:00"}]
+        self.assertEqual([m["coste"] for m in d.muestras(r, self.S)], [0.3])
+
+    def test_acotada_al_tope_y_cambia_cabe(self):
+        caras = [reg(f"A-{i}", 5.0, i) for i in (1, 2, 3)]
+        self.assertEqual(d.coste_estimado(self.S, caras), self.S.tope)
+        baratas = [reg(f"A-{i}", 0.1, i) for i in (1, 2, 3)]
+        p = d.Presupuesto(dia=0.3, ventana_5h=None, semana=100, descanso=0)
+        ahora = d.dt.datetime(2026, 12, 20, 12)
+        self.assertFalse(d.cabe(self.S, [], ahora, p)[0])
+        self.assertTrue(d.cabe(self.S, baratas, ahora, p)[0])
+        self.assertEqual(self.S.coste_medio, 0.55)
+
+    def test_aviso_con_dos_de_tres_en_el_tope(self):
+        r = [reg("A-1", 1.1, 1), reg("A-2", 0.2, 2), reg("A-3", 0.2, 3)]
+        with mock.patch.object(d, "log") as log:
+            d.aviso_talla(r, self.S)
+            log.assert_not_called()
+            d.aviso_talla(r + [reg("A-4", 1.2, 4)], self.S)
+            d.aviso_talla(r[:1] + [reg("A-4", 1.2, 4)], self.S)
+        self.assertIn("posible talla mal asignada", log.call_args.args[0])
+        self.assertIn("A-4", log.call_args.args[0])
+
+    def test_aviso_mismo_ticket_varias_veces_en_el_tope(self):
+        r = [reg("A-1", 1.1, i) for i in (1, 2, 3)]
+        with mock.patch.object(d, "log") as log:
+            d.aviso_talla(r[:1], self.S)
+            log.assert_not_called()
+            d.aviso_talla(r, self.S)
+        log.assert_called_once()
+        self.assertIn("A-1 llegó al tope 3 veces", log.call_args.args[0])
+
+    def test_tabla(self):
+        vacia = d.tabla_consumo([])
+        self.assertIn("por defecto", vacia)
+        self.assertNotIn("medida", vacia)
+        llena = d.tabla_consumo([reg(f"A-{i}", c, i) for i, c in ((1, 0.2), (2, 0.3), (3, 0.4))])
+        fila = next(x for x in llena.splitlines() if x.startswith("S "))
+        for esperado in ("0.30", "0.10", "medida", "1.10", "27%"):
+            self.assertIn(esperado, fila)
+
+    def test_opcion_consumo_sin_api(self):
+        with mock.patch.object(d.sys, "argv", ["x", "--consumo"]), \
+                mock.patch.object(d, "CONSUMO", Path("/no/existe")), \
+                mock.patch.object(d, "api") as api, mock.patch.object(d, "cargar_token") as token, \
+                mock.patch("builtins.print") as imprimir:
+            self.assertEqual(d.main(), 0)
+        api.assert_not_called()
+        token.assert_not_called()
+        imprimir.assert_called_once()
+
+
+class TestRegistroDeEjecucion(unittest.TestCase):
+    def test_actualizar_solo_su_linea(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "c.jsonl"
+            otra = '{"clave":"A-1",  "inicio":"x"}'
+            ruta.write_text(otra + '\nrota\n{"clave": "A-2", "inicio": "y"}\n')
+            d.actualizar_consumo(ruta, "A-2", "y", {"resultado": "ok"})
+            lineas = ruta.read_text().splitlines()
+            self.assertEqual(lineas[:2], [otra, "rota"])
+            self.assertEqual(json.loads(lineas[2])["resultado"], "ok")
+
+    def ejecutar_main(self, verificar=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp)
+            (ruta / "scripts").mkdir()
+            (ruta / "scripts" / "prompt-agente.md").write_text("{clave}")
+            t = {"clave": "CONV-1", "tipo": "Task", "resumen": "r", "talla": d.TALLAS["talla-s"]}
+
+            def falso(*a, **kw):
+                (ruta / "CONV-1-resultado.json").write_text('{"resultado": "ok"}')
+                kw["stdout"].write(json.dumps({"total_cost_usd": 0.4,
+                                               "subagent_stats": {"by_type": {"revisor": 1}}}))
+                return mock.Mock(returncode=0)
+
+            dobles = {n: mock.DEFAULT for n in (
+                "comentar", "cargar_token", "reclamar", "anotar_presupuesto", "cerrar_en_jira", "log",
+                "bloquear", "anotar_coste_real", "limpiar")}
+            with mock.patch.multiple(d, LOGS=ruta, CONSUMO=ruta / "c.jsonl", PAUSA=ruta / "p", **dobles), \
+                    mock.patch.object(d, "siguiente_ticket", return_value=t), \
+                    mock.patch.object(d, "preparar_worktree", return_value=(ruta, "rama")), \
+                    mock.patch.object(d, "verificar", side_effect=verificar), \
+                    mock.patch.object(d, "publicar", return_value=("1.0.0", "url")), \
+                    mock.patch.object(d.sys, "argv", ["x"]), \
+                    mock.patch.object(d.subprocess, "run", side_effect=falso):
+                d.main()
+            return d.leer_consumo(ruta / "c.jsonl")[0]
+
+    def test_main_guarda_los_campos_nuevos(self):
+        r = self.ejecutar_main()
+        self.assertEqual((r["resultado"], r["verde_primera"], r["rondas_revisor"], r["tope"]), ("ok", True, 1, 1.10))
+        self.assertIn("tokens", r)
+
+    def test_main_con_tests_en_rojo(self):
+        r = self.ejecutar_main(verificar=RuntimeError("rojo"))
+        self.assertEqual((r["resultado"], r["verde_primera"]), ("fallo", False))
+
+
 if __name__ == "__main__":
     unittest.main()

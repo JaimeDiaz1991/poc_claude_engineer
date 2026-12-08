@@ -33,12 +33,33 @@ con el motivo (y el enlace al run, si lo hay) y cómo relanzar la publicación.
 Uso:
   python3 scripts/despachador.py            # procesa un ticket, si hay
   python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería y el consumo
-  python3 scripts/despachador.py --estado   # consumo de hoy, de las últimas 5 h y de la semana
+  python3 scripts/despachador.py --estado   # consumo, reserva, franja, pausas y sesión
+  python3 scripts/despachador.py --pausar 3 # no arranca nada en 3 horas (logs/pausa-manual)
+  python3 scripts/despachador.py --reanudar # quita la pausa manual
+  python3 scripts/despachador.py --consumo  # calibración por talla (sin Jira ni red)
+  python3 scripts/despachador.py --estimar  # solo propone talla a los tickets sin ella
 
 Ritmo: solo coge tickets con etiqueta de talla (talla-xs, talla-s, talla-m, talla-l; talla-xl
-no se despacha) y solo si su coste medio cabe en los presupuestos de día, ventana de 5 h y
+no se despacha) y solo si su coste estimado (media móvil del real) cabe en los presupuestos de día, ventana de 5 h y
 semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
+
+Configuración (CONV-22, scripts/config_despachador.py): config/despachador.json (plan,
+presupuestos, reinicio, descanso, modelo, tareas); las variables DESPACHADOR_PRESUPUESTO_* y
+DESPACHADOR_REINICIO mandan sobre el fichero.
+
+Horarios y reserva (CONV-24, scripts/horarios.py), también en config/despachador.json:
+  franjas: {"permitidas": [...], "prohibidas": [...]} en hora de Europe/Madrid. Solo noches y findes:
+    {"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}
+  Fuera del horario laboral:
+    {"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}
+  reserva_pct (40): parte de la cuota estimada del plan que nunca se toca; el tope de 5 h y de semana
+    es min(presupuesto, cuota * (1 - reserva_pct / 100)).
+  pausa_sesion_interactiva (false): no arranca si hay un claude abierto en una terminal.
+Nada de esto interrumpe un ticket ya en marcha.
+
+Costes (CONV-30, scripts/costes.py): al reclamar un ticket fija su presupuesto en Jira y, al
+terminar cada ejecución, anota el coste real (EUR imputados, % de cuota y tokens).
 
 Variables de entorno opcionales (sin ellas, comportamiento de siempre en el Mac; las usa el
 workflow .github/workflows/despachador.yml): DESPACHADOR_PROYECTOS (p. ej. CONV), DESPACHADOR_LOGS,
@@ -56,18 +77,27 @@ import base64
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import time
 import unicodedata
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
+import config_despachador  # noqa: E402
+import estimar_talla  # noqa: E402
+import costes  # noqa: E402
+import horarios  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -158,7 +188,7 @@ T_EN_CURSO, T_POR_HACER, T_LISTO = "En curso", "Por hacer", "Listo"
 class Talla:
     nombre: str
     puntos: int
-    coste_medio: float      # $eq medio medido de los tickets de esa talla
+    coste_medio: float      # $eq por defecto hasta tener 3 muestras reales
     tope: float             # --max-budget-usd: corta el agente si se dispara
     flujo: str              # instrucciones de flujo para esa talla
 
@@ -179,30 +209,34 @@ ETIQUETA_XL = "talla-xl"                                 # no se despacha: hay q
 
 MODELO_AGENTE = "sonnet"                                 # nunca Opus en automático
 DESCANSO_ENTRE_TICKETS = 20 * 60                         # segundos entre el inicio de dos tickets
-DIAS = {"lun": 0, "mar": 1, "mie": 2, "jue": 3, "vie": 4, "sab": 5, "dom": 6}
+RUTA_CONFIG = RAIZ_DESPACHADOR / "config" / "despachador.json"
 
 
 @dataclass(frozen=True)
 class Presupuesto:
     dia: float = 6.0          # $eq por día natural
     semana: float = 35.0      # $eq por semana de cuota (≈30 % de la semana; el resto es para ti)
-    ventana_5h: float = 4.0   # $eq por ventana móvil de 5 h (≈ la mitad de lo que da una ventana)
+    ventana_5h: Optional[float] = 4.0  # $eq por ventana móvil de 5 h; None = sin ventana (plan api)
     reinicio: tuple = (4, 9)  # día de la semana (0=lunes) y hora del reinicio semanal de la cuota
+    descanso: float = DESCANSO_ENTRE_TICKETS  # segundos
+    reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
+    reserva_semana: Optional[float] = None
+
+
+def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
+    def recorte(presupuesto, cuota):
+        if presupuesto is None or cuota is None:
+            return None
+        libre = cuota * (100 - c.reserva_pct) / 100
+        return libre if libre < presupuesto else None
+
+    return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60,
+                       recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana))
 
 
 def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
-    """DESPACHADOR_PRESUPUESTO_DIA / _SEMANA / _5H y DESPACHADOR_REINICIO («vie 09»)."""
-    def num(clave, defecto):
-        v = (env.get(clave) or "").strip().replace(",", ".")
-        return float(v) if v else defecto
-    reinicio = Presupuesto.reinicio
-    texto = (env.get("DESPACHADOR_REINICIO") or "").strip().lower()
-    if texto:
-        dia, _, hora = texto.partition(" ")
-        reinicio = (DIAS[dia[:3]], int(hora.split(":")[0] or 0))
-    return Presupuesto(num("DESPACHADOR_PRESUPUESTO_DIA", Presupuesto.dia),
-                       num("DESPACHADOR_PRESUPUESTO_SEMANA", Presupuesto.semana),
-                       num("DESPACHADOR_PRESUPUESTO_5H", Presupuesto.ventana_5h), reinicio)
+    """Perfil por defecto con DESPACHADOR_PRESUPUESTO_* y DESPACHADOR_REINICIO, sin fichero."""
+    return presupuesto_de_config(config_despachador.cargar(None, env))
 
 
 def talla_de(etiquetas) -> Optional[Talla]:
@@ -224,29 +258,89 @@ def gastado(registros: list[dict], desde: dt.datetime) -> float:
     return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
+def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
+    """Las N ejecuciones válidas más recientes de la talla, una por ticket (la última)."""
+    por_clave = {}
+    for r in sorted(registros, key=lambda r: r.get("inicio", "")):
+        if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0:
+            por_clave[r.get("clave")] = r
+    return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
+
+
+def coste_estimado(talla: Talla, registros: list[dict]) -> float:
+    """Media móvil del coste real (sin pasar del tope); con menos de 3 muestras, el valor por defecto."""
+    costes_reales = [r["coste"] for r in muestras(registros, talla)]
+    if len(costes_reales) < 3:
+        return talla.coste_medio
+    return min(statistics.mean(costes_reales), talla.tope)
+
+
+def talla_calibrada(talla: Talla, registros: list[dict]) -> Talla:
+    return replace(talla, coste_medio=coste_estimado(talla, registros))
+
+
+def aviso_talla(registros: list[dict], talla: Talla) -> None:
+    en_tope = [str(r.get("clave")) for r in muestras(registros, talla, 3) if r["coste"] >= talla.tope]
+    if len(en_tope) >= 2:
+        log(f"Aviso: posible talla mal asignada ({talla.nombre}): {', '.join(en_tope)} llegaron al tope.")
+        return
+    # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
+    veces = Counter(str(r.get("clave")) for r in registros
+                    if r.get("talla") == talla.nombre and not r.get("limite")
+                    and (r.get("coste") or 0) >= talla.tope)
+    for clave, n in veces.items():
+        if n >= 2:
+            log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
+
+
+def tabla_consumo(registros: list[dict]) -> str:
+    fila = "{:<6}{:>9}{:>8}{:>8}  {:<20}{:>6}{:>9}"
+    filas = [fila.format("Talla", "Muestras", "Media", "Desv.", "Estimación", "Tope", "% tope")]
+    for talla in TALLAS.values():
+        c = [r["coste"] for r in muestras(registros, talla)]
+        media = statistics.mean(c) if c else None
+        origen = "medida" if len(c) >= 3 else "por defecto"
+        filas.append(fila.format(
+            talla.nombre, len(c), "-" if media is None else f"{media:.2f}",
+            f"{statistics.stdev(c):.2f}" if len(c) >= 2 else "-",
+            f"{coste_estimado(talla, registros):.2f} ({origen})", f"{talla.tope:.2f}",
+            "-" if media is None else f"{media / talla.tope:.0%}"))
+    return "\n".join(filas)
+
+
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?"""
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
-        if (ahora - ultimo).total_seconds() < DESCANSO_ENTRE_TICKETS:
+        if (ahora - ultimo).total_seconds() < p.descanso:
             return False, "descanso entre tickets"
-    medio = talla.coste_medio
+    medio = coste_estimado(talla, registros)
     limites = (
-        ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia),
-        ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h),
-        ("semana", inicio_semana(ahora, p.reinicio), p.semana),
+        ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia, None),
+        ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h, p.reserva_5h),
+        ("semana", inicio_semana(ahora, p.reinicio), p.semana, p.reserva_semana),
     )
-    for nombre, desde, tope in limites:
+    for nombre, desde, tope, reserva in limites:
+        if reserva is not None:
+            g = gastado(registros, desde)
+            if g + medio > reserva:
+                corto = nombre.replace("ventana de ", "")
+                return False, f"reserva alcanzada ({corto}: {g:.2f} + {medio:.2f} > {reserva:.2f} $eq)"
+        elif tope is None:
+            continue
         g = gastado(registros, desde)
-        if g + medio > tope:
+        if tope is not None and g + medio > tope:
             return False, f"presupuesto de {nombre} ({g:.2f} + {medio:.2f} > {tope:.2f} $eq)"
     return True, "ok"
 
 
 def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
+    ventana = p.ventana_5h if p.reserva_5h is None else p.reserva_5h
+    semana = p.semana if p.reserva_semana is None else p.reserva_semana
     return (f"Consumo: hoy {gastado(registros, ahora.replace(hour=0, minute=0, second=0)):.2f}/{p.dia:.2f}, "
-            f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{p.ventana_5h:.2f}, "
-            f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{p.semana:.2f} $eq")
+            + ("" if ventana is None else
+               f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{ventana:.2f}, ") +
+            f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{semana:.2f} $eq")
 
 
 def leer_consumo(ruta: Path) -> list[dict]:
@@ -264,6 +358,21 @@ def leer_consumo(ruta: Path) -> list[dict]:
 def anotar_consumo(ruta: Path, registro: dict) -> None:
     with open(ruta, "a") as f:
         f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+
+def actualizar_consumo(ruta: Path, clave: str, inicio: str, campos: dict) -> None:
+    """Completa el registro de una ejecución; las demás líneas quedan como estaban."""
+    lineas = ruta.read_text().splitlines(keepends=True)
+    for i, linea in enumerate(lineas):
+        try:
+            r = json.loads(linea)
+        except json.JSONDecodeError:
+            continue
+        if r.get("clave") == clave and r.get("inicio") == inicio:
+            lineas[i] = json.dumps({**r, **campos}, ensure_ascii=False) + "\n"
+    temporal = ruta.with_suffix(".tmp")
+    temporal.write_text("".join(lineas))
+    temporal.replace(ruta)
 
 
 def leer_salida_claude(log_agente: Path) -> dict:
@@ -866,8 +975,41 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     return {
         "clave": clave, "resumen": f["summary"], "descripcion": f.get("description") or "(sin descripción)",
         "tipo": f["issuetype"]["name"], "comentarios": comentarios or "(sin comentarios)",
-        "talla": talla_de(elegido["etiquetas"]),
+        "talla": talla_calibrada(talla_de(elegido["etiquetas"]), registros),
     }
+
+
+def proponer_tallas(aceptar_auto: bool) -> None:
+    """Paso previo (CONV-26): propone talla a los pendientes que no la tienen. Un fallo aquí
+    se anota y no detiene el despacho."""
+    etiquetas_talla = [*TALLAS, ETIQUETA_XL,
+                       *(estimar_talla.PREFIJO_PROPUESTA + t for t in ("xs", "s", "m", "l", "xl"))]
+    jql = (f'project IN ({", ".join(PROYECTOS)}) AND status = "To Do" AND (labels IS EMPTY OR '
+           f'labels NOT IN ({", ".join([*etiquetas_talla, ETIQUETA_BLOQUEO])})) ORDER BY created ASC')
+    try:
+        issues = api("GET", "/rest/api/2/search/jql", params={
+            "jql": jql, "fields": "summary,description,labels", "maxResults": "50"})["issues"]
+    except Exception as e:
+        log(f"No pude buscar tickets sin talla: {e}")
+        return
+    for i in issues:
+        clave, f = i["key"], i["fields"]
+        if not estimar_talla.necesita_estimacion(f.get("labels"), ETIQUETA_BLOQUEO):
+            continue
+        etiqueta, comentario = estimar_talla.decidir(
+            estimar_talla.estimar(f.get("summary"), f.get("description")), aceptar_auto)
+        ruta = f"/rest/api/2/issue/{clave}"
+        try:
+            # Primero la etiqueta: evita repetir el comentario en cada pasada.
+            api("PUT", ruta, {"update": {"labels": [{"add": etiqueta}]}})
+            try:
+                api("POST", f"{ruta}/comment", {"body": comentario})
+            except Exception:
+                api("PUT", ruta, {"update": {"labels": [{"remove": etiqueta}]}})
+                raise
+            log(f"{clave}: {etiqueta}.")
+        except Exception as e:
+            log(f"No pude proponer talla a {clave}: {e}")
 
 
 def reclamar(t: dict) -> None:
@@ -901,18 +1043,26 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     with open(log_agente, "w") as salida:
         r = subprocess.run(
             ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-             "--model", MODELO_AGENTE, "--max-budget-usd", f"{talla.tope:.2f}",
+             "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
              "--add-dir", str(LOGS), "--output-format", "json"],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
             env=entorno_agente(os.environ))
     salida_json = leer_salida_claude(log_agente)
     limite = salida_json.get("api_error") == "usage_limit_reached"
+    subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
+    try:
+        tokens = costes.ejecucion_desde_log(log_agente)["tokens"]
+    except Exception:
+        tokens = None
+    t["inicio"] = inicio.isoformat(timespec="seconds")
     anotar_consumo(CONSUMO, {
-        "inicio": inicio.isoformat(timespec="seconds"), "clave": t["clave"], "talla": talla.nombre,
+        "inicio": t["inicio"], "clave": t["clave"], "talla": talla.nombre,
         "coste": round(float(salida_json.get("total_cost_usd") or 0), 4),
         "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
-        "limite": limite, "subagentes": (salida_json.get("subagent_stats") or {}).get("by_type", {}),
+        "limite": limite, "subagentes": subagentes,
+        "tope": talla.tope, "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     })
+    aviso_talla(leer_consumo(CONSUMO), talla)
     if limite:
         texto = salida_json.get("result", "")
         raise ErrorLimiteUso(texto, hora_de_reinicio(texto, dt.datetime.now()))
@@ -923,8 +1073,9 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     datos = json.loads(resultado.read_text())
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
+    coste = salida_json.get("total_cost_usd") or 0
     comentar(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
-                         f"{salida_json.get('total_cost_usd') or 0:.2f} $eq):\n\n{datos.get('resumen', '')}\n\n"
+                         f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}")
     return datos
 
@@ -1064,8 +1215,122 @@ def limpiar(t: dict, ruta: Path, rama: str) -> None:
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
 
 
+# --- Costes por ticket -----------------------------------------------------------------------
+# Son informativos: ningún fallo aquí puede cambiar el resultado del ticket.
+def anotar_presupuesto(t: dict) -> None:
+    try:
+        registro = costes.registrar(t["clave"], api, talla=t.get("talla") or TALLAS["talla-m"], log=log)
+        if registro:  # el comentario de resultado usa los mismos factores que el presupuesto
+            t["factores_coste"] = costes.factores_de(registro, None)
+    except Exception as e:
+        log(f"No pude anotar el presupuesto de {t['clave']}: {e}")
+
+
+def anotar_coste_real(t: dict, log_agente: Path) -> None:
+    try:
+        if not log_agente.exists():  # el agente no llegó a lanzarse
+            return
+        costes.registrar(t["clave"], api, ejecuciones=[costes.ejecucion_desde_log(log_agente)], log=log)
+    except Exception as e:
+        log(f"No pude anotar el coste de {t['clave']}: {e}")
+
+
+def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict]) -> None:
+    if "inicio" not in t:  # el agente no dejó registro
+        return
+    try:
+        propio = [r for r in leer_consumo(CONSUMO)
+                  if r.get("clave") == t["clave"] and r.get("inicio") == t["inicio"]]
+        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") for r in previos)
+        verde = bool(verificado and not repetido and propio and propio[-1].get("rondas_revisor", 0) <= 1)
+        actualizar_consumo(CONSUMO, t["clave"], t["inicio"], {"resultado": resultado, "verde_primera": verde})
+    except Exception as e:
+        log(f"No pude anotar el resultado de {t['clave']}: {e}")
+
+
 # --- Principal -----------------------------------------------------------------------------
-def main() -> int:
+def salida_ps() -> str:
+    return subprocess.run(["ps", "-axww", "-o", "pid=,tty=,command="], capture_output=True,
+                          text=True, errors="replace", timeout=10, check=True).stdout
+
+
+def sesion_abierta() -> bool:
+    try:
+        return horarios.hay_sesion_interactiva(salida_ps())
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"Aviso: no puedo comprobar si hay una sesión interactiva ({e}); sigo.")
+        return False
+
+
+def pausar(texto: str, momento: dt.datetime) -> int:
+    try:
+        horas = float(texto.replace(",", "."))
+        if not (math.isfinite(horas) and horas > 0):
+            raise ValueError
+        hasta = (momento + dt.timedelta(hours=horas)).astimezone(horarios.ZONA)
+    except (ValueError, OverflowError):
+        log(f"Horas no válidas {texto!r}: usa un número mayor que 0, p. ej. «pausar 3».")
+        return 1
+    horarios.escribir_pausa(LOGS / "pausa-manual", hasta)
+    log(f"Despachador en pausa manual hasta {hasta:%Y-%m-%d %H:%M} (hora de Madrid).")
+    return 0
+
+
+def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime) -> str:
+    p = presupuesto_de_config(config)
+    if config.cuota_semana is None:
+        reserva = "no se aplica (plan sin cuota)"
+    else:
+        recorta = p.reserva_5h is not None or p.reserva_semana is not None
+        reserva = (f"{config.reserva_pct:g} % de la cuota para tu uso "
+                   f"({'recorta el presupuesto' if recorta else 'el presupuesto ya la respeta'})")
+    manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
+    limite = leer_pausa(PAUSA)
+    if not config.pausa_sesion_interactiva:
+        sesion = "desactivada"
+    else:
+        sesion = "activada, hay una sesión abierta" if sesion_abierta() else "activada, sin sesión abierta"
+    return "\n".join((
+        estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
+        f"Reserva: {reserva}",
+        f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
+        "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
+        "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
+        f"Pausa por sesión interactiva: {sesion}",
+    ))
+
+
+def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
+    """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
+    if "--consumo" in sys.argv:
+        print(tabla_consumo(leer_consumo(CONSUMO)))
+        return 0
+    momento = reloj() if reloj else dt.datetime.now().astimezone()
+    ahora = momento.astimezone().replace(tzinfo=None)
+    if "--pausar" in sys.argv:
+        resto = sys.argv[sys.argv.index("--pausar") + 1:]
+        return pausar(resto[0] if resto else "", momento)
+    if "--reanudar" in sys.argv:
+        horarios.borrar_pausa(LOGS / "pausa-manual")
+        log("Pausa manual quitada.")
+        return 0
+    if "--estado" in sys.argv:
+        try:
+            config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        except config_despachador.ErrorConfig as e:
+            log(f"Configuración incorrecta: {e}")
+            return 1
+        print(informe_estado(config, momento, ahora))
+        return 0
+    if "--estimar" in sys.argv:  # solo proponer tallas (lo usa el workflow de la nube)
+        try:
+            config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        except config_despachador.ErrorConfig as e:
+            log(f"Configuración incorrecta: {e}")
+            return 1
+        cargar_token()
+        proponer_tallas(config.aceptar_talla_auto)
+        return 0
     LOGS.mkdir(parents=True, exist_ok=True)
     cerrojo = open(LOGS / "despachador.lock", "w")
     try:
@@ -1074,18 +1339,34 @@ def main() -> int:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
 
-    ahora = dt.datetime.now()
+    manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)
-    if pausa and ahora < pausa and "--simular" not in sys.argv:
+    if not manual and pausa and ahora < pausa and "--simular" not in sys.argv:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
         return 0
-    presupuesto = presupuesto_desde_env(os.environ)
+    try:
+        config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+    except config_despachador.ErrorConfig as e:
+        log(f"Configuración incorrecta, no arranco: {e}")
+        return 1
+    presupuesto = presupuesto_de_config(config)
     registros = leer_consumo(CONSUMO)
-    if "--estado" in sys.argv:
-        print(estado_presupuesto(registros, ahora, presupuesto))
+    motivo = None
+    if manual:
+        motivo = f"Despachador en pausa manual hasta {manual:%Y-%m-%d %H:%M}."
+    elif not horarios.en_franja(momento, config.franjas):
+        motivo = "Fuera de franja: no arranco nada."
+    elif config.pausa_sesion_interactiva and sesion_abierta():
+        motivo = "Hay una sesión interactiva de Claude abierta: no arranco nada."
+    if motivo:
+        log(motivo)
+        if "--simular" in sys.argv:
+            escribir_salida(None, os.environ)
         return 0
 
     cargar_token()
+    if "--simular" not in sys.argv:
+        proponer_tallas(config.aceptar_talla_auto)
     t = siguiente_ticket(registros, presupuesto, ahora)
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
@@ -1099,21 +1380,29 @@ def main() -> int:
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama = None, ""
+    t["modelo"] = config.modelo
     reclamar(t)
+    anotar_presupuesto(t)
+    final, verificado = "fallo", False
     try:
         ruta, rama = preparar_worktree(t)
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         verificar(ruta)
+        verificado = True
         version, url_pr = publicar(t, ruta, rama, datos)
         cerrar_en_jira(t, version, url_pr)
+        final = "ok"
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorLimiteUso as e:
+        final = "limite"
         soltar_por_limite(t, e)
         return 0
     except Exception as e:
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1
     finally:
+        anotar_resultado(t, final, verificado, registros)
+        anotar_coste_real(t, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
     return 0
