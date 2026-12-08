@@ -40,6 +40,10 @@ no se despacha) y solo si su coste medio cabe en los presupuestos de día, venta
 semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
 
+Configuración (CONV-22, scripts/config_despachador.py): config/despachador.json (plan,
+presupuestos, reinicio, descanso, modelo, tareas); las variables DESPACHADOR_PRESUPUESTO_* y
+DESPACHADOR_REINICIO mandan sobre el fichero.
+
 Costes (CONV-30, scripts/costes.py): al reclamar un ticket fija su presupuesto en Jira y, al
 terminar cada ejecución, anota el coste real (EUR imputados, % de cuota y tokens).
 
@@ -73,6 +77,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
+import config_despachador  # noqa: E402
 import costes  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -185,30 +190,25 @@ ETIQUETA_XL = "talla-xl"                                 # no se despacha: hay q
 
 MODELO_AGENTE = "sonnet"                                 # nunca Opus en automático
 DESCANSO_ENTRE_TICKETS = 20 * 60                         # segundos entre el inicio de dos tickets
-DIAS = {"lun": 0, "mar": 1, "mie": 2, "jue": 3, "vie": 4, "sab": 5, "dom": 6}
+RUTA_CONFIG = RAIZ_DESPACHADOR / "config" / "despachador.json"
 
 
 @dataclass(frozen=True)
 class Presupuesto:
     dia: float = 6.0          # $eq por día natural
     semana: float = 35.0      # $eq por semana de cuota (≈30 % de la semana; el resto es para ti)
-    ventana_5h: float = 4.0   # $eq por ventana móvil de 5 h (≈ la mitad de lo que da una ventana)
+    ventana_5h: Optional[float] = 4.0  # $eq por ventana móvil de 5 h; None = sin ventana (plan api)
     reinicio: tuple = (4, 9)  # día de la semana (0=lunes) y hora del reinicio semanal de la cuota
+    descanso: float = DESCANSO_ENTRE_TICKETS  # segundos
+
+
+def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
+    return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60)
 
 
 def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
-    """DESPACHADOR_PRESUPUESTO_DIA / _SEMANA / _5H y DESPACHADOR_REINICIO («vie 09»)."""
-    def num(clave, defecto):
-        v = (env.get(clave) or "").strip().replace(",", ".")
-        return float(v) if v else defecto
-    reinicio = Presupuesto.reinicio
-    texto = (env.get("DESPACHADOR_REINICIO") or "").strip().lower()
-    if texto:
-        dia, _, hora = texto.partition(" ")
-        reinicio = (DIAS[dia[:3]], int(hora.split(":")[0] or 0))
-    return Presupuesto(num("DESPACHADOR_PRESUPUESTO_DIA", Presupuesto.dia),
-                       num("DESPACHADOR_PRESUPUESTO_SEMANA", Presupuesto.semana),
-                       num("DESPACHADOR_PRESUPUESTO_5H", Presupuesto.ventana_5h), reinicio)
+    """Perfil por defecto con DESPACHADOR_PRESUPUESTO_* y DESPACHADOR_REINICIO, sin fichero."""
+    return presupuesto_de_config(config_despachador.cargar(None, env))
 
 
 def talla_de(etiquetas) -> Optional[Talla]:
@@ -234,7 +234,7 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?"""
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
-        if (ahora - ultimo).total_seconds() < DESCANSO_ENTRE_TICKETS:
+        if (ahora - ultimo).total_seconds() < p.descanso:
             return False, "descanso entre tickets"
     medio = talla.coste_medio
     limites = (
@@ -243,6 +243,8 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
         ("semana", inicio_semana(ahora, p.reinicio), p.semana),
     )
     for nombre, desde, tope in limites:
+        if tope is None:
+            continue
         g = gastado(registros, desde)
         if g + medio > tope:
             return False, f"presupuesto de {nombre} ({g:.2f} + {medio:.2f} > {tope:.2f} $eq)"
@@ -251,7 +253,8 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
 
 def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
     return (f"Consumo: hoy {gastado(registros, ahora.replace(hour=0, minute=0, second=0)):.2f}/{p.dia:.2f}, "
-            f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{p.ventana_5h:.2f}, "
+            + ("" if p.ventana_5h is None else
+               f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{p.ventana_5h:.2f}, ") +
             f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{p.semana:.2f} $eq")
 
 
@@ -907,7 +910,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     with open(log_agente, "w") as salida:
         r = subprocess.run(
             ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-             "--model", MODELO_AGENTE, "--max-budget-usd", f"{talla.tope:.2f}",
+             "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
              "--add-dir", str(LOGS), "--output-format", "json"],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
             env=entorno_agente(os.environ))
@@ -1106,7 +1109,12 @@ def main() -> int:
     if pausa and ahora < pausa and "--simular" not in sys.argv:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
         return 0
-    presupuesto = presupuesto_desde_env(os.environ)
+    try:
+        config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+    except config_despachador.ErrorConfig as e:
+        log(f"Configuración incorrecta, no arranco: {e}")
+        return 1
+    presupuesto = presupuesto_de_config(config)
     registros = leer_consumo(CONSUMO)
     if "--estado" in sys.argv:
         print(estado_presupuesto(registros, ahora, presupuesto))
@@ -1126,6 +1134,7 @@ def main() -> int:
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama = None, ""
+    t["modelo"] = config.modelo
     reclamar(t)
     anotar_presupuesto(t)
     try:

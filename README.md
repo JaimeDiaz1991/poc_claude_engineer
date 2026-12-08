@@ -117,10 +117,36 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 | `talla-xl` | — | — | No se despacha: hay que partirlo |
 
 - «$eq» es el `total_cost_usd` que devuelve `claude -p`: con suscripción no se paga, pero mide el consumo de cuota. Cada ejecución se anota en `logs/consumo.jsonl`.
-- Presupuestos por defecto: 6 $eq al día, 4 $eq por ventana móvil de 5 h y 35 $eq por semana (reinicio el viernes a las 9). Se cambian con `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` (p. ej. `vie 09`). Entre el inicio de dos tickets hay 20 min de descanso. Si el primer ticket no cabe, prueba con uno más pequeño.
-- El agente usa siempre `--model sonnet`, recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
+- Los presupuestos, el reinicio semanal, el descanso entre tickets y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
+- El agente usa el modelo configurado (`sonnet` por defecto), recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
+
+### Configuración y perfil de plan
+
+`config/despachador.json` se lee en cada arranque. El repo es público: no pongas datos personales. Si está mal (JSON roto, clave desconocida, número negativo, reinicio mal escrito), el despachador no arranca y dice qué corregir. Para comprobarlo: `python3 scripts/despachador.py --estado` (sin una pausa activa ni otro despachador en marcha, que salen antes de leer la configuración).
+
+| Clave | Qué es | Por defecto |
+|---|---|---|
+| `plan` | `pro`, `max5`, `max20` o `api` | `pro` |
+| `presupuestos` | `dia`, `5h` y `semana` en $eq; solo lo que quieras cambiar del perfil | `{}` |
+| `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 09` | el del perfil |
+| `descanso_minutos` | Entre el inicio de dos tickets | 20 |
+| `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
+| `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
+
+| Perfil | Día | 5 h | Semana | Reinicio |
+|---|---|---|---|---|
+| `pro` | 6 | 4 | 35 | viernes 9 |
+| `max5` | 30 | 20 | 175 | viernes 9 |
+| `max20` | 120 | 80 | 700 | viernes 9 |
+| `api` | 5 | sin ventana | 25 | no hay cuota (la semana de gasto empieza el lunes) |
+
+**El perfil `pro`** (el de por defecto) deja al despachador gastar como mucho 6 $eq al día, 4 $eq en cualquier ventana de 5 h (≈ la mitad de lo que da una ventana) y 35 $eq por semana (≈ 30 % de la cuota semanal); el resto queda para tu uso. Las cifras de `max5` y `max20` son las de `pro` multiplicadas por 5 y por 20: son orientativas, recalíbralas con tu consumo real. En `api` solo hay topes de gasto (día y semana) y no se admite `presupuestos.5h`.
+
+**Hora de reinicio real**: el despachador no puede consultarla. Mírala en Claude, **Ajustes > Uso** (límite semanal), y anótala a mano en `reinicio` como día y hora local en punto (si cae a y pico, redondea hacia arriba). Revísala si cambias de plan.
+
+Las variables `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` mandan sobre el fichero (útil en Actions), también en `api`: si defines allí la de 5 h o la de reinicio, se aplican.
 
 ### Coste por ticket (presupuesto y real)
 
