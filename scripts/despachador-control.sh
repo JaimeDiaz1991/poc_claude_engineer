@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Enciende, apaga o consulta el despachador automático de tickets de Jira.
-# Uso: ./scripts/despachador-control.sh encender | apagar | estado | log
+# Uso: ./scripts/despachador-control.sh encender | apagar | estado | log | consumo
 set -euo pipefail
 ETIQUETA="dev.agentes-lab.despachador"
 DESTINO="$HOME/Library/LaunchAgents/$ETIQUETA.plist"
@@ -18,7 +18,9 @@ case "${1:-estado}" in
     echo "Despachador apagado." ;;
   estado)
     if launchctl print "gui/$(id -u)/$ETIQUETA" >/dev/null 2>&1; then echo "Encendido"; else echo "Apagado"; fi ;;
+  consumo)
+    python3 scripts/despachador.py --consumo ;;
   log)
     tail -n 40 logs/despachador.log ;;
-  *) echo "Uso: $0 encender | apagar | estado | log"; exit 1 ;;
+  *) echo "Uso: $0 encender | apagar | estado | log | consumo"; exit 1 ;;
 esac
