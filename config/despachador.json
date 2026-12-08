@@ -7,5 +7,6 @@
   "tareas": {},
   "franjas": {},
   "reserva_pct": 40,
-  "pausa_sesion_interactiva": false
+  "pausa_sesion_interactiva": false,
+  "aceptar_talla_auto": false
 }

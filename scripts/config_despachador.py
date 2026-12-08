@@ -29,7 +29,7 @@ PERFILES = {
 }
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
-          "franjas", "reserva_pct", "pausa_sesion_interactiva")
+          "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto")
 CLAVES_PRESUPUESTOS = ("dia", "5h", "semana")
 CLAVES_TAREA = ("horario", "tope")
 CLAVES_FRANJAS = ("permitidas", "prohibidas")
@@ -58,6 +58,7 @@ class Config:
     pausa_sesion_interactiva: bool = False
     cuota_5h: Optional[float] = None
     cuota_semana: Optional[float] = None
+    aceptar_talla_auto: bool = False
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -177,6 +178,9 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     pausa_sesion = datos.get("pausa_sesion_interactiva", False)
     if not isinstance(pausa_sesion, bool):
         raise ErrorConfig(f"{ruta}: pausa_sesion_interactiva: usa true o false, no {pausa_sesion!r}")
+    talla_auto = datos.get("aceptar_talla_auto", False)
+    if not isinstance(talla_auto, bool):
+        raise ErrorConfig(f"{ruta}: aceptar_talla_auto: usa true o false, no {talla_auto!r}")
 
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -188,4 +192,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
 
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
-                  valores["cuota_5h"], valores["cuota_semana"])
+                  valores["cuota_5h"], valores["cuota_semana"], talla_auto)

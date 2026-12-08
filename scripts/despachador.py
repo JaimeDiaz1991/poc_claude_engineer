@@ -37,6 +37,7 @@ Uso:
   python3 scripts/despachador.py --pausar 3 # no arranca nada en 3 horas (logs/pausa-manual)
   python3 scripts/despachador.py --reanudar # quita la pausa manual
   python3 scripts/despachador.py --consumo  # calibración por talla (sin Jira ni red)
+  python3 scripts/despachador.py --estimar  # solo propone talla a los tickets sin ella
 
 Ritmo: solo coge tickets con etiqueta de talla (talla-xs, talla-s, talla-m, talla-l; talla-xl
 no se despacha) y solo si su coste estimado (media móvil del real) cabe en los presupuestos de día, ventana de 5 h y
@@ -94,6 +95,7 @@ from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
+import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
 
@@ -977,6 +979,39 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     }
 
 
+def proponer_tallas(aceptar_auto: bool) -> None:
+    """Paso previo (CONV-26): propone talla a los pendientes que no la tienen. Un fallo aquí
+    se anota y no detiene el despacho."""
+    etiquetas_talla = [*TALLAS, ETIQUETA_XL,
+                       *(estimar_talla.PREFIJO_PROPUESTA + t for t in ("xs", "s", "m", "l", "xl"))]
+    jql = (f'project IN ({", ".join(PROYECTOS)}) AND status = "To Do" AND (labels IS EMPTY OR '
+           f'labels NOT IN ({", ".join([*etiquetas_talla, ETIQUETA_BLOQUEO])})) ORDER BY created ASC')
+    try:
+        issues = api("GET", "/rest/api/2/search/jql", params={
+            "jql": jql, "fields": "summary,description,labels", "maxResults": "50"})["issues"]
+    except Exception as e:
+        log(f"No pude buscar tickets sin talla: {e}")
+        return
+    for i in issues:
+        clave, f = i["key"], i["fields"]
+        if not estimar_talla.necesita_estimacion(f.get("labels"), ETIQUETA_BLOQUEO):
+            continue
+        etiqueta, comentario = estimar_talla.decidir(
+            estimar_talla.estimar(f.get("summary"), f.get("description")), aceptar_auto)
+        ruta = f"/rest/api/2/issue/{clave}"
+        try:
+            # Primero la etiqueta: evita repetir el comentario en cada pasada.
+            api("PUT", ruta, {"update": {"labels": [{"add": etiqueta}]}})
+            try:
+                api("POST", f"{ruta}/comment", {"body": comentario})
+            except Exception:
+                api("PUT", ruta, {"update": {"labels": [{"remove": etiqueta}]}})
+                raise
+            log(f"{clave}: {etiqueta}.")
+        except Exception as e:
+            log(f"No pude proponer talla a {clave}: {e}")
+
+
 def reclamar(t: dict) -> None:
     jira("issue", "assign", t["clave"], jira("me"))
     jira("issue", "move", t["clave"], T_EN_CURSO)
@@ -1287,6 +1322,15 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
             return 1
         print(informe_estado(config, momento, ahora))
         return 0
+    if "--estimar" in sys.argv:  # solo proponer tallas (lo usa el workflow de la nube)
+        try:
+            config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        except config_despachador.ErrorConfig as e:
+            log(f"Configuración incorrecta: {e}")
+            return 1
+        cargar_token()
+        proponer_tallas(config.aceptar_talla_auto)
+        return 0
     LOGS.mkdir(parents=True, exist_ok=True)
     cerrojo = open(LOGS / "despachador.lock", "w")
     try:
@@ -1321,6 +1365,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 0
 
     cargar_token()
+    if "--simular" not in sys.argv:
+        proponer_tallas(config.aceptar_talla_auto)
     t = siguiente_ticket(registros, presupuesto, ahora)
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))

@@ -138,7 +138,7 @@ class TestMain(Base):
         self.config(**datos)
         momento = momento or madrid(7, 12)
         self.salida = self.dir / "salida"
-        nombres = ("cargar_token", "siguiente_ticket", "reclamar", "log")
+        nombres = ("cargar_token", "siguiente_ticket", "reclamar", "log", "proponer_tallas")
         with mock.patch.multiple(d, RUTA_CONFIG=self.ruta, LOGS=self.dir, PAUSA=self.dir / "pausa-hasta",
                                  CONSUMO=self.dir / "consumo.jsonl",
                                  **{n: mock.DEFAULT for n in nombres}) as m, \
