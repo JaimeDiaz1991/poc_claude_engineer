@@ -34,9 +34,10 @@ Uso:
   python3 scripts/despachador.py            # procesa un ticket, si hay
   python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería y el consumo
   python3 scripts/despachador.py --estado   # consumo de hoy, de las últimas 5 h y de la semana
+  python3 scripts/despachador.py --consumo  # calibración por talla (sin Jira ni red)
 
 Ritmo: solo coge tickets con etiqueta de talla (talla-xs, talla-s, talla-m, talla-l; talla-xl
-no se despacha) y solo si su coste medio cabe en los presupuestos de día, ventana de 5 h y
+no se despacha) y solo si su coste estimado (media móvil del real) cabe en los presupuestos de día, ventana de 5 h y
 semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
 
@@ -66,13 +67,15 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import time
 import unicodedata
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
@@ -169,7 +172,7 @@ T_EN_CURSO, T_POR_HACER, T_LISTO = "En curso", "Por hacer", "Listo"
 class Talla:
     nombre: str
     puntos: int
-    coste_medio: float      # $eq medio medido de los tickets de esa talla
+    coste_medio: float      # $eq por defecto hasta tener 3 muestras reales
     tope: float             # --max-budget-usd: corta el agente si se dispara
     flujo: str              # instrucciones de flujo para esa talla
 
@@ -230,13 +233,63 @@ def gastado(registros: list[dict], desde: dt.datetime) -> float:
     return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
+def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
+    """Las N ejecuciones válidas más recientes de la talla, una por ticket (la última)."""
+    por_clave = {}
+    for r in sorted(registros, key=lambda r: r.get("inicio", "")):
+        if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0:
+            por_clave[r.get("clave")] = r
+    return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
+
+
+def coste_estimado(talla: Talla, registros: list[dict]) -> float:
+    """Media móvil del coste real (sin pasar del tope); con menos de 3 muestras, el valor por defecto."""
+    costes_reales = [r["coste"] for r in muestras(registros, talla)]
+    if len(costes_reales) < 3:
+        return talla.coste_medio
+    return min(statistics.mean(costes_reales), talla.tope)
+
+
+def talla_calibrada(talla: Talla, registros: list[dict]) -> Talla:
+    return replace(talla, coste_medio=coste_estimado(talla, registros))
+
+
+def aviso_talla(registros: list[dict], talla: Talla) -> None:
+    en_tope = [str(r.get("clave")) for r in muestras(registros, talla, 3) if r["coste"] >= talla.tope]
+    if len(en_tope) >= 2:
+        log(f"Aviso: posible talla mal asignada ({talla.nombre}): {', '.join(en_tope)} llegaron al tope.")
+        return
+    # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
+    veces = Counter(str(r.get("clave")) for r in registros
+                    if r.get("talla") == talla.nombre and not r.get("limite")
+                    and (r.get("coste") or 0) >= talla.tope)
+    for clave, n in veces.items():
+        if n >= 2:
+            log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
+
+
+def tabla_consumo(registros: list[dict]) -> str:
+    fila = "{:<6}{:>9}{:>8}{:>8}  {:<20}{:>6}{:>9}"
+    filas = [fila.format("Talla", "Muestras", "Media", "Desv.", "Estimación", "Tope", "% tope")]
+    for talla in TALLAS.values():
+        c = [r["coste"] for r in muestras(registros, talla)]
+        media = statistics.mean(c) if c else None
+        origen = "medida" if len(c) >= 3 else "por defecto"
+        filas.append(fila.format(
+            talla.nombre, len(c), "-" if media is None else f"{media:.2f}",
+            f"{statistics.stdev(c):.2f}" if len(c) >= 2 else "-",
+            f"{coste_estimado(talla, registros):.2f} ({origen})", f"{talla.tope:.2f}",
+            "-" if media is None else f"{media / talla.tope:.0%}"))
+    return "\n".join(filas)
+
+
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?"""
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
             return False, "descanso entre tickets"
-    medio = talla.coste_medio
+    medio = coste_estimado(talla, registros)
     limites = (
         ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia),
         ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h),
@@ -273,6 +326,21 @@ def leer_consumo(ruta: Path) -> list[dict]:
 def anotar_consumo(ruta: Path, registro: dict) -> None:
     with open(ruta, "a") as f:
         f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+
+def actualizar_consumo(ruta: Path, clave: str, inicio: str, campos: dict) -> None:
+    """Completa el registro de una ejecución; las demás líneas quedan como estaban."""
+    lineas = ruta.read_text().splitlines(keepends=True)
+    for i, linea in enumerate(lineas):
+        try:
+            r = json.loads(linea)
+        except json.JSONDecodeError:
+            continue
+        if r.get("clave") == clave and r.get("inicio") == inicio:
+            lineas[i] = json.dumps({**r, **campos}, ensure_ascii=False) + "\n"
+    temporal = ruta.with_suffix(".tmp")
+    temporal.write_text("".join(lineas))
+    temporal.replace(ruta)
 
 
 def leer_salida_claude(log_agente: Path) -> dict:
@@ -875,7 +943,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     return {
         "clave": clave, "resumen": f["summary"], "descripcion": f.get("description") or "(sin descripción)",
         "tipo": f["issuetype"]["name"], "comentarios": comentarios or "(sin comentarios)",
-        "talla": talla_de(elegido["etiquetas"]),
+        "talla": talla_calibrada(talla_de(elegido["etiquetas"]), registros),
     }
 
 
@@ -916,12 +984,20 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
             env=entorno_agente(os.environ))
     salida_json = leer_salida_claude(log_agente)
     limite = salida_json.get("api_error") == "usage_limit_reached"
+    subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
+    try:
+        tokens = costes.ejecucion_desde_log(log_agente)["tokens"]
+    except Exception:
+        tokens = None
+    t["inicio"] = inicio.isoformat(timespec="seconds")
     anotar_consumo(CONSUMO, {
-        "inicio": inicio.isoformat(timespec="seconds"), "clave": t["clave"], "talla": talla.nombre,
+        "inicio": t["inicio"], "clave": t["clave"], "talla": talla.nombre,
         "coste": round(float(salida_json.get("total_cost_usd") or 0), 4),
         "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
-        "limite": limite, "subagentes": (salida_json.get("subagent_stats") or {}).get("by_type", {}),
+        "limite": limite, "subagentes": subagentes,
+        "tope": talla.tope, "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     })
+    aviso_talla(leer_consumo(CONSUMO), talla)
     if limite:
         texto = salida_json.get("result", "")
         raise ErrorLimiteUso(texto, hora_de_reinicio(texto, dt.datetime.now()))
@@ -1094,8 +1170,24 @@ def anotar_coste_real(t: dict, log_agente: Path) -> None:
         log(f"No pude anotar el coste de {t['clave']}: {e}")
 
 
+def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict]) -> None:
+    if "inicio" not in t:  # el agente no dejó registro
+        return
+    try:
+        propio = [r for r in leer_consumo(CONSUMO)
+                  if r.get("clave") == t["clave"] and r.get("inicio") == t["inicio"]]
+        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") for r in previos)
+        verde = bool(verificado and not repetido and propio and propio[-1].get("rondas_revisor", 0) <= 1)
+        actualizar_consumo(CONSUMO, t["clave"], t["inicio"], {"resultado": resultado, "verde_primera": verde})
+    except Exception as e:
+        log(f"No pude anotar el resultado de {t['clave']}: {e}")
+
+
 # --- Principal -----------------------------------------------------------------------------
 def main() -> int:
+    if "--consumo" in sys.argv:
+        print(tabla_consumo(leer_consumo(CONSUMO)))
+        return 0
     LOGS.mkdir(parents=True, exist_ok=True)
     cerrojo = open(LOGS / "despachador.lock", "w")
     try:
@@ -1137,20 +1229,25 @@ def main() -> int:
     t["modelo"] = config.modelo
     reclamar(t)
     anotar_presupuesto(t)
+    final, verificado = "fallo", False
     try:
         ruta, rama = preparar_worktree(t)
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         verificar(ruta)
+        verificado = True
         version, url_pr = publicar(t, ruta, rama, datos)
         cerrar_en_jira(t, version, url_pr)
+        final = "ok"
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorLimiteUso as e:
+        final = "limite"
         soltar_por_limite(t, e)
         return 0
     except Exception as e:
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1
     finally:
+        anotar_resultado(t, final, verificado, registros)
         anotar_coste_real(t, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)

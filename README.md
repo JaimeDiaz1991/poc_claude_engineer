@@ -106,9 +106,9 @@ Login de Jira: el despachador **no lleva el correo en el código** (el repo es p
 
 ### Ritmo y presupuesto (tallas)
 
-Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste medio cabe en el presupuesto:
+Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste estimado cabe en el presupuesto:
 
-| Etiqueta | Coste medio | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
+| Etiqueta | Coste por defecto | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
 |---|---|---|---|
 | `talla-xs` | 0,25 $eq | 0,60 | Solo, sin subagentes |
 | `talla-s` | 0,55 $eq | 1,10 | Sin planificador, una revisión |
@@ -117,6 +117,11 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 | `talla-xl` | — | — | No se despacha: hay que partirlo |
 
 - «$eq» es el `total_cost_usd` que devuelve `claude -p`: con suscripción no se paga, pero mide el consumo de cuota. Cada ejecución se anota en `logs/consumo.jsonl`.
+- **Calibración:** la estimación de cada talla es la media móvil del coste real de sus últimos 10 tickets (la última ejecución de cada uno, sin las cortadas por límite), sin pasar del tope. Con menos de 3 se usa el valor de la tabla. Los topes no cambian.
+- Cada registro guarda además `tope`, `tokens`, `rondas_revisor`, `resultado` (`ok`/`fallo`/`limite`) y `verde_primera`.
+- `./scripts/despachador-control.sh consumo` muestra por talla muestras, media, desviación, estimación, tope y % del tope.
+- Si 2 de las últimas 3 muestras de una talla llegan al tope, o un mismo ticket llega al tope 2 o más veces, el log avisa de «posible talla mal asignada».
+- **Equivalencia $eq → % de cuota Pro: pendiente de medir.** Anota el % semanal de Ajustes > Uso al empezar y al acabar una semana, sin uso interactivo (o descontándolo), y divide la diferencia entre los $eq de `consumo.jsonl` en esas fechas.
 - Los presupuestos, el reinicio semanal, el descanso entre tickets y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
 - El agente usa el modelo configurado (`sonnet` por defecto), recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
