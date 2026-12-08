@@ -153,6 +153,19 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 
 Las variables `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` mandan sobre el fichero (útil en Actions), también en `api`: si defines allí la de 5 h o la de reinicio, se aplican.
 
+### Horarios y reserva de cuota
+
+Todo en `config/despachador.json`. Solo impiden **arrancar**: un ticket ya en marcha termina.
+
+- `franjas`: `permitidas` y `prohibidas`, en hora de `Europe/Madrid` (`{}` = sin restricción; las prohibidas mandan). Cada franja admite `dias` (`lun`...`dom`; sin él, todos), `desde` y `hasta` (`HH:MM`, `hasta` incluso `24:00`; sin ellas, el día entero). El intervalo es `[desde, hasta)` y, si cruza medianoche, `dias` es el día en que empieza.
+  - Solo noches y fines de semana: `{"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}`
+  - Fuera del horario laboral: `{"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}`
+- `reserva_pct` (40): parte de la cuota del plan que queda para ti. El tope real de 5 h y de semana es `min(presupuesto, cuota × (1 − reserva_pct/100))`. Cuotas totales estimadas en $eq (5 h / semana): `pro` 8/110, `max5` 40/550, `max20` 160/2200 (extrapoladas); `api` no tiene reserva. Con los presupuestos por defecto y 40 % no recorta nada (`pro`: 4,8 y 66 frente a 4 y 35); actúa si subes los presupuestos o la reserva. Solo cuenta el gasto del despachador, no el tuyo en web o escritorio.
+- `pausa_sesion_interactiva` (`false`): no arranca si hay un `claude` abierto en una terminal (aunque esté inactivo).
+- `./scripts/despachador-control.sh pausar 3` / `reanudar`: pausa manual (admite decimales). `estado` muestra consumo, reserva, franja, pausas y sesión.
+
+La pausa manual y la detección de sesión son locales: el despachador en la nube solo aplica franjas y reserva.
+
 ### Coste por ticket (presupuesto y real)
 
 El despachador rellena en cada ticket de `CONV` y `BOLO` lo presupuestado y lo gastado. La lógica está en `scripts/costes.py`.
