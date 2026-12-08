@@ -122,6 +122,47 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
 
+### Coste por ticket (presupuesto y real)
+
+El despachador rellena en cada ticket de `CONV` y `BOLO` lo presupuestado y lo gastado. La lógica está en `scripts/costes.py`.
+
+- **Al reclamar** el ticket fija el presupuesto según su talla: previsto = coste medio y tope = tope de la tabla anterior. Se fija una sola vez, con los factores de conversión de ese momento; cambiar después la talla o los factores no lo altera, y el coste real de ese ticket usa los mismos factores.
+- **Al terminar cada ejecución** (bien, con error, publicación fallida, límite de uso o tiempo agotado) anota su coste y sus tokens (la suma de `modelUsage`). El real de un ticket suma todas sus ejecuciones, así que uno reintentado puede superar el tope, que es por ejecución.
+- El detalle (presupuesto, tope y cada ejecución con los cuatro tipos de tokens) va en la propiedad de incidencia `consumo-agentes`. Un fallo al anotar costes solo se registra en el log: no cambia el resultado del ticket.
+
+| Campo numérico en Jira | Contenido |
+|---|---|
+| `Presupuesto (EUR)` | Previsto de la talla (si ya tiene valor, no se toca) |
+| `Coste real (EUR)` | Suma de las ejecuciones, en EUR imputados |
+| `Cuota real (%)` | Lo mismo como % de la cuota semanal |
+| `Tokens` | Entrada + salida + lectura y creación de caché (domina la lectura de caché) |
+
+Los campos se crean a mano (administrador de Jira) y se añaden a las pantallas de edición y vista de ambos proyectos; se localizan por nombre. En proyectos team-managed no hay pantallas: cada campo se añade a **cada tipo de ticket** (tarea, error, historia…). Si no existen, el dato queda igualmente en la propiedad.
+
+Parámetros (variables de entorno; admiten coma decimal):
+
+| Variable | Por defecto |
+|---|---|
+| `DESPACHADOR_PRO_EUR_MES` | 18 |
+| `DESPACHADOR_IVA` | 21 |
+| `DESPACHADOR_CAPACIDAD_SEMANAL` | 120 ($eq) |
+
+El workflow de la nube (`despachador.yml`) no pasa estas tres variables, así que usa los valores por defecto; si se cambian en el Mac, hay que añadirlas también al workflow.
+
+Fórmulas: EUR/semana = mes × (1 + IVA/100) / (365,25 / 84) = 5,009; EUR por $eq = EUR/semana / capacidad = 0,04174; % de cuota = $eq / capacidad × 100 (0,833 por $eq).
+
+**Recuperar el histórico** desde los logs de ejecución (`CLAVE-N-FECHA-HORA.log`):
+
+```bash
+python3 scripts/recuperar_costes.py                              # simula: tabla por ticket, sin red
+python3 scripts/recuperar_costes.py --aplicar --ticket CONV-1    # probar antes con un ticket
+python3 scripts/recuperar_costes.py --aplicar                    # escribe en Jira; se puede repetir sin duplicar
+```
+
+`--logs DIR` (repetible, incluye subcarpetas) añade, por ejemplo, artefactos de la nube descargados; si se usa, hay que indicar también la carpeta local. Los tickets antiguos quedan sin presupuesto.
+
+Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones interactivas; las ejecuciones en la nube anteriores a este cambio solo se recuperan mientras exista el artefacto (7 días); con ejecuciones `sin-dato` (log sin resultado) el coste real es un mínimo; los EUR son imputados (reparto de la cuota fija), no un gasto adicional; y la capacidad de 120 $eq (rango 110-130) no está contrastada, así que EUR y % pueden desviarse en torno a un 10 %.
+
 ### Despachador en la nube
 
 `.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `CONV` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.

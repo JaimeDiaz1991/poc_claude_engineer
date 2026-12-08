@@ -40,6 +40,9 @@ no se despacha) y solo si su coste medio cabe en los presupuestos de día, venta
 semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
 
+Costes (CONV-30, scripts/costes.py): al reclamar un ticket fija su presupuesto en Jira y, al
+terminar cada ejecución, anota el coste real (EUR imputados, % de cuota y tokens).
+
 Variables de entorno opcionales (sin ellas, comportamiento de siempre en el Mac; las usa el
 workflow .github/workflows/despachador.yml): DESPACHADOR_PROYECTOS (p. ej. CONV), DESPACHADOR_LOGS,
 DESPACHADOR_WORKTREES, DESPACHADOR_PERMISOS (por defecto «auto»), JIRA_API_TOKEN (si no está,
@@ -68,6 +71,9 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
+import costes  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -923,8 +929,9 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     datos = json.loads(resultado.read_text())
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
+    coste = salida_json.get("total_cost_usd") or 0
     comentar(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
-                         f"{salida_json.get('total_cost_usd') or 0:.2f} $eq):\n\n{datos.get('resumen', '')}\n\n"
+                         f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}")
     return datos
 
@@ -1064,6 +1071,26 @@ def limpiar(t: dict, ruta: Path, rama: str) -> None:
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
 
 
+# --- Costes por ticket -----------------------------------------------------------------------
+# Son informativos: ningún fallo aquí puede cambiar el resultado del ticket.
+def anotar_presupuesto(t: dict) -> None:
+    try:
+        registro = costes.registrar(t["clave"], api, talla=t.get("talla") or TALLAS["talla-m"], log=log)
+        if registro:  # el comentario de resultado usa los mismos factores que el presupuesto
+            t["factores_coste"] = costes.factores_de(registro, None)
+    except Exception as e:
+        log(f"No pude anotar el presupuesto de {t['clave']}: {e}")
+
+
+def anotar_coste_real(t: dict, log_agente: Path) -> None:
+    try:
+        if not log_agente.exists():  # el agente no llegó a lanzarse
+            return
+        costes.registrar(t["clave"], api, ejecuciones=[costes.ejecucion_desde_log(log_agente)], log=log)
+    except Exception as e:
+        log(f"No pude anotar el coste de {t['clave']}: {e}")
+
+
 # --- Principal -----------------------------------------------------------------------------
 def main() -> int:
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -1100,6 +1127,7 @@ def main() -> int:
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama = None, ""
     reclamar(t)
+    anotar_presupuesto(t)
     try:
         ruta, rama = preparar_worktree(t)
         datos = lanzar_agente(t, ruta, resultado, log_agente)
@@ -1114,6 +1142,7 @@ def main() -> int:
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1
     finally:
+        anotar_coste_real(t, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
     return 0
