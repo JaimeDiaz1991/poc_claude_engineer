@@ -33,7 +33,9 @@ con el motivo (y el enlace al run, si lo hay) y cómo relanzar la publicación.
 Uso:
   python3 scripts/despachador.py            # procesa un ticket, si hay
   python3 scripts/despachador.py --simular  # solo muestra qué ticket cogería y el consumo
-  python3 scripts/despachador.py --estado   # consumo de hoy, de las últimas 5 h y de la semana
+  python3 scripts/despachador.py --estado   # consumo, reserva, franja, pausas y sesión
+  python3 scripts/despachador.py --pausar 3 # no arranca nada en 3 horas (logs/pausa-manual)
+  python3 scripts/despachador.py --reanudar # quita la pausa manual
   python3 scripts/despachador.py --consumo  # calibración por talla (sin Jira ni red)
 
 Ritmo: solo coge tickets con etiqueta de talla (talla-xs, talla-s, talla-m, talla-l; talla-xl
@@ -44,6 +46,16 @@ pausa hasta la hora de reinicio (logs/pausa-hasta).
 Configuración (CONV-22, scripts/config_despachador.py): config/despachador.json (plan,
 presupuestos, reinicio, descanso, modelo, tareas); las variables DESPACHADOR_PRESUPUESTO_* y
 DESPACHADOR_REINICIO mandan sobre el fichero.
+
+Horarios y reserva (CONV-24, scripts/horarios.py), también en config/despachador.json:
+  franjas: {"permitidas": [...], "prohibidas": [...]} en hora de Europe/Madrid. Solo noches y findes:
+    {"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}
+  Fuera del horario laboral:
+    {"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}
+  reserva_pct (40): parte de la cuota estimada del plan que nunca se toca; el tope de 5 h y de semana
+    es min(presupuesto, cuota * (1 - reserva_pct / 100)).
+  pausa_sesion_interactiva (false): no arranca si hay un claude abierto en una terminal.
+Nada de esto interrumpe un ticket ya en marcha.
 
 Costes (CONV-30, scripts/costes.py): al reclamar un ticket fija su presupuesto en Jira y, al
 terminar cada ejecución, anota el coste real (EUR imputados, % de cuota y tokens).
@@ -64,6 +76,7 @@ import base64
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -82,6 +95,7 @@ from typing import Callable, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
 import costes  # noqa: E402
+import horarios  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -203,10 +217,19 @@ class Presupuesto:
     ventana_5h: Optional[float] = 4.0  # $eq por ventana móvil de 5 h; None = sin ventana (plan api)
     reinicio: tuple = (4, 9)  # día de la semana (0=lunes) y hora del reinicio semanal de la cuota
     descanso: float = DESCANSO_ENTRE_TICKETS  # segundos
+    reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
+    reserva_semana: Optional[float] = None
 
 
 def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
-    return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60)
+    def recorte(presupuesto, cuota):
+        if presupuesto is None or cuota is None:
+            return None
+        libre = cuota * (100 - c.reserva_pct) / 100
+        return libre if libre < presupuesto else None
+
+    return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60,
+                       recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana))
 
 
 def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
@@ -291,24 +314,31 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
             return False, "descanso entre tickets"
     medio = coste_estimado(talla, registros)
     limites = (
-        ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia),
-        ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h),
-        ("semana", inicio_semana(ahora, p.reinicio), p.semana),
+        ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia, None),
+        ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h, p.reserva_5h),
+        ("semana", inicio_semana(ahora, p.reinicio), p.semana, p.reserva_semana),
     )
-    for nombre, desde, tope in limites:
-        if tope is None:
+    for nombre, desde, tope, reserva in limites:
+        if reserva is not None:
+            g = gastado(registros, desde)
+            if g + medio > reserva:
+                corto = nombre.replace("ventana de ", "")
+                return False, f"reserva alcanzada ({corto}: {g:.2f} + {medio:.2f} > {reserva:.2f} $eq)"
+        elif tope is None:
             continue
         g = gastado(registros, desde)
-        if g + medio > tope:
+        if tope is not None and g + medio > tope:
             return False, f"presupuesto de {nombre} ({g:.2f} + {medio:.2f} > {tope:.2f} $eq)"
     return True, "ok"
 
 
 def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
+    ventana = p.ventana_5h if p.reserva_5h is None else p.reserva_5h
+    semana = p.semana if p.reserva_semana is None else p.reserva_semana
     return (f"Consumo: hoy {gastado(registros, ahora.replace(hour=0, minute=0, second=0)):.2f}/{p.dia:.2f}, "
-            + ("" if p.ventana_5h is None else
-               f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{p.ventana_5h:.2f}, ") +
-            f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{p.semana:.2f} $eq")
+            + ("" if ventana is None else
+               f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{ventana:.2f}, ") +
+            f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{semana:.2f} $eq")
 
 
 def leer_consumo(ruta: Path) -> list[dict]:
@@ -1184,9 +1214,78 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
 
 
 # --- Principal -----------------------------------------------------------------------------
-def main() -> int:
+def salida_ps() -> str:
+    return subprocess.run(["ps", "-axww", "-o", "pid=,tty=,command="], capture_output=True,
+                          text=True, errors="replace", timeout=10, check=True).stdout
+
+
+def sesion_abierta() -> bool:
+    try:
+        return horarios.hay_sesion_interactiva(salida_ps())
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"Aviso: no puedo comprobar si hay una sesión interactiva ({e}); sigo.")
+        return False
+
+
+def pausar(texto: str, momento: dt.datetime) -> int:
+    try:
+        horas = float(texto.replace(",", "."))
+        if not (math.isfinite(horas) and horas > 0):
+            raise ValueError
+        hasta = (momento + dt.timedelta(hours=horas)).astimezone(horarios.ZONA)
+    except (ValueError, OverflowError):
+        log(f"Horas no válidas {texto!r}: usa un número mayor que 0, p. ej. «pausar 3».")
+        return 1
+    horarios.escribir_pausa(LOGS / "pausa-manual", hasta)
+    log(f"Despachador en pausa manual hasta {hasta:%Y-%m-%d %H:%M} (hora de Madrid).")
+    return 0
+
+
+def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime) -> str:
+    p = presupuesto_de_config(config)
+    if config.cuota_semana is None:
+        reserva = "no se aplica (plan sin cuota)"
+    else:
+        recorta = p.reserva_5h is not None or p.reserva_semana is not None
+        reserva = (f"{config.reserva_pct:g} % de la cuota para tu uso "
+                   f"({'recorta el presupuesto' if recorta else 'el presupuesto ya la respeta'})")
+    manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
+    limite = leer_pausa(PAUSA)
+    if not config.pausa_sesion_interactiva:
+        sesion = "desactivada"
+    else:
+        sesion = "activada, hay una sesión abierta" if sesion_abierta() else "activada, sin sesión abierta"
+    return "\n".join((
+        estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
+        f"Reserva: {reserva}",
+        f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
+        "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
+        "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
+        f"Pausa por sesión interactiva: {sesion}",
+    ))
+
+
+def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
+    """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
         print(tabla_consumo(leer_consumo(CONSUMO)))
+        return 0
+    momento = reloj() if reloj else dt.datetime.now().astimezone()
+    ahora = momento.astimezone().replace(tzinfo=None)
+    if "--pausar" in sys.argv:
+        resto = sys.argv[sys.argv.index("--pausar") + 1:]
+        return pausar(resto[0] if resto else "", momento)
+    if "--reanudar" in sys.argv:
+        horarios.borrar_pausa(LOGS / "pausa-manual")
+        log("Pausa manual quitada.")
+        return 0
+    if "--estado" in sys.argv:
+        try:
+            config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        except config_despachador.ErrorConfig as e:
+            log(f"Configuración incorrecta: {e}")
+            return 1
+        print(informe_estado(config, momento, ahora))
         return 0
     LOGS.mkdir(parents=True, exist_ok=True)
     cerrojo = open(LOGS / "despachador.lock", "w")
@@ -1196,9 +1295,9 @@ def main() -> int:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
 
-    ahora = dt.datetime.now()
+    manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)
-    if pausa and ahora < pausa and "--simular" not in sys.argv:
+    if not manual and pausa and ahora < pausa and "--simular" not in sys.argv:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
         return 0
     try:
@@ -1208,8 +1307,17 @@ def main() -> int:
         return 1
     presupuesto = presupuesto_de_config(config)
     registros = leer_consumo(CONSUMO)
-    if "--estado" in sys.argv:
-        print(estado_presupuesto(registros, ahora, presupuesto))
+    motivo = None
+    if manual:
+        motivo = f"Despachador en pausa manual hasta {manual:%Y-%m-%d %H:%M}."
+    elif not horarios.en_franja(momento, config.franjas):
+        motivo = "Fuera de franja: no arranco nada."
+    elif config.pausa_sesion_interactiva and sesion_abierta():
+        motivo = "Hay una sesión interactiva de Claude abierta: no arranco nada."
+    if motivo:
+        log(motivo)
+        if "--simular" in sys.argv:
+            escribir_salida(None, os.environ)
         return 0
 
     cargar_token()

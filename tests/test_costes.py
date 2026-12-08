@@ -323,6 +323,7 @@ class TestMain(ConTmp):
 
         parches = {
             "LOGS": logs, "CONSUMO": logs / "consumo.jsonl", "PAUSA": logs / "pausa", "api": jira,
+            "RUTA_CONFIG": logs / "sin-config.json",  # sin franjas: no depende de la hora
             "cargar_token": mock.Mock(), "siguiente_ticket": mock.Mock(return_value=ticket),
             "reclamar": mock.Mock(), "preparar_worktree": mock.Mock(return_value=(ruta, "rama")),
             "verificar": mock.Mock(), "limpiar": mock.Mock(),
