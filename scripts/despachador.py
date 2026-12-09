@@ -1072,6 +1072,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         "tope": talla.tope, "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     })
     aviso_talla(leer_consumo(CONSUMO), talla)
+    alertas_presupuesto()
     if limite:
         texto = salida_json.get("result", "")
         raise ErrorLimiteUso(texto, hora_de_reinicio(texto, dt.datetime.now()))
@@ -1089,11 +1090,31 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     return datos
 
 
+def alertas_presupuesto() -> None:
+    """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, CONV-29). Nunca rompe el ciclo."""
+    try:
+        import informe_consumo
+        c = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        p = presupuesto_de_config(c)
+        informe_consumo.evaluar_alertas(
+            leer_consumo(CONSUMO), p.semana if p.reserva_semana is None else p.reserva_semana,
+            inicio_semana(dt.datetime.now(), p.reinicio), CONSUMO.parent / "alertas-semana.json",
+            c.ticket_tracker, None, log)
+    except Exception as err:
+        log(f"No pude evaluar las alertas de presupuesto: {err}")
+
+
 def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
     """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
     despachador no lanza nada hasta la hora de reinicio."""
     PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
     log(f"LÍMITE DE USO con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
+    try:
+        import informe_consumo
+        informe_consumo.notificar("Despachador en pausa", f"Límite de uso con {t['clave']}",
+                                  config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+    except Exception:
+        pass
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as err:
