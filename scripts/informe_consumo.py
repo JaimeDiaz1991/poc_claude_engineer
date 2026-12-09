@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Informe de consumo semanal y alertas de presupuesto (CONV-29).
+
+Lee los logs locales (`logs/consumo.jsonl` y los `CLAVE-N-*.log`) y produce texto, JSON o un HTML
+autocontenido (CSS y SVG inline, sin URLs externas ni JS). Solo vale en local: Actions no guarda `logs/`.
+Las funciones del núcleo son puras: reciben los datos por parámetro. Un ticket sin talla o sin coste
+va a `sin_dato`, nunca se cuenta como 0.
+
+  informe_consumo.py [--semana-pasada] [--logs DIR] [--json] [--html [RUTA]] [--alertas]
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import html
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable, Optional
+
+AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI))
+import config_despachador  # noqa: E402
+import costes  # noqa: E402
+
+UMBRALES = (80, 100)  # % del presupuesto semanal en que se avisa
+FALLOS_SEGUIDOS = 3   # nº de ejecuciones seguidas fallidas que disparan una notificación
+
+
+def _despachador():
+    """Carga despachador.py (no es importable limpio); lo reutiliza si ya está cargado."""
+    if "despachador" in sys.modules:
+        return sys.modules["despachador"]
+    spec = importlib.util.spec_from_file_location("despachador", AQUI / "despachador.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["despachador"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def topes_de_tallas() -> dict:
+    return {t.nombre: t.tope for t in _despachador().TALLAS.values()}
+
+
+def proyecto_de(clave: str) -> str:
+    return str(clave).rsplit("-", 1)[0]
+
+
+def _fecha(r: dict) -> dt.datetime:
+    return dt.datetime.fromisoformat(r["inicio"])
+
+
+def _coste(r: dict) -> Optional[float]:
+    c = r.get("coste")
+    return c if isinstance(c, (int, float)) and not isinstance(c, bool) else None
+
+
+# --- Núcleo puro ---------------------------------------------------------------------------
+def agrupar(registros: list, desde: dt.datetime, hasta: dt.datetime) -> dict:
+    """Gasto de [desde, hasta) por talla, proyecto y ticket. Sin coste o sin talla -> sin_dato."""
+    out = {"por_talla": {}, "por_proyecto": {}, "por_ticket": {}, "sin_dato": []}
+    for r in registros:
+        if not (desde <= _fecha(r) < hasta):
+            continue
+        clave, coste, talla = r.get("clave", "?"), _coste(r), r.get("talla")
+        if coste is None or not talla:
+            if clave not in out["sin_dato"]:
+                out["sin_dato"].append(clave)
+            if coste is None:
+                continue
+        for grupo, k in (("por_proyecto", proyecto_de(clave)), ("por_ticket", clave),
+                         ("por_talla", talla)):
+            if k:
+                out[grupo][k] = round(out[grupo].get(k, 0.0) + coste, 6)
+    return out
+
+
+def gasto_vs_presupuesto(gastado: float, semana: float, reserva_semana: Optional[float] = None) -> dict:
+    """% del presupuesto semanal y % del límite efectivo (la reserva, si recorta el presupuesto)."""
+    limite = semana if reserva_semana is None else min(semana, reserva_semana)
+    return {"gastado": gastado, "presupuesto": semana, "limite": limite,
+            "pct_presupuesto": gastado / semana * 100 if semana else None,
+            "pct_limite": gastado / limite * 100 if limite else None}
+
+
+def proyeccion(gastado: float, inicio_semana: dt.datetime, ahora: dt.datetime,
+               duracion: dt.timedelta = dt.timedelta(days=7)) -> Optional[float]:
+    """Gasto al llegar al próximo reinicio si sigue el ritmo actual; None con menos de 1 h de base."""
+    horas = (ahora - inicio_semana).total_seconds() / 3600
+    if horas < 1 or gastado <= 0:
+        return None
+    return gastado / horas * (duracion.total_seconds() / 3600)
+
+
+def topes_superados(registros: list, topes: dict) -> dict:
+    """Ejecuciones cuyo coste >= tope de su talla. Talla desconocida o sin coste -> sin_dato."""
+    superados, sin_dato = [], []
+    for r in registros:
+        tope, coste = topes.get(r.get("talla")), _coste(r)
+        if tope is None or coste is None:
+            sin_dato.append(r.get("clave"))
+        elif coste >= tope:
+            superados.append({"clave": r.get("clave"), "coste": coste, "tope": tope})
+    return {"superados": superados, "sin_dato": sin_dato}
+
+
+def semanas(registros: list, reinicio: tuple, n: int, ahora: dt.datetime) -> list:
+    """Gasto de las últimas n semanas de cuota, la más antigua primero."""
+    inicio = _despachador().inicio_semana(ahora, reinicio)
+    out = []
+    for i in range(n - 1, -1, -1):
+        desde = inicio - dt.timedelta(days=7 * i)
+        hasta = desde + dt.timedelta(days=7)
+        gasto = sum(c for r in registros if desde <= _fecha(r) < hasta and (c := _coste(r)) is not None)
+        out.append({"inicio": desde.isoformat(timespec="minutes"), "gasto": round(gasto, 4)})
+    return out
+
+
+def fallidas(registros: list, estados_log: Optional[dict] = None) -> list:
+    """Ejecuciones con `limite` true o cuyo log acabó en error/limite (estados_log: {clave: estado})."""
+    estados_log = estados_log or {}
+    out = []
+    for r in registros:
+        estado = "limite" if r.get("limite") else estados_log.get(r.get("clave"))
+        if estado in ("limite", "error"):
+            out.append({"clave": r.get("clave"), "inicio": r.get("inicio"), "estado": estado})
+    return out
+
+
+def umbrales(gastado: float, semana: float, previo: list) -> list:
+    """Umbrales (80, 100) alcanzados y aún no avisados."""
+    if semana <= 0:
+        return []
+    pct = gastado / semana * 100
+    return [u for u in UMBRALES if pct >= u and u not in previo]
+
+
+# --- Alertas -------------------------------------------------------------------------------
+def leer_estado(ruta: Path, inicio: dt.datetime) -> list:
+    """Umbrales ya avisados esta semana (el estado de otra semana se ignora)."""
+    try:
+        e = json.loads(ruta.read_text())
+        return list(e["avisados"]) if e.get("semana_inicio") == inicio.isoformat() else []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def guardar_estado(ruta: Path, inicio: dt.datetime, avisados: list) -> None:
+    ruta.write_text(json.dumps({"semana_inicio": inicio.isoformat(), "avisados": sorted(avisados)}))
+
+
+def comentar_alerta(api: Optional[Callable], clave: Optional[str], texto: str) -> bool:
+    """Comenta en el ticket tracker con `api(clave, texto)`. Nunca propaga errores."""
+    if api is None or not clave:
+        return False
+    try:
+        api(clave, texto)
+        return True
+    except Exception:  # noqa: BLE001 - una alerta no puede romper el despachador
+        return False
+
+
+def evaluar_alertas(registros: list, semana: float, inicio: dt.datetime, ruta_estado: Path,
+                    clave_tracker: Optional[str] = None, api: Optional[Callable] = None,
+                    log: Callable = print) -> list:
+    """Avisa (log + comentario opcional) una vez por semana y umbral. Devuelve los umbrales nuevos."""
+    gasto = _despachador().gastado(registros, inicio)
+    previo = leer_estado(ruta_estado, inicio)
+    nuevos = umbrales(gasto, semana, previo)
+    for u in nuevos:
+        texto = f"Presupuesto semanal al {u} %: {gasto:.2f} de {semana:.2f} $eq"
+        log(texto)
+        comentar_alerta(api, clave_tracker, texto)
+    if nuevos:
+        guardar_estado(ruta_estado, inicio, previo + nuevos)
+    return nuevos
+
+
+def notificar(titulo: str, texto: str, activo: bool = False, ejecutar: Callable = subprocess.run,
+              plataforma: Optional[str] = None) -> bool:
+    """Notificación de macOS (osascript). Solo en darwin y con `notificar` activo; nunca propaga."""
+    if not activo or (plataforma or sys.platform) != "darwin":
+        return False
+
+    def esc(s: str) -> str:
+        return str(s).replace("\\", "\\\\").replace('"', '\\"')
+
+    try:
+        ejecutar(["osascript", "-e", f'display notification "{esc(texto)}" with title "{esc(titulo)}"'],
+                 check=False, timeout=10)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# --- Informe -------------------------------------------------------------------------------
+def estados_de_logs(directorio: Path) -> dict:
+    """{CLAVE: estado} del log más reciente de cada ticket (vía costes.ejecucion_desde_log)."""
+    out = {}
+    for ruta in sorted(directorio.glob("*-[0-9]*-[0-9]*.log")):
+        clave = ruta.stem.rsplit("-", 2)[0]
+        out[clave] = costes.ejecucion_desde_log(ruta)["estado"]
+    return out
+
+
+def informe(registros: list, config: config_despachador.Config, ahora: dt.datetime,
+            factores: costes.Factores, estados_log: Optional[dict] = None,
+            semana_pasada: bool = False) -> dict:
+    d = _despachador()
+    pres = d.presupuesto_de_config(config)
+    inicio = d.inicio_semana(ahora, config.reinicio)
+    if semana_pasada:
+        inicio -= dt.timedelta(days=7)
+    fin = inicio + dt.timedelta(days=7)
+    ag = agrupar(registros, inicio, fin)
+    total = round(sum(ag["por_ticket"].values()), 6)
+    vs = gasto_vs_presupuesto(total, pres.semana, pres.reserva_semana)
+    en_semana = [r for r in registros if inicio <= _fecha(r) < fin]
+    topes = topes_de_tallas()
+    return {
+        "semana_inicio": inicio.isoformat(timespec="minutes"), "semana_fin": fin.isoformat(timespec="minutes"),
+        "total_usd": total, "total_eur": round(costes.a_eur(total, factores), 4),
+        "cuota_pct": round(costes.a_cuota(total, factores), 3),
+        "presupuesto": vs,
+        "proyeccion_usd": None if semana_pasada else proyeccion(total, inicio, ahora),
+        "por_talla": ag["por_talla"], "por_proyecto": ag["por_proyecto"], "por_ticket": ag["por_ticket"],
+        "sin_dato": ag["sin_dato"],
+        "topes": {t: topes[t] for t in topes},
+        "topes_superados": topes_superados(en_semana, topes),
+        "semanas": semanas(registros, config.reinicio, 4, ahora),
+        "fallidas": fallidas(en_semana, estados_log),
+        "ejecuciones": len(en_semana),
+    }
+
+
+def _pct(x) -> str:
+    return "-" if x is None else f"{x:.0f} %"
+
+
+def a_texto(inf: dict) -> str:
+    p = inf["presupuesto"]
+    l = [f"Semana {inf['semana_inicio']} -> {inf['semana_fin']}",
+         f"Gasto: {inf['total_eur']:.2f} EUR ({inf['cuota_pct']:.1f} % de la cuota) | "
+         f"{inf['total_usd']:.2f} $eq de {p['presupuesto']:.2f} ({_pct(p['pct_presupuesto'])}), "
+         f"{inf['ejecuciones']} ejecuciones"]
+    if inf["proyeccion_usd"] is not None:
+        l.append(f"Proyección al reinicio: {inf['proyeccion_usd']:.2f} $eq")
+    for titulo, clave in (("Por proyecto", "por_proyecto"), ("Por talla", "por_talla"), ("Por ticket", "por_ticket")):
+        l.append(f"{titulo}:")
+        l += [f"  {k:<12}{v:>8.2f} $eq" for k, v in sorted(inf[clave].items(), key=lambda kv: -kv[1])] or ["  (nada)"]
+    l.append("Por semana: " + ", ".join(f"{s['inicio'][:10]} {s['gasto']:.2f}" for s in inf["semanas"]))
+    ts = inf["topes_superados"]["superados"]
+    l.append("Topes superados: " + (", ".join(f"{t['clave']} ({t['coste']:.2f}>={t['tope']:.2f})" for t in ts) or "ninguno"))
+    l.append("Fallidas/cortadas: " + (", ".join(f"{f['clave']} [{f['estado']}]" for f in inf["fallidas"]) or "ninguna"))
+    l.append("Sin dato: " + (", ".join(inf["sin_dato"]) or "ninguno"))
+    return "\n".join(l)
+
+
+# --- HTML autocontenido --------------------------------------------------------------------
+def _barras(items: list, ancho: int = 560, titulo: str = "") -> str:
+    """SVG de barras horizontales para [(etiqueta, valor, marca_opcional)]. Sin JS ni recursos externos."""
+    if not items:
+        return "<p>Sin datos.</p>"
+    maximo = max(max(v, m or 0) for _, v, m in items) or 1
+    alto = 22 * len(items) + 8
+    filas = []
+    for i, (et, v, m) in enumerate(items):
+        y = 4 + i * 22
+        w = v / maximo * (ancho - 220)
+        filas.append(f'<text x="0" y="{y + 13}" font-size="11">{html.escape(str(et))}</text>'
+                     f'<rect x="150" y="{y}" width="{w:.1f}" height="16" fill="#3b82f6"/>')
+        if m:
+            filas.append(f'<line x1="{150 + m / maximo * (ancho - 220):.1f}" x2="{150 + m / maximo * (ancho - 220):.1f}" '
+                         f'y1="{y - 2}" y2="{y + 18}" stroke="#dc2626" stroke-width="2"/>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{ancho}" height="{alto}" role="img" '
+            f'aria-label="{html.escape(titulo)}">{"".join(filas)}</svg>')
+
+
+def _tabla(cabeceras: list, filas: list) -> str:
+    e = html.escape
+    cab = "".join(f"<th>{e(str(c))}</th>" for c in cabeceras)
+    cuerpo = "".join("<tr>" + "".join(f"<td>{e(str(c))}</td>" for c in f) + "</tr>" for f in filas)
+    return f"<table><tr>{cab}</tr>{cuerpo}</table>"
+
+
+def a_html(inf: dict, factores: costes.Factores) -> str:
+    e = html.escape
+    pt = inf["presupuesto"]
+    tickets = sorted(inf["por_ticket"].items(), key=lambda kv: -kv[1])
+    tope_semana = pt["presupuesto"]
+    g_semanas = [(s["inicio"][:10], s["gasto"], tope_semana) for s in inf["semanas"]]
+    reparto = ([(f"proy. {k}", v, None) for k, v in inf["por_proyecto"].items()]
+               + [(f"talla {k}", v, None) for k, v in inf["por_talla"].items()])
+    fall = inf["fallidas"]
+    sec = [
+        ("Gasto por ticket (EUR y % de cuota)",
+         _barras([(k, v, None) for k, v in tickets], titulo="Gasto por ticket"),
+         _tabla(["Ticket", "$eq", "EUR", "% cuota"],
+                [(k, f"{v:.2f}", f"{costes.a_eur(v, factores):.3f}", f"{costes.a_cuota(v, factores):.2f}")
+                 for k, v in tickets])),
+        ("Gasto por semana frente al presupuesto semanal (marca roja)",
+         _barras(g_semanas, titulo="Gasto por semana"),
+         _tabla(["Semana", "$eq", "Presupuesto $eq"], [(a, f"{b:.2f}", f"{tope_semana:.2f}") for a, b, _ in g_semanas])),
+        ("Reparto por proyecto y talla", _barras(reparto, titulo="Reparto"),
+         _tabla(["Grupo", "$eq"], [(a, f"{b:.2f}") for a, b, _ in reparto])),
+        ("Ejecuciones fallidas o cortadas por límite",
+         _barras([(f["clave"], 1, None) for f in fall], titulo="Fallidas"),
+         _tabla(["Ticket", "Inicio", "Estado"], [(f["clave"], f["inicio"], f["estado"]) for f in fall])),
+        ("Sin presupuesto / sin dato", "",
+         _tabla(["Ticket"], [(c,) for c in inf["sin_dato"]]) if inf["sin_dato"] else "<p>Ninguno.</p>"),
+    ]
+    cuerpo = "".join(f"<section><h2>{e(t)}</h2>{g}{tb}</section>" for t, g, tb in sec)
+    return ("<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<title>Informe de consumo semanal</title><style>"
+            "body{font:14px system-ui,sans-serif;max-width:46rem;margin:1rem auto;padding:0 1rem}"
+            "table{border-collapse:collapse;margin:.5rem 0}td,th{border:1px solid #ccc;padding:.2rem .5rem;text-align:left}"
+            "</style></head><body>"
+            f"<h1>Consumo semanal {e(inf['semana_inicio'])} a {e(inf['semana_fin'])}</h1>"
+            f"<p>{inf['total_usd']:.2f} $eq = {inf['total_eur']:.2f} EUR ({inf['cuota_pct']:.1f} % de la cuota); "
+            f"{e(_pct(pt['pct_presupuesto']))} del presupuesto.</p>{cuerpo}</body></html>")
+
+
+# --- CLI -----------------------------------------------------------------------------------
+def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--semana-pasada", action="store_true")
+    ap.add_argument("--logs", type=Path)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--html", nargs="?", const="", metavar="RUTA")
+    ap.add_argument("--alertas", action="store_true")
+    a = ap.parse_args(argv)
+    d = _despachador()
+    logs = a.logs or d.LOGS
+    ahora = ahora or dt.datetime.now()
+    config = config_despachador.cargar(d.RUTA_CONFIG, __import__("os").environ)
+    factores = costes.factores_desde_env(__import__("os").environ)
+    registros = d.leer_consumo(logs / "consumo.jsonl")
+    if a.alertas:
+        pres = d.presupuesto_de_config(config)
+        inicio = d.inicio_semana(ahora, config.reinicio)
+        # sin cliente Jira inyectado solo queda el log; el orquestador comenta si hay ticket_tracker
+        evaluar_alertas(registros, pres.semana if pres.reserva_semana is None else pres.reserva_semana,
+                        inicio, logs / "alertas-semana.json", config.ticket_tracker, None, print)
+        return 0
+    inf = informe(registros, config, ahora, factores, estados_de_logs(logs), a.semana_pasada)
+    if a.html is not None:
+        ruta = Path(a.html) if a.html else logs / "informe-semanal.html"
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(a_html(inf, factores), encoding="utf-8")
+        print(f"Informe HTML: {ruta}")
+    if a.json:
+        print(json.dumps(inf, ensure_ascii=False, indent=2))
+    elif a.html is None:
+        print(a_texto(inf))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
