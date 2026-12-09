@@ -951,6 +951,13 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
     return None, motivo
 
 
+def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
+    """Con opencode solo valen los tickets de TALLAS_OPENCODE; el resto espera a Claude sin estorbar."""
+    if motor != "opencode":
+        return candidatos
+    return [c for c in candidatos if (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
+
+
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None) -> dict | None:
     r = api("GET", "/rest/api/3/search/jql", params={
@@ -962,6 +969,10 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
             log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
         else:
             candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", [])})
+    total = len(candidatos)
+    candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
+    if len(candidatos) < total:
+        log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p)
     if elegido is None:
         if candidatos:
@@ -1489,19 +1500,15 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     cargar_token()
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
+    if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
+        log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
+        return 0
     t = siguiente_ticket(registros, presupuesto, ahora)
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
     if t is None:
         return 0
-    if motor_de(os.environ) == "opencode":
-        if t["talla"].nombre not in TALLAS_OPENCODE:
-            log(f"{t['clave']} es talla {t['talla'].nombre}: con opencode solo se hacen {', '.join(TALLAS_OPENCODE)}; no lo cojo.")
-            return 0
-        if not ollama_responde():
-            log("Ollama no responde en 127.0.0.1:11434: no cojo el ticket ni lo bloqueo.")
-            return 0
     log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
     if "--simular" in sys.argv:
         return 0

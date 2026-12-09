@@ -41,6 +41,56 @@ class TestCalibracion(unittest.TestCase):
         self.assertEqual(len(d.muestras([{**r, "motor": "claude"}], d.TALLAS["talla-s"])), 1)
 
 
+class TestColaConOpencode(unittest.TestCase):
+    def _api(self, etiquetas_por_clave):
+        def api(metodo, ruta, cuerpo=None, params=None):
+            if ruta.endswith("/search/jql"):
+                return {"issues": [{"key": k, "fields": {"labels": e, "issuelinks": []}}
+                                   for k, e in etiquetas_por_clave.items()]}
+            return {"fields": {"summary": "x", "issuetype": {"name": "Tarea"}, "comment": {"comments": []}}}
+        return api
+
+    def test_talla_m_al_frente_no_paraliza_la_cola(self):
+        cola = {"CONV-1": ["talla-m"], "CONV-2": ["talla-s"]}
+        with mock.patch.object(d, "api", self._api(cola)), mock.patch.object(d, "log"), \
+                mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "opencode"}):
+            self.assertEqual(d.siguiente_ticket()["clave"], "CONV-2")
+
+    def test_con_claude_se_respeta_el_orden(self):
+        cola = {"CONV-1": ["talla-m"], "CONV-2": ["talla-s"]}
+        with mock.patch.object(d, "api", self._api(cola)), mock.patch.object(d, "log"), \
+                mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}):
+            self.assertEqual(d.siguiente_ticket()["clave"], "CONV-1")
+
+    def test_sin_tallas_validas_no_hay_ticket(self):
+        cola = {"CONV-1": ["talla-m"], "CONV-3": []}
+        with mock.patch.object(d, "api", self._api(cola)), mock.patch.object(d, "log"), \
+                mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "opencode"}):
+            self.assertIsNone(d.siguiente_ticket())
+
+
+class TestMainOllamaCaido(unittest.TestCase):
+    def test_no_busca_ni_reclama_ni_bloquea(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nombres = ("cargar_token", "siguiente_ticket", "reclamar", "log", "proponer_tallas", "bloquear")
+            cfg = mock.MagicMock()
+            with mock.patch.multiple(d, LOGS=Path(tmp), PAUSA=Path(tmp) / "pausa", CONSUMO=Path(tmp) / "c.jsonl",
+                                     **{n: mock.DEFAULT for n in nombres if hasattr(d, n)}) as m, \
+                    mock.patch.object(d.config_despachador, "cargar", return_value=cfg), \
+                    mock.patch.object(d, "presupuesto_de_config"), \
+                    mock.patch.object(d.horarios, "en_franja", return_value=True), \
+                    mock.patch.object(d.horarios, "pausa_manual", return_value=None), \
+                    mock.patch.object(d, "ollama_responde", return_value=False), \
+                    mock.patch.object(d.sys, "argv", ["despachador.py"]), \
+                    mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "opencode"}):
+                cfg.pausa_sesion_interactiva = False
+                codigo = d.main()
+            self.assertEqual(codigo, 0)
+            m["siguiente_ticket"].assert_not_called()
+            m["reclamar"].assert_not_called()
+            self.assertTrue(any("Ollama" in str(c) for c in m["log"].call_args_list))
+
+
 class TestOllama(unittest.TestCase):
     def test_responde(self):
         resp = mock.MagicMock(status=200)
