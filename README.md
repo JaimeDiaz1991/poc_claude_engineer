@@ -272,3 +272,7 @@ Limitaciones: los artefactos de un repo público los puede ver cualquiera con se
 - El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
 - `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `CONV-30`, donde comentar las alertas; sin ella solo log).
 - Solo vale en local: la ejecución en Actions no conserva `logs/`.
+
+## Laboratorio de innovación
+
+Cómo se proponen, prueban y deciden las mejoras (proceso, ficha de PoC, agente de radar, presupuesto y registro de decisiones): [docs/laboratorio-innovacion.md](docs/laboratorio-innovacion.md). Plantilla: [docs/innovacion/ficha-poc.md](docs/innovacion/ficha-poc.md); decisiones: [docs/innovacion/registro-decisiones.md](docs/innovacion/registro-decisiones.md). Regla: sin PoC y valoración no se incorpora nada.
