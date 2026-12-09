@@ -263,7 +263,8 @@ def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
     """Las N ejecuciones válidas más recientes de la talla, una por ticket (la última)."""
     por_clave = {}
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0:
+        if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0 \
+                and r.get("motor") != "opencode":  # coste 0 de opencode no calibra
             por_clave[r.get("clave")] = r
     return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
 
@@ -950,6 +951,13 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
     return None, motivo
 
 
+def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
+    """Con opencode solo valen los tickets de TALLAS_OPENCODE; el resto espera a Claude sin estorbar."""
+    if motor != "opencode":
+        return candidatos
+    return [c for c in candidatos if (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
+
+
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None) -> dict | None:
     r = api("GET", "/rest/api/3/search/jql", params={
@@ -961,6 +969,10 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
             log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
         else:
             candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", [])})
+    total = len(candidatos)
+    candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
+    if len(candidatos) < total:
+        log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p)
     if elegido is None:
         if candidatos:
@@ -1040,6 +1052,92 @@ def exigir_guardarrailes(ruta: Path) -> None:
         raise RuntimeError("Guardarraíles de .claude/ (README, «Skills de terceros»): " + "; ".join(problemas[:10]))
 
 
+MOTORES = ("claude", "opencode")
+OLLAMA_URL = "http://127.0.0.1:11434/api/version"
+MODELO_OPENCODE = "ollama/nemotron-bolt-64k:latest"
+TALLAS_OPENCODE = ("XS", "S")                            # el resto espera a Claude
+VUELTAS_REVISOR = 2
+
+
+def motor_de(env: Mapping[str, str]) -> str:
+    """Motor elegido con DESPACHADOR_MOTOR (claude por defecto)."""
+    motor = (env.get("DESPACHADOR_MOTOR") or "claude").strip().lower()
+    if motor not in MOTORES:
+        raise ValueError(f"DESPACHADOR_MOTOR desconocido: {motor!r} (usa {' o '.join(MOTORES)})")
+    return motor
+
+
+def ollama_responde(abrir=urllib.request.urlopen) -> bool:
+    try:
+        with abrir(OLLAMA_URL, timeout=3) as r:
+            return 200 <= r.status < 300
+    except Exception:
+        return False
+
+
+def salida_opencode(subagentes: Mapping[str, int]) -> dict:
+    """Salida normalizada (misma forma que la de `claude -p`): coste 0, sin límite de cuota."""
+    return {"total_cost_usd": 0, "api_error": None, "result": "",
+            "subagent_stats": {"by_type": dict(subagentes)}}
+
+
+def orden_opencode(agente: str, prompt: str, modelo: str, plan: Path, hallazgos: Path, hay_hallazgos: bool = False) -> list[str]:
+    """argv de una fase. El contexto pasa por ficheros en notas/, no por la conversación (64k)."""
+    textos = {
+        "planificador": f"{prompt}\n\nEscribe el plan en {plan}.",
+        "programador": f"{prompt}\n\nImplementa el plan de {plan} con tests."
+                       + (f" Corrige ANTES los hallazgos del revisor de {hallazgos}." if hay_hallazgos else ""),
+        "revisor": f"{prompt}\n\nRevisa el trabajo contra {plan} y escribe los hallazgos en {hallazgos}. "
+                   "La ÚLTIMA línea del fichero debe ser exactamente APROBADO o CAMBIOS NECESARIOS.",
+    }
+    return ["opencode", "run", "--auto", "--format", "json", "-m", modelo, "--agent", agente, textos[agente]]
+
+
+def veredicto_revisor(texto: str) -> Optional[str]:
+    """«APROBADO» o «CAMBIOS NECESARIOS» según la última línea no vacía; None si no se entiende."""
+    lineas = [l for l in texto.strip().splitlines() if l.strip()]
+    if not lineas:
+        return None
+    ultima = re.sub(r"[^\w ]", "", lineas[-1]).strip().upper()
+    return ultima if ultima in ("APROBADO", "CAMBIOS NECESARIOS") else None
+
+
+def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess.run) -> dict:
+    """Planificador → programador → revisor; hasta VUELTAS_REVISOR vueltas de corrección.
+    Falla si el revisor no se pronuncia o si tras las vueltas aún pide cambios."""
+    notas = ruta / "notas"
+    notas.mkdir(exist_ok=True)
+    plan, hallazgos = notas / "plan.md", notas / "hallazgos.md"
+    hallazgos.unlink(missing_ok=True)  # nunca leer los de otra ejecución
+    cuenta: dict[str, int] = {}
+    cola, vueltas = ["planificador", "programador", "revisor"], 0
+    with open(log_agente, "w") as salida:
+        while cola:
+            agente = cola.pop(0)
+            if agente == "revisor":
+                hallazgos.unlink(missing_ok=True)  # el veredicto debe ser de esta ronda
+                hay = False
+            else:
+                hay = agente == "programador" and hallazgos.exists()
+            argv = orden_opencode(agente, prompt, MODELO_OPENCODE, plan, hallazgos, hay)
+            r = correr(argv, cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True,
+                       timeout=TIEMPO_MAX_AGENTE, env=entorno_agente(os.environ))
+            if r.returncode != 0:
+                raise RuntimeError(f"opencode ({agente}) terminó con código {r.returncode}. Ver {log_agente}")
+            cuenta[agente] = cuenta.get(agente, 0) + 1
+            if agente != "revisor":
+                continue
+            v = veredicto_revisor(hallazgos.read_text() if hallazgos.exists() else "")
+            if v is None:
+                raise RuntimeError(f"El revisor de opencode no dejó un veredicto claro en {hallazgos.name}. Ver {log_agente}")
+            if v == "CAMBIOS NECESARIOS":
+                if vueltas >= VUELTAS_REVISOR:
+                    raise RuntimeError(f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas. Ver {hallazgos}")
+                vueltas += 1
+                cola = ["programador", "revisor"]
+    return salida_opencode(cuenta)
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
     exigir_guardarrailes(ruta)
     plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
@@ -1049,14 +1147,18 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     resultado.unlink(missing_ok=True)
     log(f"Lanzando agente [{talla.nombre}, tope {talla.tope:.2f} $eq] en {ruta} (log: {log_agente})")
     inicio = dt.datetime.now()
-    with open(log_agente, "w") as salida:
-        r = subprocess.run(
-            ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-             "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
-             "--add-dir", str(LOGS), "--output-format", "json", "--strict-mcp-config"],
-            cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-            env=entorno_agente(os.environ))
-    salida_json = leer_salida_claude(log_agente)
+    if motor_de(os.environ) == "opencode":
+        salida_json = lanzar_opencode(prompt, ruta, log_agente)
+        r = subprocess.CompletedProcess([], 0)
+    else:
+        with open(log_agente, "w") as salida:
+            r = subprocess.run(
+                ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
+                 "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
+                 "--add-dir", str(LOGS), "--output-format", "json", "--strict-mcp-config"],
+                cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
+                env=entorno_agente(os.environ))
+        salida_json = leer_salida_claude(log_agente)
     limite = salida_json.get("api_error") == "usage_limit_reached"
     subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
     try:
@@ -1069,7 +1171,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         "coste": round(float(salida_json.get("total_cost_usd") or 0), 4),
         "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
         "limite": limite, "subagentes": subagentes,
-        "tope": talla.tope, "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
+        "tope": talla.tope, "motor": motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     })
     aviso_talla(leer_consumo(CONSUMO), talla)
     alertas_presupuesto()
@@ -1398,6 +1500,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     cargar_token()
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
+    if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
+        log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
+        return 0
     t = siguiente_ticket(registros, presupuesto, ahora)
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
