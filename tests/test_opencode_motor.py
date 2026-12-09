@@ -61,64 +61,91 @@ class TestSalidaNormalizada(unittest.TestCase):
         self.assertEqual(s["subagent_stats"]["by_type"], {"revisor": 2})
 
 
+class TestVeredicto(unittest.TestCase):
+    def test_lee_la_ultima_linea(self):
+        self.assertEqual(d.veredicto_revisor("bien\nAPROBADO\n"), "APROBADO")
+        self.assertEqual(d.veredicto_revisor("x\n**CAMBIOS NECESARIOS**\n\n"), "CAMBIOS NECESARIOS")
+
+    def test_frase_con_la_subcadena_no_cuenta(self):
+        self.assertIsNone(d.veredicto_revisor("No hay cambios necesarios, pero revisa esto."))
+        self.assertEqual(d.veredicto_revisor("CAMBIOS NECESARIOS: x\nAPROBADO"), "APROBADO")
+
+    def test_vacio(self):
+        self.assertIsNone(d.veredicto_revisor("  \n"))
+
+
 class TestLanzarOpencode(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.ruta = Path(self.tmp.name)
         self.log = self.ruta / "agente.log"
+        self.hall = self.ruta / "notas" / "hallazgos.md"
 
-    def test_tres_fases_en_orden(self):
-        llamadas = []
+    def correr_con(self, veredictos, llamadas):
+        """Simula opencode: el revisor escribe el siguiente veredicto de la lista."""
+        it = iter(veredictos)
 
         def correr(argv, **k):
             llamadas.append(argv)
+            if argv[argv.index("--agent") + 1] == "revisor":
+                v = next(it)
+                if v is not None:
+                    self.hall.write_text("Notas\n" + v)
             return ok()
-        s = d.lanzar_opencode("PROMPT", self.ruta, self.log, correr=correr)
-        agentes = [a[a.index("--agent") + 1] for a in llamadas]
-        self.assertEqual(agentes, ["planificador", "programador", "revisor"])
-        for a in llamadas:
+        return correr
+
+    def test_tres_fases_en_orden(self):
+        ll = []
+        s = d.lanzar_opencode("PROMPT", self.ruta, self.log, correr=self.correr_con(["APROBADO"], ll))
+        self.assertEqual([a[a.index("--agent") + 1] for a in ll], ["planificador", "programador", "revisor"])
+        for a in ll:
             self.assertEqual(a[:5], ["opencode", "run", "--auto", "--format", "json"])
             self.assertIn(d.MODELO_OPENCODE, a)
         self.assertEqual(s["subagent_stats"]["by_type"], {"planificador": 1, "programador": 1, "revisor": 1})
 
-    def test_cambios_necesarios_repite_hasta_dos_vueltas(self):
-        hallazgos = self.ruta / "notas" / "hallazgos.md"
-        agentes = []
+    def test_la_vuelta_pasa_los_hallazgos_al_programador(self):
+        ll = []
+        s = d.lanzar_opencode("P", self.ruta, self.log,
+                              correr=self.correr_con(["CAMBIOS NECESARIOS", "APROBADO"], ll))
+        progs = [a[-1] for a in ll if a[a.index("--agent") + 1] == "programador"]
+        self.assertEqual(len(progs), 2)
+        self.assertNotIn("hallazgos.md", progs[0])
+        self.assertIn("hallazgos.md", progs[1])
+        self.assertEqual(s["subagent_stats"]["by_type"]["revisor"], 2)
 
-        def correr(argv, **k):
-            ag = argv[argv.index("--agent") + 1]
-            agentes.append(ag)
-            if ag == "revisor":
-                hallazgos.write_text("CAMBIOS NECESARIOS: siempre")
-            return ok()
-        s = d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
-        self.assertEqual(agentes.count("revisor"), 1 + d.VUELTAS_REVISOR)
-        self.assertEqual(agentes.count("programador"), 1 + d.VUELTAS_REVISOR)
-        self.assertEqual(agentes.count("planificador"), 1)
-        self.assertEqual(s["subagent_stats"]["by_type"]["revisor"], 3)
+    def test_agotar_vueltas_con_cambios_pendientes_falla(self):
+        ll = []
+        with self.assertRaisesRegex(RuntimeError, "sigue pidiendo cambios"):
+            d.lanzar_opencode("P", self.ruta, self.log,
+                              correr=self.correr_con(["CAMBIOS NECESARIOS"] * 5, ll))
+        self.assertEqual(sum("revisor" in a for a in ll), 1 + d.VUELTAS_REVISOR)
 
-    def test_aprobado_no_repite(self):
-        def correr(argv, **k):
-            if "revisor" in argv:
-                (self.ruta / "notas" / "hallazgos.md").write_text("APROBADO")
-            return ok()
-        s = d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
-        self.assertEqual(s["subagent_stats"]["by_type"]["revisor"], 1)
+    def test_hallazgos_obsoletos_no_valen(self):
+        self.hall.parent.mkdir()
+        self.hall.write_text("APROBADO")  # de otra ejecución
+        with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.correr_con([None], []))
+
+    def test_veredicto_ambiguo_falla(self):
+        with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
+            d.lanzar_opencode("P", self.ruta, self.log,
+                              correr=self.correr_con(["No hay cambios necesarios."], []))
 
     def test_fallo_de_una_fase_propaga(self):
-        def correr(argv, **k):
-            return subprocess.CompletedProcess(argv, 3)
         with self.assertRaisesRegex(RuntimeError, "planificador.*código 3"):
-            d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
+            d.lanzar_opencode("P", self.ruta, self.log,
+                              correr=lambda argv, **k: subprocess.CompletedProcess(argv, 3))
 
     def test_no_pasa_tokens_de_github(self):
         entornos = []
 
         def correr(argv, **k):
             entornos.append(k["env"])
+            if "revisor" in argv:
+                self.hall.write_text("APROBADO")
             return ok()
-        with mock.patch.dict("os.environ", {"GH_TOKEN": "x", "DESPACHADOR_MOTOR": "opencode"}):
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "x"}):
             d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
         self.assertTrue(entornos)
         for e in entornos:

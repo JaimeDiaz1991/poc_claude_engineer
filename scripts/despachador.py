@@ -1070,39 +1070,60 @@ def salida_opencode(subagentes: Mapping[str, int]) -> dict:
             "subagent_stats": {"by_type": dict(subagentes)}}
 
 
-def ordenes_opencode(prompt: str, modelo: str, plan: Path, hallazgos: Path) -> list[tuple[str, list[str]]]:
-    """Fases (agente, argv). El contexto pasa por ficheros en notas/, no por la conversación (64k)."""
-    def cmd(agente: str, texto: str) -> list[str]:
-        return ["opencode", "run", "--auto", "--format", "json", "-m", modelo, "--agent", agente, texto]
-    return [
-        ("planificador", cmd("planificador", f"{prompt}\n\nEscribe el plan en {plan}.")),
-        ("programador", cmd("programador", f"{prompt}\n\nImplementa el plan de {plan} con tests.")),
-        ("revisor", cmd("revisor", f"{prompt}\n\nRevisa el trabajo contra {plan}; escribe los hallazgos en {hallazgos} "
-                                  "y termina con APROBADO o CAMBIOS NECESARIOS.")),
-    ]
+def orden_opencode(agente: str, prompt: str, modelo: str, plan: Path, hallazgos: Path, hay_hallazgos: bool = False) -> list[str]:
+    """argv de una fase. El contexto pasa por ficheros en notas/, no por la conversación (64k)."""
+    textos = {
+        "planificador": f"{prompt}\n\nEscribe el plan en {plan}.",
+        "programador": f"{prompt}\n\nImplementa el plan de {plan} con tests."
+                       + (f" Corrige ANTES los hallazgos del revisor de {hallazgos}." if hay_hallazgos else ""),
+        "revisor": f"{prompt}\n\nRevisa el trabajo contra {plan} y escribe los hallazgos en {hallazgos}. "
+                   "La ÚLTIMA línea del fichero debe ser exactamente APROBADO o CAMBIOS NECESARIOS.",
+    }
+    return ["opencode", "run", "--auto", "--format", "json", "-m", modelo, "--agent", agente, textos[agente]]
+
+
+def veredicto_revisor(texto: str) -> Optional[str]:
+    """«APROBADO» o «CAMBIOS NECESARIOS» según la última línea no vacía; None si no se entiende."""
+    lineas = [l for l in texto.strip().splitlines() if l.strip()]
+    if not lineas:
+        return None
+    ultima = re.sub(r"[^\w ]", "", lineas[-1]).strip().upper()
+    return ultima if ultima in ("APROBADO", "CAMBIOS NECESARIOS") else None
 
 
 def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess.run) -> dict:
-    """Planificador → programador → revisor (máx. VUELTAS_REVISOR vueltas de corrección)."""
+    """Planificador → programador → revisor; hasta VUELTAS_REVISOR vueltas de corrección.
+    Falla si el revisor no se pronuncia o si tras las vueltas aún pide cambios."""
     notas = ruta / "notas"
     notas.mkdir(exist_ok=True)
     plan, hallazgos = notas / "plan.md", notas / "hallazgos.md"
-    hallazgos.unlink(missing_ok=True)
-    fases = ordenes_opencode(prompt, MODELO_OPENCODE, plan, hallazgos)
-    cola, cuenta, vueltas = list(fases), {}, 0
+    hallazgos.unlink(missing_ok=True)  # nunca leer los de otra ejecución
+    cuenta: dict[str, int] = {}
+    cola, vueltas = ["planificador", "programador", "revisor"], 0
     with open(log_agente, "w") as salida:
         while cola:
-            agente, argv = cola.pop(0)
+            agente = cola.pop(0)
+            if agente == "revisor":
+                hallazgos.unlink(missing_ok=True)  # el veredicto debe ser de esta ronda
+                hay = False
+            else:
+                hay = agente == "programador" and hallazgos.exists()
+            argv = orden_opencode(agente, prompt, MODELO_OPENCODE, plan, hallazgos, hay)
             r = correr(argv, cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True,
                        timeout=TIEMPO_MAX_AGENTE, env=entorno_agente(os.environ))
             if r.returncode != 0:
                 raise RuntimeError(f"opencode ({agente}) terminó con código {r.returncode}. Ver {log_agente}")
             cuenta[agente] = cuenta.get(agente, 0) + 1
-            if agente == "revisor" and vueltas < VUELTAS_REVISOR:
-                texto = hallazgos.read_text() if hallazgos.exists() else ""
-                if "CAMBIOS NECESARIOS" in texto.upper():
-                    vueltas += 1
-                    cola = [fases[1], fases[2]]
+            if agente != "revisor":
+                continue
+            v = veredicto_revisor(hallazgos.read_text() if hallazgos.exists() else "")
+            if v is None:
+                raise RuntimeError(f"El revisor de opencode no dejó un veredicto claro en {hallazgos.name}. Ver {log_agente}")
+            if v == "CAMBIOS NECESARIOS":
+                if vueltas >= VUELTAS_REVISOR:
+                    raise RuntimeError(f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas. Ver {hallazgos}")
+                vueltas += 1
+                cola = ["programador", "revisor"]
     return salida_opencode(cuenta)
 
 
