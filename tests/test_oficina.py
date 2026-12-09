@@ -104,3 +104,9 @@ def test_animaciones_solo_con_no_preference_de_movimiento():
 def test_pagina_no_repinta_ni_consulta_en_segundo_plano():
     h = _html()
     assert "document.hidden" in h and "huella" in h and "visibilitychange" in h
+
+
+def test_error_de_red_invalida_la_huella_para_repintar_al_volver():
+    """Si cae el servidor y vuelve con el mismo estado, el aviso de error no debe quedarse pegado."""
+    h = _html()
+    assert 'catch(e){huella="";' in h

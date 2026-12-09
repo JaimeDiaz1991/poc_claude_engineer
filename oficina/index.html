@@ -146,7 +146,7 @@ async function cargar(){if(document.hidden)return; // en segundo plano no se con
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
   const h=JSON.stringify([S.despachador,S.consumo,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick()}
- catch(e){$("bubble").textContent="No llego al servidor de la oficina"}}
+ catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)cargar()});
 </script>
