@@ -105,6 +105,10 @@ Una skill es configuración ejecutable que corre dentro de un despachador desate
 
 **Permisos del agente**: el despachador lanza `claude -p` sin `--allowedTools`, `--settings`, `--plugin-dir` ni `--mcp-config`, y con `--strict-mcp-config` (sin servidores MCP, tampoco los de la cuenta). Quedan fuera de estos guardarraíles la configuración de usuario del Mac (`~/.claude/`) y `DESPACHADOR_PERMISOS=bypassPermissions`, que anula la protección por permisos: no usarlo en un repo con skills de terceros.
 
+### Skills instaladas
+
+- `modern-web-guidance` 1.0.4 (npm, Apache-2.0): solo `SKILL.md` y `LICENSE`, con `@latest` sustituido por `@1.0.4`. Las guías las sirve la CLI, que `npx` descarga con esa versión exacta: es la excepción a la regla de no usar `npx` en tiempo de ejecución. `.mwgrc` apaga la telemetría y las APIs experimentales. Al actualizar, cambiar la versión también en los agentes. Solo en repos con front-end.
+
 ### Actualizar una skill
 
 1. Ticket con la etiqueta `bloqueado` (se hace a mano, no lo hace el agente).
