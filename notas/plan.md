@@ -1,4 +1,4 @@
-# Plan CONV-29: informe de consumo semanal y alertas de presupuesto
+# Plan ARQ-29: informe de consumo semanal y alertas de presupuesto
 
 ## Objetivo
 Un módulo `scripts/informe_consumo.py` (texto, JSON y HTML local con SVG) que lea los logs locales y avise al 80 % y 100 % del presupuesto semanal, con notificación macOS opcional al pausarse el despachador.
@@ -26,7 +26,7 @@ Un módulo `scripts/informe_consumo.py` (texto, JSON y HTML local con SVG) que l
 7. Validación con datos reales: ejecutar `./scripts/resumen-semanal.sh` y `--json` sobre `/Users/jdt/agentes-lab/logs` (hay datos desde 2026-12-05). Guardar en `notas/registro-informe.md` el resultado resumido (sin datos personales) como evidencia de «una semana de datos reales».
 
 ## Tests (`tests/test_informe_consumo.py`, unittest, sin red ni `jira` CLI; la API de Jira se simula con un `mock`)
-- agrupar: suma por talla/proyecto/ticket, filtra por semana, proyecto = prefijo de clave (`BOLO`, `CONV`).
+- agrupar: suma por talla/proyecto/ticket, filtra por semana, proyecto = prefijo de clave (`BOLO`, `ARQ`).
 - gasto_vs_presupuesto: con y sin reserva que recorta; 0 % y >100 %.
 - proyeccion: ritmo lineal, límites de la semana, `None` sin base.
 - topes_superados: justo en el tope, por debajo, talla desconocida -> `sin_dato`.

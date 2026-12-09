@@ -62,7 +62,7 @@ Iconos: `npm run iconos` (regenera `web/iconos/` con `scripts/generar_iconos.py`
 La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.workers.dev. La publica **GitHub Actions** con `.github/workflows/publicar.yml`: en cada push a `main` cuya `VERSION` todavía no tiene release, pasa los tests (reutiliza `ci.yml`), monta `dist/` con `scripts/montar-dist.sh`, despliega con `wrangler` en el environment `produccion` y **después** crea el tag y la GitHub Release `vX.Y.Z` (el tag significa «desplegado»). La release es idempotente: un re-run no falla. El despachador ya no despliega este repo: espera a que termine ese run.
 
 - **Relanzar** una publicación fallida: `gh run rerun <id>`, o `gh workflow run publicar.yml -f forzar=true` (*Actions → Publicar → Run workflow* con «forzar»), que despliega aunque la release ya exista.
-- `scripts/publicar.sh` (tests + `montar-dist.sh` + `wrangler deploy`) queda para el **despliegue manual** desde el Mac (requiere `npx wrangler login`). El Mac ya no necesita `wrangler login` para CONV.
+- `scripts/publicar.sh` (tests + `montar-dist.sh` + `wrangler deploy`) queda para el **despliegue manual** desde el Mac (requiere `npx wrangler login`). El Mac ya no necesita `wrangler login` para ARQ.
 - **Un solo camino de despliegue** (el despachador mira el `main` fusionado): 1) si hay `publicar.yml`, espera a su run; 2) si no, pero `ci.yml` tiene un job `deploy`, crea él el tag y la release y espera a que el run de `ci.yml` termine con ese job en verde (sin ejecutar scripts); 3) si no hay ninguno, crea tag y release y ejecuta `scripts/publish.sh` (o `scripts/publicar.sh` si no existe) desde el Mac. BOLO usa el camino 3 hasta que tenga un job `deploy`.
 - La versión de `wrangler` está fijada en `WRANGLER_VERSION` dentro de `publicar.yml`. Dependabot no la actualiza: es mantenimiento manual.
 - `concurrency: produccion` (en el job `publicar`, no en todo el workflow) evita dos despliegues a la vez. Al estar en el job, los pushes a `main` sin release (cuyo job `publicar` se salta) no ocupan el grupo ni cancelan un despliegue pendiente. Aun así, GitHub solo guarda **un** job pendiente por grupo: con tres despliegues seguidos, el del medio se cancela. El despachador lo verá como fallo y bloqueará el ticket; se relanza con `workflow_dispatch` y `forzar`.
@@ -72,7 +72,7 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 1. Crear el environment `produccion` (*Settings → Environments*) limitado a la rama `main` (*Deployment branches: Selected branches → main*) con los secretos `CLOUDFLARE_API_TOKEN` (token con permiso *Workers Scripts: Edit*) y `CLOUDFLARE_ACCOUNT_ID`, por ejemplo con `gh secret set CLOUDFLARE_API_TOKEN --env produccion` y `gh secret set CLOUDFLARE_ACCOUNT_ID --env produccion`.
 2. Permitir que el `GITHUB_TOKEN` cree releases: el job `publicar` pide `contents: write`. Si algún día hay una ruleset para los tags `v*`, hay que darle bypass a GitHub Actions.
 3. **Solo entonces**, fusionar. Sin el environment y sus secretos, el primer push con una `VERSION` nueva fallaría en el despliegue y el despachador bloquearía el ticket (con el código ya en `main`).
-4. **Ojo con el propio CONV-6.** El despachador que esté corriendo en el Mac es el código anterior. Si es él quien publica este ticket, se publicará dos veces a la vez: desde el Mac (tag, `gh release create` y `publicar.sh`) y desde `publicar.yml`, que se dispara al fusionar. Es una carrera de una sola vez: en el workflow la release es idempotente, pero el `gh release create` del despachador viejo puede fallar si el workflow la crea antes, y entonces bloquearía el ticket. Conviene fusionar CONV-6 a mano (con la etiqueta `bloqueado` para que el despachador no lo coja) o vigilar esa publicación y cerrar el ticket a mano si hace falta.
+4. **Ojo con el propio ARQ-6.** El despachador que esté corriendo en el Mac es el código anterior. Si es él quien publica este ticket, se publicará dos veces a la vez: desde el Mac (tag, `gh release create` y `publicar.sh`) y desde `publicar.yml`, que se dispara al fusionar. Es una carrera de una sola vez: en el workflow la release es idempotente, pero el `gh release create` del despachador viejo puede fallar si el workflow la crea antes, y entonces bloquearía el ticket. Conviene fusionar ARQ-6 a mano (con la etiqueta `bloqueado` para que el despachador no lo coja) o vigilar esa publicación y cerrar el ticket a mano si hace falta.
 
 Existe además una copia pública en GitHub Pages (https://jaimediaz1991.github.io/conversor-temperaturas/, repo https://github.com/JaimeDiaz1991/conversor-temperaturas). **El despachador no la actualiza**: puede quedarse atrás.
 
@@ -125,7 +125,7 @@ Borrar `.claude/skills/<nombre>/` y su entrada del lock, quitar las menciones en
 
 ## Desarrollo autónomo desde Jira
 
-Los tickets de los proyectos Jira `CONV` (este repo) y `BOLO` (`~/bolometro`) en «Tareas por hacer» se desarrollan solos, uno por ejecución y por orden de prioridad y antigüedad entre ambos. La tabla `PROYECTOS` de `scripts/despachador.py` asocia cada clave a su repo (worktrees en `../<repo>-worktrees`) y a su web; el prompt de los agentes es el `scripts/prompt-agente.md` de cada repo. `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, espera a que `publicar.yml` despliegue y cree la release (o, con un job `deploy` en `ci.yml`, crea él la release y espera a ese job; en los repos sin ninguno, etiqueta y ejecuta `publish.sh`/`publicar.sh` él mismo) y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`; si falla algo después de fusionar el PR (la publicación en Actions o desde el Mac, o el git posterior), el código ya está en `main`, así que el ticket se queda en «En curso» con `bloqueado` y un comentario con el motivo, el enlace al run si lo hay y cómo relanzar la publicación (después se cierra a mano: fixVersion y `Listo`).
+Los tickets de los proyectos Jira `ARQ` (este repo) y `BOLO` (`~/bolometro`) en «Tareas por hacer» se desarrollan solos, uno por ejecución y por orden de prioridad y antigüedad entre ambos. La tabla `PROYECTOS` de `scripts/despachador.py` asocia cada clave a su repo (worktrees en `../<repo>-worktrees`) y a su web; el prompt de los agentes es el `scripts/prompt-agente.md` de cada repo. `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, espera a que `publicar.yml` despliegue y cree la release (o, con un job `deploy` en `ci.yml`, crea él la release y espera a ese job; en los repos sin ninguno, etiqueta y ejecuta `publish.sh`/`publicar.sh` él mismo) y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`; si falla algo después de fusionar el PR (la publicación en Actions o desde el Mac, o el git posterior), el código ya está en `main`, así que el ticket se queda en «En curso» con `bloqueado` y un comentario con el motivo, el enlace al run si lo hay y cómo relanzar la publicación (después se cierra a mano: fixVersion y `Listo`).
 
 ```bash
 ./scripts/despachador-control.sh encender   # cada 10 min mientras el Mac esté encendido
@@ -202,7 +202,7 @@ La pausa manual y la detección de sesión son locales: el despachador en la nub
 
 ### Coste por ticket (presupuesto y real)
 
-El despachador rellena en cada ticket de `CONV` y `BOLO` lo presupuestado y lo gastado. La lógica está en `scripts/costes.py`.
+El despachador rellena en cada ticket de `ARQ` y `BOLO` lo presupuestado y lo gastado. La lógica está en `scripts/costes.py`.
 
 - **Al reclamar** el ticket fija el presupuesto según su talla: previsto = coste medio y tope = tope de la tabla anterior. Se fija una sola vez, con los factores de conversión de ese momento; cambiar después la talla o los factores no lo altera, y el coste real de ese ticket usa los mismos factores.
 - **Al terminar cada ejecución** (bien, con error, publicación fallida, límite de uso o tiempo agotado) anota su coste y sus tokens (la suma de `modelUsage`). El real de un ticket suma todas sus ejecuciones, así que uno reintentado puede superar el tope, que es por ejecución.
@@ -233,7 +233,7 @@ Fórmulas: EUR/semana = mes × (1 + IVA/100) / (365,25 / 84) = 5,009; EUR por $e
 
 ```bash
 python3 scripts/recuperar_costes.py                              # simula: tabla por ticket, sin red
-python3 scripts/recuperar_costes.py --aplicar --ticket CONV-1    # probar antes con un ticket
+python3 scripts/recuperar_costes.py --aplicar --ticket ARQ-1    # probar antes con un ticket
 python3 scripts/recuperar_costes.py --aplicar                    # escribe en Jira; se puede repetir sin duplicar
 ```
 
@@ -243,13 +243,13 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 
 ### Despachador en la nube
 
-`.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `CONV` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.
+`.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `ARQ` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.
 
 Cómo funciona: el job `buscar` (solo Python) ejecuta `--simular` y publica `hay_ticket`; el job `despachar` solo se monta si hay ticket (instala `claude` y `jira-cli` con versión fijada; el sha256 de jira-cli se verifica), ejecuta el despachador y sube los logs como artefacto (7 días). Concurrencia 1. Git y `gh` usan un PAT propio (`DESPACHADOR_GH_TOKEN`), no `GITHUB_TOKEN`, porque con este último ni el PR ni la fusión dispararían los tests ni `publicar.yml`. El script quita los tokens de GitHub del entorno del agente `claude`, que lee texto de tickets y no debe poder hacer push.
 
-**Motor alternativo (opencode + Ollama, CONV-51)**: con `DESPACHADOR_MOTOR=opencode` (por defecto `claude`) el despachador lanza tres `opencode run` seguidos (planificador → programador → revisor, máx. 2 vueltas de corrección) con el modelo `ollama/nemotron-bolt-64k:latest`; el contexto pasa por `notas/plan.md` y `notas/hallazgos.md`. Solo coge tickets talla XS/S, exige que Ollama responda en `127.0.0.1:11434` (si no, no coge ni bloquea el ticket), registra `motor` en `logs/consumo.jsonl` con coste 0 y no entra en la calibración de costes. Conmutación manual; la automática ante `usage_limit_reached` queda para otra fase. Pendiente: sincronizar `.claude/agents` con `.opencode/agent` y la configuración de permisos de opencode.
+**Motor alternativo (opencode + Ollama, ARQ-51)**: con `DESPACHADOR_MOTOR=opencode` (por defecto `claude`) el despachador lanza tres `opencode run` seguidos (planificador → programador → revisor, máx. 2 vueltas de corrección) con el modelo `ollama/nemotron-bolt-64k:latest`; el contexto pasa por `notas/plan.md` y `notas/hallazgos.md`. Solo coge tickets talla XS/S, exige que Ollama responda en `127.0.0.1:11434` (si no, no coge ni bloquea el ticket), registra `motor` en `logs/consumo.jsonl` con coste 0 y no entra en la calibración de costes. Conmutación manual; la automática ante `usage_limit_reached` queda para otra fase. Pendiente: sincronizar `.claude/agents` con `.opencode/agent` y la configuración de permisos de opencode.
 
-Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `CONV`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES`, `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
+Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES`, `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
 
 #### Puesta en marcha (manual, antes de activar el cron)
 
@@ -262,7 +262,7 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 7. Decidir qué hace el Mac para no duplicar: `./scripts/despachador-control.sh apagar`, o dejarlo solo con BOLO añadiendo `DESPACHADOR_PROYECTOS=BOLO` en `EnvironmentVariables` de `scripts/despachador.plist` (el plist del repo no lo trae).
 8. Activar el cron con la variable de repo `DESPACHADOR_NUBE=true`. Para detenerlo, borrarla o deshabilitar el workflow.
 
-Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de CONV); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).
+Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de ARQ); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).
 
 ## Informe de consumo y alertas
 
@@ -270,7 +270,7 @@ Limitaciones: los artefactos de un repo público los puede ver cualquiera con se
 
 - `--json`, `--semana-pasada`, `--logs DIR`, `--html [RUTA]` (por defecto `logs/informe-semanal.html`: un solo fichero con CSS y SVG inline, sin JS ni URLs externas) y `--alertas`.
 - El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
-- `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `CONV-30`, donde comentar las alertas; sin ella solo log).
+- `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `ARQ-30`, donde comentar las alertas; sin ella solo log).
 - Solo vale en local: la ejecución en Actions no conserva `logs/`.
 
 ## Laboratorio de innovación

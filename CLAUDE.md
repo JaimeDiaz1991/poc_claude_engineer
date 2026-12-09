@@ -4,15 +4,15 @@ Proyecto para aprender desarrollo de software agéntico. Responde siempre en esp
 
 ## Jira: la fuente de las demandas
 
-Todo el trabajo sale de un ticket del proyecto Jira `CONV` (https://jaime-is-a-dev.atlassian.net, tablero "CONV board").
-Se usa `jira` (jira-cli), ya configurado con `CONV` como proyecto por defecto.
+Todo el trabajo sale de un ticket del proyecto Jira `ARQ` (https://jaime-is-a-dev.atlassian.net, tablero "CONV board").
+Se usa `jira` (jira-cli), ya configurado con `ARQ` como proyecto por defecto.
 
 - Si el usuario pide algo sin dar un ticket, crea antes uno y díselo:
   `jira issue create --no-input -tTask -s "<resumen>" -b "<descripción>"`
-- Leer un ticket: `jira issue view CONV-N --plain --comments 5`
+- Leer un ticket: `jira issue view ARQ-N --plain --comments 5`
 - Ver pendientes: `jira issue list --plain -s "To Do"` (el filtro `-s` usa los nombres en inglés: `To Do`, `In Progress`, `In Review`, `Done`)
-- Comentar: `jira issue comment add CONV-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
-- Mover: `jira issue move CONV-N "<transición>"`. Las transiciones se llaman distinto que los estados:
+- Comentar: `jira issue comment add ARQ-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
+- Mover: `jira issue move ARQ-N "<transición>"`. Las transiciones se llaman distinto que los estados:
 
   | Transición (para `move`) | Estado que se ve en el tablero |
   |---|---|
@@ -30,7 +30,7 @@ Se usa `jira` (jira-cli), ya configurado con `CONV` como proyecto por defecto.
 
 Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
 ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`
-(y sin enlaces «is blocked by» a tickets sin terminar) de `CONV` (este repo) o de `BOLO` (`~/bolometro`; tabla `PROYECTOS` del despachador), y en el repo de su proyecto:
+(y sin enlaces «is blocked by» a tickets sin terminar) de `ARQ` (este repo) o de `BOLO` (`~/bolometro`; tabla `PROYECTOS` del despachador), y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
 verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
 `.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
@@ -48,23 +48,23 @@ Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac
 
 ## Flujo de trabajo interactivo (orquestación)
 
-Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `CONV-N`:
+Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `ARQ-N`:
 
 1. Lee el ticket. Muévelo a `En curso`.
 2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → genera `notas/plan.md`.
 3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno.
-4. Crea la rama `CONV-N-descripcion-corta`.
+4. Crea la rama `ARQ-N-descripcion-corta`.
 5. Delega en el subagente `programador` → implementa con tests.
 6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` → revisa sin haber visto la implementación.
 7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
 8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
-9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CONV-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
+9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `ARQ-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
 ## Laboratorio de innovación
 
 Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se prueban con una PoC antes de incorporarlas. Guía completa: `docs/laboratorio-innovacion.md`.
 
-- Ticket `CONV` con la etiqueta `innovacion`; ficha de PoC desde la plantilla `docs/innovacion/ficha-poc.md` (hipótesis, fuente, métrica, línea base, tope de gasto, resultado, valoración, decisión).
+- Ticket `ARQ` con la etiqueta `innovacion`; ficha de PoC desde la plantilla `docs/innovacion/ficha-poc.md` (hipótesis, fuente, métrica, línea base, tope de gasto, resultado, valoración, decisión).
 - La valoración puntúa de 1 a 5 mejora, coste, esfuerzo, riesgo y aprendizaje.
 - La decisión (`adoptar`, `ajustar` o `descartar`) se anota en `docs/innovacion/registro-decisiones.md`.
 - **Sin PoC y valoración no se incorpora nada.**

@@ -1,4 +1,4 @@
-"""CONV-24: cuándo puede arrancar el despachador (franjas, pausa manual, sesión interactiva)."""
+"""ARQ-24: cuándo puede arrancar el despachador (franjas, pausa manual, sesión interactiva)."""
 
 from __future__ import annotations
 

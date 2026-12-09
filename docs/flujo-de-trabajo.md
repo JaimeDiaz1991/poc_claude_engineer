@@ -6,8 +6,8 @@ De un ticket de Jira a una versión publicada, sin intervención humana. Lectura
 
 ```mermaid
 flowchart LR
-    J[Jira<br/>proyecto CONV] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
-    D -->|crea| W[Worktree<br/>../repo-worktrees/CONV-N]
+    J[Jira<br/>proyecto ARQ] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
+    D -->|crea| W[Worktree<br/>../repo-worktrees/ARQ-N]
     D -->|lanza| M[Motor de IA<br/>claude o opencode]
     M -->|commits en la rama| W
     D -->|push + PR| G[GitHub]
@@ -59,7 +59,7 @@ sequenceDiagram
         G-->>O: correcciones
         O->>R: nueva revisión
     end
-    O->>O: commit «CONV-N: …»
+    O->>O: commit «ARQ-N: …»
 ```
 
 En modo interactivo el humano da el visto bueno al plan. En autónomo no se espera aprobación, y según la talla del ticket las vueltas pueden limitarse a una.
@@ -94,7 +94,7 @@ La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta.
 
 ```mermaid
 flowchart TD
-    A[Commits en la rama CONV-N] --> B[Sube VERSION<br/>Bug: parche, resto: menor]
+    A[Commits en la rama ARQ-N] --> B[Sube VERSION<br/>Bug: parche, resto: menor]
     B --> C[Push + PR]
     C --> D{Check tests<br/>ruleset de main}
     D -->|falla| X[Cierra PR, borra rama,<br/>ticket bloqueado con enlace]
@@ -123,7 +123,7 @@ En interactivo, antes de trabajar a mano un ticket pendiente, ponle la etiqueta 
 
 | Necesitas | Detalle |
 |---|---|
-| `jira` (jira-cli) | Con `CONV` como proyecto por defecto |
+| `jira` (jira-cli) | Con `ARQ` como proyecto por defecto |
 | Token de Jira | En el llavero (servicio `jira-cli`); nunca en archivos |
 | `gh` >= 2.40 | Autenticado |
 | `claude` | Claude Code CLI |
@@ -134,7 +134,7 @@ Guías en el [README](../README.md): «Puesta en marcha de la publicación», «
 
 ## 8. Otros motores de IA
 
-Con `DESPACHADOR_MOTOR=opencode` el despachador usa opencode con un modelo local de Ollama (CONV-51).
+Con `DESPACHADOR_MOTOR=opencode` el despachador usa opencode con un modelo local de Ollama (ARQ-51).
 
 | Se comparte | Cambia |
 |---|---|

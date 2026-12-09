@@ -1,4 +1,4 @@
-"""CONV-30: presupuesto y coste real por ticket. Sin red: Jira es un doble en memoria y los
+"""ARQ-30: presupuesto y coste real por ticket. Sin red: Jira es un doble en memoria y los
 logs son sintéticos."""
 import contextlib
 import importlib.util
@@ -148,11 +148,11 @@ class TestConversion(unittest.TestCase):
 # --- Lectura de logs -----------------------------------------------------------------------
 class TestLectura(ConTmp):
     def leer(self, texto):
-        return c.ejecucion_desde_log(self.escribir("CONV-1-20261201-100000.log", texto))
+        return c.ejecucion_desde_log(self.escribir("ARQ-1-20261201-100000.log", texto))
 
     def test_varios_modelos(self):
         e = self.leer(salida_claude(0.7, modelUsage={"a": modelo(1, 2, 3, 4), "b": modelo(10, 20, 30, 40)}))
-        self.assertEqual(e, {"id": "CONV-1-20261201-100000", "usd": 0.7, "estado": "ok",
+        self.assertEqual(e, {"id": "ARQ-1-20261201-100000", "usd": 0.7, "estado": "ok",
                              "tokens": {"entrada": 11, "salida": 22, "cache_lectura": 33, "cache_creacion": 44}})
 
     def test_sin_total_suma_los_modelos(self):
@@ -175,7 +175,7 @@ class TestLectura(ConTmp):
                 self.assertEqual((e["estado"], e["usd"], e["tokens"]), ("sin-dato", None, None))
 
     def test_log_inexistente(self):
-        self.assertEqual(c.ejecucion_desde_log(self.tmp / "CONV-2-20261201-100000.log")["estado"], "sin-dato")
+        self.assertEqual(c.ejecucion_desde_log(self.tmp / "ARQ-2-20261201-100000.log")["estado"], "sin-dato")
 
     def test_aviso_antes_del_json(self):
         for aviso in ("Warning: algo raro\n", "aviso con {llaves} sueltas\n", 'nota: {"a": 1}\n'):
@@ -226,57 +226,57 @@ class TestJira(unittest.TestCase):
 
     def registrar(self, **kw):
         kw.setdefault("env", {})
-        return c.registrar("CONV-1", self.jira, log=self.avisos.append, **kw)
+        return c.registrar("ARQ-1", self.jira, log=self.avisos.append, **kw)
 
     def test_campos_presentes(self):
         self.registrar(talla=d.TALLAS["talla-s"])
         self.registrar(ejecuciones=[ejecucion("a", 1.0), ejecucion("b", 2.0)])
-        self.assertEqual(self.jira.valores["CONV-1"],
+        self.assertEqual(self.jira.valores["ARQ-1"],
                          {PRESUPUESTO: 0.023, REAL: 0.1252, CUOTA: 2.5, TOKENS: 20})
-        self.assertEqual(len(self.jira.registro("CONV-1")["ejecuciones"]), 2)
+        self.assertEqual(len(self.jira.registro("ARQ-1")["ejecuciones"]), 2)
 
     def test_solo_presupuesto_no_escribe_coste_real(self):
         self.registrar(talla=d.TALLAS["talla-xs"])
-        self.assertEqual(self.jira.valores["CONV-1"], {PRESUPUESTO: 0.0104})
+        self.assertEqual(self.jira.valores["ARQ-1"], {PRESUPUESTO: 0.0104})
 
     def test_solo_sin_dato_no_escribe_coste_cero(self):
         self.registrar(ejecuciones=[ejecucion("a", None, "sin-dato")])
-        self.assertNotIn("CONV-1", self.jira.valores)
-        self.assertIn("a", self.jira.registro("CONV-1")["ejecuciones"])
+        self.assertNotIn("ARQ-1", self.jira.valores)
+        self.assertIn("a", self.jira.registro("ARQ-1")["ejecuciones"])
 
     def test_sin_presupuesto_no_se_inventa(self):
         self.registrar(ejecuciones=[ejecucion("a")])
-        self.assertIsNone(self.jira.registro("CONV-1")["presupuesto"])
-        self.assertNotIn(PRESUPUESTO, self.jira.valores["CONV-1"])
+        self.assertIsNone(self.jira.registro("ARQ-1")["presupuesto"])
+        self.assertNotIn(PRESUPUESTO, self.jira.valores["ARQ-1"])
 
     def test_presupuesto_con_valor_no_se_cambia(self):
-        self.jira.valores["CONV-1"] = {PRESUPUESTO: 9.0}
+        self.jira.valores["ARQ-1"] = {PRESUPUESTO: 9.0}
         self.registrar(talla=d.TALLAS["talla-s"])
-        self.assertEqual(self.jira.valores["CONV-1"][PRESUPUESTO], 9.0)
+        self.assertEqual(self.jira.valores["ARQ-1"][PRESUPUESTO], 9.0)
 
     def test_real_usa_los_factores_congelados(self):
         self.registrar(talla=d.TALLAS["talla-s"])
         self.registrar(talla=d.TALLAS["talla-l"], ejecuciones=[ejecucion("a", 1.0)],
                        env={"DESPACHADOR_CAPACIDAD_SEMANAL": "60"})
-        self.assertEqual(self.jira.valores["CONV-1"][CUOTA], 0.83)
-        self.assertEqual(self.jira.valores["CONV-1"][PRESUPUESTO], 0.023)
+        self.assertEqual(self.jira.valores["ARQ-1"][CUOTA], 0.83)
+        self.assertEqual(self.jira.valores["ARQ-1"][PRESUPUESTO], 0.023)
 
     def test_campos_ausentes(self):
         self.jira = JiraFalso(campos=())
         self.assertIsNotNone(self.registrar(talla=d.TALLAS["talla-s"], ejecuciones=[ejecucion("a")]))
-        self.assertIn("a", self.jira.registro("CONV-1")["ejecuciones"])
+        self.assertIn("a", self.jira.registro("ARQ-1")["ejecuciones"])
         self.assertFalse(self.jira.valores)
         self.assertTrue(any("Tokens" in a for a in self.avisos))
 
     def test_campos_parciales(self):
         self.jira = JiraFalso(campos=("Tokens",))
         self.registrar(ejecuciones=[ejecucion("a")])
-        self.assertEqual(self.jira.valores["CONV-1"], {TOKENS: 10})
+        self.assertEqual(self.jira.valores["ARQ-1"], {TOKENS: 10})
 
     def test_un_campo_con_400_no_impide_los_demas(self):
         self.jira.campos_rotos = {CUOTA}
         self.registrar(ejecuciones=[ejecucion("a")])
-        self.assertEqual(set(self.jira.valores["CONV-1"]), {REAL, TOKENS})
+        self.assertEqual(set(self.jira.valores["ARQ-1"]), {REAL, TOKENS})
         self.assertTrue(any("Cuota real" in a for a in self.avisos))
 
     def test_error_al_leer_la_propiedad_no_escribe(self):
@@ -288,13 +288,13 @@ class TestJira(unittest.TestCase):
                 self.assertEqual([m for m, _, _ in self.jira.llamadas], ["GET"])
 
     def test_propiedad_con_formato_inesperado_no_se_pisa(self):
-        self.jira.propiedades["CONV-1"] = json.dumps(["otra cosa"])
+        self.jira.propiedades["ARQ-1"] = json.dumps(["otra cosa"])
         self.assertIsNone(self.registrar(ejecuciones=[ejecucion("a")]))
-        self.assertEqual(self.jira.registro("CONV-1"), ["otra cosa"])
+        self.assertEqual(self.jira.registro("ARQ-1"), ["otra cosa"])
 
     def test_ninguna_excepcion_sale(self):
         for metodo, fragmento in (("PUT", "/properties/"), ("GET", "/editmeta"), ("PUT", "/issue/"),
-                                  ("GET", "/issue/CONV-1")):
+                                  ("GET", "/issue/ARQ-1")):
             with self.subTest(metodo=metodo, fragmento=fragmento):
                 self.jira = JiraFalso()
                 self.jira.fallos[(metodo, fragmento)] = RuntimeError("roto")
@@ -302,7 +302,7 @@ class TestJira(unittest.TestCase):
 
     def test_entorno_invalido_conserva_los_datos(self):
         self.registrar(ejecuciones=[ejecucion("a")], env={"DESPACHADOR_CAPACIDAD_SEMANAL": "0"})
-        self.assertIn("a", self.jira.registro("CONV-1")["ejecuciones"])
+        self.assertIn("a", self.jira.registro("ARQ-1")["ejecuciones"])
         self.assertTrue(any("DESPACHADOR_CAPACIDAD_SEMANAL" in a for a in self.avisos))
 
 
@@ -315,11 +315,11 @@ class TestMain(ConTmp):
         self.escribir("worktree/scripts/prompt-agente.md", "{clave} {resultado}")
         logs = self.tmp / "logs"
         self.orden, self.comentarios = [], []
-        ticket = {"clave": "CONV-1", "resumen": "x", "tipo": "Tarea", "talla": d.TALLAS["talla-s"]}
+        ticket = {"clave": "ARQ-1", "resumen": "x", "tipo": "Tarea", "talla": d.TALLAS["talla-s"]}
 
         def falso_run(args, **kw):
-            self.orden.append(("agente", dict(jira.valores.get("CONV-1", {}))))
-            return mock.Mock(returncode=agente(kw["stdout"], logs / "CONV-1-resultado.json"))
+            self.orden.append(("agente", dict(jira.valores.get("ARQ-1", {}))))
+            return mock.Mock(returncode=agente(kw["stdout"], logs / "ARQ-1-resultado.json"))
 
         parches = {
             "LOGS": logs, "CONSUMO": logs / "consumo.jsonl", "PAUSA": logs / "pausa", "api": jira,
@@ -346,15 +346,15 @@ class TestMain(ConTmp):
         return 0
 
     def estados(self, jira):
-        return [e["estado"] for e in jira.registro("CONV-1")["ejecuciones"].values()]
+        return [e["estado"] for e in jira.registro("ARQ-1")["ejecuciones"].values()]
 
     def test_exito(self):
         codigo, jira = self.correr(self.agente_ok)
         self.assertEqual(codigo, 0)
         self.assertEqual(self.orden, [("agente", {PRESUPUESTO: 0.023})])  # presupuesto antes del agente
         self.assertEqual(self.estados(jira), ["ok"])
-        self.assertEqual(jira.valores["CONV-1"][REAL], 0.0209)
-        self.assertEqual(jira.valores["CONV-1"][TOKENS], 100)
+        self.assertEqual(jira.valores["ARQ-1"][REAL], 0.0209)
+        self.assertEqual(jira.valores["ARQ-1"][TOKENS], 100)
         self.assertIn("0.0209 EUR", self.comentarios[0])
         self.assertIn("0.42 %", self.comentarios[0])
 
@@ -386,7 +386,7 @@ class TestMain(ConTmp):
         codigo, jira = self.correr(agente)
         self.assertEqual(codigo, 1)
         self.assertEqual(self.estados(jira), ["sin-dato"])
-        self.assertNotIn(REAL, jira.valores["CONV-1"])
+        self.assertNotIn(REAL, jira.valores["ARQ-1"])
 
     def test_jira_caido_no_cambia_el_resultado(self):
         jira = JiraFalso()
@@ -408,13 +408,13 @@ class TestMain(ConTmp):
 class TestRecuperacion(ConTmp):
     def setUp(self):
         super().setUp()
-        self.escribir("logs/CONV-1-20261201-100000.log", salida_claude(1.0))
-        self.escribir("logs/CONV-1-20261202-100000.log", "")
+        self.escribir("logs/ARQ-1-20261201-100000.log", salida_claude(1.0))
+        self.escribir("logs/ARQ-1-20261202-100000.log", "")
         self.escribir("logs/BOLO-2-20261201-100000.log", salida_claude(2.0))
         # artefacto de la nube descargado en una subcarpeta, con una ejecución repetida
-        self.escribir("nube/run-1/CONV-1-20261201-100000.log", salida_claude(1.0))
-        self.escribir("nube/run-1/CONV-1-20261203-100000.log", salida_claude(0.5))
-        for ruido in ("logs/CONV-1-resultado.json", "logs/despachador.log", "logs/resumen-error.log",
+        self.escribir("nube/run-1/ARQ-1-20261201-100000.log", salida_claude(1.0))
+        self.escribir("nube/run-1/ARQ-1-20261203-100000.log", salida_claude(0.5))
+        for ruido in ("logs/ARQ-1-resultado.json", "logs/despachador.log", "logs/resumen-error.log",
                       "logs/despachador-ritmo.patch", "logs/consumo.jsonl"):
             self.escribir(ruido, salida_claude(99))
         self.args = ["--logs", str(self.tmp / "logs"), "--logs", str(self.tmp / "nube")]
@@ -435,7 +435,7 @@ class TestRecuperacion(ConTmp):
         jira.assert_not_called()
         self.assertEqual(self.correr(jira)[1], salida)
         filas = {f.split()[0]: f.split()[1:] for f in salida.splitlines() if f.strip()}
-        self.assertEqual(filas["CONV-1"][:3], ["3", "1", "1.50"])
+        self.assertEqual(filas["ARQ-1"][:3], ["3", "1", "1.50"])
         self.assertEqual(filas["BOLO-2"][:3], ["1", "0", "2.00"])
         self.assertEqual(filas["TOTAL"][:3], ["4", "1", "3.50"])
         self.assertIn("2 tickets", salida)
@@ -446,8 +446,8 @@ class TestRecuperacion(ConTmp):
         antes = (dict(jira.propiedades), json.dumps(jira.valores, sort_keys=True))
         self.assertEqual(self.correr(jira, "--aplicar")[0], 0)
         self.assertEqual((jira.propiedades, json.dumps(jira.valores, sort_keys=True)), antes)
-        self.assertIsNone(jira.registro("CONV-1")["presupuesto"])
-        self.assertNotIn(PRESUPUESTO, jira.valores["CONV-1"])
+        self.assertIsNone(jira.registro("ARQ-1")["presupuesto"])
+        self.assertNotIn(PRESUPUESTO, jira.valores["ARQ-1"])
         self.assertEqual(jira.valores["BOLO-2"][TOKENS], 100)
 
     def test_un_solo_ticket(self):
@@ -459,13 +459,13 @@ class TestRecuperacion(ConTmp):
         jira = JiraFalso()
         jira.fallos[("GET", "/issue/BOLO-2/properties")] = error_http(500)
         self.assertEqual(self.correr(jira, "--aplicar")[0], 1)
-        self.assertEqual(list(jira.propiedades), ["CONV-1"])
+        self.assertEqual(list(jira.propiedades), ["ARQ-1"])
 
     def test_resumen_lista_los_tickets_sin_ningun_campo(self):
         jira = JiraFalso(campos=())
         codigo, salida = self.correr(jira, "--aplicar")
         self.assertEqual(codigo, 0)
-        self.assertIn("Sin ningún campo rellenado (2): BOLO-2, CONV-1.", salida)
+        self.assertIn("Sin ningún campo rellenado (2): ARQ-1, BOLO-2.", salida)
 
     def test_resumen_con_escritura_de_campos_fallida(self):
         jira = JiraFalso()
@@ -479,7 +479,7 @@ class TestRecuperacion(ConTmp):
         self.assertNotIn("Sin ningún campo", self.correr(jira, "--aplicar")[1])
 
     def test_ticket_inexistente_o_en_minusculas(self):
-        for clave in ("CONV-999", "conv-1"):
+        for clave in ("ARQ-999", "conv-1"):
             jira, errores = JiraFalso(), io.StringIO()
             with contextlib.redirect_stderr(errores), self.assertRaises(SystemExit) as fin:
                 self.correr(jira, "--aplicar", "--ticket", "BOLO-2", "--ticket", clave)
@@ -491,7 +491,7 @@ class TestRecuperacion(ConTmp):
         ruta = mock.Mock()
         ruta.exists.side_effect = PermissionError("sin acceso")
         with mock.patch.object(d, "log") as log:
-            d.anotar_coste_real({"clave": "CONV-1"}, ruta)
+            d.anotar_coste_real({"clave": "ARQ-1"}, ruta)
         log.assert_called_once()
 
     def test_carpeta_inexistente(self):

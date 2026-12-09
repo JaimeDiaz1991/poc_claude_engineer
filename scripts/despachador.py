@@ -2,7 +2,7 @@
 """Despachador de tickets de Jira para el equipo de agentes.
 
 Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proyectos de PROYECTOS
-(CONV → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
+(ARQ → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
 «bloqueado» y sin enlaces «is blocked by» pendientes, y lo lleva hasta producción sin intervención en el repo de su proyecto:
 
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
@@ -16,7 +16,7 @@ Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proy
      Si el repo no tiene ruleset o auto-merge, espera él mismo a los checks y después
      fusiona. Nunca fusiona a ciegas. Si el CI falla, cierra el PR y borra la rama.
   6. Publica, con un solo camino según lo que tenga el main fusionado:
-       a) .github/workflows/publicar.yml (CONV): GitHub Actions pasa los tests, despliega en
+       a) .github/workflows/publicar.yml (ARQ): GitHub Actions pasa los tests, despliega en
           Cloudflare y crea el tag y la release; el despachador solo espera a ese run.
        b) un job «deploy» en .github/workflows/ci.yml: el despachador crea el tag y la release y
           espera a que el run de ci.yml termine con el job deploy en verde (no ejecuta scripts).
@@ -44,11 +44,11 @@ no se despacha) y solo si su coste estimado (media móvil del real) cabe en los 
 semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
 
-Configuración (CONV-22, scripts/config_despachador.py): config/despachador.json (plan,
+Configuración (ARQ-22, scripts/config_despachador.py): config/despachador.json (plan,
 presupuestos, reinicio, descanso, modelo, tareas); las variables DESPACHADOR_PRESUPUESTO_* y
 DESPACHADOR_REINICIO mandan sobre el fichero.
 
-Horarios y reserva (CONV-24, scripts/horarios.py), también en config/despachador.json:
+Horarios y reserva (ARQ-24, scripts/horarios.py), también en config/despachador.json:
   franjas: {"permitidas": [...], "prohibidas": [...]} en hora de Europe/Madrid. Solo noches y findes:
     {"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}
   Fuera del horario laboral:
@@ -58,11 +58,11 @@ Horarios y reserva (CONV-24, scripts/horarios.py), también en config/despachado
   pausa_sesion_interactiva (false): no arranca si hay un claude abierto en una terminal.
 Nada de esto interrumpe un ticket ya en marcha.
 
-Costes (CONV-30, scripts/costes.py): al reclamar un ticket fija su presupuesto en Jira y, al
+Costes (ARQ-30, scripts/costes.py): al reclamar un ticket fija su presupuesto en Jira y, al
 terminar cada ejecución, anota el coste real (EUR imputados, % de cuota y tokens).
 
 Variables de entorno opcionales (sin ellas, comportamiento de siempre en el Mac; las usa el
-workflow .github/workflows/despachador.yml): DESPACHADOR_PROYECTOS (p. ej. CONV), DESPACHADOR_LOGS,
+workflow .github/workflows/despachador.yml): DESPACHADOR_PROYECTOS (p. ej. ARQ), DESPACHADOR_LOGS,
 DESPACHADOR_WORKTREES, DESPACHADOR_PERMISOS (por defecto «auto»), JIRA_API_TOKEN (si no está,
 llavero de macOS) y GITHUB_OUTPUT (--simular escribe hay_ticket=true|false).
 
@@ -137,13 +137,13 @@ class Proyecto:
 
 
 TODOS_LOS_PROYECTOS = {p.clave: p for p in (
-    Proyecto("CONV", RAIZ_DESPACHADOR, "https://poc-conversor.agentes-lab.workers.dev"),
+    Proyecto("ARQ", RAIZ_DESPACHADOR, "https://poc-conversor.agentes-lab.workers.dev"),
     Proyecto("BOLO", RAIZ_DESPACHADOR.parent / "bolometro", "https://bolometro.agentes-lab.workers.dev"),
 )}
 
 
 def filtrar_proyectos(todos: dict, env: Mapping[str, str]) -> dict:
-    """DESPACHADOR_PROYECTOS (p. ej. «CONV») limita los proyectos atendidos. Sin ella, todos."""
+    """DESPACHADOR_PROYECTOS (p. ej. «ARQ») limita los proyectos atendidos. Sin ella, todos."""
     pedidos = [c.strip().upper() for c in (env.get("DESPACHADOR_PROYECTOS") or "").split(",") if c.strip()]
     if not pedidos:
         return dict(todos)
@@ -168,7 +168,7 @@ TIEMPO_MAX_FUSION = 25 * 60                              # segundos esperando a 
 ESPERA_APARICION_CHECKS = 3 * 60                         # si el check no aparece: el CI no arrancó
 INTERVALO_SONDEO = 15
 
-# Publicación en GitHub Actions (CONV-6)
+# Publicación en GitHub Actions (ARQ-6)
 WORKFLOW_PUBLICAR = "publicar.yml"                       # .github/workflows/publicar.yml
 ARCHIVO_CI = "ci.yml"                                    # .github/workflows/ci.yml (puede tener job deploy)
 JOB_DEPLOY = "deploy"
@@ -993,7 +993,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
 
 
 def proponer_tallas(aceptar_auto: bool) -> None:
-    """Paso previo (CONV-26): propone talla a los pendientes que no la tienen. Un fallo aquí
+    """Paso previo (ARQ-26): propone talla a los pendientes que no la tienen. Un fallo aquí
     se anota y no detiene el despacho."""
     etiquetas_talla = [*TALLAS, ETIQUETA_XL,
                        *(estimar_talla.PREFIJO_PROPUESTA + t for t in ("xs", "s", "m", "l", "xl"))]
@@ -1193,7 +1193,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
 
 
 def alertas_presupuesto() -> None:
-    """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, CONV-29). Nunca rompe el ciclo."""
+    """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, ARQ-29). Nunca rompe el ciclo."""
     try:
         import informe_consumo
         c = config_despachador.cargar(RUTA_CONFIG, os.environ)

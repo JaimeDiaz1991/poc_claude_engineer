@@ -50,7 +50,7 @@ describe("unidades", () => {
       // Alias aprobados: ordinal masculino U+00BA y símbolos ℃ / ℉
       "ºC": "C", "ºF": "F", "ºc": "C", " ºf ": "F",
       "℃": "C", "℉": "F", " ℃ ": "C",
-      // Rankine (CONV-4): solo "R" y "rankine", sin distinguir mayúsculas
+      // Rankine (ARQ-4): solo "R" y "rankine", sin distinguir mayúsculas
       R: "R", r: "R", rankine: "R", RANKINE: "R", " Rankine ": "R",
     };
     for (const [entrada, esperado] of Object.entries(casos)) {
@@ -72,7 +72,7 @@ describe("unidades", () => {
   test("desconocidas", () => {
     const entradas = [
       "", "   ", "X", "°K", "ºK", "cel", "Réaumur", " Réaumur ", "Re",
-      "°R", "ºR", // decisión CONV-4: Rankine no acepta alias con grado
+      "°R", "ºR", // decisión ARQ-4: Rankine no acepta alias con grado
       "constructor", "__proto__", "toString", "hasOwnProperty",
       "﻿C", // BOM: lo quita trim() de JS pero no strip() de Python
       "​C", // espacio de ancho cero: no es espacio en ninguno de los dos
@@ -281,7 +281,7 @@ const PARIDAD_PYTHON = [
   // int de Python > 2**53/9: Python debe operar en float igual que JS
   [10000000000000004, "C", "F", 1.8000000000000038e+16],
   [10000000000000004, "K", "F", 1.7999999999999546e+16],
-  // Rankine (CONV-4)
+  // Rankine (ARQ-4)
   [0.0, "K", "R", 0.0],
   [0.0, "R", "K", 0.0],
   [0.0, "F", "R", 459.67],

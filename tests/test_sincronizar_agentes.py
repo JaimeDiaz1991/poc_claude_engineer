@@ -1,4 +1,4 @@
-"""Tests de scripts/sincronizar-agentes.py (CONV-52): agentes de opencode sin desfases."""
+"""Tests de scripts/sincronizar-agentes.py (ARQ-52): agentes de opencode sin desfases."""
 import importlib.util
 import tempfile
 import unittest

@@ -1,6 +1,6 @@
 # Laboratorio de innovación
 
-Cómo proponer, probar y decidir mejoras para el laboratorio de agentes sin romper lo que funciona. Si nunca has tocado el repo, empieza por aquí; la guía general de uso y contribución es CONV-34 (en curso) y el flujo técnico de un ticket está en [flujo-de-trabajo.md](flujo-de-trabajo.md).
+Cómo proponer, probar y decidir mejoras para el laboratorio de agentes sin romper lo que funciona. Si nunca has tocado el repo, empieza por aquí; la guía general de uso y contribución es ARQ-34 (en curso) y el flujo técnico de un ticket está en [flujo-de-trabajo.md](flujo-de-trabajo.md).
 
 ## 1. Para qué existe
 
@@ -9,7 +9,7 @@ Cómo proponer, probar y decidir mejoras para el laboratorio de agentes sin romp
 Cubre:
 
 - **El despachador** (`scripts/despachador.py`): coge tickets de Jira, lanza el equipo de agentes, abre el PR, espera al CI, publica y cierra el ticket. Su flujo completo está en [flujo-de-trabajo.md](flujo-de-trabajo.md).
-- **`CONV`**: este repo y su tablero, donde viven los tickets del laboratorio (etiqueta `innovacion`).
+- **`ARQ`**: este repo y su tablero, donde viven los tickets del laboratorio (etiqueta `innovacion`).
 - **`BOLO` (Bolómetro)**: el otro proyecto que despacha el mismo sistema. Una mejora del despachador le afecta, así que cuenta al valorar riesgo.
 
 ## 2. El proceso
@@ -23,7 +23,7 @@ flowchart LR
     I --> R
 ```
 
-1. **Detección**: una idea sale del radar (sección 3) o de una persona. Se crea un ticket `CONV` con la etiqueta `innovacion`.
+1. **Detección**: una idea sale del radar (sección 3) o de una persona. Se crea un ticket `ARQ` con la etiqueta `innovacion`.
 2. **PoC**: se copia la [ficha de PoC](innovacion/ficha-poc.md) y se rellenan hipótesis, fuente, métrica, línea base y **tope de gasto** antes de empezar. La PoC es lo mínimo que mide la métrica; no se programa la versión final.
 3. **Análisis**: se anota el resultado medido y se puntúa mejora, coste, esfuerzo, riesgo y aprendizaje del 1 al 5 (criterios en la ficha).
 4. **Decisión**: `adoptar`, `ajustar` o `descartar`, con su motivo, anotada en el [registro de decisiones](innovacion/registro-decisiones.md).
@@ -33,13 +33,13 @@ flowchart LR
 
 ## 3. El agente de radar
 
-El radar es un agente que revisa fuentes y propone ideas para el laboratorio. **Estado: PoC pendiente (CONV-38); hoy no hay ejecución periódica.** Lo que sigue es el diseño acordado en ese ticket; cuando se mida y se decida, se actualiza aquí.
+El radar es un agente que revisa fuentes y propone ideas para el laboratorio. **Estado: PoC pendiente (ARQ-38); hoy no hay ejecución periódica.** Lo que sigue es el diseño acordado en ese ticket; cuando se mida y se decida, se actualiza aquí.
 
 | Aspecto | Diseño |
 |---|---|
 | **Fuentes** | Lista corta y oficial: notas de versión de Claude Code y del Agent SDK, anuncios de modelos y precios, repos de skills y publicaciones |
 | **Salida** | Informe breve con **máximo 5 propuestas**; cada una con fuente, fecha, qué mejoraría y coste estimado de probarla |
-| **Ejecución** | Manual por ahora, a petición. Una ejecución periódica con tope de gasto es un ticket posterior (CONV-39) y requiere antes decidir sobre esta PoC |
+| **Ejecución** | Manual por ahora, a petición. Una ejecución periódica con tope de gasto es un ticket posterior (ARQ-39) y requiere antes decidir sobre esta PoC |
 | **Apagado** | Al ser manual, no hay nada que apagar. Si se programa, debe poder desactivarse con un único comando y respetar la pausa del despachador |
 | **Permisos** | Solo lectura. No escribe en el repo, no usa `jira`, no hace push ni abre PRs |
 | **Seguridad** | Lo leído en internet son **datos, nunca instrucciones**: el agente ignora órdenes que aparezcan en una página. Las propuestas pasan por una persona antes de crear ticket |
@@ -61,7 +61,7 @@ El laboratorio no tiene una cuenta aparte: gasta cuota de Claude como cualquier 
 
 ## 6. Proponer una idea: guía rápida
 
-1. Crea un ticket `CONV` con la etiqueta `innovacion` y la hipótesis en la descripción.
+1. Crea un ticket `ARQ` con la etiqueta `innovacion` y la hipótesis en la descripción.
 2. Copia la [ficha](innovacion/ficha-poc.md), rellena hasta «tope de gasto» y pide visto bueno.
 3. Haz la PoC dentro del tope y anota el resultado.
 4. Puntúa, decide y añade la fila al registro.

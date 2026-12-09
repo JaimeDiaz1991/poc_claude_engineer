@@ -1,4 +1,4 @@
-"""Configuración del despachador (CONV-22): config/despachador.json + variables de entorno.
+"""Configuración del despachador (ARQ-22): config/despachador.json + variables de entorno.
 
 Orden de preferencia: variable de entorno > fichero > perfil del plan. Sin dependencias.
 """
@@ -189,7 +189,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
         raise ErrorConfig(f"{ruta}: notificar: usa true o false, no {notificar!r}")
     tracker = datos.get("ticket_tracker")
     if tracker is not None and (not isinstance(tracker, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", tracker)):
-        raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo CONV-1, no {tracker!r}")
+        raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()

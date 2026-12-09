@@ -1,4 +1,4 @@
-"""Tests del informe de consumo y alertas (CONV-29). Sin red ni jira: la API se simula."""
+"""Tests del informe de consumo y alertas (ARQ-29). Sin red ni jira: la API se simula."""
 import datetime as dt
 import json
 import re
@@ -19,23 +19,23 @@ D0, D1 = T(2026, 12, 4, 9), T(2026, 12, 11, 9)  # semana de cuota
 TOPES = {"XS": 0.6, "S": 1.1, "M": 1.8, "L": 3.0}
 
 
-def reg(dia, coste, clave="CONV-1", talla="M", limite=False):
+def reg(dia, coste, clave="ARQ-1", talla="M", limite=False):
     return {"inicio": T(2026, 12, dia, 12).isoformat(), "clave": clave, "talla": talla,
             "coste": coste, "limite": limite}
 
 
-REGS = [reg(5, 1.0, "BOLO-1", "S"), reg(6, 2.0, "CONV-2", "M"), reg(6, 0.5, "CONV-2", "M"),
-        reg(3, 9.0, "CONV-9"), reg(7, None, "CONV-3", "M"), reg(8, 1.0, "CONV-4", None)]
+REGS = [reg(5, 1.0, "BOLO-1", "S"), reg(6, 2.0, "ARQ-2", "M"), reg(6, 0.5, "ARQ-2", "M"),
+        reg(3, 9.0, "ARQ-9"), reg(7, None, "ARQ-3", "M"), reg(8, 1.0, "ARQ-4", None)]
 
 
 class TestNucleo(unittest.TestCase):
     def test_agrupar(self):
         a = ic.agrupar(REGS, D0, D1)
-        self.assertEqual(a["por_ticket"]["CONV-2"], 2.5)
-        self.assertEqual(a["por_proyecto"], {"BOLO": 1.0, "CONV": 3.5})
+        self.assertEqual(a["por_ticket"]["ARQ-2"], 2.5)
+        self.assertEqual(a["por_proyecto"], {"BOLO": 1.0, "ARQ": 3.5})
         self.assertEqual(a["por_talla"], {"S": 1.0, "M": 2.5})
-        self.assertNotIn("CONV-9", a["por_ticket"])         # fuera de la semana
-        self.assertEqual(a["sin_dato"], ["CONV-3", "CONV-4"])  # nunca como 0
+        self.assertNotIn("ARQ-9", a["por_ticket"])         # fuera de la semana
+        self.assertEqual(a["sin_dato"], ["ARQ-3", "ARQ-4"])  # nunca como 0
 
     def test_gasto_vs_presupuesto(self):
         self.assertEqual(ic.gasto_vs_presupuesto(0, 35)["pct_presupuesto"], 0)
@@ -77,7 +77,7 @@ class TestAlertas(unittest.TestCase):
         self.regs = [reg(5, 30.0)]
         self.logs = []
 
-    def evaluar(self, regs=None, api=None, clave="CONV-7", inicio=D0):
+    def evaluar(self, regs=None, api=None, clave="ARQ-7", inicio=D0):
         return ic.evaluar_alertas(regs or self.regs, 35, inicio, self.estado, clave, api, self.logs.append)
 
     def test_una_vez_por_umbral_y_semana(self):
@@ -114,12 +114,12 @@ class TestInforme(unittest.TestCase):
     def setUp(self):
         self.cfg = config_despachador.cargar(None, {})
         self.f = costes.Factores()
-        self.inf = ic.informe(REGS, self.cfg, T(2026, 12, 9), self.f, {"CONV-2": "error"})
+        self.inf = ic.informe(REGS, self.cfg, T(2026, 12, 9), self.f, {"ARQ-2": "error"})
 
     def test_cuadra_con_el_calculo(self):
         self.assertEqual(self.inf["total_usd"], 4.5)
         self.assertEqual(self.inf["total_eur"], round(costes.a_eur(4.5, self.f), 4))
-        self.assertEqual(self.inf["sin_dato"], ["CONV-3", "CONV-4"])
+        self.assertEqual(self.inf["sin_dato"], ["ARQ-3", "ARQ-4"])
         self.assertEqual(self.inf["fallidas"][0]["estado"], "error")
 
     def test_json(self):
@@ -130,7 +130,7 @@ class TestInforme(unittest.TestCase):
     def test_texto(self):
         t = ic.a_texto(self.inf)
         self.assertIn("EUR", t)
-        self.assertIn("CONV-3", t)
+        self.assertIn("ARQ-3", t)
 
     def test_html_sin_urls_externas(self):
         h = ic.a_html(self.inf, self.f)
@@ -139,9 +139,9 @@ class TestInforme(unittest.TestCase):
         urls = re.findall(r"https?://[^\s\"'<>]+", h)
         self.assertEqual(set(urls), {"http://www.w3.org/2000/svg"})
         self.assertEqual(h.count("<table>"), 5)
-        self.assertIn(f"{costes.a_eur(2.5, self.f):.3f}", h)  # EUR de CONV-2
+        self.assertIn(f"{costes.a_eur(2.5, self.f):.3f}", h)  # EUR de ARQ-2
         sec = h.split("Sin presupuesto / sin dato")[1]
-        self.assertIn("CONV-3", sec)  # sin dato aparte, no como 0
+        self.assertIn("ARQ-3", sec)  # sin dato aparte, no como 0
 
     def test_html_escapa(self):
         inf = dict(self.inf, por_ticket={"<b>X-1": 1.0}, sin_dato=["<i>"])

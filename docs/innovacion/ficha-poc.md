@@ -1,10 +1,10 @@
 # Ficha de PoC
 
-Copia este fichero a `docs/innovacion/poc/CONV-N-nombre-corto.md` (una ficha por PoC, `N` es el ticket de Jira) y rellénalo **antes** de gastar nada. Cuando termine la PoC, añade una fila al [registro de decisiones](registro-decisiones.md).
+Copia este fichero a `docs/innovacion/poc/ARQ-N-nombre-corto.md` (una ficha por PoC, `N` es el ticket de Jira) y rellénalo **antes** de gastar nada. Cuando termine la PoC, añade una fila al [registro de decisiones](registro-decisiones.md).
 
 | Campo | Qué poner |
 |---|---|
-| **Ticket** | `CONV-N` |
+| **Ticket** | `ARQ-N` |
 | **Hipótesis** | Una frase comprobable: «si hacemos X, mejorará Y». Sin hipótesis medible no hay PoC |
 | **Fuente** | De dónde sale la idea (enlace y fecha: nota de versión, anuncio, repo, informe del radar) |
 | **Métrica** | Qué número se mira para saber si funcionó (coste por ticket, minutos, tests verdes a la primera…) |

@@ -31,9 +31,9 @@ class TestConfig(unittest.TestCase):
         cfg = self.cargar({})
         self.assertFalse(cfg.notificar)
         self.assertIsNone(cfg.ticket_tracker)
-        cfg = self.cargar({"notificar": True, "ticket_tracker": "CONV-9"})
+        cfg = self.cargar({"notificar": True, "ticket_tracker": "ARQ-9"})
         self.assertTrue(cfg.notificar)
-        self.assertEqual(cfg.ticket_tracker, "CONV-9")
+        self.assertEqual(cfg.ticket_tracker, "ARQ-9")
 
     def test_notificar_y_ticket_tracker_invalidos(self):
         with self.assertRaises(c.ErrorConfig):

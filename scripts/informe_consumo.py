@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Informe de consumo semanal y alertas de presupuesto (CONV-29).
+"""Informe de consumo semanal y alertas de presupuesto (ARQ-29).
 
 Lee los logs locales (`logs/consumo.jsonl` y los `CLAVE-N-*.log`) y produce texto, JSON o un HTML
 autocontenido (CSS y SVG inline, sin URLs externas ni JS). Solo vale en local: Actions no guarda `logs/`.
