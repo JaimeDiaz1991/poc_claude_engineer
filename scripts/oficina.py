@@ -114,10 +114,13 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
 def _entorno_jira() -> dict:
     env = dict(os.environ)
     if not env.get("JIRA_API_TOKEN"):
-        r = subprocess.run(["security", "find-generic-password", "-s", "jira-cli", "-w"],
-                           capture_output=True, text=True, timeout=10)
-        if r.returncode == 0 and r.stdout.strip():
-            env["JIRA_API_TOKEN"] = r.stdout.strip()
+        try:
+            r = subprocess.run(["security", "find-generic-password", "-s", "jira-cli", "-w"],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                env["JIRA_API_TOKEN"] = r.stdout.strip()
+        except (subprocess.SubprocessError, OSError):  # sin `security` (no macOS): sigue sin token
+            pass
     return env
 
 

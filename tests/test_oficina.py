@@ -66,3 +66,13 @@ def test_pagina_escapa_todo_dato_externo_antes_de_innerhtml():
     for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${ds.motivo}"):
         assert crudo not in html.replace("${esc(", ""), f"dato sin escapar: {crudo}"
     assert "${esc(t.resumen)}" in html and "${esc(e.msg)}" in html and "a=esc(a);b=esc(b)" in html
+
+
+def test_entorno_jira_sin_security_no_revienta(monkeypatch):
+    """Sin `security` (no macOS) ni token, la oficina sigue viva: sin token, pero sin excepción."""
+    monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+
+    def sin_security(*a, **k):
+        raise FileNotFoundError("security")
+    monkeypatch.setattr(oficina.subprocess, "run", sin_security)
+    assert "JIRA_API_TOKEN" not in oficina._entorno_jira()
