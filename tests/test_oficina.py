@@ -57,3 +57,12 @@ def test_parsear_tickets_estados_etiquetas_y_tope_de_finalizadas():
     assert t[0]["estado"] == "en_curso" and t[0]["bloqueado"] and t[0]["talla"] == "XS"
     assert t[1]["estado"] == "por_hacer" and not t[1]["bloqueado"]
     assert sum(x["estado"] == "hecho" for x in t) == 4
+
+
+def test_pagina_escapa_todo_dato_externo_antes_de_innerhtml():
+    """Resúmenes de Jira y líneas del log son texto no fiable: la página debe escaparlos (XSS)."""
+    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert "const esc=" in html
+    for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${ds.motivo}"):
+        assert crudo not in html.replace("${esc(", ""), f"dato sin escapar: {crudo}"
+    assert "${esc(t.resumen)}" in html and "${esc(e.msg)}" in html and "a=esc(a);b=esc(b)" in html

@@ -83,6 +83,7 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
  <rect x="10" y="50" width="42" height="28" rx="10" fill="${c}" stroke="#333" stroke-width="2"/>`+(dorm?"":`<text x="14" y="16" font-size="22">☕</text>`);
 }
 const $=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 let S=null,modoCol="";
 function traducir(d){
  const m=d.motivo||"";
@@ -113,6 +114,7 @@ function pintar(){
  const ds=S.despachador;
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
+  a=esc(a);b=esc(b);
   $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
  $("cons").textContent=S.consumo.replace(/^Consumo:\s*/,"")||"—";
  const m=[...S.consumo.matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
@@ -124,9 +126,9 @@ function pintar(){
   const shown=id==="por_hacer"?ts.slice(0,10):ts;
   return`<div class="col"><h2 style="background:${col}"><span>${nom}</span><span>${ts.length}</span></h2>
   <div class="crew">${crew.map(([n,c])=>`<div class="a ${act?"on":"off"}">${fig(c)}${n}${act?"":" 💤"}</div>`).join("")}</div>
-  <div class="list">${shown.map(t=>`<div class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${t.resumen.replace(/"/g,"&quot;")}"><b>${t.clave}</b>${t.bloqueado?"🔒":""}${t.talla?`<i>${t.talla}</i>`:""}<div>${t.resumen.slice(0,48)}${t.resumen.length>48?"…":""}</div></div>`).join("")}
+  <div class="list">${shown.map(t=>`<div class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${t.bloqueado?"🔒":""}${t.talla?`<i>${esc(t.talla)}</i>`:""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></div>`).join("")}
   ${ts.length>shown.length?`<div class="mas">+${ts.length-shown.length} más</div>`:""}</div></div>`}).join("");
- $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<div><span class="mut">${e.ts.slice(11)}</span> ${e.msg.replace(/</g,"&lt;")}</div>`).join("");
+ $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<div><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</div>`).join("");
 }
 async function cargar(){try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();pintar();tick()}catch(e){$("bubble").textContent="No llego al servidor de la oficina"}}
 cargar();setInterval(cargar,5000);setInterval(tick,1000);
