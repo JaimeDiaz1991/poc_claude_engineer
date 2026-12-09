@@ -60,6 +60,15 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
 9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CONV-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
+## Laboratorio de innovación
+
+Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se prueban con una PoC antes de incorporarlas. Guía completa: `docs/laboratorio-innovacion.md`.
+
+- Ticket `CONV` con la etiqueta `innovacion`; ficha de PoC desde la plantilla `docs/innovacion/ficha-poc.md` (hipótesis, fuente, métrica, línea base, tope de gasto, resultado, valoración, decisión).
+- La valoración puntúa de 1 a 5 mejora, coste, esfuerzo, riesgo y aprendizaje.
+- La decisión (`adoptar`, `ajustar` o `descartar`) se anota en `docs/innovacion/registro-decisiones.md`.
+- **Sin PoC y valoración no se incorpora nada.**
+
 ## Reglas para agentes que no pueden dudar (opencode y modelos locales)
 - Antes de decir que un fichero no existe, comprueba con `git ls-files <ruta>` o `ls -a`: `.github/` es una carpeta oculta y `glob` puede no listarla.
 - La configuración de GitHub (rulesets, secretos, environments) no es un fichero: no la «arregles» creando archivos. Anótala como pendiente de comprobar por el orquestador o el usuario (`gh api`, solo lectura).
