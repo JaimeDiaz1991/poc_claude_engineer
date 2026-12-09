@@ -98,6 +98,7 @@ import config_despachador  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
+import revisar_claude  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -1032,7 +1033,15 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     return ruta, rama
 
 
+def exigir_guardarrailes(ruta: Path) -> None:
+    """Con el código del despachador, no el del worktree (que el agente puede cambiar)."""
+    problemas = revisar_claude.revisar(ruta)
+    if problemas:
+        raise RuntimeError("Guardarraíles de .claude/ (README, «Skills de terceros»): " + "; ".join(problemas[:10]))
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
+    exigir_guardarrailes(ruta)
     plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
     talla = t.get("talla") or TALLAS["talla-m"]
     prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k != "talla"})
@@ -1044,7 +1053,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         r = subprocess.run(
             ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
              "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
-             "--add-dir", str(LOGS), "--output-format", "json"],
+             "--add-dir", str(LOGS), "--output-format", "json", "--strict-mcp-config"],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
             env=entorno_agente(os.environ))
     salida_json = leer_salida_claude(log_agente)
@@ -1092,6 +1101,7 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
 
 
 def verificar(ruta: Path) -> None:
+    exigir_guardarrailes(ruta)
     if sh("git", "status", "--porcelain", cwd=ruta):
         raise RuntimeError("El agente dejó cambios sin commit:\n" + sh("git", "status", "--short", cwd=ruta))
     if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta) == "0":
