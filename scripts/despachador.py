@@ -99,6 +99,7 @@ import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
+import ritmo  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -119,6 +120,7 @@ def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str]) -> Path:
 LOGS = ruta_logs(os.environ)
 CONSUMO = LOGS / "consumo.jsonl"
 PAUSA = LOGS / "pausa-hasta"
+# CONV-25: «corte» (circuito por fallos seguidos) y «racha-desde» (--reanudar) cuelgan de LOGS
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,14 @@ class Presupuesto:
     descanso: float = DESCANSO_ENTRE_TICKETS  # segundos
     reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
     reserva_semana: Optional[float] = None
+    # CONV-25: descanso por talla (nombre en minúsculas → segundos; el resto usa «descanso») y topes diarios
+    descansos: tuple = tuple((t, m * 60) for t, m in config_despachador.DESCANSO_POR_TALLA.items())
+    tope_total: Optional[int] = config_despachador.TOPE_DIARIO_TOTAL
+    topes_proyecto: tuple = ()
+    pesos: tuple = tuple(config_despachador.PESOS_PROYECTOS.items())
+
+    def descanso_de(self, talla: "Talla") -> float:
+        return dict(self.descansos).get(talla.nombre.lower(), self.descanso)
 
 
 def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
@@ -232,7 +242,9 @@ def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
         return libre if libre < presupuesto else None
 
     return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60,
-                       recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana))
+                       recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana),
+                       tuple((t, m * 60) for t, m in c.descanso_por_talla.items()), c.tope_total,
+                       tuple(c.tope_proyecto.items()), tuple(c.pesos_proyectos.items()))
 
 
 def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
@@ -309,12 +321,17 @@ def tabla_consumo(registros: list[dict]) -> str:
     return "\n".join(filas)
 
 
-def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> tuple[bool, str]:
+def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
+         clave: Optional[str] = None) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?"""
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
-        if (ahora - ultimo).total_seconds() < p.descanso:
+        if (ahora - ultimo).total_seconds() < p.descanso_de(talla):
             return False, "descanso entre tickets"
+    if clave:
+        tope = ritmo.motivo_tope(clave, registros, ahora, p.tope_total, dict(p.topes_proyecto))
+        if tope:
+            return False, tope
     medio = coste_estimado(talla, registros)
     limites = (
         ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia, None),
@@ -938,16 +955,16 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
-    for c in candidatos:
+    primero = None
+    for c in ritmo.ordenar_por_pesos(candidatos, registros, dict(p.pesos), ahora):
         talla = talla_de(c["etiquetas"])
         if talla is None:
             continue
-        ok, motivo = cabe(talla, registros, ahora, p)
+        ok, motivo = cabe(talla, registros, ahora, p, c["clave"])
         if ok:
             return c, "ok"
-        if motivo == "descanso entre tickets":
-            break
-    return None, motivo
+        primero = primero or motivo  # el descanso depende de la talla: un XS puede caber aunque un L no
+    return None, primero or motivo
 
 
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
@@ -1019,12 +1036,29 @@ def reclamar(t: dict) -> None:
     comentar(t["clave"], f"🤖 El equipo de agentes toma este ticket ({ahora()}).")
 
 
+REINTENTOS = dict(config_despachador.REINTENTOS)  # main() lo sustituye por la configuración
+
+
+def revisar_corte(limite: int, ahora: dt.datetime) -> None:
+    """Si hay `limite` fallos seguidos, deja el corte puesto. Solo cuentan los fallos con el agente lanzado."""
+    try:
+        racha = ritmo.racha_fallos(leer_consumo(CONSUMO), ritmo.racha_desde(LOGS / "racha-desde"))
+        if len(racha) >= limite:
+            motivo = f"CORTE: {len(racha)} fallos seguidos ({', '.join(racha)})"
+            ritmo.escribir_corte(LOGS / "corte", ahora, motivo)
+            log(motivo)
+    except Exception as e:
+        log(f"No pude revisar el corte: {e}")
+
+
 def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
     ruta = p.worktrees / t["clave"]
     p.worktrees.mkdir(parents=True, exist_ok=True)
-    sh("git", "fetch", "origin", "main", cwd=p.repo)
+    # fetch no tiene efectos: es lo único que se reintenta (no PR ni merge)
+    ritmo.con_reintentos(lambda: sh("git", "fetch", "origin", "main", cwd=p.repo), ritmo.es_transitorio,
+                         time.sleep, REINTENTOS["max"], REINTENTOS["espera_base_s"], REINTENTOS["factor"], log)
     if ruta.exists():
         sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
         shutil.rmtree(ruta, ignore_errors=True)
@@ -1305,6 +1339,7 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         f"Reserva: {reserva}",
         f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
+        "Corte por fallos: " + (ritmo.leer_corte(LOGS / "corte") or "no"),
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
         f"Pausa por sesión interactiva: {sesion}",
     ))
@@ -1322,7 +1357,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return pausar(resto[0] if resto else "", momento)
     if "--reanudar" in sys.argv:
         horarios.borrar_pausa(LOGS / "pausa-manual")
-        log("Pausa manual quitada.")
+        LOGS.mkdir(parents=True, exist_ok=True)
+        hubo = ritmo.reanudar(LOGS / "corte", LOGS / "racha-desde", ahora)
+        log("Pausa manual quitada." + (" Corte quitado y racha de fallos reiniciada." if hubo else ""))
         return 0
     if "--estado" in sys.argv:
         try:
@@ -1374,6 +1411,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
             escribir_salida(None, os.environ)
         return 0
 
+    if (corte := ritmo.leer_corte(LOGS / "corte")) and "--simular" not in sys.argv:
+        log(f"CORTE activo ({corte}): no arranco nada. Revisa los fallos y usa --reanudar.")
+        return 0
+
     cargar_token()
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
@@ -1390,6 +1431,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama = None, ""
+    global REINTENTOS
+    REINTENTOS = config.reintentos
     t["modelo"] = config.modelo
     reclamar(t)
     anotar_presupuesto(t)
@@ -1413,6 +1456,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     finally:
         anotar_resultado(t, final, verificado, registros)
         anotar_coste_real(t, log_agente)
+        revisar_corte(config.corte_fallos, ahora)
         if ruta is not None:
             limpiar(t, ruta, rama)
     return 0

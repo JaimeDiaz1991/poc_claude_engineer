@@ -29,7 +29,17 @@ PERFILES = {
 }
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
-          "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto")
+          "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
+          "descanso_por_talla", "tope_diario", "corte_fallos", "reintentos", "pesos_proyectos")
+# Ritmo y protecciones (CONV-25). Valores por defecto documentados en el README.
+TALLAS_RITMO = ("xs", "s", "m", "l")
+DESCANSO_POR_TALLA = {"xs": 2.0, "s": 10.0, "m": 20.0, "l": 30.0}  # minutos
+PROYECTOS_CONOCIDOS = ("CONV", "BOLO")
+TOPE_DIARIO_TOTAL = 12                  # tickets por día natural
+CORTE_FALLOS = 3
+REINTENTOS = {"max": 3, "espera_base_s": 30.0, "factor": 4.0}
+PESOS_PROYECTOS = {"CONV": 1.0, "BOLO": 1.0}
+CLAVES_TOPE = ("total", "por_proyecto")
 CLAVES_PRESUPUESTOS = ("dia", "5h", "semana")
 CLAVES_TAREA = ("horario", "tope")
 CLAVES_FRANJAS = ("permitidas", "prohibidas")
@@ -59,6 +69,12 @@ class Config:
     cuota_5h: Optional[float] = None
     cuota_semana: Optional[float] = None
     aceptar_talla_auto: bool = False
+    descanso_por_talla: dict = field(default_factory=lambda: dict(DESCANSO_POR_TALLA))  # minutos
+    tope_total: int = TOPE_DIARIO_TOTAL
+    tope_proyecto: dict = field(default_factory=dict)
+    corte_fallos: int = CORTE_FALLOS
+    reintentos: dict = field(default_factory=lambda: dict(REINTENTOS))
+    pesos_proyectos: dict = field(default_factory=lambda: dict(PESOS_PROYECTOS))
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -96,6 +112,50 @@ def leer_reinicio(texto, donde: str) -> tuple:
                     return numero, int(m.group(2))
     raise ErrorConfig(f"{donde}: reinicio mal escrito {texto!r}; usa día y hora en punto, p. ej. «vie 09» "
                       f"(días: {', '.join(DIAS)}; horas: 0-23)")
+
+
+def _positivo(valor, donde: str, entero: bool = False) -> float:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor) \
+            or valor <= 0 or (entero and valor != int(valor)):
+        raise ErrorConfig(f"{donde}: tiene que ser un número{' entero' if entero else ''} mayor que 0, no {valor!r}")
+    return int(valor) if entero else float(valor)
+
+
+def _ritmo(datos: dict, ruta) -> dict:
+    """Valida las claves de ritmo y protecciones y devuelve los campos de Config."""
+    # descanso_minutos, si se escribe, vale para las tallas que no se indiquen
+    base = _numero(datos["descanso_minutos"], f"{ruta}: descanso_minutos") if "descanso_minutos" in datos else None
+    descansos = {t: (DESCANSO_POR_TALLA[t] if base is None else base) for t in TALLAS_RITMO}
+    por_talla = _objeto(datos.get("descanso_por_talla", {}), f"{ruta}: descanso_por_talla", TALLAS_RITMO)
+    for t, v in por_talla.items():
+        descansos[t] = _numero(v, f"{ruta}: descanso_por_talla.{t}")
+
+    tope = _objeto(datos.get("tope_diario", {}), f"{ruta}: tope_diario", CLAVES_TOPE)
+    total = _positivo(tope["total"], f"{ruta}: tope_diario.total", True) if "total" in tope else TOPE_DIARIO_TOTAL
+    por_proyecto = _objeto(tope.get("por_proyecto", {}), f"{ruta}: tope_diario.por_proyecto", PROYECTOS_CONOCIDOS)
+    por_proyecto = {k: _positivo(v, f"{ruta}: tope_diario.por_proyecto.{k}", True) for k, v in por_proyecto.items()}
+
+    corte = _positivo(datos.get("corte_fallos", CORTE_FALLOS), f"{ruta}: corte_fallos", True)
+
+    rein = _objeto(datos.get("reintentos", {}), f"{ruta}: reintentos", tuple(REINTENTOS))
+    reintentos = dict(REINTENTOS)
+    if "max" in rein:
+        reintentos["max"] = int(_numero(rein["max"], f"{ruta}: reintentos.max"))
+        if reintentos["max"] != rein["max"]:
+            raise ErrorConfig(f"{ruta}: reintentos.max: tiene que ser un entero, no {rein['max']!r}")
+    for k in ("espera_base_s", "factor"):
+        if k in rein:
+            reintentos[k] = _positivo(rein[k], f"{ruta}: reintentos.{k}")
+
+    pesos = dict(PESOS_PROYECTOS)
+    pesos.update({k: _numero(v, f"{ruta}: pesos_proyectos.{k}")
+                  for k, v in _objeto(datos.get("pesos_proyectos", {}), f"{ruta}: pesos_proyectos",
+                                      PROYECTOS_CONOCIDOS).items()})
+    if not any(v > 0 for v in pesos.values()):
+        raise ErrorConfig(f"{ruta}: pesos_proyectos: al menos un proyecto tiene que tener peso mayor que 0")
+    return {"descanso_minutos": 20.0 if base is None else base, "descanso_por_talla": descansos,
+            "tope_total": total, "tope_proyecto": por_proyecto, "corte_fallos": corte,
+            "reintentos": reintentos, "pesos_proyectos": pesos}
 
 
 def _tareas(valor, donde: str) -> dict:
@@ -166,7 +226,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     if plan == "api" and "5h" in presupuestos:
         raise ErrorConfig(f"{ruta}: presupuestos.5h: el plan «api» no tiene ventanas de cuota; quítalo")
 
-    descanso = _numero(datos.get("descanso_minutos", 20), f"{ruta}: descanso_minutos")
+    ritmo = _ritmo(datos, ruta)
     modelo = datos.get("modelo", "sonnet")
     if not isinstance(modelo, str) or not MODELOS.fullmatch(modelo):
         raise ErrorConfig(f"{ruta}: modelo {modelo!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
@@ -191,5 +251,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
         valores["reinicio"] = leer_reinicio(texto, "DESPACHADOR_REINICIO")
 
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
-                  descanso, modelo, tareas, franjas, reserva, pausa_sesion,
-                  valores["cuota_5h"], valores["cuota_semana"], talla_auto)
+                  ritmo.pop("descanso_minutos"), modelo, tareas, franjas, reserva, pausa_sesion,
+                  valores["cuota_5h"], valores["cuota_semana"], talla_auto, **ritmo)

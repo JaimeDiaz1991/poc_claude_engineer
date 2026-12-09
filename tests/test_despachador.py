@@ -1247,7 +1247,7 @@ class TestCalibracion(unittest.TestCase):
         caras = [reg(f"A-{i}", 5.0, i) for i in (1, 2, 3)]
         self.assertEqual(d.coste_estimado(self.S, caras), self.S.tope)
         baratas = [reg(f"A-{i}", 0.1, i) for i in (1, 2, 3)]
-        p = d.Presupuesto(dia=0.3, ventana_5h=None, semana=100, descanso=0)
+        p = d.Presupuesto(dia=0.3, ventana_5h=None, semana=100, descanso=0, descansos=())
         ahora = d.dt.datetime(2026, 12, 20, 12)
         self.assertFalse(d.cabe(self.S, [], ahora, p)[0])
         self.assertTrue(d.cabe(self.S, baratas, ahora, p)[0])

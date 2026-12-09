@@ -49,8 +49,8 @@ class TestConfig(unittest.TestCase):
 
     def test_descanso_configurable(self):
         r, ahora = [reg(T(2026, 12, 8, 11, 50), 0.1)], T(2026, 12, 8, 12)
-        self.assertTrue(d.cabe(d.TALLAS["talla-s"], r, ahora, d.Presupuesto(descanso=5 * 60))[0])
-        self.assertFalse(d.cabe(d.TALLAS["talla-s"], r, ahora, d.Presupuesto())[0])
+        self.assertTrue(d.cabe(d.TALLAS["talla-s"], r, ahora, d.Presupuesto(descanso=5 * 60, descansos=()))[0])
+        self.assertFalse(d.cabe(d.TALLAS["talla-m"], r, ahora, d.Presupuesto())[0])
 
     def test_errores_legibles(self):
         casos = [

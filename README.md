@@ -126,7 +126,9 @@ Borrar `.claude/skills/<nombre>/` y su entrada del lock, quitar las menciones en
 Los tickets de los proyectos Jira `CONV` (este repo) y `BOLO` (`~/bolometro`) en «Tareas por hacer» se desarrollan solos, uno por ejecución y por orden de prioridad y antigüedad entre ambos. La tabla `PROYECTOS` de `scripts/despachador.py` asocia cada clave a su repo (worktrees en `../<repo>-worktrees`) y a su web; el prompt de los agentes es el `scripts/prompt-agente.md` de cada repo. `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, espera a que `publicar.yml` despliegue y cree la release (o, con un job `deploy` en `ci.yml`, crea él la release y espera a ese job; en los repos sin ninguno, etiqueta y ejecuta `publish.sh`/`publicar.sh` él mismo) y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`; si falla algo después de fusionar el PR (la publicación en Actions o desde el Mac, o el git posterior), el código ya está en `main`, así que el ticket se queda en «En curso» con `bloqueado` y un comentario con el motivo, el enlace al run si lo hay y cómo relanzar la publicación (después se cierra a mano: fixVersion y `Listo`).
 
 ```bash
-./scripts/despachador-control.sh encender   # cada 10 min mientras el Mac esté encendido
+./scripts/despachador-control.sh encender   # cada 10 min (o el último intervalo) mientras el Mac esté encendido
+./scripts/despachador-control.sh intervalo 15  # cambia el intervalo de launchd (minutos, entero >= 1)
+./scripts/despachador-control.sh reanudar   # quita la pausa manual y el corte por fallos
 ./scripts/despachador-control.sh apagar
 ./scripts/despachador-control.sh log
 python3 scripts/despachador.py --simular    # qué ticket cogería, sin hacer nada
@@ -153,10 +155,20 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 - `./scripts/despachador-control.sh consumo` muestra por talla muestras, media, desviación, estimación, tope y % del tope.
 - Si 2 de las últimas 3 muestras de una talla llegan al tope, o un mismo ticket llega al tope 2 o más veces, el log avisa de «posible talla mal asignada».
 - **Equivalencia $eq → % de cuota Pro: pendiente de medir.** Anota el % semanal de Ajustes > Uso al empezar y al acabar una semana, sin uso interactivo (o descontándolo), y divide la diferencia entre los $eq de `consumo.jsonl` en esas fechas.
-- Los presupuestos, el reinicio semanal, el descanso entre tickets y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
+- Los presupuestos, el reinicio semanal, el descanso entre tickets (según la talla) y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
 - El agente usa el modelo configurado (`sonnet` por defecto), recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
+
+### Protecciones y reparto (CONV-25)
+
+- **Descanso por talla:** se mide desde el último inicio y depende de la talla del candidato, así que un XS puede caber a los 3 minutos aunque un L no.
+- **Topes diarios:** tickets distintos que empezaron en el día natural (total y por proyecto). Reintentar un ticket ya contado hoy no suma.
+- **Reparto:** los candidatos se intercalan según `pesos_proyectos` (con pesos 2:1 salen CONV, CONV, BOLO); la prioridad de Jira se conserva dentro de cada proyecto y un proyecto sin candidatos no bloquea al otro.
+- **Corte:** tras `corte_fallos` fallos seguidos (resultado `fallo` en `logs/consumo.jsonl`) se escribe `CORTE: ...` en el log y `logs/corte`, y no arranca nada. `limite` no cuenta, un `ok` reinicia la racha y los fallos anteriores al lanzamiento del agente (p. ej. al preparar el worktree) no cuentan. `./scripts/despachador-control.sh reanudar` lo quita y reinicia la racha; `--estado` lo muestra.
+- **Reintentos:** solo `git fetch` de `preparar_worktree` (sin efectos) se reintenta, con espera creciente, ante errores de red o de GitHub (timeout, 502/503, rate limit). No se reintenta nada con efectos (crear el PR, fusionar, release) ni tests rotos, CI en rojo o límite de uso.
+- **Intervalo:** `despachador-control.sh intervalo <min>` genera el plist en `~/Library/LaunchAgents` con `StartInterval`, guarda el valor en `logs/intervalo` y recarga si está encendido; `encender` lo respeta. El plist del repo mantiene 600 s.
+- En el despachador de la nube `logs/` no persiste: allí solo valen los descansos y los reintentos.
 
 ### Configuración y perfil de plan
 
@@ -167,7 +179,12 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 | `plan` | `pro`, `max5`, `max20` o `api` | `pro` |
 | `presupuestos` | `dia`, `5h` y `semana` en $eq; solo lo que quieras cambiar del perfil | `{}` |
 | `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 09` | el del perfil |
-| `descanso_minutos` | Entre el inicio de dos tickets | 20 |
+| `descanso_minutos` | Descanso entre el inicio de dos tickets para las tallas que no estén en `descanso_por_talla`. Si no se escribe, mandan los valores por talla | sin valor (20 de reserva) |
+| `descanso_por_talla` | Minutos de descanso según la talla del ticket que se va a coger | `{"xs": 2, "s": 10, "m": 20, "l": 30}` |
+| `tope_diario` | `total` y `por_proyecto` (`{"CONV": 5}`): tickets que pueden empezar por día natural | total 12, por proyecto sin tope |
+| `corte_fallos` | Fallos seguidos que activan el corte | 3 |
+| `reintentos` | `max`, `espera_base_s` y `factor` de los reintentos en fallos transitorios | `{"max": 3, "espera_base_s": 30, "factor": 4}` (30 s, 2 min, 8 min) |
+| `pesos_proyectos` | Reparto entre proyectos; peso 0 = no se despacha | `{"CONV": 1, "BOLO": 1}` |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
 

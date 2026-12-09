@@ -53,7 +53,7 @@ class TestPresupuesto(unittest.TestCase):
         self.assertEqual(d.cabe(d.TALLAS["talla-l"], [], T(2026, 12, 5, 10), self.P), (True, "ok"))
 
     def test_descanso_entre_tickets(self):
-        ok, motivo = d.cabe(d.TALLAS["talla-xs"], [reg(T(2026, 12, 5, 9, 50), 0.2)], T(2026, 12, 5, 10), self.P)
+        ok, motivo = d.cabe(d.TALLAS["talla-m"], [reg(T(2026, 12, 5, 9, 50), 0.2)], T(2026, 12, 5, 10), self.P)
         self.assertFalse(ok)
         self.assertIn("descanso", motivo)
 
