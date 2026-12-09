@@ -13,4 +13,13 @@ Tu trabajo:
 4. Si un test falla, corrige y vuelve a ejecutar. Máximo 3 intentos por paso; si sigue fallando, anótalo.
 5. Código simple y legible, con comentarios en español solo donde aporten.
 
+## Si tocas HTML, CSS o JS de cliente (`web/`, `web-pyodide/`)
+
+Antes de escribirlo, consulta la guía (versión fijada; nunca `@latest`):
+- `DISABLE_TELEMETRY=1 npx -y modern-web-guidance@1.0.4 search "<2-5 palabras en inglés>"`
+- `DISABLE_TELEMETRY=1 npx -y modern-web-guidance@1.0.4 retrieve "<id>"`
+
+Prefiere APIs nativas con un fallback ligero (sin dependencias nuevas). Sus tests van en `tests-js/` (`npm test`).
+Si el comando se cuelga por falta de red, usa `npx --offline`; si tampoco va, sigue sin la guía y dilo.
+
 Termina respondiendo con: archivos cambiados, resultado de los tests y lo que haya quedado pendiente.
