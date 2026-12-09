@@ -90,6 +90,37 @@ Existe además una copia pública en GitHub Pages (https://jaimediaz1991.github.
 3. Crear la ruleset de `main` con `tests` como check requerido (comando en `notas/plan.md`) y comprobarla con `gh api repos/<repo>/rules/branches/main`.
 4. **Solo después**, fusionar esa rama. Hasta que existan los ajustes y la ruleset, ni el despachador ni el workflow de Dependabot usan `--auto`: el despachador espera a los checks él mismo y Dependabot no fusiona nada.
 
+## Skills de terceros: política y guardarraíles
+
+Una skill es configuración ejecutable que corre dentro de un despachador desatendido. Reglas:
+
+- **Solo fuentes oficiales**: `GoogleChrome/modern-web-guidance`, `affaan-m/ECC` y sus paquetes npm (`modern-web-guidance`, `ecc-universal`). Añadir otra es cambiar `FUENTES` en `scripts/revisar_claude.py`, en un PR revisado a mano.
+- **Se copian al repo** (`.claude/skills/<nombre>/`); no se instalan como plugin ni con `npx` en tiempo de ejecución.
+- **Versión fijada**: cada skill figura en `.claude/skills.lock.json` con `fuente`, `version` (SHA de 40 caracteres o `X.Y.Z`) y `sha256` del contenido revisado:
+  `{"mi-skill": {"fuente": "affaan-m/ECC", "version": "<sha>", "sha256": "<huella>"}}`
+- **Prohibido en `.claude/`**: `hooks`, `mcpServers`, plugins, `.mcp.json`, enlaces simbólicos, comandos `` !`...` `` y cualquier permiso concedido que no sea `Read`, `Glob`, `Grep` o `Skill(nombre)`. Es una lista blanca: una clave desconocida en los ajustes o en el frontmatter también falla.
+- **Presupuesto de contexto**: máximo 5 skills por repo, 5.000 tokens por `SKILL.md` y 15.000 en total (el peor caso por ticket: todas cargadas). Se estima a 4 caracteres por token; los ficheros de referencia que la skill lea después no se cuentan y los limita el tope de gasto de la talla.
+
+**Dónde se comprueba**: `tests/test_guardarrailes.py` (en el check `tests` del CI) para este repo, y el despachador, antes de lanzar al agente y antes de publicar su trabajo, en cualquier repo (también BOLO); si falla, bloquea el ticket. A mano: `python3 scripts/revisar_claude.py . ~/bolometro`.
+
+**Permisos del agente**: el despachador lanza `claude -p` sin `--allowedTools`, `--settings`, `--plugin-dir` ni `--mcp-config`, y con `--strict-mcp-config` (sin servidores MCP, tampoco los de la cuenta). Quedan fuera de estos guardarraíles la configuración de usuario del Mac (`~/.claude/`) y `DESPACHADOR_PERMISOS=bypassPermissions`, que anula la protección por permisos: no usarlo en un repo con skills de terceros.
+
+### Skills instaladas
+
+- `modern-web-guidance` 1.0.4 (npm, Apache-2.0): solo `SKILL.md` y `LICENSE`, con `@latest` sustituido por `@1.0.4`. Las guías las sirve la CLI, que `npx` descarga con esa versión exacta: es la excepción a la regla de no usar `npx` en tiempo de ejecución. `.mwgrc` apaga la telemetría y las APIs experimentales. Al actualizar, cambiar la versión también en los agentes. Solo en repos con front-end.
+
+### Actualizar una skill
+
+1. Ticket con la etiqueta `bloqueado` (se hace a mano, no lo hace el agente).
+2. Descargar la versión nueva de la fuente oficial en un directorio vacío, sin ejecutar nada, y revisar el diff completo contra la copia actual.
+3. Copiarla a `.claude/skills/<nombre>/` y poner en el lock la `version` nueva y la huella:
+   `python3 -c 'import sys; sys.path.insert(0, "scripts"); from pathlib import Path; import revisar_claude as r; print(r.huella(Path(".claude/skills/<nombre>")))'`
+4. Pasar los tests y abrir un PR revisado a mano.
+
+### Retirar una skill
+
+Borrar `.claude/skills/<nombre>/` y su entrada del lock, quitar las menciones en prompts y agentes, y abrir un PR. Si es por un problema de seguridad, apagar antes el despachador (`./scripts/despachador-control.sh apagar`) y revisar lo que se fusionó mientras estaba activa.
+
 ## Desarrollo autónomo desde Jira
 
 Los tickets de los proyectos Jira `CONV` (este repo) y `BOLO` (`~/bolometro`) en «Tareas por hacer» se desarrollan solos, uno por ejecución y por orden de prioridad y antigüedad entre ambos. La tabla `PROYECTOS` de `scripts/despachador.py` asocia cada clave a su repo (worktrees en `../<repo>-worktrees`) y a su web; el prompt de los agentes es el `scripts/prompt-agente.md` de cada repo. `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, espera a que `publicar.yml` despliegue y cree la release (o, con un job `deploy` en `ci.yml`, crea él la release y espera a ese job; en los repos sin ninguno, etiqueta y ejecuta `publish.sh`/`publicar.sh` él mismo) y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`; si falla algo después de fusionar el PR (la publicación en Actions o desde el Mac, o el git posterior), el código ya está en `main`, así que el ticket se queda en «En curso» con `bloqueado` y un comentario con el motivo, el enlace al run si lo hay y cómo relanzar la publicación (después se cierra a mano: fixVersion y `Listo`).
@@ -228,3 +259,12 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 8. Activar el cron con la variable de repo `DESPACHADOR_NUBE=true`. Para detenerlo, borrarla o deshabilitar el workflow.
 
 Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de CONV); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).
+
+## Informe de consumo y alertas
+
+`./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con proyección, topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
+
+- `--json`, `--semana-pasada`, `--logs DIR`, `--html [RUTA]` (por defecto `logs/informe-semanal.html`: un solo fichero con CSS y SVG inline, sin JS ni URLs externas) y `--alertas`.
+- El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
+- `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `CONV-30`, donde comentar las alertas; sin ella solo log).
+- Solo vale en local: la ejecución en Actions no conserva `logs/`.

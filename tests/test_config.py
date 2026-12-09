@@ -27,6 +27,20 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(d.presupuesto_de_config(cfg), d.Presupuesto())
         self.assertEqual(cfg.modelo, d.MODELO_AGENTE)
 
+    def test_notificar_y_ticket_tracker(self):
+        cfg = self.cargar({})
+        self.assertFalse(cfg.notificar)
+        self.assertIsNone(cfg.ticket_tracker)
+        cfg = self.cargar({"notificar": True, "ticket_tracker": "CONV-9"})
+        self.assertTrue(cfg.notificar)
+        self.assertEqual(cfg.ticket_tracker, "CONV-9")
+
+    def test_notificar_y_ticket_tracker_invalidos(self):
+        with self.assertRaises(c.ErrorConfig):
+            self.cargar({"notificar": "si"})
+        with self.assertRaises(c.ErrorConfig):
+            self.cargar({"ticket_tracker": "nada"})
+
     def test_sin_fichero_es_pro(self):
         self.assertEqual(c.cargar(self.ruta, {}).plan, "pro")
 

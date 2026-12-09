@@ -1,44 +1,53 @@
-# Plan de Trabajo CONV-51: Soporte OpenCodeMotor (Ollama local)
- 
-**Objetivo:** Implementar y integrar `OpenCodeMotor` como un motor de ejecución alternativo en el flujo de `scripts/despachador.py`, utilizando Ollama local con el modelo `nemotron-bolt-64k:latest`.
-**Estado:** Tareas por hacer.
- 
----
- 
-### 📋 Alcance y Requisitos
- 
-1. **Motor Layer:** Implementar la selección entre `ClaudeMotor` y `OpenCodeMotor` en `scripts/despachador.py`.
-2. **OpenCodeMotor:** Implementar la capa de ejecución usando `opencode run` con `nemotron-bolt-64k:latest`.
-3. **Sincronización:** Usar `scripts/sincronizar-agentes.py` para generar `AGENTS.md`.
-4. **Restricciones:** Solo `talla-s` y `talla-m`; **Costo 0**; registrar en `logs/consumo.jsonl`.
-5. **Permisos:** Configurar la gestión de permisos (allow/deny) para OpenCode.
-6. **Conectividad:** Comprobar la conectividad de Ollama (`127.0.0.1:11434`).
-7. **Tests:** Implementar y validar tests unitarios.
- 
-### 🚀 Plan de Acción Detallado
- 
-**FASE 0: Verificación y Prerrequisitos**
-1. **Conectividad:** Ejecutar `curl http://127.0.0.1:11434/api/version` y comandos de verificación de modelo (`opencode run --model nemotron-bolt-64k:latest --check`) para asegurar la disponibilidad de Ollama y el modelo.
- 
-**FASE 1: Implementación del Motor**
-2. **Interfaz:** Definir la interfaz `OpenCodeMotor` en `scripts/despachador.py` (similares a las funciones de agente actuales).
-3. **Lógica:** Reemplazar la llamada `claude -p` con una función `opencode_run(prompt, t)` que ejecute `opencode run <args>` y capture la salida JSON.
-4. **Selección:** Modificar `siguiente_ticket` en `scripts/despachador.py` para evaluar la configuración y delegar a `OpenCodeMotor` si es aplicable (basado en la etiqueta/configuración).
- 
-**FASE 2: Cumplimiento de Restricciones**
-5. **Permisos:** Implementar la lógica de permisos (`allow`/`deny`) en `OpenCodeMotor` (Paso 5 del alcance).
-6. **Coste y Logs:** Asegurar que el registro de consumo sea 0 y se escriba en `logs/consumo.jsonl` (actualizar `costes.py` si es necesario).
-7. **Talla:** Reforzar la restricción de `talla-s` y `talla-m` en `despachador.py`.
- 
-**FASE 3: Integración y Calidad**
-8. **Agentes:** Ejecutar `scripts/sincronizar-agentes.py` (asegurando que el nuevo motor sea reconocido) y confirmar la generación de `AGENTS.md`.
-9. **Tests:** Implementar tests unitarios en `tests/` para `OpenCodeMotor` y sus dependencias. Ejecutar `tests/` para verificación.
- 
-**FASE 4: Cierre**
-10. **Revisión:** Mover el ticket a `In Review`.
-11. **Documentación:** Comentar este plan en Jira, mostrando el plan estructurado.
- 
----
- 
-**🛑 Nota Importante:** Este plan está listo para la revisión manual. **No** se debe intentar la implementación sin la aprobación de este plan.
-**Próxima Tarea:** Comenzar con la verificación de infraestructura (FASE 0).
+# Plan CONV-29: informe de consumo semanal y alertas de presupuesto
+
+## Objetivo
+Un módulo `scripts/informe_consumo.py` (texto, JSON y HTML local con SVG) que lea los logs locales y avise al 80 % y 100 % del presupuesto semanal, con notificación macOS opcional al pausarse el despachador.
+
+## Hallazgos previos
+- `scripts/resumen-semanal.sh` NO existe en el repo (tampoco hay ticket o concepto «tracker»). Se crea de cero: un wrapper fino `scripts/resumen-semanal.sh` que llama a `python3 scripts/informe_consumo.py "$@"`. Hay que decidir qué es el ticket «tracker» (ver dudas).
+- Fuentes locales: `logs/consumo.jsonl` (`inicio, clave, talla, coste, minutos, limite, subagentes`; sin proyecto ni tope; el proyecto sale del prefijo de `clave`) y `logs/CLAVE-N-YYYYMMDD-HHMMSS.log` (para estado y tokens vía `costes.ejecucion_desde_log`). `logs/` está ignorado por git.
+- Reutilizar sin duplicar: `despachador.leer_consumo`, `inicio_semana`, `gastado`, `presupuesto_de_config`, `TALLAS`, `coste_estimado`, `tabla_consumo`; `config_despachador.cargar` (presupuestos, reserva, reinicio); `costes.a_eur`, `a_cuota`, `factores_desde_env`.
+- `despachador.py` no es importable limpio desde otro script: los tests lo cargan con `importlib` (ver `tests/test_ritmo.py`). El módulo nuevo debe usar el mismo patrón o recibir los datos por parámetro (preferible: funciones puras que reciben `registros`, `Presupuesto`, `Factores`, `ahora`).
+
+## Pasos (cada uno verificable)
+1. Núcleo puro `scripts/informe_consumo.py`, funciones sin E/S:
+   - `agrupar(registros, desde, hasta)`: gasto por talla, proyecto y ticket (suma por `clave`).
+   - `gasto_vs_presupuesto(gastado, semana, reserva_semana)`: gasto, % del presupuesto y % de la reserva (`min(presupuesto, cuota*(1-reserva))`).
+   - `proyeccion(gastado, inicio_semana, ahora, reinicio)`: ritmo diario por tiempo transcurrido, extrapolado al próximo reinicio; sin datos o <1 h transcurrida devuelve `None`.
+   - `topes_superados(registros)`: tickets cuyo `coste` >= tope de su talla (el tope sale de `TALLAS`; si falta talla, va a «sin dato»).
+   - `semanas(registros, reinicio, n)`: gasto por semana de cuota.
+   - `fallidas(registros, estados_log)`: ejecuciones con `limite` true o estado `error`/`limite` del log.
+   - Regla común: ticket sin talla/presupuesto o sin coste -> lista aparte `sin_dato`, nunca 0.
+2. Alertas: `umbrales(gastado, semana, previo)` devuelve los umbrales nuevos cruzados (80, 100). Estado en `logs/alertas-semana.json` (`{semana_inicio, avisados:[80,100]}`) para avisar una vez por semana; se reinicia al cambiar `inicio_semana`. Escribe en el log con `despachador.log`. Comentario en el ticket tracker: función `comentar_alerta(api, clave, texto)` que recibe el cliente Jira como parámetro (patrón de `costes.py`); la clave sale de `config/despachador.json` (`ticket_tracker`, opcional; sin él, solo log). Un fallo al comentar nunca rompe el despachador.
+3. Notificación local: `notificar(titulo, texto, ejecutar=subprocess.run)` con `osascript -e 'display notification ...'`, solo si `sys.platform == "darwin"` y la clave `notificar` es true (por defecto false; añadir a `CLAVES` de `config_despachador.py` con validación booleana y tests). Escapar comillas del texto. Llamarla en `despachador.py` desde `soltar_por_limite` (pausa por límite), al detectar N fallos seguidos (contar últimos registros de `anotar_resultado`; umbral 3, definir constante) y cuando `cabe` devuelve motivo de presupuesto/reserva. Siempre dentro de try/except.
+4. Salidas texto y JSON: `informe(registros, ...)` devuelve un dict; `a_texto(dict)` (tablas alineadas, EUR imputados y % de cuota primero, USD-eq y tokens secundarios) y `json.dumps` con `--json`. CLI: `--semana-pasada`, `--logs DIR`, `--json`, `--html [RUTA]`, `--alertas` (evalúa umbrales y comenta; lo que llame el despachador tras cada ticket).
+5. HTML autocontenido: `a_html(dict)` genera un solo fichero con CSS y SVG inline, sin `<script src>`, `<link>`, `http://` ni `https://` salvo el `xmlns` de SVG (usar un test que lo vigile, ver abajo), en `logs/informe-semanal.html` por defecto (el path debe quedar dentro de `logs/`). Cuatro gráficas, cada una con su `<table>` de datos: (a) presupuesto vs coste real por ticket (barras); (b) gasto por semana vs 35 USD-eq (`presupuestos.semana`); (c) reparto por proyecto y por talla; (d) ejecuciones fallidas o cortadas por límite. Sección aparte «Sin presupuesto / sin dato». Escapar todo texto con `html.escape`.
+6. Integración: llamar a `--alertas` desde `main()` del despachador tras `anotar_consumo`/`anotar_coste_real` (en el `finally`), y `scripts/resumen-semanal.sh` como wrapper. Documentar en README (sección nueva «Informe de consumo y alertas», clave `notificar`, `ticket_tracker`) y mencionar en el docstring de `despachador.py`.
+7. Validación con datos reales: ejecutar `./scripts/resumen-semanal.sh` y `--json` sobre `/Users/jdt/agentes-lab/logs` (hay datos desde 2026-12-05). Guardar en `notas/registro-informe.md` el resultado resumido (sin datos personales) como evidencia de «una semana de datos reales».
+
+## Tests (`tests/test_informe_consumo.py`, unittest, sin red ni `jira` CLI; la API de Jira se simula con un `mock`)
+- agrupar: suma por talla/proyecto/ticket, filtra por semana, proyecto = prefijo de clave (`BOLO`, `CONV`).
+- gasto_vs_presupuesto: con y sin reserva que recorta; 0 % y >100 %.
+- proyeccion: ritmo lineal, límites de la semana, `None` sin base.
+- topes_superados: justo en el tope, por debajo, talla desconocida -> `sin_dato`.
+- umbrales: 79,9 % -> nada; 80 % -> [80]; 100 % -> [80,100]; no repite; salta de 70 a 105 -> ambos una vez; reinicio de semana limpia el estado.
+- comentario: se invoca una vez por umbral, un error de la API no propaga, sin `ticket_tracker` no llama.
+- notificar: no hace nada fuera de darwin ni con `notificar` false; escapa comillas; un fallo de `osascript` no propaga.
+- semanas y fallidas: cálculos de gráficas (b) y (d) con un log tipo `limite` y uno `error`.
+- Cada gráfica (a)-(d): los datos de la tabla coinciden con el cálculo; ticket sin presupuesto aparece en «sin dato» y no como 0.
+- HTML: sin URLs externas, sin `<script src`, escapa `<` en claves, EUR/% de cuota coinciden con `costes.a_eur`/`a_cuota`.
+- JSON: serializable y con las claves esperadas.
+- `config_despachador`: nuevas claves aceptadas, tipo inválido rechazado (ampliar `tests/test_config.py`).
+- Regresión: `python3 -m unittest discover tests` verde, incluido el test que vigila datos personales en `scripts/`.
+
+## Archivos a tocar
+- Nuevos: `scripts/informe_consumo.py`, `scripts/resumen-semanal.sh`, `tests/test_informe_consumo.py`, `notas/registro-informe.md`.
+- Modificados: `scripts/despachador.py` (llamadas a alertas y notificaciones), `scripts/config_despachador.py` (`notificar`, `ticket_tracker`), `tests/test_config.py`, `README.md`, `config/despachador.json` solo si hace falta ejemplo.
+
+## Riesgos y dudas abiertas
+- El enunciado dice que `resumen-semanal.sh` ya existe, pero no está en este worktree ni en el historial reciente. Confirmar si vive en otra rama; si es así, partir de él.
+- No hay ticket «tracker» definido. Propuesta: clave configurable `ticket_tracker`; sin ella solo se alerta en el log. Necesito que el orquestador diga qué ticket usar (comentar es tarea del orquestador, no del programador: el código solo lo hace vía `api` inyectada y en tests siempre simulada).
+- `consumo.jsonl` no guarda tope ni proyecto ni estado `error`; el tope se deriva de la talla actual (puede haber cambiado) y las fallidas distintas de límite solo se saben si hay log. Esos casos van a «sin dato».
+- La nube (Actions) no persiste `logs/`: alertas y informe solo valen en local.
+- Los EUR dependen de `Factores` (18 EUR/mes, IVA 21 %, capacidad 120): si cambian, el histórico se recalcula (el informe usa los factores actuales; los congelados por ticket están en Jira y no se leen aquí).
+- Alcance grande para una talla: si no cabe en el tope, entregar primero pasos 1, 2, 4 y 5 y partir la notificación (paso 3) como ticket aparte.

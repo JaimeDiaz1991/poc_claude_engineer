@@ -29,7 +29,8 @@ PERFILES = {
 }
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
-          "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto")
+          "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
+          "notificar", "ticket_tracker")
 CLAVES_PRESUPUESTOS = ("dia", "5h", "semana")
 CLAVES_TAREA = ("horario", "tope")
 CLAVES_FRANJAS = ("permitidas", "prohibidas")
@@ -59,6 +60,8 @@ class Config:
     cuota_5h: Optional[float] = None
     cuota_semana: Optional[float] = None
     aceptar_talla_auto: bool = False
+    notificar: bool = False              # notificación macOS al pausarse el despachador
+    ticket_tracker: Optional[str] = None  # ticket donde comentar las alertas de presupuesto
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -181,6 +184,12 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     talla_auto = datos.get("aceptar_talla_auto", False)
     if not isinstance(talla_auto, bool):
         raise ErrorConfig(f"{ruta}: aceptar_talla_auto: usa true o false, no {talla_auto!r}")
+    notificar = datos.get("notificar", False)
+    if not isinstance(notificar, bool):
+        raise ErrorConfig(f"{ruta}: notificar: usa true o false, no {notificar!r}")
+    tracker = datos.get("ticket_tracker")
+    if tracker is not None and (not isinstance(tracker, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", tracker)):
+        raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo CONV-1, no {tracker!r}")
 
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -192,4 +201,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
 
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
-                  valores["cuota_5h"], valores["cuota_semana"], talla_auto)
+                  valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker)

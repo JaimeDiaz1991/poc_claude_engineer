@@ -98,6 +98,7 @@ import config_despachador  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
+import revisar_claude  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -1032,46 +1033,29 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     return ruta, rama
 
 
+def exigir_guardarrailes(ruta: Path) -> None:
+    """Con el código del despachador, no el del worktree (que el agente puede cambiar)."""
+    problemas = revisar_claude.revisar(ruta)
+    if problemas:
+        raise RuntimeError("Guardarraíles de .claude/ (README, «Skills de terceros»): " + "; ".join(problemas[:10]))
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
-    plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()
+    exigir_guardarrailes(ruta)
+    plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
     talla = t.get("talla") or TALLAS["talla-m"]
     prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k != "talla"})
     prompt += normas_de_consumo(talla)
     resultado.unlink(missing_ok=True)
     log(f"Lanzando agente [{talla.nombre}, tope {talla.tope:.2f} $eq] en {ruta} (log: {log_agente})")
     inicio = dt.datetime.now()
-    
-    motor = os.environ.get("DESPACHADOR_MOTOR") or "claude"
-    
-    if motor == "claude":
-        with open(log_agente, "w") as salida:
-            r = subprocess.run(
-                ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-                 "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
-                 "--add-dir", str(LOGS), "--output-format", "json"],
-                cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-                env=entorno_agente(os.environ))
-        # Procesar resultado de Claude
-        return leer_salida_claude(log_agente)
-    
-    elif motor == "opencode":
-        # OpenCodeMotor: tres llamadas sucesivas 'opencode run'
-        try:
-            # 1. Comprobar Ollama
-            if not subprocess.run(["curl", "-s", "http://127.0.0.1:11434/api/version"], capture_output=True, check=True).returncode:
-                log("Ollama conectado. Ejecutando OpenCodeMotor...")
-                # 2. Ejecutar agente
-                result_json = sh("opencode", "run", "--auto", "--format", "json", "-m", "ollama/nemotron-bolt-64k:latest", "--agent", 'planificador, programador, revisor', "...") # Simplificado, necesita el '...'
-                
-                # 3. Procesar resultado de OpenCode (debería ser un JSON)
-                return leer_salida_claude(log_agente)
-        except RuntimeError as e:
-            log(f"Fallo OpenCodeMotor: {e}")
-            # Devolver un dict vacío si falla la infraestructura
-            return {}
-    
-    else:
-        raise ValueError(f"Motor no reconocido: {motor}")
+    with open(log_agente, "w") as salida:
+        r = subprocess.run(
+            ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
+             "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
+             "--add-dir", str(LOGS), "--output-format", "json", "--strict-mcp-config"],
+            cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
+            env=entorno_agente(os.environ))
     salida_json = leer_salida_claude(log_agente)
     limite = salida_json.get("api_error") == "usage_limit_reached"
     subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
@@ -1088,6 +1072,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         "tope": talla.tope, "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     })
     aviso_talla(leer_consumo(CONSUMO), talla)
+    alertas_presupuesto()
     if limite:
         texto = salida_json.get("result", "")
         raise ErrorLimiteUso(texto, hora_de_reinicio(texto, dt.datetime.now()))
@@ -1105,11 +1090,31 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     return datos
 
 
+def alertas_presupuesto() -> None:
+    """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, CONV-29). Nunca rompe el ciclo."""
+    try:
+        import informe_consumo
+        c = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        p = presupuesto_de_config(c)
+        informe_consumo.evaluar_alertas(
+            leer_consumo(CONSUMO), p.semana if p.reserva_semana is None else p.reserva_semana,
+            inicio_semana(dt.datetime.now(), p.reinicio), CONSUMO.parent / "alertas-semana.json",
+            c.ticket_tracker, None, log)
+    except Exception as err:
+        log(f"No pude evaluar las alertas de presupuesto: {err}")
+
+
 def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
     """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
     despachador no lanza nada hasta la hora de reinicio."""
     PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
     log(f"LÍMITE DE USO con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
+    try:
+        import informe_consumo
+        informe_consumo.notificar("Despachador en pausa", f"Límite de uso con {t['clave']}",
+                                  config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+    except Exception:
+        pass
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as err:
@@ -1117,6 +1122,7 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
 
 
 def verificar(ruta: Path) -> None:
+    exigir_guardarrailes(ruta)
     if sh("git", "status", "--porcelain", cwd=ruta):
         raise RuntimeError("El agente dejó cambios sin commit:\n" + sh("git", "status", "--short", cwd=ruta))
     if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta) == "0":
