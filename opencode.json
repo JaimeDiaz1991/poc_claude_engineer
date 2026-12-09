@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["AGENTS.md"],
+  "permission": {
+    "bash": {
+      "*": "allow",
+      "git push*": "deny",
+      "security *": "deny",
+      "*JIRA_API_TOKEN*": "deny"
+    }
+  }
+}

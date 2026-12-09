@@ -1,0 +1,74 @@
+<!-- GENERADO por scripts/sincronizar-agentes.py desde CLAUDE.md: no lo edites a mano. -->
+
+# Laboratorio de agentes
+
+Proyecto para aprender desarrollo de software agéntico. Responde siempre en español.
+
+## Jira: la fuente de las demandas
+
+Todo el trabajo sale de un ticket del proyecto Jira `CONV` (https://jaime-is-a-dev.atlassian.net, tablero "CONV board").
+Se usa `jira` (jira-cli), ya configurado con `CONV` como proyecto por defecto.
+
+- Si el usuario pide algo sin dar un ticket, crea antes uno y díselo:
+  `jira issue create --no-input -tTask -s "<resumen>" -b "<descripción>"`
+- Leer un ticket: `jira issue view CONV-N --plain --comments 5`
+- Ver pendientes: `jira issue list --plain -s "To Do"` (el filtro `-s` usa los nombres en inglés: `To Do`, `In Progress`, `In Review`, `Done`)
+- Comentar: `jira issue comment add CONV-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
+- Mover: `jira issue move CONV-N "<transición>"`. Las transiciones se llaman distinto que los estados:
+
+  | Transición (para `move`) | Estado que se ve en el tablero |
+  |---|---|
+  | `Por hacer` | Tareas por hacer |
+  | `En curso` | En curso |
+  | `In Review` | En revisión |
+  | `Listo` | Finalizada |
+
+- Si `jira` falla por autenticación, carga el token del llavero en el mismo comando:
+  `export JIRA_API_TOKEN="$(security find-generic-password -s jira-cli -w)" && jira ...`
+  Nunca muestres el token ni lo escribas en archivos, comentarios o commits.
+- Solo el orquestador usa `jira`; los subagentes no tocan Jira.
+
+## Modo autónomo (despachador)
+
+Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
+ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`
+(y sin enlaces «is blocked by» a tickets sin terminar) de `CONV` (este repo) o de `BOLO` (`~/bolometro`; tabla `PROYECTOS` del despachador), y en el repo de su proyecto:
+reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
+verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
+`.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
+versión publicada en Jira como fixVersion → «Finalizada». En los repos sin `publicar.yml` (BOLO), el despachador etiqueta, crea la release y ejecuta `scripts/publicar.sh`.
+Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
+Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
+
+- **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver «Puesta en marcha de la publicación» en el README. No interpolar `${{ }}` dentro de `run:` (usar `env`).
+
+- **Puerta de CI**: `main` tiene (o debe tener; ver «Puesta en marcha de la puerta» en el README) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, cierra el PR, borra la rama remota y bloquea el ticket con el enlace al check.
+- **Login de Jira por entorno**: `JIRA_LOGIN` o la línea `login:` de `~/.config/.jira/.config.yml`. No escribas correos ni datos personales en el repo (es público; un test lo vigila en `scripts/`).
+
+- Si te lanza el despachador, sigue `scripts/prompt-agente.md`: no esperes aprobaciones y no hagas push, merge, despliegue ni cambies `VERSION`.
+- En una sesión interactiva, no toques tickets «En curso» que esté procesando el despachador. Para trabajar a mano un ticket pendiente, ponle antes la etiqueta `bloqueado` para que el despachador no lo coja.
+
+## Flujo de trabajo interactivo (orquestación)
+
+Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `CONV-N`:
+
+1. Lee el ticket. Muévelo a `En curso`.
+2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → genera `notas/plan.md`.
+3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno.
+4. Crea la rama `CONV-N-descripcion-corta`.
+5. Delega en el subagente `programador` → implementa con tests.
+6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` → revisa sin haber visto la implementación.
+7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
+8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
+9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CONV-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
+
+## Reglas para agentes que no pueden dudar (opencode y modelos locales)
+- Antes de decir que un fichero no existe, comprueba con `git ls-files <ruta>` o `ls -a`: `.github/` es una carpeta oculta y `glob` puede no listarla.
+- La configuración de GitHub (rulesets, secretos, environments) no es un fichero: no la «arregles» creando archivos. Anótala como pendiente de comprobar por el orquestador o el usuario (`gh api`, solo lectura).
+- Si no puedes verificar algo, dilo tal cual. No concluyas ni propongas crear ficheros a partir de lo que no has podido ver.
+- Los ficheros `.github/workflows/ci.yml` y `publicar.yml` ya existen y son correctos: no los recrees ni los sobrescribas.
+
+## Estructura
+- `src/` código Python
+- `tests/` tests
+- `notas/` planes y registros de los agentes

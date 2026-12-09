@@ -60,6 +60,12 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
 9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CONV-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
+## Reglas para agentes que no pueden dudar (opencode y modelos locales)
+- Antes de decir que un fichero no existe, comprueba con `git ls-files <ruta>` o `ls -a`: `.github/` es una carpeta oculta y `glob` puede no listarla.
+- La configuración de GitHub (rulesets, secretos, environments) no es un fichero: no la «arregles» creando archivos. Anótala como pendiente de comprobar por el orquestador o el usuario (`gh api`, solo lectura).
+- Si no puedes verificar algo, dilo tal cual. No concluyas ni propongas crear ficheros a partir de lo que no has podido ver.
+- Los ficheros `.github/workflows/ci.yml` y `publicar.yml` ya existen y son correctos: no los recrees ni los sobrescribas.
+
 ## Estructura
 - `src/` código Python
 - `tests/` tests
