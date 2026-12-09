@@ -142,6 +142,7 @@ jobs:
             key: ARQ
             type: classic
           board:
+            # El nombre que muestra Jira para el tablero de ARQ (no renombrado)
             name: CONV board
           YAML
 

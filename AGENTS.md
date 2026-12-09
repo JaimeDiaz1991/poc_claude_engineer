@@ -6,7 +6,7 @@ Proyecto para aprender desarrollo de software agéntico. Responde siempre en esp
 
 ## Jira: la fuente de las demandas
 
-Todo el trabajo sale de un ticket del proyecto Jira `ARQ` (https://jaime-is-a-dev.atlassian.net, tablero "CONV board").
+Todo el trabajo sale de un ticket del proyecto Jira `ARQ` (https://jaime-is-a-dev.atlassian.net, tablero de ARQ, que aparece como "CONV board" en el buscador de Jira).
 Se usa `jira` (jira-cli), ya configurado con `ARQ` como proyecto por defecto.
 
 - Si el usuario pide algo sin dar un ticket, crea antes uno y díselo:
