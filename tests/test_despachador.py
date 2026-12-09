@@ -1,4 +1,4 @@
-"""Tests del despachador (CONV-5 y CONV-6): login de Jira por entorno, merge con puerta de CI
+"""Tests del despachador (ARQ-5 y ARQ-6): login de Jira por entorno, merge con puerta de CI
 y espera a la publicación en GitHub Actions.
 
 Sin red: los comandos (`sh`, `sh_resultado`), el reloj y el sueño se inyectan o se parchean.
@@ -101,12 +101,12 @@ REGLAS_CON_TESTS = (0, json.dumps([
 ]), "")
 SIN_REGLAS = (0, "[]", "")
 
-SIN_CHECKS = (1, "", "no checks reported on the 'CONV-9-x' branch")
+SIN_CHECKS = (1, "", "no checks reported on the 'ARQ-9-x' branch")
 
 
 # --- resolver_login ------------------------------------------------------------------------
 class TestResolverLogin(unittest.TestCase):
-    CONFIG = "installation: Cloud\nlogin: {valor}\nproject:\n  key: CONV\n"
+    CONFIG = "installation: Cloud\nlogin: {valor}\nproject:\n  key: ARQ\n"
 
     def test_entorno_tiene_prioridad(self):
         texto = self.CONFIG.format(valor="del-config@ejemplo.test")
@@ -349,7 +349,7 @@ class BasePublicar:
         self.tmp = tempfile.TemporaryDirectory()
         self.ruta = Path(self.tmp.name)
         (self.ruta / "VERSION").write_text("1.1.0\n")
-        self.ticket = {"clave": "CONV-9", "resumen": "Algo", "tipo": "Task"}
+        self.ticket = {"clave": "ARQ-9", "resumen": "Algo", "tipo": "Task"}
         self.orden = []  # orden global de comandos de sh y sh_resultado
 
     def tearDown(self):
@@ -378,7 +378,7 @@ class BasePublicar:
                 mock.patch.object(d, "sh_resultado", ejecutar), \
                 mock.patch.object(d.time, "sleep", reloj.dormir), \
                 mock.patch.object(d.time, "monotonic", reloj):
-            return d.publicar(self.ticket, self.ruta, "CONV-9-algo", {"resumen": "r"})
+            return d.publicar(self.ticket, self.ruta, "ARQ-9-algo", {"resumen": "r"})
 
     def indice(self, predicado):
         return next(i for i, a in enumerate(self.orden) if predicado(a))
@@ -499,7 +499,7 @@ class TestPublicar(BasePublicar, unittest.TestCase):
         cierre = self.cierres()[0]
         self.assertNotIn("--delete-branch", cierre)
         self.assertIn("--comment", cierre)
-        self.assertEqual(self.borrados_remotos(), [("git", "push", "origin", "--delete", "CONV-9-algo")])
+        self.assertEqual(self.borrados_remotos(), [("git", "push", "origin", "--delete", "ARQ-9-algo")])
         self.assertLess(self.orden.index(cierre), self.orden.index(self.borrados_remotos()[0]))
 
     def test_no_cierra_un_pr_que_ya_se_fusiono(self):
@@ -556,7 +556,7 @@ class TestPublicar(BasePublicar, unittest.TestCase):
 
 
 class TestPublicarConActions(BasePublicar, unittest.TestCase):
-    """CONV-6: si el main fusionado tiene .github/workflows/publicar.yml, el despachador no
+    """ARQ-6: si el main fusionado tiene .github/workflows/publicar.yml, el despachador no
     etiqueta ni despliega: espera al run de Actions."""
 
     def setUp(self):
@@ -629,7 +629,7 @@ class TestPublicarConActions(BasePublicar, unittest.TestCase):
         self.assertEqual(run_list[run_list.index("--commit") + 1], SHA_HEAD)  # lo que da rev-parse
 
 
-# --- CONV-6: espera a publicar.yml ---------------------------------------------------------
+# --- ARQ-6: espera a publicar.yml ---------------------------------------------------------
 URL_RUN = "https://github.com/dueno/repo/actions/runs/123"
 
 
@@ -785,7 +785,7 @@ class TestEsperarPublicacion(unittest.TestCase):
         self.assertEqual(self.esperar(llamar), URL_RUN)
 
 
-# --- CONV-10: un solo camino de despliegue (job deploy de ci.yml / publish.sh) ---------------
+# --- ARQ-10: un solo camino de despliegue (job deploy de ci.yml / publish.sh) ---------------
 CI_CON_DEPLOY = """name: Tests
 on: [push]
 jobs:
@@ -926,7 +926,7 @@ class TestEsperarPublicacionConJob(unittest.TestCase):
 
 
 class TestPublicarConJobDeploy(BasePublicar, unittest.TestCase):
-    """CONV-10: con un job deploy en ci.yml el despachador crea tag y release, espera al run
+    """ARQ-10: con un job deploy en ci.yml el despachador crea tag y release, espera al run
     de ci.yml y no ejecuta ningún script."""
 
     def setUp(self):
@@ -998,12 +998,12 @@ class TestBloquear(unittest.TestCase):
         llamadas, comentarios = [], []
         with mock.patch.object(d, "jira", lambda *a: llamadas.append(a) or ""), \
                 mock.patch.object(d, "comentar", lambda clave, texto: comentarios.append(texto)):
-            d.bloquear({"clave": "CONV-9"}, f"Falló la publicación: {URL_RUN}", Path("/tmp/x.log"), **kw)
+            d.bloquear({"clave": "ARQ-9"}, f"Falló la publicación: {URL_RUN}", Path("/tmp/x.log"), **kw)
         return llamadas, comentarios
 
     def test_devolver_por_defecto_vuelve_a_por_hacer(self):
         llamadas, comentarios = self.bloquear()
-        self.assertIn(("issue", "move", "CONV-9", d.T_POR_HACER), llamadas)
+        self.assertIn(("issue", "move", "ARQ-9", d.T_POR_HACER), llamadas)
         self.assertTrue(any("--label" in a and d.ETIQUETA_BLOQUEO in a for a in llamadas))
         self.assertEqual(len(comentarios), 1)
 
@@ -1047,11 +1047,11 @@ class TestRegresion(unittest.TestCase):
 # --- Multiproyecto -------------------------------------------------------------------------
 class TestProyectos(unittest.TestCase):
     def test_cada_clave_va_a_su_repo(self):
-        self.assertEqual(d.proyecto_de("CONV-12").repo, RAIZ)
+        self.assertEqual(d.proyecto_de("ARQ-12").repo, RAIZ)
         bolo = d.proyecto_de("BOLO-3")
         self.assertEqual(bolo.repo, RAIZ.parent / "bolometro")
         self.assertEqual(bolo.worktrees, RAIZ.parent / "bolometro-worktrees")
-        self.assertEqual(d.proyecto_de("CONV-1").worktrees, RAIZ.parent / f"{RAIZ.name}-worktrees")
+        self.assertEqual(d.proyecto_de("ARQ-1").worktrees, RAIZ.parent / f"{RAIZ.name}-worktrees")
         self.assertIn("bolometro", bolo.web)
 
     def test_proyecto_desconocido_lanza_error(self):
@@ -1059,7 +1059,7 @@ class TestProyectos(unittest.TestCase):
             d.proyecto_de("OTRO-1")
 
     def test_jql_incluye_todos_los_proyectos(self):
-        self.assertIn("project IN (CONV, BOLO)", d.JQL_PENDIENTES)
+        self.assertIn("project IN (ARQ, BOLO)", d.JQL_PENDIENTES)
         self.assertIn("bloqueado", d.JQL_PENDIENTES)
 
     def test_worktree_en_el_repo_del_proyecto(self):
@@ -1074,31 +1074,31 @@ class TestProyectos(unittest.TestCase):
             self.assertTrue(all(cwd == falso.repo for _, cwd in llamadas))
 
 
-# --- Modo nube (CONV-8) --------------------------------------------------------------------
+# --- Modo nube (ARQ-8) --------------------------------------------------------------------
 class TestFiltroProyectos(unittest.TestCase):
     def test_sin_variable_todos(self):
-        self.assertEqual(list(d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {})), ["CONV", "BOLO"])
+        self.assertEqual(list(d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {})), ["ARQ", "BOLO"])
 
-    def test_solo_conv(self):
-        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "CONV"})
-        self.assertEqual(list(r), ["CONV"])
+    def test_solo_arq(self):
+        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "ARQ"})
+        self.assertEqual(list(r), ["ARQ"])
 
     def test_espacios_y_minusculas(self):
-        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": " conv , bolo "})
-        self.assertEqual(list(r), ["CONV", "BOLO"])
+        r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": " arq , bolo "})
+        self.assertEqual(list(r), ["ARQ", "BOLO"])
 
     def test_vacia_equivale_a_todos(self):
         r = d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "  "})
-        self.assertEqual(list(r), ["CONV", "BOLO"])
+        self.assertEqual(list(r), ["ARQ", "BOLO"])
 
     def test_clave_desconocida(self):
         with self.assertRaises(ValueError) as cm:
-            d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "CONV,XXX"})
+            d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {"DESPACHADOR_PROYECTOS": "ARQ,XXX"})
         self.assertIn("XXX", str(cm.exception))
 
     def test_construir_jql(self):
-        jql = d.construir_jql(["CONV"])
-        self.assertIn("project IN (CONV)", jql)
+        jql = d.construir_jql(["ARQ"])
+        self.assertIn("project IN (ARQ)", jql)
         self.assertIn("bloqueado", jql)
         self.assertNotIn("BOLO", jql)
 
@@ -1109,19 +1109,19 @@ class TestRutasPorEntorno(unittest.TestCase):
         self.assertEqual(d.ruta_logs({"DESPACHADOR_LOGS": "/tmp/l"}), Path("/tmp/l"))
 
     def test_worktrees_por_defecto_y_por_entorno(self):
-        p = d.TODOS_LOS_PROYECTOS["CONV"]
+        p = d.TODOS_LOS_PROYECTOS["ARQ"]
         self.assertEqual(d.ruta_worktrees(p, {}), p.repo.parent / f"{p.repo.name}-worktrees")
         self.assertEqual(d.ruta_worktrees(p, {"DESPACHADOR_WORKTREES": "/tmp/w"}), Path("/tmp/w"))
 
     def test_proyecto_worktrees_respeta_el_entorno(self):
-        p = d.Proyecto("CONV", Path("/x/repo"), "https://x")
+        p = d.Proyecto("ARQ", Path("/x/repo"), "https://x")
         with mock.patch.dict(d.os.environ, {"DESPACHADOR_WORKTREES": "/tmp/w"}):
             self.assertEqual(p.worktrees, Path("/tmp/w"))
 
     def test_sin_filtro_en_el_entorno_del_test_todo_igual(self):
         # En el Mac (sin variables) los valores de import son los de siempre
         if not any(k.startswith("DESPACHADOR_") for k in d.os.environ):
-            self.assertEqual(list(d.PROYECTOS), ["CONV", "BOLO"])
+            self.assertEqual(list(d.PROYECTOS), ["ARQ", "BOLO"])
             self.assertEqual(d.LOGS, RAIZ / "logs")
 
 
@@ -1166,7 +1166,7 @@ class TestEntornoAgente(unittest.TestCase):
             (ruta / "scripts").mkdir()
             (ruta / "scripts" / "prompt-agente.md").write_text("{clave} {resultado}")
             resultado = ruta / "res.json"
-            t = {"clave": "CONV-1"}
+            t = {"clave": "ARQ-1"}
 
             def falso(*a, **kw):
                 resultado.write_text('{"resultado": "ok"}')
@@ -1192,15 +1192,15 @@ class TestSimularGithubOutput(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             salida = Path(tmp) / "out"
             env = {"GITHUB_OUTPUT": str(salida)}
-            d.escribir_salida({"clave": "CONV-3"}, env)
-            self.assertEqual(salida.read_text().splitlines(), ["hay_ticket=true", "clave=CONV-3"])
+            d.escribir_salida({"clave": "ARQ-3"}, env)
+            self.assertEqual(salida.read_text().splitlines(), ["hay_ticket=true", "clave=ARQ-3"])
             salida.write_text("")
             d.escribir_salida(None, env)
             self.assertEqual(salida.read_text().splitlines(), ["hay_ticket=false"])
 
     def test_sin_variable_no_escribe(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch("builtins.open") as abrir:
-            d.escribir_salida({"clave": "CONV-3"}, {})
+            d.escribir_salida({"clave": "ARQ-3"}, {})
             abrir.assert_not_called()
 
 
@@ -1308,10 +1308,10 @@ class TestRegistroDeEjecucion(unittest.TestCase):
             ruta = Path(tmp)
             (ruta / "scripts").mkdir()
             (ruta / "scripts" / "prompt-agente.md").write_text("{clave}")
-            t = {"clave": "CONV-1", "tipo": "Task", "resumen": "r", "talla": d.TALLAS["talla-s"]}
+            t = {"clave": "ARQ-1", "tipo": "Task", "resumen": "r", "talla": d.TALLAS["talla-s"]}
 
             def falso(*a, **kw):
-                (ruta / "CONV-1-resultado.json").write_text('{"resultado": "ok"}')
+                (ruta / "ARQ-1-resultado.json").write_text('{"resultado": "ok"}')
                 kw["stdout"].write(json.dumps({"total_cost_usd": 0.4,
                                                "subagent_stats": {"by_type": {"revisor": 1}}}))
                 return mock.Mock(returncode=0)

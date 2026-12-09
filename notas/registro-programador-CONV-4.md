@@ -1,4 +1,4 @@
-# Registro del programador: CONV-4 (escala Rankine)
+# Registro del programador: ARQ-4 (escala Rankine)
 
 - Tests primero: Python (`tests/test_temperatura.py`) y JS (`tests-js/*.test.js`); fallaron antes de implementar.
 - Python (`src/temperatura.py`) y JS (`web/temperatura.js`): `CERO_ABSOLUTO["R"] = 0`, alias "r"/"rankine",

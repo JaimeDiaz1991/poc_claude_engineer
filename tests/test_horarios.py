@@ -1,4 +1,4 @@
-"""CONV-24: franjas horarias, reserva de cuota, pausa manual y sesión interactiva."""
+"""ARQ-24: franjas horarias, reserva de cuota, pausa manual y sesión interactiva."""
 import datetime as dt
 import json
 import sys

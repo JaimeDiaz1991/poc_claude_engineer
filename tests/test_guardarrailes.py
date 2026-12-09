@@ -104,7 +104,7 @@ class Guardarrailes(unittest.TestCase):
         with mock.patch.object(d.subprocess, "run", side_effect=RuntimeError("parar")) as run, \
                 mock.patch.object(d, "log"):
             with self.assertRaises(RuntimeError) as e:
-                d.lanzar_agente({"clave": "CONV-1"}, self.repo, self.repo / "r.json", self.repo / "a.log")
+                d.lanzar_agente({"clave": "ARQ-1"}, self.repo, self.repo / "r.json", self.repo / "a.log")
         return run, str(e.exception)
 
     def test_despachador_no_concede_permisos_extra(self):

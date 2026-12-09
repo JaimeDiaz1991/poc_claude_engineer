@@ -1,4 +1,4 @@
-# Registro del programador: CONV-30
+# Registro del programador: ARQ-30
 
 ## Hecho (pasos 1 a 8 del plan)
 - `tests/test_costes.py` escrito antes que el código.

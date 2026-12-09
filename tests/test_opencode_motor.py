@@ -1,4 +1,4 @@
-"""Tests del motor opencode del despachador (CONV-51). Sin red ni opencode real."""
+"""Tests del motor opencode del despachador (ARQ-51). Sin red ni opencode real."""
 import subprocess
 import sys
 import tempfile
@@ -36,7 +36,7 @@ class TestSeleccionDeMotor(unittest.TestCase):
 
 class TestCalibracion(unittest.TestCase):
     def test_opencode_no_calibra(self):
-        r = {"talla": "S", "coste": 1.0, "inicio": "2026-12-09T10:00:00", "clave": "CONV-1", "motor": "opencode"}
+        r = {"talla": "S", "coste": 1.0, "inicio": "2026-12-09T10:00:00", "clave": "ARQ-1", "motor": "opencode"}
         self.assertEqual(d.muestras([r], d.TALLAS["talla-s"]), [])
         self.assertEqual(len(d.muestras([{**r, "motor": "claude"}], d.TALLAS["talla-s"])), 1)
 
@@ -51,19 +51,19 @@ class TestColaConOpencode(unittest.TestCase):
         return api
 
     def test_talla_m_al_frente_no_paraliza_la_cola(self):
-        cola = {"CONV-1": ["talla-m"], "CONV-2": ["talla-s"]}
+        cola = {"ARQ-1": ["talla-m"], "ARQ-2": ["talla-s"]}
         with mock.patch.object(d, "api", self._api(cola)), mock.patch.object(d, "log"), \
                 mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "opencode"}):
-            self.assertEqual(d.siguiente_ticket()["clave"], "CONV-2")
+            self.assertEqual(d.siguiente_ticket()["clave"], "ARQ-2")
 
     def test_con_claude_se_respeta_el_orden(self):
-        cola = {"CONV-1": ["talla-m"], "CONV-2": ["talla-s"]}
+        cola = {"ARQ-1": ["talla-m"], "ARQ-2": ["talla-s"]}
         with mock.patch.object(d, "api", self._api(cola)), mock.patch.object(d, "log"), \
                 mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}):
-            self.assertEqual(d.siguiente_ticket()["clave"], "CONV-1")
+            self.assertEqual(d.siguiente_ticket()["clave"], "ARQ-1")
 
     def test_sin_tallas_validas_no_hay_ticket(self):
-        cola = {"CONV-1": ["talla-m"], "CONV-3": []}
+        cola = {"ARQ-1": ["talla-m"], "ARQ-3": []}
         with mock.patch.object(d, "api", self._api(cola)), mock.patch.object(d, "log"), \
                 mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "opencode"}):
             self.assertIsNone(d.siguiente_ticket())
@@ -206,7 +206,7 @@ class TestLanzarAgenteElige(unittest.TestCase):
     def _t(self, ruta):
         (ruta / "scripts").mkdir()
         (ruta / "scripts" / "prompt-agente.md").write_text("{clave}")
-        return {"clave": "CONV-9", "talla": d.TALLAS["talla-s"]}
+        return {"clave": "ARQ-9", "talla": d.TALLAS["talla-s"]}
 
     def test_claude_no_llama_a_opencode(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}), \

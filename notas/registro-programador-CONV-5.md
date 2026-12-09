@@ -1,4 +1,4 @@
-# Registro del programador: CONV-5 «CI como puerta» (fase 1 del plan)
+# Registro del programador: ARQ-5 «CI como puerta» (fase 1 del plan)
 
 ## Hecho
 1. Tests primero: `tests/test_despachador.py` (34 tests, sin red; módulo cargado con `importlib`,
@@ -31,7 +31,7 @@
 - `es_error_sin_automerge` también reconoce «clean status».
 - `setup-node` con `package-manager-cache: false` explícito; checkout con `persist-credentials: false`.
 - `scripts/despachador.plist` no tenía el correo: no se ha tocado (las rutas de `/Users/jdt` son
-  la duda abierta 6, para CONV-8).
+  la duda abierta 6, para ARQ-8).
 
 ## SHAs (resueltos con `gh api .../git/ref/tags/<tag>`)
 - actions/checkout v7.0.1 → 3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -90,8 +90,8 @@ Todo pasó al primer intento.
    oficial de schemastore que `cooldown` admite `default-days` (0-90).
    **Nota:** lo que GitHub hace con el `GITHUB_TOKEN` (también el merge de auto-merge activado con
    él) no dispara workflows en el push a `main`. El merge de Dependabot no relanzará `ci.yml` en
-   `main` ni, en el futuro, `publicar.yml`; lo resolverá CONV-6 (y el PAT de CONV-8).
-8. El plist queda para CONV-8.
+   `main` ni, en el futuro, `publicar.yml`; lo resolverá ARQ-6 (y el PAT de ARQ-8).
+8. El plist queda para ARQ-8.
 
 ### Resultado de la vuelta 2
 - `python3 -m pytest -q`: 78 passed.

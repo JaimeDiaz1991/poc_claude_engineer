@@ -1,5 +1,5 @@
-# Despachador de tickets en la nube (CONV-8): ejecuta scripts/despachador.py en un runner de
-# GitHub Actions en lugar de (o además de) launchd en el Mac. Solo atiende tickets de CONV.
+# Despachador de tickets en la nube (ARQ-8): ejecuta scripts/despachador.py en un runner de
+# GitHub Actions en lugar de (o además de) launchd en el Mac. Solo atiende tickets de ARQ.
 #
 # - El cron solo corre desde main, con retrasos posibles (GitHub no garantiza los 10 min).
 # - Interruptor: la variable de repo DESPACHADOR_NUBE=true activa el cron. Sin ella solo corre
@@ -53,7 +53,7 @@ jobs:
       - name: Proponer tallas
         if: ${{ !inputs.simular }}
         env:
-          DESPACHADOR_PROYECTOS: CONV
+          DESPACHADOR_PROYECTOS: ARQ
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
         run: python scripts/despachador.py --estimar
@@ -61,7 +61,7 @@ jobs:
       - name: Buscar ticket
         id: buscar
         env:
-          DESPACHADOR_PROYECTOS: CONV
+          DESPACHADOR_PROYECTOS: ARQ
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
         run: python scripts/despachador.py --simular
@@ -139,7 +139,7 @@ jobs:
           login: $JIRA_LOGIN
           auth_type: basic
           project:
-            key: CONV
+            key: ARQ
             type: classic
           board:
             name: CONV board
@@ -159,7 +159,7 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          DESPACHADOR_PROYECTOS: CONV
+          DESPACHADOR_PROYECTOS: ARQ
           DESPACHADOR_LOGS: ${{ runner.temp }}/logs
           DESPACHADOR_WORKTREES: ${{ runner.temp }}/worktrees
         run: python scripts/despachador.py

@@ -1,4 +1,4 @@
-"""Tests de .github/workflows/publicar.yml (CONV-6): validación textual, sin PyYAML.
+"""Tests de .github/workflows/publicar.yml (ARQ-6): validación textual, sin PyYAML.
 
 Un parser mínimo por indentación separa los jobs y los bloques `run:` para poder afirmar cosas
 como «dentro del job publicar» o «ningún run interpola ${{ }}».

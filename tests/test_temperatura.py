@@ -38,7 +38,7 @@ class TestUnidades(unittest.TestCase):
             # Ordinal masculino (teclado español) y símbolos Unicode de grado
             "ºC": "C", "ºF": "F", "ºc": "C", " ºf ": "F",
             "\u2103": "C", "\u2109": "F", " \u2103 ": "C",
-            # Rankine (CONV-4): solo "R" y "rankine", sin distinguir mayúsculas
+            # Rankine (ARQ-4): solo "R" y "rankine", sin distinguir mayúsculas
             "R": "R", "r": "R", "rankine": "R", "RANKINE": "R", " Rankine ": "R",
         }
         for entrada, esperado in casos.items():
@@ -47,7 +47,7 @@ class TestUnidades(unittest.TestCase):
 
     def test_unidades_desconocidas(self):
         for entrada in ("", "   ", "X", "°K", "ºK", "cel", "Réaumur", "Re",
-                        # Decisión CONV-4: Rankine no acepta alias con grado
+                        # Decisión ARQ-4: Rankine no acepta alias con grado
                         "°R", "ºR"):
             with self.subTest(entrada=entrada):
                 with self.assertRaises(UnidadDesconocidaError):

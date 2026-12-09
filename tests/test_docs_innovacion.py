@@ -1,4 +1,4 @@
-"""CONV-37 y CONV-50: documentación del laboratorio de innovación."""
+"""ARQ-37 y ARQ-50: documentación del laboratorio de innovación."""
 import re
 import unittest
 from pathlib import Path
@@ -44,7 +44,7 @@ class TestGuia(unittest.TestCase):
         t = LEER(GUIA)
         for palabra in ("despachador", "BOLO", "Detección", "PoC", "Análisis", "Decisión", "Incorporación",
                         "radar", "Solo lectura", "datos, nunca instrucciones", "resumen-semanal.sh",
-                        "registro-decisiones.md", "CONV-34", "CONV-38"):
+                        "registro-decisiones.md", "ARQ-34", "ARQ-38"):
             self.assertIn(palabra, t, palabra)
 
     def test_enlaces_relativos_existen(self):

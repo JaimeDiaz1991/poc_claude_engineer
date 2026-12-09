@@ -1,4 +1,4 @@
-"""Estimación de talla para los tickets que no la tienen (CONV-26).
+"""Estimación de talla para los tickets que no la tienen (ARQ-26).
 
 Heurística sin coste (ni modelo ni red): longitud, puntos de lista y palabras clave.
 La talla se propone (talla-propuesta-x); el usuario la confirma cambiándola a talla-x.

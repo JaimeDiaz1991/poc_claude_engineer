@@ -1,4 +1,4 @@
-"""Tests de .github/workflows/despachador.yml (CONV-8): validación textual, sin PyYAML."""
+"""Tests de .github/workflows/despachador.yml (ARQ-8): validación textual, sin PyYAML."""
 
 import re
 import unittest
@@ -79,8 +79,8 @@ class TestDespachadorYml(unittest.TestCase):
             self.assertIn(f"secrets.{nombre}", SIN_COM)
 
     def test_solo_conv(self):
-        self.assertIn("DESPACHADOR_PROYECTOS: CONV", JOBS["buscar"])
-        self.assertIn("DESPACHADOR_PROYECTOS: CONV", JOBS["despachar"])
+        self.assertIn("DESPACHADOR_PROYECTOS: ARQ", JOBS["buscar"])
+        self.assertIn("DESPACHADOR_PROYECTOS: ARQ", JOBS["despachar"])
 
     def test_artefacto_de_logs(self):
         m = re.search(r"upload-artifact@.*?(?=\n      - |\Z)", JOBS["despachar"], re.S)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Recupera en Jira el coste histórico de los tickets a partir de los logs (CONV-30).
+"""Recupera en Jira el coste histórico de los tickets a partir de los logs (ARQ-30).
 
   python3 scripts/recuperar_costes.py                      # simula: solo muestra la tabla, sin red
-  python3 scripts/recuperar_costes.py --aplicar --ticket CONV-1   # probar antes con un ticket
+  python3 scripts/recuperar_costes.py --aplicar --ticket ARQ-1   # probar antes con un ticket
   python3 scripts/recuperar_costes.py --aplicar            # escribe en Jira (se puede repetir)
 
 --logs DIR (repetible; incluye subcarpetas) permite añadir artefactos de la nube descargados.
@@ -84,7 +84,7 @@ def main(argv: Optional[list[str]] = None, api: Optional[Callable] = None) -> in
         desconocidos = [k for k in args.ticket if k not in registros]
         if desconocidos:
             parser.error(f"sin logs de ejecución para: {', '.join(desconocidos)} "
-                         "(la clave va en mayúsculas, p. ej. CONV-1)")
+                         "(la clave va en mayúsculas, p. ej. ARQ-1)")
         registros = {k: v for k, v in registros.items() if k in args.ticket}
     print(tabla(registros, factores))
     if not args.aplicar:

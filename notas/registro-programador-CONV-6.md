@@ -1,4 +1,4 @@
-# Registro del programador: CONV-6 (release y despliegue desde GitHub Actions)
+# Registro del programador: ARQ-6 (release y despliegue desde GitHub Actions)
 
 Plan: `notas/plan.md`. Tests primero en cada paso.
 
@@ -37,7 +37,7 @@ Resultado (1.ª vuelta): `python3 -m pytest -q` 124 passed; `npm test` 63 passed
    `web/` del repo real antes de que existiera la protección (lo bloqueó el clasificador de
    permisos, con razón). Ahora todos los destinos peligrosos se prueban sobre una copia desechable
    del repo en un tmpdir y se comprueba que la copia no cambia.
-6. README: aviso de la carrera de una sola vez si el despachador viejo publica el propio CONV-6.
+6. README: aviso de la carrera de una sola vez si el despachador viejo publica el propio ARQ-6.
 
 Resultado final: `python3 -m pytest -q` 132 passed; `npm test` 63 passed. Sin cambios en `web/` ni `VERSION`.
 

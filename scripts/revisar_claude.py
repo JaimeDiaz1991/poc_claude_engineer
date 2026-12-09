@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guardarraíles de `.claude/` (CONV-18): política en README, «Skills de terceros».
+"""Guardarraíles de `.claude/` (ARQ-18): política en README, «Skills de terceros».
 
 Lista blanca: lo que no está permitido expresamente es un fallo.
 Uso: python3 scripts/revisar_claude.py [repo ...]   (sale con 1 si hay problemas)

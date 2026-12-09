@@ -13,7 +13,7 @@ const ALIAS = new Map([
   ["c", "C"], ["celsius", "C"], ["°c", "C"], ["ºc", "C"], ["℃", "C"],
   ["f", "F"], ["fahrenheit", "F"], ["°f", "F"], ["ºf", "F"], ["℉", "F"],
   ["k", "K"], ["kelvin", "K"],
-  // Rankine sin alias con grado ("°R"/"ºR"): decisión de CONV-4
+  // Rankine sin alias con grado ("°R"/"ºR"): decisión de ARQ-4
   ["r", "R"], ["rankine", "R"],
 ]);
 

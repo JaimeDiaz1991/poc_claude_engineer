@@ -1,4 +1,4 @@
-# Publicación (CONV-6): en cada push a main con una VERSION que aún no tiene release, pasa los
+# Publicación (ARQ-6): en cada push a main con una VERSION que aún no tiene release, pasa los
 # tests, despliega en Cloudflare Workers con el environment «produccion» y DESPUÉS crea el tag y
 # la GitHub Release vX.Y.Z (el tag significa «desplegado»). El despachador espera a este run.
 #

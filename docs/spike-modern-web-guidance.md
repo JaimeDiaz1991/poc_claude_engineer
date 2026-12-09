@@ -1,4 +1,4 @@
-# Spike CONV-13: modern-web-guidance en `claude -p`
+# Spike ARQ-13: modern-web-guidance en `claude -p`
 
 Fecha: 2026-12-09. Entorno: macOS, Node v24.23.0, Claude Code 2.1.340, modelo `sonnet` (claude-sonnet-5-5).
 

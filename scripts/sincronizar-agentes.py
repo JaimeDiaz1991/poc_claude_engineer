@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sincroniza los agentes de Claude con opencode (CONV-52).
+"""Sincroniza los agentes de Claude con opencode (ARQ-52).
 
   .claude/agents/*.md  →  .opencode/agent/*.md   (modo primary, para `opencode run --agent X`)
   CLAUDE.md            →  AGENTS.md              (con cabecera de fichero generado)

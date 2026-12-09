@@ -1,4 +1,4 @@
-"""CONV-20: el despachador respeta los enlaces «is blocked by» de Jira."""
+"""ARQ-20: el despachador respeta los enlaces «is blocked by» de Jira."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -19,16 +19,16 @@ def enlace(clave, categoria, tipo="Blocks", sentido="inwardIssue"):
 
 
 def test_bloqueante_sin_terminar():
-    enlaces = [enlace("CONV-17", "new"), enlace("CONV-23", "indeterminate")]
-    assert d.bloqueantes_pendientes(enlaces) == ["CONV-17", "CONV-23"]
+    enlaces = [enlace("ARQ-17", "new"), enlace("ARQ-23", "indeterminate")]
+    assert d.bloqueantes_pendientes(enlaces) == ["ARQ-17", "ARQ-23"]
 
 
 def test_bloqueante_terminado_no_cuenta():
-    assert d.bloqueantes_pendientes([enlace("CONV-17", "done")]) == []
+    assert d.bloqueantes_pendientes([enlace("ARQ-17", "done")]) == []
 
 
 def test_solo_cuenta_blocks_entrante():
-    enlaces = [enlace("CONV-1", "new", sentido="outwardIssue"), enlace("CONV-2", "new", tipo="Relates")]
+    enlaces = [enlace("ARQ-1", "new", sentido="outwardIssue"), enlace("ARQ-2", "new", tipo="Relates")]
     assert d.bloqueantes_pendientes(enlaces) == []
     assert d.bloqueantes_pendientes(None) == []
 
@@ -38,11 +38,11 @@ def test_siguiente_ticket_salta_el_bloqueado(monkeypatch, capsys):
         if ruta.endswith("/search/jql"):
             assert "issuelinks" in params["fields"]
             return {"issues": [
-                {"key": "CONV-27", "fields": {"labels": ["talla-s"], "issuelinks": [enlace("CONV-17", "new")]}},
-                {"key": "CONV-29", "fields": {"labels": ["talla-s"], "issuelinks": []}},
+                {"key": "ARQ-27", "fields": {"labels": ["talla-s"], "issuelinks": [enlace("ARQ-17", "new")]}},
+                {"key": "ARQ-29", "fields": {"labels": ["talla-s"], "issuelinks": []}},
             ]}
         return {"fields": {"summary": "x", "issuetype": {"name": "Tarea"}, "comment": {"comments": []}}}
 
     monkeypatch.setattr(d, "api", api)
-    assert d.siguiente_ticket()["clave"] == "CONV-29"
-    assert "Salto CONV-27: bloqueado por CONV-17" in capsys.readouterr().out
+    assert d.siguiente_ticket()["clave"] == "ARQ-29"
+    assert "Salto ARQ-27: bloqueado por ARQ-17" in capsys.readouterr().out

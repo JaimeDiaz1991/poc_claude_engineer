@@ -1,4 +1,4 @@
-"""Presupuesto y coste real por ticket (CONV-30).
+"""Presupuesto y coste real por ticket (ARQ-30).
 
 De cada ejecución del agente se guarda su coste en USD-eq y sus tokens en una propiedad de la
 incidencia de Jira (`consumo-agentes`), y de ahí se rellenan los campos numéricos que existan.

@@ -1,4 +1,4 @@
-"""Tests de scripts/montar-dist.sh (CONV-6): monta en una carpeta la web + src/temperatura.py.
+"""Tests de scripts/montar-dist.sh (ARQ-6): monta en una carpeta la web + src/temperatura.py.
 
 Siempre con un directorio temporal como destino: nunca se toca dist/ del repo. Los destinos
 peligrosos (/, la raíz, web/, src/...) se prueban sobre una COPIA desechable del repo, para

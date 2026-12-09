@@ -1,4 +1,4 @@
-  ## Fase 2: CONV-6 «Release y despliegue desde Actions»                                                              
+  ## Fase 2: ARQ-6 «Release y despliegue desde Actions»                                                              
                                                                                                                       
   ### Archivos                                                                                                        
                                                                                                                       
@@ -41,7 +41,7 @@
                                                                                                                       
   El orden es desplegar y después etiquetar, así que el tag significa «desplegado». Un re-run reintenta.              
                                                                                                                       
-  • Nota: la ruleset de CONV-5 protege la rama main , no los tags, así que el GITHUB_TOKEN puede crear el tag. Si más 
+  • Nota: la ruleset de ARQ-5 protege la rama main , no los tags, así que el GITHUB_TOKEN puede crear el tag. Si más 
   adelante se añade una ruleset de tags v* , hay que dar bypass a GitHub Actions.                                     
                                                                                                                       
   33. Despachador:                                                                                                    
@@ -79,4 +79,4 @@
   • Un push a main sin subir VERSION no despliega. Es intencionado, y para redesplegar está forzar .                  
   • Secretos del environment: solo se exponen a jobs que corren en main . Ningún PR de fork puede leerlos.            
                                                                                                                       
-  View this issue on Jira: https://jaime-is-a-dev.atlassian.net/browse/CONV-5                                         
+  View this issue on Jira: https://jaime-is-a-dev.atlassian.net/browse/ARQ-5                                         

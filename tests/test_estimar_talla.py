@@ -8,20 +8,20 @@ import config_despachador  # noqa: E402
 import despachador as d  # noqa: E402
 import estimar_talla as et  # noqa: E402
 
-CONV_26 = """Un ticket sin etiqueta {{talla-*}} no se despacha nunca: hay que etiquetar a mano cada uno.
+ARQ_26 = """Un ticket sin etiqueta {{talla-*}} no se despacha nunca: hay que etiquetar a mano cada uno.
 
 * Paso previo del despachador: para tickets en «Por hacer» sin talla, estimar XS/S/M/L/XL a partir del resumen y la descripción con una heurística barata (longitud, número de puntos de la lista, palabras clave) o con un modelo pequeño con tope de gasto mínimo.
 * No etiquetar solos: proponer la talla en un comentario y ponerla como etiqueta {{talla-propuesta-X}}; el usuario la confirma cambiándola a {{talla-x}}.
 * Opción en la configuración para aceptar la propuesta automáticamente en XS y S.
 * XL siempre se propone partir en tickets más pequeños.
-* Tests con ejemplos reales de tickets de CONV y BOLO.
+* Tests con ejemplos reales de tickets de ARQ y BOLO.
 
 *Hecho cuando:* un ticket nuevo sin talla recibe una propuesta razonada y los tests cubren los casos límite."""
 
 
 class TestEstimar(unittest.TestCase):
     def test_conv_26_es_s(self):
-        e = et.estimar("Estimar la talla automáticamente en los tickets que no la tienen", CONV_26)
+        e = et.estimar("Estimar la talla automáticamente en los tickets que no la tienen", ARQ_26)
         self.assertEqual(e.talla, "S")
         self.assertIn("5 puntos de lista", e.razones)
 
@@ -81,8 +81,8 @@ class TestProponer(unittest.TestCase):
             self.llamadas.append((metodo, ruta, cuerpo))
             if metodo == "GET":
                 return {"issues": [
-                    {"key": "CONV-1", "fields": {"summary": "Corregir errata", "description": "En README."}},
-                    {"key": "CONV-2", "fields": {"summary": "x", "labels": ["talla-propuesta-s"]}}]}
+                    {"key": "ARQ-1", "fields": {"summary": "Corregir errata", "description": "En README."}},
+                    {"key": "ARQ-2", "fields": {"summary": "x", "labels": ["talla-propuesta-s"]}}]}
             if metodo == "POST" and falla_comentario:
                 raise OSError("sin red")
 
@@ -92,7 +92,7 @@ class TestProponer(unittest.TestCase):
         with self.jira():
             d.proponer_tallas(False)
         self.assertEqual([(m, r) for m, r, _ in self.llamadas[1:]],
-                         [("PUT", "/rest/api/2/issue/CONV-1"), ("POST", "/rest/api/2/issue/CONV-1/comment")])
+                         [("PUT", "/rest/api/2/issue/ARQ-1"), ("POST", "/rest/api/2/issue/ARQ-1/comment")])
         self.assertEqual(self.llamadas[1][2], {"update": {"labels": [{"add": "talla-propuesta-xs"}]}})
 
     def test_si_falla_el_comentario_quita_la_etiqueta(self):
