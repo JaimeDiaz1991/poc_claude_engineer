@@ -1,0 +1,172 @@
+# Flujo de trabajo agéntico
+
+De un ticket de Jira a una versión publicada, sin intervención humana. Lectura: ~8 min.
+
+## 1. Visión general
+
+```mermaid
+flowchart LR
+    J[Jira<br/>proyecto CONV] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
+    D -->|crea| W[Worktree<br/>../repo-worktrees/CONV-N]
+    D -->|lanza| M[Motor de IA<br/>claude o opencode]
+    M -->|commits en la rama| W
+    D -->|push + PR| G[GitHub]
+    G -->|check tests| A[Actions<br/>ci.yml / publicar.yml]
+    A -->|despliega| C[Cloudflare]
+    A -->|tag + release vX.Y.Z| G
+    D -->|fixVersion + Finalizada| J
+```
+
+| Pieza | Qué es |
+|---|---|
+| Jira | Fuente de las demandas (tablero «CONV board») |
+| Despachador | `scripts/despachador.py`, lanzado por launchd cada 10 min |
+| Worktree | Copia aislada del repo para cada ticket |
+| Motor de IA | `claude -p` (por defecto) u `opencode` con Ollama local |
+| GitHub / Actions | PR, check `tests`, publicación |
+| Cloudflare | Hosting de la web publicada |
+
+## 2. Agentes y responsabilidades
+
+| Agente | Entra | Sale | NO hace |
+|---|---|---|---|
+| Orquestador (sesión principal) | Ticket | Coordina, comenta en Jira, commit | No programa a ciegas; no salta la revisión |
+| `planificador` | Resumen y descripción del ticket | `notas/plan.md` | No escribe código |
+| `programador` | `notas/plan.md` | Código y tests | No toca Jira ni hace push |
+| `revisor` | Rama con cambios (sin ver el razonamiento del programador) | Veredicto: APROBADO / CAMBIOS NECESARIOS | No edita |
+| Despachador | Cola de Jira | PR, versión publicada, estado del ticket | No programa; nunca fusiona a ciegas |
+
+Solo el orquestador y el despachador usan `jira`; los subagentes no.
+
+## 3. Flujo entre agentes
+
+```mermaid
+sequenceDiagram
+    participant O as Orquestador
+    participant P as planificador
+    participant G as programador
+    participant R as revisor
+    O->>P: ticket (resumen + descripción)
+    P-->>O: notas/plan.md
+    O->>G: plan
+    G-->>O: código + tests
+    O->>R: rama a revisar
+    alt APROBADO
+        R-->>O: veredicto OK
+    else CAMBIOS NECESARIOS (máx. 2 vueltas)
+        R-->>O: hallazgos
+        O->>G: hallazgos
+        G-->>O: correcciones
+        O->>R: nueva revisión
+    end
+    O->>O: commit «CONV-N: …»
+```
+
+En modo interactivo el humano da el visto bueno al plan. En autónomo no se espera aprobación, y según la talla del ticket las vueltas pueden limitarse a una.
+
+## 4. Ciclo del ticket en Jira
+
+```mermaid
+stateDiagram-v2
+    [*] --> PorHacer: ticket creado
+    PorHacer: Tareas por hacer
+    EnCurso: En curso
+    EnRevision: En revisión
+    Finalizada
+    PorHacer --> EnCurso: despachador reclama
+    EnCurso --> EnRevision: agentes terminan, revisión
+    EnRevision --> Finalizada: PR fusionado y publicado
+    EnCurso --> PorHacer: fallo (+ etiqueta bloqueado)
+    EnRevision --> PorHacer: fallo (+ etiqueta bloqueado)
+    Finalizada --> [*]
+```
+
+| Transición (`jira issue move`) | Estado en el tablero |
+|---|---|
+| `Por hacer` | Tareas por hacer |
+| `En curso` | En curso |
+| `In Review` | En revisión |
+| `Listo` | Finalizada |
+
+La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta.
+
+## 5. De código a producción
+
+```mermaid
+flowchart TD
+    A[Commits en la rama CONV-N] --> B[Sube VERSION<br/>Bug: parche, resto: menor]
+    B --> C[Push + PR]
+    C --> D{Check tests<br/>ruleset de main}
+    D -->|falla| X[Cierra PR, borra rama,<br/>ticket bloqueado con enlace]
+    D -->|pasa| E[Auto-merge a main]
+    E --> F[publicar.yml]
+    F --> G[tests] --> H[Cloudflare] --> I[tag y release vX.Y.Z]
+    I --> J[fixVersion en Jira + Finalizada]
+```
+
+- `main` no admite push directo: exige el check `tests` (job de `ci.yml`, no renombrar).
+- Si no hay ruleset, el despachador espera él mismo a los checks.
+- Si algo falla **después** de fusionar, el código ya está en `main`: el ticket queda «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
+
+## 6. Modos de uso
+
+| | Autónomo | Interactivo |
+|---|---|---|
+| Quién arranca | launchd, cada 10 min | Una persona en una sesión de Claude Code |
+| Aprobación del plan | No | Sí |
+| Push y merge | Despachador | Tras tu visto bueno |
+| Guía | `scripts/prompt-agente.md` | `CLAUDE.md` |
+
+En interactivo, antes de trabajar a mano un ticket pendiente, ponle la etiqueta `bloqueado` para que el despachador no lo coja.
+
+## 7. Prerrequisitos y puesta en marcha
+
+| Necesitas | Detalle |
+|---|---|
+| `jira` (jira-cli) | Con `CONV` como proyecto por defecto |
+| Token de Jira | En el llavero (servicio `jira-cli`); nunca en archivos |
+| `gh` >= 2.40 | Autenticado |
+| `claude` | Claude Code CLI |
+| Secretos de Cloudflare | `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` en el environment `produccion` |
+| Ruleset de `main` | Exige el check `tests` |
+
+Guías en el [README](../README.md): «Puesta en marcha de la publicación», «Puesta en marcha de la puerta» y «Desarrollo autónomo desde Jira».
+
+## 8. Otros motores de IA
+
+Con `DESPACHADOR_MOTOR=opencode` el despachador usa opencode con un modelo local de Ollama (CONV-51).
+
+| Se comparte | Cambia |
+|---|---|
+| Jira, worktree, tests, PR, CI y publicación | Tres ejecuciones seguidas (planificador, programador, revisor) en vez de subagentes |
+| Contexto vía `notas/plan.md` | Hallazgos vía `notas/hallazgos.md` |
+| Roles y reglas de los agentes | Solo tallas XS/S; exige Ollama en `127.0.0.1:11434`; coste 0 |
+
+Pendiente: sincronizar `.claude/agents` con `.opencode/agent` (sincronizar-agentes) y los permisos de opencode.
+
+## 9. Cómo usarlo: ejemplo paso a paso
+
+```bash
+jira issue create --no-input -tTask -s "Añadir conversión Kelvin" -b "Soportar K en el conversor"
+./scripts/despachador-control.sh encender      # una vez
+./scripts/despachador-control.sh log           # seguir lo que pasa
+python3 scripts/despachador.py --simular       # qué cogería ahora
+```
+
+1. Creas el ticket (queda en «Tareas por hacer»).
+2. En ≤10 min el despachador lo reclama («En curso») y lanza a los agentes.
+3. Tests verificados → PR → check `tests` → merge.
+4. `publicar.yml` despliega y crea la release `vX.Y.Z`.
+5. El ticket pasa a «Finalizada» con esa fixVersion.
+
+## 10. Qué esperar al crear un ticket
+
+| Cuándo | Qué verás |
+|---|---|
+| 0–10 min | Nada: espera al siguiente ciclo (o a que haya cuota/horario) |
+| Al empezar | Comentario «El equipo de agentes toma este ticket»; estado «En curso» |
+| Antes | Comentario con la talla propuesta (XS…XL; los XL no se despachan: pártelos) |
+| Al acabar | Comentario con resumen, coste, veredicto del revisor y tests |
+| Final | «Finalizada» con la versión publicada |
+
+**Si ves `bloqueado`**: el despachador falló o hay un ticket del que depende sin terminar. El comentario explica el motivo (y el enlace al log o al check). Corrige la causa o aclara el ticket y quita la etiqueta para reintentar. Si el PR ya estaba fusionado, relanza la publicación y cierra a mano.

@@ -12,6 +12,8 @@ Un orquestador (la sesión principal de Claude Code, guiada por `CLAUDE.md`) coo
 | `programador` | Implementa en Python con tests primero | Sí |
 | `revisor` | Revisa con contexto limpio y da veredicto | No |
 
+Documentación visual completa (diagramas): [docs/flujo-de-trabajo.md](docs/flujo-de-trabajo.md).
+
 Flujo: plan → aprobación humana → implementación → revisión → (corrección, máx. 2 vueltas).
 
 ## Uso
