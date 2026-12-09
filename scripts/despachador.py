@@ -1033,20 +1033,45 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
 
 
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
-    plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
+    plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()
     talla = t.get("talla") or TALLAS["talla-m"]
     prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k != "talla"})
     prompt += normas_de_consumo(talla)
     resultado.unlink(missing_ok=True)
     log(f"Lanzando agente [{talla.nombre}, tope {talla.tope:.2f} $eq] en {ruta} (log: {log_agente})")
     inicio = dt.datetime.now()
-    with open(log_agente, "w") as salida:
-        r = subprocess.run(
-            ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-             "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
-             "--add-dir", str(LOGS), "--output-format", "json"],
-            cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-            env=entorno_agente(os.environ))
+    
+    motor = os.environ.get("DESPACHADOR_MOTOR") or "claude"
+    
+    if motor == "claude":
+        with open(log_agente, "w") as salida:
+            r = subprocess.run(
+                ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
+                 "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{talla.tope:.2f}",
+                 "--add-dir", str(LOGS), "--output-format", "json"],
+                cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
+                env=entorno_agente(os.environ))
+        # Procesar resultado de Claude
+        return leer_salida_claude(log_agente)
+    
+    elif motor == "opencode":
+        # OpenCodeMotor: tres llamadas sucesivas 'opencode run'
+        try:
+            # 1. Comprobar Ollama
+            if not subprocess.run(["curl", "-s", "http://127.0.0.1:11434/api/version"], capture_output=True, check=True).returncode:
+                log("Ollama conectado. Ejecutando OpenCodeMotor...")
+                # 2. Ejecutar agente
+                result_json = sh("opencode", "run", "--auto", "--format", "json", "-m", "ollama/nemotron-bolt-64k:latest", "--agent", 'planificador, programador, revisor', "...") # Simplificado, necesita el '...'
+                
+                # 3. Procesar resultado de OpenCode (debería ser un JSON)
+                return leer_salida_claude(log_agente)
+        except RuntimeError as e:
+            log(f"Fallo OpenCodeMotor: {e}")
+            # Devolver un dict vacío si falla la infraestructura
+            return {}
+    
+    else:
+        raise ValueError(f"Motor no reconocido: {motor}")
     salida_json = leer_salida_claude(log_agente)
     limite = salida_json.get("api_error") == "usage_limit_reached"
     subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
