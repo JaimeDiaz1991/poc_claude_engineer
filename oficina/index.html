@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Oficina de agentes</title>
 <style>
-:root{--bg:#f4f1ea;--ink:#2b2a33;--card:#fff;--line:#d9d3c4;--mut:#6f6c78}
+:root{--bg:#f4f1ea;--ink:#2b2a33;--card:#fff;--line:#d9d3c4;--mut:#5f5c69;color-scheme:light dark}
 @media(prefers-color-scheme:dark){:root{--bg:#1d1c22;--ink:#ecebf0;--card:#2a2931;--line:#44424f;--mut:#a4a1b0}}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:14px}
@@ -19,60 +20,69 @@ header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wr
 #clock svg{width:110px;height:110px}
 #clock b{font-size:22px;font-variant-numeric:tabular-nums}
 #zz{position:absolute;left:96px;top:6px;font-weight:700;color:#7c5cff;pointer-events:none}
-#zz span{position:absolute;opacity:0;animation:zz 3s infinite}
-#zz span:nth-child(2){animation-delay:1s}#zz span:nth-child(3){animation-delay:2s}
+#zz span{position:absolute;opacity:.8}
+#zz span:nth-child(2){left:12px;top:-12px}#zz span:nth-child(3){left:24px;top:-24px}
+@media(prefers-reduced-motion:no-preference){#zz span{opacity:0;animation:zz 3s infinite}#zz span:nth-child(2){animation-delay:1s;left:0;top:0}#zz span:nth-child(3){animation-delay:2s;left:0;top:0}}
 @keyframes zz{0%{opacity:0;transform:translate(0,14px) scale(.6)}30%{opacity:1}100%{opacity:0;transform:translate(22px,-26px) scale(1.4)}}
 .dormido #zz{display:block}#zz{display:none}
-.despierto svg.fig,.trabajando svg.fig{animation:bob .45s infinite alternate}
+@media(prefers-reduced-motion:no-preference){.despierto svg.fig,.trabajando svg.fig{animation:bob .45s infinite alternate}}
 @keyframes bob{to{transform:translateY(-5px)}}
-.dormido svg.fig{animation:resp 3s infinite ease-in-out}
+@media(prefers-reduced-motion:no-preference){.dormido svg.fig{animation:resp 3s infinite ease-in-out}}
 @keyframes resp{50%{transform:scaleY(1.03)}}
 #board{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .col{background:var(--card);border:2px solid var(--line);border-radius:14px;overflow:hidden;min-height:300px}
-.col h2{margin:0;padding:7px 10px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:#fff;display:flex;justify-content:space-between}
+.col h2{margin:0;padding:7px 10px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;display:flex;justify-content:space-between}
 .crew{display:flex;gap:6px;justify-content:center;padding:6px 0 2px;min-height:78px}
 .crew .a{text-align:center;font-size:10px;color:var(--mut);width:64px}
 .crew svg{width:44px;display:block;margin:0 auto}
-.a.on svg{animation:bob .45s infinite alternate}.a.off svg{opacity:.45;filter:grayscale(.7)}
-.list{padding:6px;display:flex;flex-direction:column;gap:5px;max-height:52vh;overflow:auto}
-.t{background:#ffe27a;color:#222;border-radius:6px;padding:4px 7px;font-size:12px;box-shadow:0 1px 3px #0003;animation:pop .4s}
+@media(prefers-reduced-motion:no-preference){.a.on svg{animation:bob .45s infinite alternate}}.a.off svg{opacity:.45;filter:grayscale(.7)}
+.list{margin:0;padding:6px;display:flex;flex-direction:column;gap:5px;max-height:52vh;overflow:auto;list-style:none}
+.list:focus-visible,#log:focus-visible{outline:3px solid #7c5cff;outline-offset:2px}
+.t{background:#ffe27a;color:#222;border-radius:6px;padding:4px 7px;font-size:12px;box-shadow:0 1px 3px #0003;list-style:none}
+@media(prefers-reduced-motion:no-preference){.t{animation:pop .4s}.t.act{animation:pop .4s,glow 1s infinite alternate}}
 .t b{margin-right:4px}.t i{font-style:normal;float:right;font-size:10px;background:#0002;border-radius:4px;padding:0 4px}
-.t.bloq{background:#d8d8dc;opacity:.8}.t.act{outline:3px solid #0ea5e9;animation:pop .4s,glow 1s infinite alternate}
+.t.bloq{background:#d8d8dc}.t.act{outline:3px solid #0ea5e9}
 .t.hecho{background:#9fe3a8}
 @keyframes pop{from{transform:scale(.7);opacity:0}}@keyframes glow{to{outline-color:#7dd3fc}}
 .mas{color:var(--mut);text-align:center;font-size:11px}
 #info{margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
-#log{font:12px ui-monospace,monospace;max-height:150px;overflow:auto}#log div{padding:1px 0}
+#log{font:12px ui-monospace,monospace;max-height:150px;overflow:auto}#log p{margin:0;padding:1px 0}
+.ocultar:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
+h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 .mut{color:var(--mut)}
 @media(max-width:800px){#board{grid-template-columns:1fr 1fr}#info{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
+<h1>Oficina de agentes</h1>
+<div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
  <div id="boss" class="panel dormido">
-  <div id="zz"><span>z</span><span>Z</span><span>z</span></div>
-  <svg class="fig" id="bossfig" viewBox="0 0 110 120"></svg>
+  <div id="zz" aria-hidden="true"><span>z</span><span>Z</span><span>z</span></div>
+  <svg class="fig" id="bossfig" viewBox="0 0 110 120" aria-hidden="true"></svg>
   <div id="bubble">Conectando…</div>
  </div>
  <div id="clock" class="panel">
-  <svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--line)" stroke-width="9"/>
+  <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--line)" stroke-width="9"/>
    <circle id="ring" cx="60" cy="60" r="52" fill="none" stroke="#7c5cff" stroke-width="9" stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="0" transform="rotate(-90 60 60)"/>
    <text x="60" y="56" text-anchor="middle" font-size="26" id="bell">⏰</text>
    <text x="60" y="82" text-anchor="middle" font-size="12" fill="currentColor" id="ringtxt">próxima pasada</text></svg>
-  <b id="cd">--:--</b>
+  <b id="cd" role="timer" aria-label="Tiempo hasta la próxima pasada del despachador">--:--</b>
  </div>
- <div id="meter" class="panel" style="min-width:210px"><div class="mut">Presupuesto</div><div id="cons">…</div><div id="bars"></div></div>
+ <div id="meter" class="panel" style="min-width:210px"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Presupuesto</h2><div id="cons">…</div><div id="bars"></div></div>
 </header>
+<main>
 <div id="board"></div>
 <div id="info">
- <div class="panel"><div class="mut">Últimos eventos del despachador</div><div id="log"></div></div>
- <div class="panel"><div class="mut">Cómo leerlo</div>
+ <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Últimos eventos del despachador</h2><div id="log" tabindex="0" role="region" aria-label="Últimos eventos del despachador"></div></div>
+ <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cómo leerlo</h2>
   <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
+</main>
 <script>
-const COLS=[["por_hacer","Por hacer","#6b7280",[]],["en_curso","En curso","#0ea5e9",[["Planificador","#7c5cff"],["Programador","#0ea5e9"]]],
- ["revision","En revisión","#f59e0b",[["Revisor","#f59e0b"]]],["hecho","Finalizada","#10b981",[["Publicador","#10b981"]]]];
-const fig=(c,w=44)=>`<svg viewBox="0 0 56 90"><circle cx="28" cy="16" r="12" fill="#f2c9a0" stroke="#333" stroke-width="2"/><circle cx="23" cy="14" r="1.8" fill="#333"/><circle cx="33" cy="14" r="1.8" fill="#333"/><path d="M23 20q5 4 10 0" stroke="#333" fill="none" stroke-width="1.6"/><path d="M16 10q12-14 24 0" fill="${c}" stroke="#333" stroke-width="2"/><rect x="14" y="30" width="28" height="32" rx="8" fill="${c}" stroke="#333" stroke-width="2"/><rect x="8" y="64" width="40" height="8" rx="3" fill="#8b6b4a" stroke="#333" stroke-width="2"/><path d="M22 72v14M34 72v14" stroke="#333" stroke-width="3"/></svg>`;
+const COLS=[["por_hacer","Por hacer","#4b5563",[]],["en_curso","En curso","#0369a1",[["Planificador","#7c5cff"],["Programador","#0ea5e9"]]],
+ ["revision","En revisión","#b45309",[["Revisor","#f59e0b"]]],["hecho","Finalizada","#047857",[["Publicador","#10b981"]]]];
+const fig=(c,w=44)=>`<svg viewBox="0 0 56 90" aria-hidden="true"><circle cx="28" cy="16" r="12" fill="#f2c9a0" stroke="#333" stroke-width="2"/><circle cx="23" cy="14" r="1.8" fill="#333"/><circle cx="33" cy="14" r="1.8" fill="#333"/><path d="M23 20q5 4 10 0" stroke="#333" fill="none" stroke-width="1.6"/><path d="M16 10q12-14 24 0" fill="${c}" stroke="#333" stroke-width="2"/><rect x="14" y="30" width="28" height="32" rx="8" fill="${c}" stroke="#333" stroke-width="2"/><rect x="8" y="64" width="40" height="8" rx="3" fill="#8b6b4a" stroke="#333" stroke-width="2"/><path d="M22 72v14M34 72v14" stroke="#333" stroke-width="3"/></svg>`;
 function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despierto
  const dorm=modo==="dormido",c="#6b7280";
  const ojos=dorm?`<path d="M63 40q4 4 8 0M79 40q4 4 8 0" stroke="#333" fill="none" stroke-width="2.5"/>`:`<circle cx="67" cy="40" r="3" fill="#333"/><circle cx="83" cy="40" r="3" fill="#333"/>`;
@@ -84,7 +94,7 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
 }
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-let S=null,modoCol="";
+let S=null,modoCol="",huella="",modoPrev="";
 function traducir(d){
  const m=d.motivo||"";
  if(d.modo==="durmiendo"){
@@ -124,14 +134,21 @@ function pintar(){
   const ts=S.tickets.filter(t=>t.estado===id);
   const act=trab&&(id==="en_curso"||id==="revision")&&ts.some(t=>t.clave===ds.ticket);
   const shown=id==="por_hacer"?ts.slice(0,10):ts;
-  return`<div class="col"><h2 style="background:${col}"><span>${nom}</span><span>${ts.length}</span></h2>
-  <div class="crew">${crew.map(([n,c])=>`<div class="a ${act?"on":"off"}">${fig(c)}${n}${act?"":" 💤"}</div>`).join("")}</div>
-  <div class="list">${shown.map(t=>`<div class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${t.bloqueado?"🔒":""}${t.talla?`<i>${esc(t.talla)}</i>`:""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></div>`).join("")}
-  ${ts.length>shown.length?`<div class="mas">+${ts.length-shown.length} más</div>`:""}</div></div>`}).join("");
- $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<div><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</div>`).join("");
+  return`<div class="col"><h2 style="background:${col};color:#fff"><span>${nom}</span><span aria-label="${ts.length} tickets">${ts.length}</span></h2>
+  <div class="crew">${crew.map(([n,c])=>`<div class="a ${act?"on":"off"}">${fig(c)}${n}${act?" trabajando":" <span aria-hidden=\"true\">💤</span><span class=\"ocultar\"> inactivo</span>"}</div>`).join("")}</div>
+  <ul class="list" role="list" tabindex="0" aria-label="Tickets en ${nom}">${shown.map(t=>`<li class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${t.bloqueado?`<span aria-hidden="true">🔒</span><span class="ocultar">bloqueado</span>`:""}${t.talla?`<i>talla ${esc(t.talla)}</i>`:""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></li>`).join("")}
+  ${ts.length>shown.length?`<li class="mas">+${ts.length-shown.length} más</li>`:""}</ul></div>`}).join("");
+ $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<p><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</p>`).join("");
 }
-async function cargar(){try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();pintar();tick()}catch(e){$("bubble").textContent="No llego al servidor de la oficina"}}
-cargar();setInterval(cargar,5000);setInterval(tick,1000);
+function anunciar(){const ds=S.despachador;if(ds.modo===modoPrev)return;
+ if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
+async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
+ try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
+  const h=JSON.stringify([S.despachador,S.consumo,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
+  if(h!==huella){huella=h;pintar();anunciar()}tick()}
+ catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
+cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)cargar()});
 </script>
 </body>
 </html>

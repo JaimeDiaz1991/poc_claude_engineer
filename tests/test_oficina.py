@@ -76,3 +76,37 @@ def test_entorno_jira_sin_security_no_revienta(monkeypatch):
         raise FileNotFoundError("security")
     monkeypatch.setattr(oficina.subprocess, "run", sin_security)
     assert "JIRA_API_TOKEN" not in oficina._entorno_jira()
+
+
+def _html() -> str:
+    return (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+
+
+def test_pagina_accesible_y_con_tema_declarado():
+    """ARQ-87: guías de modern-web-guidance (accesibilidad, tema, movimiento, rendimiento)."""
+    h = _html()
+    assert '<meta name="color-scheme" content="light dark">' in h and "color-scheme:light dark" in h
+    assert "<h1>" in h and "<main>" in h and 'role="status"' in h and 'aria-live="polite"' in h
+    assert 'role="timer"' in h and h.count('aria-hidden="true"') >= 4  # SVG decorativos fuera del árbol
+    assert 'role="list"' in h and "<li" in h and 'tabindex="0"' in h  # listas y scroll con teclado
+
+
+def test_animaciones_solo_con_no_preference_de_movimiento():
+    """Por defecto estático: toda `animation:` va dentro de @media (prefers-reduced-motion: no-preference)."""
+    import re
+    h = _html()
+    css = h.split("<style>")[1].split("</style>")[0]
+    sin_bloques = re.sub(r"@media\(prefers-reduced-motion:no-preference\)\{(?:[^{}]|\{[^{}]*\})*\}", "", css)
+    sin_bloques = re.sub(r"@keyframes [a-z]+\{(?:[^{}]|\{[^{}]*\})*\}", "", sin_bloques)
+    assert "animation:" not in sin_bloques, "animación fuera del bloque de movimiento permitido"
+
+
+def test_pagina_no_repinta_ni_consulta_en_segundo_plano():
+    h = _html()
+    assert "document.hidden" in h and "huella" in h and "visibilitychange" in h
+
+
+def test_error_de_red_invalida_la_huella_para_repintar_al_volver():
+    """Si cae el servidor y vuelve con el mismo estado, el aviso de error no debe quedarse pegado."""
+    h = _html()
+    assert 'catch(e){huella="";' in h
