@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Oficina de agentes: servidor local que dibuja el trabajo REAL del despachador.
+
+    python3 scripts/oficina.py            # http://127.0.0.1:8765
+    python3 scripts/oficina.py --puerto 9000
+
+Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
+y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. No escribe en Jira ni en logs.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Optional
+
+RAIZ = Path(__file__).resolve().parent.parent
+LOG = RAIZ / "logs" / "despachador.log"
+PAUSA = RAIZ / "logs" / "pausa-hasta"
+PAGINA = RAIZ / "oficina" / "index.html"
+PROYECTOS = ("ARQ", "BOLO")
+INTERVALO = 600  # segundos: StartInterval de despachador.plist
+MAX_FINALIZADAS = 4
+
+RE_LINEA = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] (.*)$")
+RE_CLAVE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+ESTADOS = {"Tareas por hacer": "por_hacer", "En curso": "en_curso", "In Review": "revision",
+           "En revisión": "revision", "Finalizada": "hecho"}
+
+
+def parsear_log(texto: str) -> list[dict]:
+    """Líneas `[fecha] mensaje` → eventos; las que no cumplen el formato (trazas) se ignoran."""
+    eventos = []
+    for linea in texto.splitlines():
+        m = RE_LINEA.match(linea)
+        if m:
+            eventos.append({"ts": dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"), "msg": m.group(2)})
+    return eventos
+
+
+def estado_despachador(eventos: list[dict]) -> dict:
+    """Qué hace el despachador según las últimas líneas del log.
+
+    modo: trabajando (agente lanzado sin HECHO/BLOQUEADO posterior), durmiendo (espera por un
+    motivo), ocioso (nada pendiente), ocupado (otra instancia) o desconocido.
+    """
+    activo = None
+    for e in eventos:
+        msg = e["msg"]
+        if msg.startswith("Lanzando agente"):
+            m = re.search(r"worktrees/([A-Z][A-Z0-9]+-\d+)", msg)
+            activo = {"clave": m.group(1), "desde": e["ts"]} if m else None
+        elif activo and (msg.startswith(f"HECHO {activo['clave']}") or msg.startswith(f"BLOQUEADO {activo['clave']}")):
+            activo = None
+    ultimo = eventos[-1] if eventos else None
+    res = {"modo": "desconocido", "motivo": "", "ticket": None, "ultimo_ts": None}
+    if not ultimo:
+        return res
+    res["ultimo_ts"] = ultimo["ts"]
+    if activo and (ultimo["ts"] - activo["desde"]).total_seconds() < 3600 + INTERVALO:
+        res.update(modo="trabajando", ticket=activo["clave"], motivo="Agente trabajando en el ticket")
+        return res
+    # Último mensaje de «pasada» (ignora las líneas «Salto …», que son ruido de cada pasada).
+    for e in reversed(eventos):
+        msg = e["msg"]
+        if msg.startswith("Salto "):
+            continue
+        m = re.match(r"Hay (\d+) tickets, pero espero: (.*)", msg)
+        if m:
+            res.update(modo="durmiendo", motivo=m.group(2), pendientes=int(m.group(1)))
+        elif msg.startswith("No hay tickets pendientes"):
+            res.update(modo="ocioso", motivo="No hay tickets pendientes")
+        elif msg.startswith("Ya hay un despachador"):
+            res.update(modo="ocupado", motivo="Otra instancia está trabajando")
+        elif msg.startswith("HECHO "):
+            res.update(modo="celebrando", motivo=msg[:90], ticket=(RE_CLAVE.search(msg) or [None, None])[1])
+        else:
+            continue
+        break
+    return res
+
+
+def proximo_ciclo(ultimo: Optional[dt.datetime], ahora: dt.datetime, intervalo: int = INTERVALO) -> dt.datetime:
+    """Próxima pasada: la última marca del log + k·intervalo, la primera que cae en el futuro."""
+    if ultimo is None:
+        return ahora + dt.timedelta(seconds=intervalo)
+    k = int((ahora - ultimo).total_seconds() // intervalo) + 1
+    return ultimo + dt.timedelta(seconds=max(k, 1) * intervalo)
+
+
+def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALIZADAS) -> list[dict]:
+    salida, hechas = [], 0
+    for it in proyecto_json:
+        f = it.get("fields", {})
+        estado = ESTADOS.get(f.get("status", {}).get("name", ""), "otro")
+        if estado == "hecho":
+            hechas += 1
+            if hechas > max_finalizadas:
+                continue
+        etiquetas = f.get("labels") or []
+        salida.append({"clave": it.get("key"), "resumen": f.get("summary", ""), "estado": estado,
+                       "bloqueado": "bloqueado" in etiquetas,
+                       "talla": next((e.split("-")[-1].upper() for e in etiquetas if e.startswith("talla-propuesta-")), None)})
+    return salida
+
+
+def _entorno_jira() -> dict:
+    env = dict(os.environ)
+    if not env.get("JIRA_API_TOKEN"):
+        r = subprocess.run(["security", "find-generic-password", "-s", "jira-cli", "-w"],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            env["JIRA_API_TOKEN"] = r.stdout.strip()
+    return env
+
+
+def leer_tickets() -> list[dict]:
+    env, tickets = _entorno_jira(), []
+    for p in PROYECTOS:
+        try:
+            r = subprocess.run(["jira", "issue", "list", "-p", p, "--raw", "--paginate", "0:40"],
+                               capture_output=True, text=True, timeout=40, env=env)
+            tickets += parsear_tickets(json.loads(r.stdout) if r.returncode == 0 else [])
+        except (subprocess.SubprocessError, ValueError, OSError):
+            continue
+    return tickets
+
+
+def leer_consumo() -> str:
+    try:
+        r = subprocess.run(["python3", str(RAIZ / "scripts" / "despachador.py"), "--estado"],
+                           capture_output=True, text=True, timeout=20)
+        return r.stdout.splitlines()[0] if r.returncode == 0 and r.stdout else ""
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+_cache: dict = {"t": 0.0, "tickets": [], "consumo": ""}
+_cerrojo = threading.Lock()
+
+
+def estado(ahora: Optional[dt.datetime] = None) -> dict:
+    ahora = ahora or dt.datetime.now()
+    with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
+        if time.time() - _cache["t"] > 30:
+            _cache.update(t=time.time(), tickets=leer_tickets(), consumo=leer_consumo())
+        tickets, consumo = list(_cache["tickets"]), _cache["consumo"]
+    try:
+        eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
+    except OSError:
+        eventos = []
+    d = estado_despachador(eventos)
+    sig = proximo_ciclo(d["ultimo_ts"], ahora)
+    pausa = PAUSA.read_text().strip() if PAUSA.exists() else ""
+    try:  # el fichero se queda con la última pausa: solo cuenta si todavía no ha pasado
+        if pausa and dt.datetime.fromisoformat(pausa) <= ahora:
+            pausa = ""
+    except ValueError:
+        pausa = ""
+    return {
+        "ahora": ahora.isoformat(timespec="seconds"),
+        "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
+                        "pendientes": d.get("pendientes"),
+                        "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
+                        "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa},
+        "consumo": consumo,
+        "tickets": tickets,
+        "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
+                    for e in eventos if not e["msg"].startswith("Salto ")][-12:],
+    }
+
+
+class Manejador(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        ruta = self.path.split("?")[0]
+        if ruta == "/estado.json":
+            cuerpo, tipo = json.dumps(estado()).encode(), "application/json"
+        elif ruta in ("/", "/index.html"):
+            cuerpo, tipo = PAGINA.read_bytes(), "text/html; charset=utf-8"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def log_message(self, *a):  # silencio
+        pass
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--puerto", type=int, default=8765)
+    a = ap.parse_args()
+    print(f"Oficina en http://127.0.0.1:{a.puerto}  (Ctrl+C para salir)")
+    ThreadingHTTPServer(("127.0.0.1", a.puerto), Manejador).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

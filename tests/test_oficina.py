@@ -1,0 +1,59 @@
+"""Tests de scripts/oficina.py: lectura del log del despachador, próximo ciclo y tickets."""
+import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import oficina  # noqa: E402
+
+LOG_DORMIDO = """[2026-12-09 19:34:19] Salto BOLO-139: bloqueado por BOLO-130.
+[2026-12-09 19:44:20] Hay 9 tickets, pero espero: presupuesto de día (7.20 + 0.29 > 6.00 $eq).
+Traceback (most recent call last):
+[2026-12-09 19:44:21] Salto BOLO-140: bloqueado por BOLO-134.
+"""
+
+
+def test_parsear_log_ignora_trazas():
+    ev = oficina.parsear_log(LOG_DORMIDO)
+    assert len(ev) == 3 and ev[0]["ts"] == dt.datetime(2026, 12, 9, 19, 34, 19)
+
+
+def test_durmiendo_por_presupuesto_ignora_saltos():
+    d = oficina.estado_despachador(oficina.parsear_log(LOG_DORMIDO))
+    assert d["modo"] == "durmiendo" and "presupuesto de día" in d["motivo"] and d["pendientes"] == 9
+
+
+def test_trabajando_hasta_que_hay_hecho():
+    base = "[2026-12-09 10:00:00] Lanzando agente [S, tope 2 $eq] en /x/agentes-lab-worktrees/ARQ-7 (log: /l)\n"
+    assert oficina.estado_despachador(oficina.parsear_log(base))["ticket"] == "ARQ-7"
+    fin = base + "[2026-12-09 10:20:00] HECHO ARQ-7 → v1.2.0 (https://x)\n"
+    d = oficina.estado_despachador(oficina.parsear_log(fin))
+    assert d["modo"] == "celebrando" and d["ticket"] == "ARQ-7"
+
+
+def test_ocioso_y_ocupado():
+    assert oficina.estado_despachador(oficina.parsear_log("[2026-12-09 10:00:00] No hay tickets pendientes.\n"))["modo"] == "ocioso"
+    assert oficina.estado_despachador(oficina.parsear_log("[2026-12-09 10:00:00] Ya hay un despachador trabajando; salgo.\n"))["modo"] == "ocupado"
+
+
+def test_sin_log_es_desconocido():
+    assert oficina.estado_despachador([])["modo"] == "desconocido"
+
+
+def test_proximo_ciclo_siempre_en_el_futuro():
+    ult = dt.datetime(2026, 12, 9, 19, 44, 20)
+    assert oficina.proximo_ciclo(ult, dt.datetime(2026, 12, 9, 19, 49, 0)) == dt.datetime(2026, 12, 9, 19, 54, 20)
+    # log atrasado (p. ej. Mac dormido): salta al siguiente múltiplo futuro
+    assert oficina.proximo_ciclo(ult, dt.datetime(2026, 12, 9, 20, 5, 0)) == dt.datetime(2026, 12, 9, 20, 14, 20)
+    assert oficina.proximo_ciclo(None, dt.datetime(2026, 12, 9, 20, 0, 0)) == dt.datetime(2026, 12, 9, 20, 10, 0)
+
+
+def test_parsear_tickets_estados_etiquetas_y_tope_de_finalizadas():
+    def it(k, est, labels=()):
+        return {"key": k, "fields": {"summary": "s", "status": {"name": est}, "labels": list(labels)}}
+    datos = [it("A-1", "En curso", ["bloqueado", "talla-propuesta-xs"]), it("A-2", "Tareas por hacer")] + \
+            [it(f"A-{n}", "Finalizada") for n in range(3, 10)]
+    t = oficina.parsear_tickets(datos, max_finalizadas=4)
+    assert t[0]["estado"] == "en_curso" and t[0]["bloqueado"] and t[0]["talla"] == "XS"
+    assert t[1]["estado"] == "por_hacer" and not t[1]["bloqueado"]
+    assert sum(x["estado"] == "hecho" for x in t) == 4
