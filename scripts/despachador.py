@@ -1231,6 +1231,9 @@ def verificar(ruta: Path) -> None:
         raise RuntimeError("El agente no hizo ningún commit en la rama.")
     sh("python3", "-m", "pytest", "-q", cwd=ruta, timeout=900)
     if (ruta / "package.json").exists():
+        # Instalación limpia y reproducible desde el lock; si falla, sh lanza y no se ejecuta npm test
+        if (ruta / "package-lock.json").exists():
+            sh("npm", "ci", cwd=ruta, timeout=900)
         sh("npm", "test", cwd=ruta, timeout=900)
 
 
