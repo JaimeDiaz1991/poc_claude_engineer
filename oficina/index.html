@@ -10,6 +10,9 @@
 @media(prefers-color-scheme:dark){:root{--bg:#1d1c22;--ink:#ecebf0;--card:#2a2931;--line:#44424f;--mut:#a4a1b0}}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:14px}
+#reiniciar{float:right;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+#reiniciar:hover,#reiniciar:focus-visible{border-color:#7c5cff}
+#reiniciar:disabled{opacity:.6;cursor:progress}
 header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wrap}
 .panel{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px 14px}
 #boss{flex:1;min-width:340px;display:flex;gap:14px;align-items:center;position:relative}
@@ -55,6 +58,7 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 </head>
 <body>
 <h1>Oficina de agentes</h1>
+<button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
  <div id="boss" class="panel dormido">
@@ -147,6 +151,12 @@ async function cargar(){if(document.hidden)return; // en segundo plano no se con
   const h=JSON.stringify([S.despachador,S.consumo,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick()}
  catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
+$("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
+ const b=$("reiniciar");b.disabled=true;b.textContent="Reiniciando…";
+ try{await fetch("/reiniciar",{method:"POST",headers:{"X-Oficina":"1"}})}catch(e){}
+ for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500)); // espera a que el servidor nuevo responda y recarga
+  try{if((await fetch("/estado.json",{cache:"no-store"})).ok){location.reload();return}}catch(e){}}
+ b.disabled=false;b.textContent="↻ Reiniciar";$("bubble").textContent="El servidor no volvió: relánzalo a mano"};
 cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)cargar()});
 </script>
