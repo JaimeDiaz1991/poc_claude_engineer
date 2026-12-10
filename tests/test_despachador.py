@@ -1339,5 +1339,59 @@ class TestRegistroDeEjecucion(unittest.TestCase):
         self.assertEqual((r["resultado"], r["verde_primera"]), ("fallo", False))
 
 
+class VerificarNpm(unittest.TestCase):
+    """verificar() instala con `npm ci` (si hay lock) antes de `npm test`."""
+
+    def ejecutar(self, archivos, fallar_en=None):
+        llamadas = []
+
+        def sh_falso(*args, cwd=None, timeout=600, check=True):
+            llamadas.append((args, cwd))
+            if args[:2] == ("git", "status"):
+                return ""
+            if args[:2] == ("git", "rev-list"):
+                return "1"
+            if fallar_en and args[:len(fallar_en)] == fallar_en:
+                raise RuntimeError("falla " + " ".join(args))
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp)
+            for nombre in archivos:
+                (ruta / nombre).write_text("{}")
+            error = None
+            with mock.patch.object(d, "sh", sh_falso):
+                try:
+                    d.verificar(ruta)
+                except RuntimeError as e:
+                    error = e
+        return llamadas, error, ruta
+
+    def npm(self, llamadas):
+        return [a for a, _ in llamadas if a[0] == "npm"]
+
+    def test_con_lock_ci_antes_de_test(self):
+        llamadas, error, ruta = self.ejecutar(["package.json", "package-lock.json"])
+        self.assertIsNone(error)
+        self.assertEqual(self.npm(llamadas), [("npm", "ci"), ("npm", "test")])
+        for args, cwd in llamadas:
+            if args[0] == "npm":
+                self.assertEqual(cwd, ruta)
+
+    def test_sin_lock_solo_test(self):
+        llamadas, _, _ = self.ejecutar(["package.json"])
+        self.assertEqual(self.npm(llamadas), [("npm", "test")])
+
+    def test_sin_package_json_no_hay_npm(self):
+        llamadas, _, _ = self.ejecutar(["package-lock.json"])
+        self.assertEqual(self.npm(llamadas), [])
+
+    def test_ci_falla_no_ejecuta_test(self):
+        llamadas, error, _ = self.ejecutar(["package.json", "package-lock.json"],
+                                           fallar_en=("npm", "ci"))
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(self.npm(llamadas), [("npm", "ci")])
+
+
 if __name__ == "__main__":
     unittest.main()
