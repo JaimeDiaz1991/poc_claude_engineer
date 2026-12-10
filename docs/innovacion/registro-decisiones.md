@@ -10,4 +10,4 @@ Una fila por PoC terminada, la más reciente arriba. La ficha de cada una (hipó
 
 | Fecha | PoC | Hipótesis | Total | Gasto / tope ($eq) | Decisión | Ficha |
 |---|---|---|---|---|---|---|
-| _(vacío: aún no hay PoC terminadas)_ | | | | | | |
+| 2026-12-10 | ARQ-38 radar de novedades | Un agente de solo lectura da ≤5 propuestas por <0,10 $eq | 20 | 0,14 / 0,60 | ajustar | [ficha](poc/ARQ-38-agente-radar.md) |
