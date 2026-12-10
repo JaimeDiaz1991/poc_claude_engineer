@@ -110,3 +110,25 @@ def test_error_de_red_invalida_la_huella_para_repintar_al_volver():
     """Si cae el servidor y vuelve con el mismo estado, el aviso de error no debe quedarse pegado."""
     h = _html()
     assert 'catch(e){huella="";' in h
+
+
+def test_reinicio_solo_desde_local_con_cabecera_propia():
+    ok = oficina.peticion_local_valida
+    assert ok("127.0.0.1", "127.0.0.1:8765", "1")
+    assert ok("127.0.0.1", "localhost:8765", "1")
+    assert not ok("192.168.1.5", "127.0.0.1:8765", "1")  # otra máquina
+    assert not ok("127.0.0.1", "evil.example:8765", "1")  # DNS rebinding
+    assert not ok("127.0.0.1", "127.0.0.1:8765", "")  # sin cabecera: formulario o web externa
+
+
+def test_reiniciar_relanza_con_los_mismos_argumentos(monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(oficina.os, "execv", lambda *a: llamadas.append(a))
+    monkeypatch.setattr(oficina.sys, "argv", ["scripts/oficina.py", "--puerto", "9000"])
+    oficina.reiniciar()
+    assert llamadas == [(oficina.sys.executable, [oficina.sys.executable, "scripts/oficina.py", "--puerto", "9000"])]
+
+
+def test_pagina_tiene_boton_reiniciar_con_confirmacion_y_recarga():
+    h = _html()
+    assert 'id="reiniciar"' in h and "confirm(" in h and '"X-Oficina":"1"' in h and "location.reload()" in h

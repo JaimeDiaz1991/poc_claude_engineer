@@ -6,6 +6,7 @@
 
 Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
 y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. No escribe en Jira ni en logs.
+`POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -180,7 +182,41 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     }
 
 
+HOSTS_LOCALES = {"127.0.0.1", "localhost"}
+
+
+def peticion_local_valida(ip_cliente: str, host: str, cabecera: str) -> bool:
+    """Reinicio solo desde esta máquina: IP de loopback, Host local y cabecera propia.
+
+    La cabecera personalizada obliga a un preflight CORS que este servidor nunca concede, así que
+    una web externa abierta en el navegador no puede lanzar el POST (CSRF / DNS rebinding).
+    """
+    return ip_cliente == "127.0.0.1" and host.rsplit(":", 1)[0] in HOSTS_LOCALES and cabecera == "1"
+
+
+def reiniciar() -> None:
+    """Sustituye el proceso por una copia nueva con los mismos argumentos (mismo puerto).
+
+    Los sockets de Python no se heredan en exec, así que el puerto queda libre para la copia.
+    """
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
 class Manejador(BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802
+        if self.path.split("?")[0] != "/reiniciar":
+            self.send_error(404)
+            return
+        if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
+                                     self.headers.get("X-Oficina", "")):
+            self.send_error(403)
+            return
+        self.send_response(202)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        self.wfile.flush()
+        threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+
     def do_GET(self):  # noqa: N802
         ruta = self.path.split("?")[0]
         if ruta == "/estado.json":
