@@ -17,12 +17,14 @@ def pres(**kw):
     return d.Presupuesto(**base)
 
 
-def test_el_reinicio_semanal_reinicia_hoy_y_5h_ademas_de_la_semana():
-    registros = [reg((9, 0), 3.0), reg((13, 0), 2.5), reg((16, 30), 0.4)]   # los dos primeros, antes del reinicio
-    linea = d.estado_presupuesto(registros, AHORA, pres())
-    assert "hoy 0.40/6.00" in linea and "5 h 0.40/4.00" in linea and "semana 0.40/35.00" in linea
+def test_el_reinicio_semanal_reinicia_hoy_y_semana_pero_no_el_bloque_de_5_h_de_claude():
+    registros = [reg((9, 0), 3.0), reg((14, 50), 0.5), reg((16, 30), 0.4)]   # los dos primeros, antes del reinicio
+    p = pres(inicio_5h=dt.datetime(2026, 12, 11, 14, 0))                     # bloque real de Claude: 14:00-19:00
+    linea = d.estado_presupuesto(registros, AHORA, p)
+    assert "hoy 0.40/6.00" in linea and "semana 0.40/35.00" in linea
+    assert "5 h 0.90/4.00" in linea                                          # 14:50 y 16:30 siguen en la sesión real
     ok, _ = d.cabe(TALLA, registros, AHORA, pres())
-    assert ok                                                                # antes del reinicio habría dicho «no cabe»
+    assert ok                                                                # hoy ya no arrastra el gasto de antes
 
 
 def test_sin_reinicio_semanal_reciente_hoy_cuenta_desde_medianoche():
