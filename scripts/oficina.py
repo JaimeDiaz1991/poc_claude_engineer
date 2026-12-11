@@ -33,6 +33,7 @@ NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
 HOY_DESDE = RAIZ / "logs" / "hoy-desde"          # ARQ-143: mismas señales que scripts/despachador.py
 SIN_TOPE_DIA = RAIZ / "logs" / "sin-tope-diario"
+LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
 PROYECTOS = ("ARQ", "BOLO")
@@ -191,6 +192,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists()},
         "consumo": consumo,
         "cuota": leer_cuota(),
+        "limite": leer_limite(),
         "tickets": tickets,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
@@ -309,6 +311,21 @@ def leer_hoy_desde(ruta: Optional[Path] = None) -> str:
     except (OSError, ValueError):
         return ""
     return t.isoformat(timespec="seconds") if t.date() == dt.datetime.now().date() else ""
+
+
+def leer_limite(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None) -> Optional[dict]:
+    """El límite de uso alcanzado (5 h o semana) mientras no llegue su reinicio; None si no hay o ya pasó."""
+    ruta = LIMITE_USO if ruta is None else ruta
+    ahora = ahora or dt.datetime.now()
+    try:
+        c = json.loads(ruta.read_text())
+        fin = dt.datetime.fromisoformat(c.get("reinicio") or c["hasta"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(c, dict) or ahora >= fin or c.get("tipo") not in ("5h", "semana", "desconocido"):
+        return None
+    return {"tipo": c["tipo"], "detectado": c.get("detectado"), "reinicio": fin.isoformat(timespec="seconds"),
+            "origen": "limite"}
 
 
 def reiniciar() -> None:

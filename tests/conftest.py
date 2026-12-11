@@ -20,3 +20,4 @@ def sin_ajustes_manuales(tmp_path_factory, monkeypatch):
     base = tmp_path_factory.mktemp("ajustes")
     monkeypatch.setattr(despachador, "HOY_DESDE", base / "hoy-desde")
     monkeypatch.setattr(despachador, "SIN_TOPE_DIA", base / "sin-tope-diario")
+    monkeypatch.setattr(despachador, "LIMITE_USO", base / "limite.json")

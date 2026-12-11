@@ -285,8 +285,13 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     try:
         cuota = json.loads((CUOTA_REAL if ruta is None else ruta).read_text())
     except (OSError, ValueError):
-        return p
-    return replace(p, **ventanas_reales(cuota, ahora))
+        cuota = None
+    try:
+        limite = json.loads(LIMITE_USO.read_text())
+    except (OSError, ValueError):
+        limite = None
+    ventanas = {**ventanas_de_limite(limite, ahora), **ventanas_reales(cuota, ahora)}  # /usage manda
+    return replace(p, **ventanas) if ventanas else p
 
 
 HOY_DESDE = RAIZ_DESPACHADOR / "logs" / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
@@ -550,20 +555,83 @@ def leer_salida_claude(log_agente: Path) -> dict:
 
 class ErrorLimiteUso(RuntimeError):
     """Claude devolvió usage_limit_reached: no es culpa del ticket, se pausa el despachador."""
-    def __init__(self, mensaje: str, hasta: dt.datetime):
+    def __init__(self, mensaje: str, hasta: dt.datetime, tipo: str = "desconocido",
+                 reinicio: Optional[dt.datetime] = None):
         super().__init__(mensaje)
         self.hasta = hasta
+        self.tipo = tipo
+        self.reinicio = reinicio
+
+
+MESES_EN = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+                                        "nov", "dec"), 1)}
+RE_REINICIO_FECHA = re.compile(r"resets (?:on )?([A-Za-z]{3})[A-Za-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,?(?: at)?\s*"
+                               r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", re.I)
+RE_REINICIO_HORA = re.compile(r"resets (\d{1,2})(?::(\d{2}))?\s*(am|pm)", re.I)
+
+
+def clasificar_limite(texto: str) -> str:
+    """ARQ-144: «5h» (límite de 5 horas), «semana» (límite semanal) o «desconocido». Solo se
+    reconoce lo que el texto dice; el aviso semanal no está observado, así que se busca «week»."""
+    t = (texto or "").lower()
+    if re.search(r"\b5[- ]?hour|five[- ]hour", t):
+        return "5h"
+    if "week" in t:
+        return "semana"
+    return "desconocido"
+
+
+def reinicio_exacto(texto: str, ahora: dt.datetime) -> Optional[dt.datetime]:
+    """Momento (hora local) de «resets 12:50pm» o «resets Dec 18, 4pm»; None si no se entiende."""
+    m = RE_REINICIO_FECHA.search(texto or "")
+    if m:
+        mes = MESES_EN.get(m.group(1).lower())
+        if not mes:
+            return None
+        hora = int(m.group(3)) % 12 + (12 if m.group(5).lower() == "pm" else 0)
+        try:
+            t = dt.datetime(ahora.year, mes, int(m.group(2)), hora, int(m.group(4) or 0))
+            return t if t > ahora else t.replace(year=ahora.year + 1)
+        except ValueError:
+            return None
+    m = RE_REINICIO_HORA.search(texto or "")
+    if not m or re.search(r"resets [A-Za-z]{3,} \d", texto or ""):
+        return None
+    hora = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
+    t = ahora.replace(hour=hora, minute=int(m.group(2) or 0), second=0, microsecond=0)
+    return t if t > ahora else t + dt.timedelta(days=1)
 
 
 def hora_de_reinicio(texto: str, ahora: dt.datetime) -> dt.datetime:
-    """«You've hit your 5-hour limit · resets 12:50pm (Europe/Madrid)» → ese momento (hora local).
-    Si el texto trae una fecha («resets Dec 11, 9am») o no se entiende, por seguridad 6 h."""
-    m = re.search(r"resets (\d{1,2})(?::(\d{2}))?\s*(am|pm)", texto or "", re.I)
-    if not m or re.search(r"resets [A-Za-z]{3,} \d", texto or ""):
-        return ahora + dt.timedelta(hours=6)
-    hora = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
-    t = ahora.replace(hour=hora, minute=int(m.group(2) or 0), second=0, microsecond=0)
-    return (t if t > ahora else t + dt.timedelta(days=1)) + dt.timedelta(minutes=5)
+    """«You've hit your 5-hour limit · resets 12:50pm (Europe/Madrid)» → ese momento (hora local)
+    más 5 min de margen. Si no se entiende el texto, por seguridad 6 h."""
+    exacto = reinicio_exacto(texto, ahora)
+    return ahora + dt.timedelta(hours=6) if exacto is None else exacto + dt.timedelta(minutes=5)
+
+
+LIMITE_USO = LOGS / "limite.json"  # ARQ-144: último límite de uso alcanzado (lo lee la Oficina)
+
+
+def anotar_limite(e: "ErrorLimiteUso", clave: str, ahora: dt.datetime, ruta: Optional[Path] = None) -> None:
+    ruta = LIMITE_USO if ruta is None else ruta
+    ruta.write_text(json.dumps({
+        "tipo": e.tipo, "detectado": ahora.isoformat(timespec="seconds"),
+        "reinicio": e.reinicio.isoformat(timespec="seconds") if e.reinicio else None,
+        "hasta": e.hasta.isoformat(timespec="seconds"), "texto": str(e)[:200], "ticket": clave,
+        "origen": "despachador"}, ensure_ascii=False))
+
+
+def ventanas_de_limite(limite: Optional[dict], ahora: dt.datetime) -> dict:
+    """Si no hay dato de /usage, un límite alcanzado da el reinicio exacto: el bloque de 5 h
+    empezó 5 h antes y la semana 7 días antes. Solo si el reinicio aún no ha pasado."""
+    if not isinstance(limite, dict) or limite.get("tipo") not in ("5h", "semana"):
+        return {}
+    try:
+        fin = dt.datetime.fromisoformat(limite["reinicio"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    horas, campo = (5, "inicio_5h") if limite["tipo"] == "5h" else (7 * 24, "inicio_semana")
+    return {campo: fin - dt.timedelta(hours=horas)} if ahora < fin else {}
 
 
 def leer_pausa(ruta: Path) -> Optional[dt.datetime]:
@@ -1392,7 +1460,9 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     alertas_presupuesto()
     if limite:
         texto = salida_json.get("result", "")
-        raise ErrorLimiteUso(texto, hora_de_reinicio(texto, dt.datetime.now()))
+        ahora_l = dt.datetime.now()
+        raise ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora_l), clasificar_limite(texto),
+                             reinicio_exacto(texto, ahora_l))
     if r.returncode != 0:
         raise RuntimeError(f"El agente terminó con código {r.returncode}. Ver {log_agente}")
     if not resultado.exists():
@@ -1425,7 +1495,11 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
     """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
     despachador no lanza nada hasta la hora de reinicio."""
     PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
-    log(f"LÍMITE DE USO con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
+    try:
+        anotar_limite(e, t["clave"], dt.datetime.now())
+    except OSError as err:
+        log(f"Aviso: no pude anotar el límite de uso ({err}).")
+    log(f"LÍMITE DE USO ({e.tipo}) con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
     try:
         import informe_consumo
         informe_consumo.notificar("Despachador en pausa", f"Límite de uso con {t['clave']}",
