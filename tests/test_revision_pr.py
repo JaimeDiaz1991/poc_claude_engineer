@@ -443,7 +443,7 @@ class TestMainConRamaPrevia(unittest.TestCase):
             entorno = {k: v for k, v in os.environ.items() if not k.startswith(("DESPACHADOR_", "GITHUB_"))}
             with mock.patch.multiple(d, LOGS=ruta, CONSUMO=ruta / "c.jsonl", PAUSA=ruta / "p",
                                      RUTA_CONFIG=ruta / "sin-config.json", **dobles) as m, \
-                    mock.patch.object(d, "siguiente_ticket", return_value=t), \
+                    mock.patch.object(d, "siguiente_ticket", side_effect=[t, None]), \
                     mock.patch.object(d, "preparar_worktree", return_value=(ruta, "rama")), \
                     mock.patch.object(d, "sh", sh_falso), mock.patch.object(d, "sh_resultado", sh_res), \
                     mock.patch.object(d, "proyecto_de", return_value=mock.Mock(repo=Path("/r"))), \

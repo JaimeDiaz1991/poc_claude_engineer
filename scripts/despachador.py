@@ -244,7 +244,13 @@ TALLAS = {
 ETIQUETA_XL = "talla-xl"                                 # no se despacha: hay que partirlo
 
 MODELO_AGENTE = "sonnet"                                 # nunca Opus en automático
-DESCANSO_ENTRE_TICKETS = 20 * 60                         # segundos entre el inicio de dos tickets
+DESCANSO_ENTRE_TICKETS = 0                               # segundos entre el inicio de dos tickets (ARQ-165: sin descanso fijo)
+DESCANSO_TRAS_FALLO = 15 * 60                            # segundos tras un fallo
+FALLOS_PARA_CORTE = 3                                    # fallos seguidos que cortan
+PAUSA_POR_FALLOS = 60 * 60                               # segundos de pausa tras el corte
+EDAD_MAX_CUOTA = dt.timedelta(minutes=20)                # antigüedad máxima del dato de logs/cuota.json
+PASADA_MAX = dt.timedelta(minutes=45)                    # no encadenar si la pasada ya lleva esto
+TICKETS_POR_PASADA = 5
 RUTA_CONFIG = RAIZ_DESPACHADOR / "config" / "despachador.json"
 
 
@@ -261,6 +267,12 @@ class Presupuesto:
     inicio_semana: Optional[dt.datetime] = None  # ARQ-142: inicio real de la semana (de /usage)
     hoy_desde: Optional[dt.datetime] = None      # ARQ-143: «Reiniciar hoy»: el contador de hoy cuenta desde aquí
     sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
+    cuota_sesion_pct: Optional[float] = None     # ARQ-165: % real de la sesión (None si el dato es viejo)
+    cuota_semana_pct: Optional[float] = None     # ARQ-165: % real de la semana
+    reserva_sesion_pct: float = 15.0
+    reserva_pct: float = 40.0
+    dia_dinamico: bool = False                   # ARQ-165: tope diario = lo que queda de la semana / días que quedan
+    descanso_fallo: float = DESCANSO_TRAS_FALLO  # segundos
 
 
 CUOTA_REAL = LOGS / "cuota.json"  # lo escribe scripts/statusline-cuota.py
@@ -288,6 +300,24 @@ def ventanas_reales(cuota: Optional[dict], ahora: dt.datetime) -> dict:
     return res
 
 
+def cuota_fresca(cuota: Optional[dict], ahora: dt.datetime) -> dict:
+    """ARQ-165: % real de sesión y semana, solo si viene de Claude Code y se anotó hace <20 min."""
+    if not isinstance(cuota, dict) or cuota.get("origen") != "claude-code":
+        return {}
+    try:
+        edad = ahora - dt.datetime.fromisoformat(cuota["anotado"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if edad > EDAD_MAX_CUOTA or edad < -dt.timedelta(minutes=1):
+        return {}
+    res = {}
+    for clave, campo in (("sesion", "cuota_sesion_pct"), ("semana", "cuota_semana_pct")):
+        v = cuota.get(clave)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            res[campo] = float(v)
+    return res
+
+
 def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Path] = None) -> "Presupuesto":
     try:
         cuota = json.loads((CUOTA_REAL if ruta is None else ruta).read_text())
@@ -297,7 +327,7 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
         limite = json.loads(LIMITE_USO.read_text())
     except (OSError, ValueError):
         limite = None
-    ventanas = {**ventanas_de_limite(limite, ahora), **ventanas_reales(cuota, ahora)}  # /usage manda
+    ventanas = {**ventanas_de_limite(limite, ahora), **ventanas_reales(cuota, ahora), **cuota_fresca(cuota, ahora)}  # /usage manda
     return replace(p, **ventanas) if ventanas else p
 
 
@@ -342,7 +372,9 @@ def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
         return libre if libre < presupuesto else None
 
     return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60,
-                       recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana))
+                       recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana),
+                       reserva_sesion_pct=c.reserva_sesion_pct, reserva_pct=c.reserva_pct,
+                       dia_dinamico=not c.dia_explicito, descanso_fallo=c.descanso_tras_fallo_minutos * 60)
 
 
 def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
@@ -451,6 +483,53 @@ def texto_momento(momento: dt.datetime, ahora: dt.datetime) -> str:
     return hora if dias <= 0 else f"mañana {hora}" if dias == 1 else f"el {momento:%d/%m} {hora}"
 
 
+MOTIVO_DESCANSO = "descanso entre tickets"
+
+
+def tope_dia(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> Optional[float]:
+    """ARQ-165: tope diario. Explícito: p.dia. Dinámico: lo que queda de la semana entre los días
+    que faltan hasta el reinicio (mínimo 1). None con «Ignorar tope diario»."""
+    if p.sin_tope_dia:
+        return None
+    if not p.dia_dinamico:
+        return p.dia
+    sem = ventanas_desde(ahora, p)["semana"]
+    dias = max(1, math.ceil((sem + dt.timedelta(days=7) - ahora).total_seconds() / 86400))
+    # el gasto de hoy no reduce el tope de hoy: se suma al reparto de lo que queda
+    return gastado(registros, ventanas_desde(ahora, p)["dia"]) + max(0.0, (p.semana - gastado(registros, sem)) / dias)
+
+
+def freno_cuota(p: Presupuesto, ahora: dt.datetime) -> Optional[tuple[str, Optional[dt.datetime]]]:
+    """ARQ-165: (motivo, reinicio real) si la cuota real de Claude Code ya no deja arrancar."""
+    if p.cuota_sesion_pct is not None and p.cuota_sesion_pct >= 100 - p.reserva_sesion_pct:
+        return (f"cuota real: sesión al {p.cuota_sesion_pct:g} % (reserva {p.reserva_sesion_pct:g} %)",
+                p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None)
+    if p.cuota_semana_pct is not None and p.cuota_semana_pct >= 100 - p.reserva_pct:
+        return (f"cuota real: semana al {p.cuota_semana_pct:g} % (reserva {p.reserva_pct:g} %)",
+                p.inicio_semana + dt.timedelta(days=7) if p.inicio_semana else None)
+    return None
+
+
+def fallos_seguidos(registros: list[dict]) -> int:
+    """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
+    n = 0
+    for r in sorted(registros, key=lambda r: r.get("inicio", "")):
+        n = n + 1 if r.get("resultado") == "fallo" else 0
+    return n
+
+
+def espera_por_fallos(registros: list[dict], p: Presupuesto) -> tuple[str, Optional[dt.datetime]]:
+    """(motivo, hasta cuándo) del descanso tras fallo o del corte por 3 fallos seguidos."""
+    n = fallos_seguidos(registros)
+    if not n:
+        return "", None
+    ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
+    if n >= FALLOS_PARA_CORTE:
+        return (f"{MOTIVO_DESCANSO}: corte por fallos ({n} seguidos, pausa de {PAUSA_POR_FALLOS // 60} min)",
+                ultimo + dt.timedelta(seconds=PAUSA_POR_FALLOS))
+    return f"{MOTIVO_DESCANSO} (tras fallo)", ultimo + dt.timedelta(seconds=p.descanso_fallo)
+
+
 def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> Optional[dt.datetime]:
     """ARQ-137: primer momento en que un ticket de esta talla cabría en todos los presupuestos,
     solo con gasto ya medido que va saliendo de las ventanas y con reinicios conocidos. None si
@@ -462,9 +541,15 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
             momentos.append(ultimo + dt.timedelta(seconds=p.descanso))
+    _, hasta = espera_por_fallos(registros, p)
+    if hasta and ahora < hasta:
+        momentos.append(hasta)
+    freno = freno_cuota(p, ahora)
+    if freno and freno[1]:
+        momentos.append(freno[1])
     v = ventanas_desde(ahora, p)
     ventanas = (
-        (v["dia"], None if p.sin_tope_dia else p.dia, v["medianoche"] + dt.timedelta(days=1), None),
+        (v["dia"], tope_dia(registros, ahora, p), v["medianoche"] + dt.timedelta(days=1), None),
         (v["5h"], p.ventana_5h if p.reserva_5h is None else p.reserva_5h,
          p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None, dt.timedelta(hours=5)),
         (v["semana"], p.semana if p.reserva_semana is None else p.reserva_semana,
@@ -494,9 +579,6 @@ def con_liberacion(motivo: str, talla: Talla, registros: list[dict], ahora: dt.d
     return motivo if cuando is None else f"{motivo}; se libera {texto_momento(cuando, ahora)}"
 
 
-MOTIVO_DESCANSO = "descanso entre tickets"
-
-
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
          nitro: bool = False) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
@@ -505,14 +587,20 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     """
     if nitro:
         return True, "nitro"
+    freno = freno_cuota(p, ahora)
+    if freno:
+        return False, con_liberacion(freno[0], talla, registros, ahora, p)
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
             return False, con_liberacion(MOTIVO_DESCANSO, talla, registros, ahora, p)
+        motivo, hasta = espera_por_fallos(registros, p)
+        if hasta and ahora < hasta:
+            return False, con_liberacion(motivo, talla, registros, ahora, p)
     medio = coste_estimado(talla, registros)
     v = ventanas_desde(ahora, p)
     limites = (
-        ("día", v["dia"], None if p.sin_tope_dia else p.dia, None),
+        ("día", v["dia"], tope_dia(registros, ahora, p), None),
         ("ventana de 5 h", v["5h"], p.ventana_5h, p.reserva_5h),
         ("semana", v["semana"], p.semana, p.reserva_semana),
     )
@@ -534,10 +622,32 @@ def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto
     ventana = p.ventana_5h if p.reserva_5h is None else p.reserva_5h
     semana = p.semana if p.reserva_semana is None else p.reserva_semana
     v = ventanas_desde(ahora, p)
-    return (f"Consumo: hoy {gastado(registros, v['dia']):.2f}/{p.dia:.2f}, "
+    dia = tope_dia(registros, ahora, p)
+    return (f"Consumo: hoy {gastado(registros, v['dia']):.2f}/{(p.dia if dia is None else dia):.2f}, "
             + ("" if ventana is None else
                f"5 h {gastado(registros, v['5h']):.2f}/{ventana:.2f}, ") +
             f"semana {gastado(registros, v['semana']):.2f}/{semana:.2f} $eq")
+
+
+def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
+    """ARQ-165: qué freno manda ahora (con cifras), en el orden en que los aplica `cabe`."""
+    freno = freno_cuota(p, ahora)
+    if freno:
+        return freno[0]
+    motivo, hasta = espera_por_fallos(registros, p)
+    if hasta and ahora < hasta:
+        return f"fallos seguidos: {motivo} hasta las {hasta:%H:%M}"
+    v = ventanas_desde(ahora, p)
+    dia = tope_dia(registros, ahora, p)
+    if dia is not None and gastado(registros, v["dia"]) >= dia:
+        return f"día ({gastado(registros, v['dia']):.2f} de {dia:.2f} $eq)"
+    h5 = p.ventana_5h if p.reserva_5h is None else p.reserva_5h
+    if h5 is not None and gastado(registros, v["5h"]) >= h5:
+        return f"5 h ({gastado(registros, v['5h']):.2f} de {h5:.2f} $eq)"
+    sem = p.semana if p.reserva_semana is None else p.reserva_semana
+    if gastado(registros, v["semana"]) >= sem:
+        return f"semana ({gastado(registros, v['semana']):.2f} de {sem:.2f} $eq)"
+    return "ninguno"
 
 
 def leer_consumo(ruta: Path) -> list[dict]:
@@ -2466,6 +2576,7 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         sesion = "activada, hay una sesión abierta" if sesion_abierta() else "activada, sin sesión abierta"
     return "\n".join((
         estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
+        "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p),
         f"Reserva: {reserva}",
         f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
@@ -2641,13 +2752,34 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if "--simular" in sys.argv:
         return 0
 
+    inicio_pasada = dt.datetime.now()
+    hechos = 0
+    while True:
+        rc, seguir = procesar_ticket(t, config, registros)
+        hechos += 1
+        if not seguir:
+            return rc
+        # ARQ-165: encadenar otro ticket en la misma pasada si queda tiempo y cabe en el presupuesto
+        if hechos >= TICKETS_POR_PASADA or dt.datetime.now() - inicio_pasada >= PASADA_MAX:
+            return rc
+        ahora = dt.datetime.now()
+        registros = leer_consumo(CONSUMO)
+        presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
+        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={})
+        if t is None:
+            return rc
+        log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
+
+
+def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[dict]) -> tuple[int, bool]:
+    """Un ticket de principio a fin. Devuelve (código de salida, ¿se puede encadenar otro?)."""
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama = None, ""
     t["modelo"] = config.modelo
     if not reclamar_seguro(t):
         _marca("bloqueado", "No pude reclamar el ticket", t["clave"])
-        return 1
+        return 1, False
     anotar_presupuesto(t)
     _marca("bloqueado", "", t["clave"])
     final, verificado = "fallo", False
@@ -2666,17 +2798,17 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         final = "limite"
         _marca("pausa", f"Límite de uso con {t['clave']}", t["clave"])
         soltar_por_limite(t, e)
-        return 0
+        return 0, False
     except Exception as e:
         _marca("bloqueado", str(e), t["clave"])
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
-        return 1
+        return 1, True
     finally:
         anotar_resultado(t, final, verificado, registros)
         anotar_coste_real(t, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
-    return 0
+    return 0, True
 
 
 if __name__ == "__main__":

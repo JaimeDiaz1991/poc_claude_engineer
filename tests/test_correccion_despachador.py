@@ -375,7 +375,7 @@ class TestVerificarConCorreccion(unittest.TestCase):
 
     def test_main_usa_verificar_con_correccion(self):
         import inspect
-        self.assertIn("verificar_con_correccion(t, ruta)", inspect.getsource(d.main))
+        self.assertIn("verificar_con_correccion(t, ruta)", inspect.getsource(d.procesar_ticket))
 
 
 if __name__ == "__main__":

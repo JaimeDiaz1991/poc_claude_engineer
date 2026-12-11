@@ -1,48 +1,22 @@
-# Plan ARQ-164: runtime aislado, actualización por versión verificada, Python fijado
+# Plan ARQ-165: ritmo (cuota real primero, día dinámico, sin descanso fijo, encadenar)
 
-## Objetivo
-El despachador de launchd corre desde un worktree propio (`~/agentes-lab-runtime`, detached en el último tag `vX.Y.Z` verificado), con Python >=3.11 y logs en `~/agentes-lab/logs`, desacoplado de la copia de trabajo.
+Objetivo: que el despachador frene según la cuota real de Claude Code y gaste el resto de la semana a ritmo repartido, encadenando tickets en una pasada.
 
-## Pasos (cada uno verificable)
-1. `scripts/despachador.py`: `CUOTA_REAL` (l.265), `HOY_DESDE` (l.303) y `SIN_TOPE_DIA` (l.304) pasan a `LOGS / ...`. `LIMITE_USO` (l.645) ya usa `LOGS`: solo confirmarlo. `LOGS` se define en l.127 (antes de l.265), así que no hay problema de orden.
-2. `tests/conftest.py`: antes de `import despachador` (nivel de módulo, tras el `sys.path.insert`) poner `os.environ["DESPACHADOR_LOGS"]` en un directorio temporal (`tempfile.mkdtemp`). Los fixtures autouse existentes se pueden mantener. Revisar `tests/test_despachador.py` l.1108, que espera `ruta_logs({}) == RAIZ_DESPACHADOR/"logs"`: usa un env explícito, así que no debería romperse.
-3. `scripts/actualizar-runtime.sh` (NUEVO; `#!/usr/bin/env bash`, `set -euo pipefail`, compatible con bash 3.2: sin arrays asociativos ni `mapfile`).
-   - Variables: `DESPACHADOR_RUNTIME` (por defecto `~/agentes-lab-runtime`), `DESPACHADOR_LOGS`, `DESPACHADOR_PYTHON`, y el repo de origen deducido del propio script.
-   - Hace `git fetch --tags`, localiza el último `vX.Y.Z` con `sort -V` (o `sort -t. -k1,1n ...` si `sort -V` falta en bash 3.2/BSD) y lo compara con `git -C runtime describe --tags --exact-match`.
-   - Si difiere y el tag no está en `logs/runtime-fallido`: crea un worktree temporal en ese tag y ejecuta allí `$PY -m pytest -q` y `scripts/despachador.py --simular` con un `DESPACHADOR_LOGS` temporal.
-   - Si todo pasa: crea el runtime con `git worktree add --detach` si no existe, o `git -C runtime checkout --detach <tag>` si existe. Luego borra el worktree temporal.
-   - Si algo falla: no toca el runtime, escribe una línea en `logs/despachador.log` y guarda el tag en `logs/runtime-fallido`.
-   - Siempre sale con 0 para que el plist continúe con el despachador.
-4. `scripts/despachador.plist` pasa a plantilla.
-   - `ProgramArguments`: `/bin/bash -c 'bash "$HOME/agentes-lab/scripts/actualizar-runtime.sh"; exec "__PYTHON__" "$HOME/agentes-lab-runtime/scripts/despachador.py"'`. Mejor con `__HOME__` en lugar de `$HOME`.
-   - `EnvironmentVariables`: `DESPACHADOR_LOGS=__HOME__/agentes-lab/logs`, `PATH` con `__HOME__` y `DESPACHADOR_PYTHON=__PYTHON__`.
-   - `WorkingDirectory` = runtime. Logs de stdout/stderr bajo `__HOME__/agentes-lab/logs`. Sin rutas personales.
-   - Actualizar `tests/test_despachador.py::TestPlistPorDefecto` (l.1218): hoy prohíbe cualquier `DESPACHADOR_`. Pasa a prohibir solo los filtros (`DESPACHADOR_PROYECTOS`, etc.) y permitir `DESPACHADOR_LOGS` y `DESPACHADOR_PYTHON`.
-5. `scripts/despachador-control.sh`.
-   - `encender`: resuelve Python (`DESPACHADOR_PYTHON` o `python3.12`, `python3.11`, `python3` con comprobación `sys.version_info >= (3,11)`) y falla con mensaje claro si no hay. Rechaza `/usr/bin/python3`. Genera el plist con `sed` sustituyendo `__HOME__` y `__PYTHON__`. Ejecuta `actualizar-runtime.sh` una vez para crear el runtime, y después `bootstrap`.
-   - `estado`: añade la versión del runtime (`git -C ~/agentes-lab-runtime describe --tags`, o «sin runtime»). No exige Python 3.11.
-   - Cuidado: el script está en `#!/bin/zsh` y es de macOS; no se toca el shebang, pero los tests solo lo comprueban con `bash -n` o por texto.
-6. README: sección «Runtime del despachador». Contenido: qué es, cómo se actualiza (por tag verificado, con tests y `--simular`), cómo volver atrás (`git -C ~/agentes-lab-runtime checkout --detach vX.Y.Z` y borrar la línea en `logs/runtime-fallido`), y que requiere `pytest` instalado en ese Python (`$PY -m pip install pytest`).
-7. Tests nuevos, p. ej. `tests/test_runtime.py`.
+Pasos (cada uno con su test):
+1. config_despachador.py: añadir `reserva_sesion_pct` (15; 0-100) y `descanso_tras_fallo_minutos` (15) a `CLAVES`, `Config` y `cargar`. `descanso_minutos` pasa a 0. `dia` solo explícito si está en `presupuestos` o en env (hoy siempre sale del perfil): `Config.dia_explicito: bool`. Actualizar `config/despachador.json` (descanso 0, nuevos campos).
+2. despachador.py, `Presupuesto`: campos `cuota_sesion_pct`, `cuota_semana_pct` (None si dato viejo), `reserva_sesion_pct`, `dia_dinamico`, `descanso_fallo`. `DESCANSO_ENTRE_TICKETS` = 0. `presupuesto_de_config` los rellena; `con_ventanas_reales` lee `CUOTA_REAL` y los pone solo si `origen == "claude-code"` y `anotado` tiene menos de 20 min (si no, None y se aplican los topes en $eq).
+3. Nueva `tope_dia(registros, ahora, p)`: si `dia_dinamico`, (p.semana - gastado semana) / max(1, días hasta reinicio) (con `ventanas_desde`); si no, `p.dia`. Usarla en `cabe`, `cuando_cabe` y `estado_presupuesto` en lugar de `p.dia`. Respetar `sin_tope_dia`.
+4. `cabe`: nuevo primer freno "cuota real" (tras nitro): sesion >= 100 - reserva_sesion_pct o semana >= 100 - reserva_pct, motivo con el % real. `cuando_cabe`: devolver el reinicio real (`inicio_5h+5h` / `inicio_semana+7d`) para ese freno.
+5. Descanso/fallos: `fallos_seguidos(registros)` (cola de registros con resultado fallo, según lo que escribe `anotar_resultado`). Tras un fallo, `cabe` exige `descanso_fallo` desde el último inicio; con 3 seguidos, pausa de 60 min con línea de log "corte por fallos". `MOTIVO_DESCANSO` se mantiene (main lo usa para no llamar a opencode).
+6. `main`: envolver la parte del ticket en un bucle (extraer a `procesar_ticket(t, ...)`): tras HECHO o BLOQUEADO, repetir `siguiente_ticket` con registros releídos (`leer_consumo`) mientras `ahora - inicio_pasada < 45 min`, haya menos de 5 tickets y `cabe`. Límite de uso, config mala o fallo de reclamar cortan. El cerrojo no cambia.
+7. `informe_estado` (--estado): línea "Freno actual:" que dice cuál manda (cuota real, día, 5 h, semana, fallos seguidos o ninguno) con cifras.
+8. README: tabla de frenos y valores por defecto (descanso 0, descanso tras fallo 15, reserva_sesion 15, reserva 40, 3 fallos = 60 min, 45 min y 5 tickets por pasada).
 
-## Tests que lo demuestran
-- Subproceso con `DESPACHADOR_LOGS=/x`: importar `despachador` y comprobar que `CUOTA_REAL`, `HOY_DESDE`, `SIN_TOPE_DIA` y `LIMITE_USO` cuelgan de `/x`.
-- Ningún test crea ni modifica ficheros bajo `<repo>/logs`: comparar el listado y los mtimes antes y después de importar con el conftest, o comprobar que `despachador.LOGS` está bajo el tmp.
-- `actualizar-runtime.sh`, con `bash` y `skipif` si faltan `bash`, `git` o `shutil.which("python3")`. Repo git temporal con origen y tags:
-  - Tag nuevo OK: el runtime se mueve al tag.
-  - Tag con tests rotos (un `tests/` que falla): el runtime no cambia, queda una línea en el log y el tag va a `runtime-fallido`.
-  - Segunda ejecución: no reintenta el tag fallido.
-  - Mismo tag: no hace nada.
-  - Estos tests necesitan un `pytest` mínimo en el repo falso: usar un `tests/test_ok.py` trivial. Si el `python3` del entorno no tiene pytest, `skipif`.
-- Plantilla del plist: contiene `__HOME__` y `__PYTHON__`, no contiene `/Users/` ni `/usr/bin/python3`, y tras sustituir pasa `plutil -lint` (skipif si falta) o `xml.etree`.
-- `despachador-control.sh` contiene la generación desde la plantilla y la versión del runtime (comprobación por texto, `bash -n` no aplica a zsh).
-- Suite completa: `python3 -m pytest -q`.
+Tests (reloj y registros simulados): tests/test_ritmo.py clases nuevas TestCuotaReal (fresca/vieja/origen distinto/motivo con %), TestDiaDinamico (cálculo, mínimo 1 día, `dia` explícito), TestDescansoFallo (15 min, 3 fallos = 60 min y log), TestEncadenar (máx. 5, corte a 45 min, no cabe), TestEstadoFreno. Ajustar tests/test_liberacion.py y `test_descanso_entre_tickets`/`test_main_no_llama_a_opencode_en_descanso` al descanso 0; test de config (valores por defecto, rangos). Final: `python3 -m pytest -q` completo.
 
-## Riesgos y dudas
-- El `--simular` del despachador necesita Jira/gh: confirmar que `--simular` no hace llamadas de red ni escribe fuera de `DESPACHADOR_LOGS`. Si no es así, ajustarlo o documentarlo.
-- `sort -V` no existe en bash 3.2/BSD antiguo; hay que implementar la comparación de versiones con `sort -t. -k1,1n -k2,2n -k3,3n`.
-- El plist deja de ser autocontenido: `~/agentes-lab` sigue siendo necesario para `actualizar-runtime.sh` y los logs. En el primer arranque, `VERSION` y `config/` del runtime serán los del tag. Comprobar que `RUTA_CONFIG` (l.247) no depende de ficheros sin versionar.
-- El worktree del runtime comparte `.git` con `~/agentes-lab`; el `git fetch` allí actualiza los tags para ambos.
-- Python 3.11 puede no tener pytest: el actualizador debe fallar con una línea clara en el log, y el runtime no se actualiza.
-- `oficina.py` l.41 menciona `StartInterval` del plist: sigue siendo 600.
-- Bash 3.2 y `set -u` con arrays vacíos: evitarlos.
+Riesgos y dudas:
+- Falta confirmar cómo `anotar_resultado` marca fallo en consumo.jsonl para `fallos_seguidos` (puede requerir leer el campo `final`).
+- `cuota.json` usa `anotado` (ISO) como fecha del dato; la edad se mide con él.
+- Encadenar con `_marca` y latido: comprobar que `main_con_latido` no asume un ticket por pasada.
+- Los `return 1`/`return 0` de main pasan a salida del bucle; mantener códigos de salida.
+- Un `dia` explícito del perfil (6.0) hoy no se distingue de la ausencia: el paso 1 lo resuelve.

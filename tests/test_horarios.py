@@ -71,7 +71,7 @@ class TestReserva(Base):
 
     def test_por_defecto_no_recorta_ni_impide_ninguna_talla(self):
         p = self.presupuesto()
-        self.assertEqual(p, d.Presupuesto())
+        self.assertEqual(p, d.Presupuesto(dia_dinamico=True))
         for talla in d.TALLAS.values():
             self.assertEqual(d.cabe(talla, [], dt.datetime(2026, 12, 7, 12), p),
                              d.cabe(talla, [], dt.datetime(2026, 12, 7, 12), d.Presupuesto()))
