@@ -968,6 +968,37 @@ def bloqueantes_pendientes(enlaces) -> list[str]:
     return pendientes
 
 
+RE_CLAVE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+RE_DEPENDENCIA = re.compile(r"depend|bloquead|requiere|necesita|despu[eé]s de|blocked|requires|needs|after", re.I)
+
+
+def claves_citadas_como_dependencia(descripcion: str, propia: str = "") -> list[str]:
+    """ARQ-118: claves de otros tickets citadas en líneas que expresan dependencia («depende de
+    CONV-14», «bloqueado por…») aunque no haya enlace «is blocked by» en Jira."""
+    claves: list[str] = []
+    for linea in (descripcion or "").splitlines():
+        if RE_DEPENDENCIA.search(linea):
+            for k in RE_CLAVE.findall(linea):
+                if k != propia and k not in claves:
+                    claves.append(k)
+    return claves
+
+
+def dependencias_textuales_pendientes(clave: str, descripcion: str) -> list[str]:
+    """De las claves citadas, las que existen y no están terminadas. Si Jira no responde por una
+    clave (p. ej. clave antigua inexistente), se ignora esa clave."""
+    pendientes = []
+    for k in claves_citadas_como_dependencia(descripcion, clave):
+        try:
+            f = api("GET", f"/rest/api/2/issue/{k}", params={"fields": "status"})["fields"]
+        except Exception:
+            continue
+        estado = (f.get("status") or {}).get("statusCategory") or {}
+        if estado.get("key") and estado["key"] != "done":
+            pendientes.append(k)
+    return pendientes
+
+
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                   p: Presupuesto, nitro: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
@@ -995,10 +1026,12 @@ def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False) -> dict | None:
     r = api("GET", "/rest/api/3/search/jql", params={
-        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks", "maxResults": "100"})
+        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description", "maxResults": "100"})
     candidatos = []
     for i in r["issues"]:
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
+        if not bloqueantes:
+            bloqueantes = dependencias_textuales_pendientes(i["key"], i["fields"].get("description") or "")
         if bloqueantes:
             log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
         else:

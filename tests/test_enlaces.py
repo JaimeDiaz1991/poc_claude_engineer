@@ -46,3 +46,24 @@ def test_siguiente_ticket_salta_el_bloqueado(monkeypatch, capsys):
     monkeypatch.setattr(d, "api", api)
     assert d.siguiente_ticket()["clave"] == "ARQ-29"
     assert "Salto ARQ-27: bloqueado por ARQ-17" in capsys.readouterr().out
+
+
+def test_claves_citadas_como_dependencia():
+    txt = "Depende de CONV-14.\nVer también ARQ-5 (contexto)\nbloqueado por ARQ-7 y BOLO-1"
+    assert d.claves_citadas_como_dependencia(txt, "BOLO-1") == ["CONV-14", "ARQ-7"]
+
+
+def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
+    def api(metodo, ruta, cuerpo=None, params=None):
+        if ruta.endswith("/search/jql"):
+            return {"issues": [
+                {"key": "BOLO-157", "fields": {"labels": ["talla-s"], "description": "Depende de ARQ-9"}},
+                {"key": "ARQ-29", "fields": {"labels": ["talla-s"]}},
+            ]}
+        if ruta.endswith("/ARQ-9"):
+            return {"fields": {"status": {"statusCategory": {"key": "new"}}}}
+        return {"fields": {"summary": "x", "issuetype": {"name": "Tarea"}, "comment": {"comments": []}}}
+
+    monkeypatch.setattr(d, "api", api)
+    assert d.siguiente_ticket()["clave"] == "ARQ-29"
+    assert "Salto BOLO-157: bloqueado por ARQ-9" in capsys.readouterr().out
