@@ -246,7 +246,7 @@ class Presupuesto:
     dia: float = 6.0          # $eq por día natural
     semana: float = 35.0      # $eq por semana de cuota (≈30 % de la semana; el resto es para ti)
     ventana_5h: Optional[float] = 4.0  # $eq por ventana móvil de 5 h; None = sin ventana (plan api)
-    reinicio: tuple = (4, 9)  # día de la semana (0=lunes) y hora del reinicio semanal de la cuota
+    reinicio: tuple = (4, 16)  # día de la semana (0=lunes) y hora del reinicio semanal de la cuota
     descanso: float = DESCANSO_ENTRE_TICKETS  # segundos
     reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
     reserva_semana: Optional[float] = None
