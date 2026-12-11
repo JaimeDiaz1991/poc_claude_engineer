@@ -110,8 +110,10 @@ function traducir(d){
  if(d.modo==="nitro")return["Nitro: sin esperar presupuesto","Cojo el siguiente ticket en cuanto toca"];
  if(d.modo==="durmiendo"&&d.nitro&&/presupuesto|ventana|descanso|reserva/.test(m))return["Nitro activo: este aviso es de antes de activarlo","Se aplica en la próxima pasada"];
  if(d.modo==="durmiendo"){
-  if(/presupuesto de día/.test(m))return["Zzz… me he pasado del presupuesto de hoy","Reviso Jira en cada pasada por si cambia algo"];
-  if(/ventana/.test(m))return["Zzz… presupuesto de la ventana de 5 h agotado","Espero a que se libere cuota"];
+  const q=m.match(/presupuesto de (día|ventana de 5 h|semana) \(([\d.]+) \+ ([\d.]+) > ([\d.]+)/);
+  if(q){const g=+q[2],med=+q[3],tope=+q[4],c=q[1]==="día"?"hoy":q[1]==="semana"?"esta semana":"la ventana de 5 h";
+   if(g>tope)return["Zzz… me he pasado del presupuesto de "+c,"Gastado "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq. Reviso Jira en cada pasada"];
+   return["Zzz… el siguiente ticket (~"+med.toFixed(2)+" $eq) no cabe en lo que queda de "+c,"Llevo "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq. Reviso Jira en cada pasada"];}
   if(/descanso/.test(m))return["Zzz… descanso entre tickets","Me lo he ganado"];
   return["Zzz… espero: "+m,""];}
  if(d.modo==="ocioso")return["Todo al día, me echo una siesta","No hay tickets pendientes"];
