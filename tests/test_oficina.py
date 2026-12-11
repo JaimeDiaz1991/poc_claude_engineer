@@ -209,14 +209,15 @@ def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
     assert '"X-Oficina":"1"' in h and "S.despachador.nitro" in h or "ds.nitro" in h
 
 
-def test_pagina_presupuesto_solo_muestra_datos_medidos_y_configurados():
+def test_pagina_presupuesto_es_tabla_con_veredicto_sin_rojo_ni_porcentajes():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
-    assert "Math.min(100," in html           # el ancho de la barra nunca pasa del 100 %
-    assert "(medido)" in html and "ritmo configurado" in html  # se distingue lo medido de lo configurado
-    assert "supera el ritmo" in html         # el exceso se indica con texto, no solo con color
-    assert "Nitro: ritmo ignorado" in html   # con Nitro el exceso no se pinta como fallo
-    assert "no se estima" in html            # aclara que no es la cuota real de /usage
-    assert "Math.round(r)" not in html       # ningún % sobre un tope se presenta como dato de cuota
+    panel = html.split('$("bars")')[1].split("\n")[0]
+    assert "Math.min(100," in panel                        # la barra nunca pasa del 100 %
+    assert "Gastado" in panel and "Ritmo" in panel         # columnas: medido y configurado
+    for veredicto in ("Con margen", "Cerca del ritmo", "Ritmo agotado", "Nitro: sin límite de ritmo"):
+        assert veredicto in panel                          # una línea de estado en palabras
+    assert "no es la cuota de /usage" in panel
+    assert "#ef4444" not in panel and "Math.round" not in panel  # sin rojo ni porcentajes
 
 
 LOG_NITRO_BLOQUEADO = """[2026-12-11 11:15:25] Hay 2 tickets, pero espero: presupuesto de ventana de 5 h (4.27 + 1.03 > 4.00 $eq).
