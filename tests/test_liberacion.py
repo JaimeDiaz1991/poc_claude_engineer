@@ -12,7 +12,7 @@ def reg(hora, coste, dia=11):
 
 
 def pres(**kw):
-    base = dict(dia=100.0, ventana_5h=4.0, semana=100.0, reinicio=(4, 16), descanso=0)
+    base = dict(dia=100.0, ventana_5h=4.0, semana=100.0, reinicio=(0, 0), descanso=0)  # semana desde el lunes
     base.update(kw)
     return d.Presupuesto(**base)
 
@@ -40,7 +40,7 @@ def test_dia_y_semana_se_liberan_en_su_reinicio():
     registros = [reg((9, 0), 5.5)]
     assert d.cuando_cabe(TALLA, registros, AHORA, pres(dia=6.0)) == dt.datetime(2026, 12, 12, 0, 0)
     registros = [reg((16, 10), 34.5)]  # tras el reinicio semanal de las 16:00
-    assert d.cuando_cabe(TALLA, registros, AHORA, pres(semana=35.0, ventana_5h=None)) == dt.datetime(2026, 12, 18, 16, 0)
+    assert d.cuando_cabe(TALLA, registros, AHORA, pres(semana=35.0, ventana_5h=None, reinicio=(4, 16))) == dt.datetime(2026, 12, 18, 16, 0)
 
 
 def test_se_espera_al_ultimo_de_los_limites_superados():

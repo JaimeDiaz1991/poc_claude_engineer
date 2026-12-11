@@ -146,6 +146,8 @@ import pytest  # noqa: E402
 def servidor(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "NITRO", tmp_path / "logs" / "nitro")
     monkeypatch.setattr(oficina, "CUOTA", tmp_path / "logs" / "cuota.json")
+    monkeypatch.setattr(oficina, "HOY_DESDE", tmp_path / "logs" / "hoy-desde")
+    monkeypatch.setattr(oficina, "SIN_TOPE_DIA", tmp_path / "logs" / "sin-tope-diario")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), oficina.Manejador)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv.server_address[1]
@@ -226,6 +228,35 @@ def test_post_cuota_sin_cabecera_es_403_y_invalida_es_400(servidor):
     assert oficina.leer_cuota() is None
 
 
+def test_cambiar_hoy_reinicia_e_ignora_tope(tmp_path):
+    hoy, sin = tmp_path / "hoy-desde", tmp_path / "sin-tope"
+    ahora = dt.datetime.now().replace(microsecond=0)
+    r = oficina.cambiar_hoy({"accion": "reiniciar"}, ahora, hoy, sin)
+    assert r == {"hoy_desde": ahora.isoformat(), "sin_tope_diario": False} and hoy.exists()
+    assert oficina.cambiar_hoy({"ignorar": True}, ahora, hoy, sin)["sin_tope_diario"] is True and sin.exists()
+    assert oficina.cambiar_hoy({"ignorar": False}, ahora, hoy, sin)["sin_tope_diario"] is False and not sin.exists()
+    hoy.write_text("2020-01-01T00:00:00")                      # un reinicio de otro día no cuenta
+    assert oficina.leer_hoy_desde(hoy) == ""
+
+
+@pytest.mark.parametrize("datos", [{}, [], None, {"accion": "borrar"}, {"ignorar": "si"}, {"ignorar": 1},
+                                   {"accion": "reiniciar", "ignorar": True}])
+def test_cambiar_hoy_invalido_lanza_error(tmp_path, datos):
+    with pytest.raises(ValueError):
+        oficina.cambiar_hoy(datos, None, tmp_path / "hoy-desde", tmp_path / "sin-tope")
+    assert not (tmp_path / "hoy-desde").exists() and not (tmp_path / "sin-tope").exists()
+
+
+def test_post_hoy_cabecera_y_cuerpo(servidor):
+    import json as j
+    assert _post(servidor, "/hoy", '{"accion": "reiniciar"}', {"Content-Type": "application/json"})[0] == 403
+    assert _post(servidor, "/hoy", "{roto")[0] == 400
+    status, cuerpo = _post(servidor, "/hoy", j.dumps({"accion": "reiniciar"}))
+    assert status == 200 and j.loads(cuerpo)["hoy_desde"] and oficina.HOY_DESDE.exists()
+    status, cuerpo = _post(servidor, "/hoy", j.dumps({"ignorar": True}))
+    assert status == 200 and j.loads(cuerpo)["sin_tope_diario"] is True and oficina.SIN_TOPE_DIA.exists()
+
+
 def test_estado_incluye_nitro(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "NITRO", tmp_path / "nitro")
     monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
@@ -240,6 +271,13 @@ def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
     h = _html()
     assert 'id="nitro"' in h and "aria-pressed" in h and '"/nitro"' in h and "confirm(" in h
     assert '"X-Oficina":"1"' in h and "S.despachador.nitro" in h or "ds.nitro" in h
+
+
+def test_pagina_permite_reiniciar_hoy_e_ignorar_tope_diario():
+    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert 'id="hoy-reiniciar"' in html and 'id="hoy-ignorar"' in html and '"/hoy"' in html  # ARQ-143
+    assert "confirm(" in html and "ds.hoy_desde" in html and "ds.sin_tope_diario" in html
+    assert "todos los contadores empiezan de cero" in html
 
 
 def test_pagina_muestra_cuando_se_libera_el_presupuesto():

@@ -252,6 +252,8 @@ class Presupuesto:
     reserva_semana: Optional[float] = None
     inicio_5h: Optional[dt.datetime] = None      # ARQ-142: inicio real del bloque de 5 h (de /usage)
     inicio_semana: Optional[dt.datetime] = None  # ARQ-142: inicio real de la semana (de /usage)
+    hoy_desde: Optional[dt.datetime] = None      # ARQ-143: «Reiniciar hoy»: el contador de hoy cuenta desde aquí
+    sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
 
 
 CUOTA_REAL = RAIZ_DESPACHADOR / "logs" / "cuota.json"  # lo escribe scripts/statusline-cuota.py
@@ -285,6 +287,33 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     except (OSError, ValueError):
         return p
     return replace(p, **ventanas_reales(cuota, ahora))
+
+
+HOY_DESDE = RAIZ_DESPACHADOR / "logs" / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
+SIN_TOPE_DIA = RAIZ_DESPACHADOR / "logs" / "sin-tope-diario"  # señal: no aplicar el tope de hoy
+
+
+def con_ajustes_manuales(p: "Presupuesto", ahora: dt.datetime) -> "Presupuesto":
+    """ARQ-143: «Reiniciar hoy» (hora en logs/hoy-desde) e «Ignorar tope diario» (existe el fichero)."""
+    try:
+        hoy_desde = dt.datetime.fromisoformat(HOY_DESDE.read_text().strip())
+        if hoy_desde > ahora:
+            hoy_desde = None
+    except (OSError, ValueError):
+        hoy_desde = None
+    sin_tope = SIN_TOPE_DIA.exists()
+    return p if hoy_desde is None and not sin_tope else replace(p, hoy_desde=hoy_desde, sin_tope_dia=sin_tope)
+
+
+def ventanas_desde(ahora: dt.datetime, p: "Presupuesto") -> dict:
+    """Desde cuándo cuenta cada contador (ARQ-143). El reinicio semanal reinicia TODOS: el gasto
+    anterior a él no cuenta ni hoy ni en la ventana de 5 h. «Reiniciar hoy» solo mueve el de hoy."""
+    sem = p.inicio_semana or inicio_semana(ahora, p.reinicio)
+    medianoche = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
+    return {"semana": sem,
+            "dia": max(medianoche, sem, p.hoy_desde or medianoche),
+            "5h": max(p.inicio_5h or ahora - dt.timedelta(hours=5), sem),
+            "medianoche": medianoche}
 
 
 def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
@@ -391,16 +420,13 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
             momentos.append(ultimo + dt.timedelta(seconds=p.descanso))
-    inicio_sem = p.inicio_semana or inicio_semana(ahora, p.reinicio)
-    inicio_5h = p.inicio_5h or ahora - dt.timedelta(hours=5)
-    medianoche = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
-    # (desde, límite, reinicio fijo o None si la ventana es móvil, duración de la ventana móvil)
+    v = ventanas_desde(ahora, p)
     ventanas = (
-        (medianoche, p.dia, medianoche + dt.timedelta(days=1), None),
-        (inicio_5h, p.ventana_5h if p.reserva_5h is None else p.reserva_5h,
+        (v["dia"], None if p.sin_tope_dia else p.dia, v["medianoche"] + dt.timedelta(days=1), None),
+        (v["5h"], p.ventana_5h if p.reserva_5h is None else p.reserva_5h,
          p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None, dt.timedelta(hours=5)),
-        (inicio_sem, p.semana if p.reserva_semana is None else p.reserva_semana,
-         inicio_sem + dt.timedelta(days=7), None),
+        (v["semana"], p.semana if p.reserva_semana is None else p.reserva_semana,
+         v["semana"] + dt.timedelta(days=7), None),
     )
     for desde, limite, reinicio, movil in ventanas:
         if limite is None or gastado(registros, desde) + medio <= limite:
@@ -439,10 +465,11 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
         if (ahora - ultimo).total_seconds() < p.descanso:
             return False, con_liberacion("descanso entre tickets", talla, registros, ahora, p)
     medio = coste_estimado(talla, registros)
+    v = ventanas_desde(ahora, p)
     limites = (
-        ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia, None),
-        ("ventana de 5 h", p.inicio_5h or ahora - dt.timedelta(hours=5), p.ventana_5h, p.reserva_5h),
-        ("semana", p.inicio_semana or inicio_semana(ahora, p.reinicio), p.semana, p.reserva_semana),
+        ("día", v["dia"], None if p.sin_tope_dia else p.dia, None),
+        ("ventana de 5 h", v["5h"], p.ventana_5h, p.reserva_5h),
+        ("semana", v["semana"], p.semana, p.reserva_semana),
     )
     for nombre, desde, tope, reserva in limites:
         if reserva is not None:
@@ -461,10 +488,11 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
 def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
     ventana = p.ventana_5h if p.reserva_5h is None else p.reserva_5h
     semana = p.semana if p.reserva_semana is None else p.reserva_semana
-    return (f"Consumo: hoy {gastado(registros, ahora.replace(hour=0, minute=0, second=0)):.2f}/{p.dia:.2f}, "
+    v = ventanas_desde(ahora, p)
+    return (f"Consumo: hoy {gastado(registros, v['dia']):.2f}/{p.dia:.2f}, "
             + ("" if ventana is None else
-               f"5 h {gastado(registros, p.inicio_5h or ahora - dt.timedelta(hours=5)):.2f}/{ventana:.2f}, ") +
-            f"semana {gastado(registros, p.inicio_semana or inicio_semana(ahora, p.reinicio)):.2f}/{semana:.2f} $eq")
+               f"5 h {gastado(registros, v['5h']):.2f}/{ventana:.2f}, ") +
+            f"semana {gastado(registros, v['semana']):.2f}/{semana:.2f} $eq")
 
 
 def leer_consumo(ruta: Path) -> list[dict]:
@@ -1594,7 +1622,7 @@ def pausar(texto: str, momento: dt.datetime) -> int:
 
 
 def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime) -> str:
-    p = con_ventanas_reales(presupuesto_de_config(config), ahora)
+    p = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     if config.cuota_semana is None:
         reserva = "no se aplica (plan sin cuota)"
     else:
@@ -1667,7 +1695,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     except config_despachador.ErrorConfig as e:
         log(f"Configuración incorrecta, no arranco: {e}")
         return 1
-    presupuesto = con_ventanas_reales(presupuesto_de_config(config), ahora)
+    presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     registros = leer_consumo(CONSUMO)
     motivo = None
     if manual:

@@ -11,3 +11,12 @@ def sin_cuota_real(tmp_path_factory, monkeypatch):
     """ARQ-142: los tests no leen el logs/cuota.json real (lo escribe la línea de estado de Claude Code)."""
     import despachador
     monkeypatch.setattr(despachador, "CUOTA_REAL", tmp_path_factory.mktemp("cuota") / "cuota.json")
+
+
+@pytest.fixture(autouse=True)
+def sin_ajustes_manuales(tmp_path_factory, monkeypatch):
+    """ARQ-143: los tests no leen logs/hoy-desde ni logs/sin-tope-diario reales."""
+    import despachador
+    base = tmp_path_factory.mktemp("ajustes")
+    monkeypatch.setattr(despachador, "HOY_DESDE", base / "hoy-desde")
+    monkeypatch.setattr(despachador, "SIN_TOPE_DIA", base / "sin-tope-diario")
