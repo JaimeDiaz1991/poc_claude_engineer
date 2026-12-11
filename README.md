@@ -286,3 +286,15 @@ Limitaciones: los artefactos de un repo público los puede ver cualquiera con se
 ## Laboratorio de innovación
 
 Cómo se proponen, prueban y deciden las mejoras (proceso, ficha de PoC, agente de radar, presupuesto y registro de decisiones): [docs/laboratorio-innovacion.md](docs/laboratorio-innovacion.md). Plantilla: [docs/innovacion/ficha-poc.md](docs/innovacion/ficha-poc.md); decisiones: [docs/innovacion/registro-decisiones.md](docs/innovacion/registro-decisiones.md). Regla: sin PoC y valoración no se incorpora nada.
+
+## Sprint semanal
+
+`scripts/sprint.py` genera cada viernes (desde `scripts/resumen-semanal.sh`) `notas/sprints/AAAA-Wss.md`
+con lo hecho, el gasto frente al presupuesto, incidencias y delta vs la semana anterior, y lo comenta en ARQ-66.
+Un solo fichero por semana (idempotente). Si Jira falla, el fichero se escribe igualmente.
+El fichero se nombra por la semana ISO de la fecha de inicio del informe (p. ej. `2026-W50.md`).
+A mano: `python3 scripts/sprint.py --semana-pasada [--comentar]` (sin `--comentar` solo escribe el fichero).
+Los tickets se acotan a la ventana del informe (resueltos dentro de ella, más los no resueltos para bloqueados y arrastrados).
+Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecuciones fallidas registradas; el informe de consumo
+no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
+solo incluye el gasto.
