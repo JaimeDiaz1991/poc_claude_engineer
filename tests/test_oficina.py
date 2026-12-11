@@ -233,3 +233,10 @@ def test_estado_con_nitro_sin_ticket_no_dice_presupuesto_agotado():
     log = LOG_NITRO_BLOQUEADO.splitlines()[0] + "\n[2026-12-11 11:16:43] Modo Nitro: ignoro presupuesto\n"
     d = oficina.estado_despachador(oficina.parsear_log(log))
     assert d["modo"] == "nitro" and "agotado" not in d["motivo"]
+
+
+def test_mensaje_presupuesto_solo_dice_pasado_si_el_gasto_supera_el_tope():
+    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert "g>tope" in html and "no cabe en lo que queda de" in html
+    # el motivo de «día» ya no se traduce siempre como «me he pasado»
+    assert 'test(m))return["Zzz… me he pasado' not in html
