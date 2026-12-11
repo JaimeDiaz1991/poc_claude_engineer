@@ -21,6 +21,12 @@ Ya estás en un worktree con la rama del ticket creada a partir de main. El desp
 5. Comprueba que pasan `python3 -m pytest -q` y `npm test`. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
 6. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado: eso lo hace el despachador.
 
+Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cuerpo del PR):
+- Si añades textos visibles, pon sus claves en los locales es/en del proyecto.
+- Incluye tests, salvo que el ticket los excluya de forma explícita.
+- Si añades clases nuevas, añade sus estilos.
+- Si el ticket excluye algo (p. ej. «sin tests», «sin cablear»), dilo en el `resumen` para que el revisor lo sepa.
+
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
 - Si todo salió bien: {{"resultado": "ok", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>"}}
 - Si no puedes completarlo (ticket ambiguo, imposible, tests que no consigues arreglar, revisor que rechaza tras 2 vueltas): comenta el motivo en el ticket y escribe {{"resultado": "bloqueado", "motivo": "<por qué>"}}
