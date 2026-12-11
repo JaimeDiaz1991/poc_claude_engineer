@@ -235,10 +235,12 @@ def _porcentaje(v) -> Optional[float]:
     return round(float(v), 1)
 
 
-def guardar_cuota(datos: dict, ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None) -> dict:
-    """Anota a mano el % de /usage (sesión y/o semana). Lanza ValueError si el dato no es válido.
+def guardar_cuota(datos: dict, ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None,
+                  origen: str = "manual") -> dict:
+    """Guarda el % de /usage (sesión y/o semana). Lanza ValueError si el dato no es válido.
 
-    Solo se guarda lo que escribe el usuario, con su fecha; nunca se calcula ni se infiere.
+    Solo se guarda lo que da el usuario o la línea de estado de Claude Code, con su fecha y origen;
+    nunca se calcula ni se infiere.
     """
     ruta = CUOTA if ruta is None else ruta
     if not isinstance(datos, dict):
@@ -254,7 +256,7 @@ def guardar_cuota(datos: dict, ruta: Optional[Path] = None, ahora: Optional[dt.d
             cuota[f"reinicio_{clave}"] = texto.strip()[:40] if isinstance(texto, str) else ""
     if not cuota:
         raise ValueError
-    cuota.update(anotado=(ahora or dt.datetime.now()).isoformat(timespec="seconds"), origen="manual")
+    cuota.update(anotado=(ahora or dt.datetime.now()).isoformat(timespec="seconds"), origen=origen)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(json.dumps(cuota, ensure_ascii=False))
     return cuota

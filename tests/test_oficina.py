@@ -246,8 +246,8 @@ def test_pagina_presupuesto_en_dos_bloques_con_anillos():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
     assert "Cuota de Claude (/usage)" in html and ">Despachador<" in html  # dos bloques separados
     assert "stroke-dasharray" in html and "Math.min(100" in html           # anillos que nunca pasan del 100 %
-    assert "Anotado a mano" in html and "desactualizado" in html           # la cuota real es manual y lleva fecha
-    assert '"/cuota"' in html and '"X-Oficina":"1"' in html
+    assert "Leído de Claude Code" in html and "desactualizado" in html     # la cuota real lleva origen y fecha
+    assert "Anotar lo que ves" not in html and "no publica" not in html    # sin entrada manual ni texto falso
     for veredicto in ("Con margen", "Cerca del ritmo", "Ritmo agotado", "Nitro: sin límite de ritmo"):
         assert veredicto in html
     assert "No es tu cuota de /usage" in html
