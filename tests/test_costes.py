@@ -353,7 +353,7 @@ class TestMain(ConTmp):
         self.assertEqual(codigo, 0)
         self.assertEqual(self.orden, [("agente", {PRESUPUESTO: 0.022958})])  # presupuesto antes del agente
         self.assertEqual(self.estados(jira), ["ok"])
-        self.assertEqual(jira.valores["ARQ-1"][REAL], 0.0209)
+        self.assertEqual(jira.valores["ARQ-1"][REAL], 0.020871)
         self.assertEqual(jira.valores["ARQ-1"][TOKENS], 100)
         self.assertIn("0.0209 EUR", self.comentarios[0])
         self.assertIn("0.42 %", self.comentarios[0])
