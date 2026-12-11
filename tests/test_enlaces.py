@@ -1,4 +1,5 @@
 """ARQ-20: el despachador respeta los enlaces «is blocked by» de Jira."""
+import datetime as dt
 import importlib.util
 import sys
 from pathlib import Path
@@ -79,3 +80,38 @@ def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
     monkeypatch.setattr(d, "api", api)
     assert d.siguiente_ticket()["clave"] == "ARQ-29"
     assert "Salto BOLO-157: bloqueado por ARQ-9" in capsys.readouterr().out
+
+
+# ARQ-142: ventanas reales de /usage
+def _cuota(**kw):
+    base = {"origen": "claude-code"}
+    base.update(kw)
+    return base
+
+
+def test_ventanas_reales_usa_el_reinicio_de_claude_code():
+    ahora = dt.datetime(2026, 12, 11, 16, 30)
+    cuota = _cuota(reinicio_sesion_ts=dt.datetime(2026, 12, 11, 19, 0).timestamp(),
+                   reinicio_semana_ts=dt.datetime(2026, 12, 18, 16, 0).timestamp())
+    v = d.ventanas_reales(cuota, ahora)
+    assert v["inicio_5h"] == dt.datetime(2026, 12, 11, 14, 0)
+    assert v["inicio_semana"] == dt.datetime(2026, 12, 11, 16, 0)
+
+
+def test_ventanas_reales_ignora_datos_manuales_caducados_o_absurdos():
+    ahora = dt.datetime(2026, 12, 11, 16, 30)
+    futuro = dt.datetime(2026, 12, 11, 19, 0).timestamp()
+    assert d.ventanas_reales(None, ahora) == {}
+    assert d.ventanas_reales({"origen": "manual", "reinicio_sesion_ts": futuro}, ahora) == {}
+    assert d.ventanas_reales(_cuota(reinicio_sesion_ts=dt.datetime(2026, 12, 11, 15, 0).timestamp()), ahora) == {}  # ya pasó
+    assert d.ventanas_reales(_cuota(reinicio_sesion_ts=dt.datetime(2026, 12, 12, 19, 0).timestamp()), ahora) == {}  # >5 h: no es una sesión
+    assert d.ventanas_reales(_cuota(reinicio_sesion_ts="x", reinicio_semana_ts=True), ahora) == {}
+
+
+def test_presupuesto_cuenta_desde_el_inicio_real_del_bloque():
+    ahora = dt.datetime(2026, 12, 11, 16, 30)
+    registros = [{"inicio": "2026-12-11T12:30:00", "coste": 3.0}, {"inicio": "2026-12-11T15:00:00", "coste": 0.5}]
+    p = d.Presupuesto(reinicio=(4, 16))
+    assert "5 h 3.50/4.00" in d.estado_presupuesto(registros, ahora, p)           # móvil: desde las 11:30
+    real = d.replace(p, inicio_5h=dt.datetime(2026, 12, 11, 14, 0))
+    assert "5 h 0.50/4.00" in d.estado_presupuesto(registros, ahora, real)         # bloque real: desde las 14:00
