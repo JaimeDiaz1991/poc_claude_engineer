@@ -128,8 +128,8 @@ class TestConversion(unittest.TestCase):
 
     def test_tabla_de_tallas(self):
         f = c.factores_desde_env({})
-        esperado = {"talla-xs": (0.0104, 0.0250), "talla-s": (0.0230, 0.0459),
-                    "talla-m": (0.0376, 0.0751), "talla-l": (0.0668, 0.1252)}
+        esperado = {"talla-xs": (0.010435, 0.025045), "talla-s": (0.022958, 0.045915),
+                    "talla-m": (0.037567, 0.075134), "talla-l": (0.066786, 0.125224)}
         for etiqueta, (previsto, tope) in esperado.items():
             with self.subTest(etiqueta):
                 p = c.presupuesto_de(d.TALLAS[etiqueta], f)
@@ -232,12 +232,12 @@ class TestJira(unittest.TestCase):
         self.registrar(talla=d.TALLAS["talla-s"])
         self.registrar(ejecuciones=[ejecucion("a", 1.0), ejecucion("b", 2.0)])
         self.assertEqual(self.jira.valores["ARQ-1"],
-                         {PRESUPUESTO: 0.023, REAL: 0.1252, CUOTA: 2.5, TOKENS: 20})
+                         {PRESUPUESTO: 0.022958, REAL: 0.125224, CUOTA: 2.5, TOKENS: 20})
         self.assertEqual(len(self.jira.registro("ARQ-1")["ejecuciones"]), 2)
 
     def test_solo_presupuesto_no_escribe_coste_real(self):
         self.registrar(talla=d.TALLAS["talla-xs"])
-        self.assertEqual(self.jira.valores["ARQ-1"], {PRESUPUESTO: 0.0104})
+        self.assertEqual(self.jira.valores["ARQ-1"], {PRESUPUESTO: 0.010435})
 
     def test_solo_sin_dato_no_escribe_coste_cero(self):
         self.registrar(ejecuciones=[ejecucion("a", None, "sin-dato")])
@@ -258,8 +258,8 @@ class TestJira(unittest.TestCase):
         self.registrar(talla=d.TALLAS["talla-s"])
         self.registrar(talla=d.TALLAS["talla-l"], ejecuciones=[ejecucion("a", 1.0)],
                        env={"DESPACHADOR_CAPACIDAD_SEMANAL": "60"})
-        self.assertEqual(self.jira.valores["ARQ-1"][CUOTA], 0.83)
-        self.assertEqual(self.jira.valores["ARQ-1"][PRESUPUESTO], 0.023)
+        self.assertEqual(self.jira.valores["ARQ-1"][CUOTA], 0.8333)
+        self.assertEqual(self.jira.valores["ARQ-1"][PRESUPUESTO], 0.022958)
 
     def test_campos_ausentes(self):
         self.jira = JiraFalso(campos=())
@@ -351,7 +351,7 @@ class TestMain(ConTmp):
     def test_exito(self):
         codigo, jira = self.correr(self.agente_ok)
         self.assertEqual(codigo, 0)
-        self.assertEqual(self.orden, [("agente", {PRESUPUESTO: 0.023})])  # presupuesto antes del agente
+        self.assertEqual(self.orden, [("agente", {PRESUPUESTO: 0.022958})])  # presupuesto antes del agente
         self.assertEqual(self.estados(jira), ["ok"])
         self.assertEqual(jira.valores["ARQ-1"][REAL], 0.0209)
         self.assertEqual(jira.valores["ARQ-1"][TOKENS], 100)

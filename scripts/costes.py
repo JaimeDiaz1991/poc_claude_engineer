@@ -72,7 +72,7 @@ def a_cuota(usd: float, f: Factores) -> float:
 def presupuesto_de(talla, f: Factores) -> dict:
     """Presupuesto de un ticket a partir de su talla: previsto = coste medio, tope = tope."""
     return {"talla": talla.nombre, "previsto_usd": talla.coste_medio, "tope_usd": talla.tope,
-            "previsto_eur": round(a_eur(talla.coste_medio, f), 4), "tope_eur": round(a_eur(talla.tope, f), 4),
+            "previsto_eur": round(a_eur(talla.coste_medio, f), 6), "tope_eur": round(a_eur(talla.tope, f), 6),
             "factores": asdict(f)}
 
 
@@ -195,8 +195,8 @@ def _escribir_campos(clave: str, api: Callable, registro: dict, f: Factores, log
         valores[CAMPO_PRESUPUESTO] = presupuesto["previsto_eur"]
     t = totales(registro)
     if t["ejecuciones"] > t["sin_dato"]:  # sin ningún dato no se escribe un 0 engañoso
-        valores[CAMPO_COSTE] = round(a_eur(t["usd"], f), 4)
-        valores[CAMPO_CUOTA] = round(a_cuota(t["usd"], f), 2)
+        valores[CAMPO_COSTE] = round(a_eur(t["usd"], f), 6)
+        valores[CAMPO_CUOTA] = round(a_cuota(t["usd"], f), 4)
         valores[CAMPO_TOKENS] = t["tokens"]
     if not valores:
         return 0
