@@ -1318,7 +1318,7 @@ class TestRegistroDeEjecucion(unittest.TestCase):
 
             dobles = {n: mock.DEFAULT for n in (
                 "comentar", "cargar_token", "reclamar", "anotar_presupuesto", "cerrar_en_jira", "log",
-                "bloquear", "anotar_coste_real", "limpiar")}
+                "bloquear", "anotar_coste_real", "limpiar", "exigir_sin_rama_previa")}
             with mock.patch.multiple(d, LOGS=ruta, CONSUMO=ruta / "c.jsonl", PAUSA=ruta / "p", **dobles), \
                     mock.patch.object(d, "siguiente_ticket", return_value=t), \
                     mock.patch.object(d, "preparar_worktree", return_value=(ruta, "rama")), \

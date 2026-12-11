@@ -834,6 +834,24 @@ class ErrorCI(ErrorFusion):
     """Un check requerido falló."""
 
 
+class ErrorCambiosPedidos(ErrorFusion):
+    """El revisor pidió cambios sobre el commit actual del PR (ARQ-149). NO se limpia el PR:
+    el despachador intenta corregirlo con el programador y empujar a la misma rama."""
+
+    def __init__(self, mensaje: str, url_review: str = "", cuerpo: str = "", autor: str = "", head: str = ""):
+        super().__init__(mensaje)
+        self.url_review, self.cuerpo, self.autor, self.head = url_review, cuerpo, autor, head
+
+
+class ErrorRevisionRechaza(RuntimeError):
+    """El revisor sigue pidiendo cambios tras agotar las vueltas. No hereda de ErrorFusion: el PR
+    queda abierto y la rama remota existe (lo decide una persona)."""
+
+
+class ErrorRamaPrevia(RuntimeError):
+    """Ya hay una rama remota o un PR abierto de un intento anterior del ticket."""
+
+
 def _inicio_check(c: dict) -> tuple[bool, str]:
     """Clave para ordenar re-runs. Un check en cola (sin fecha o con la fecha cero de gh,
     0001-01-01...) todavía no ha empezado, así que cuenta como el más nuevo."""
@@ -904,6 +922,12 @@ def checks_requeridos_en_reglas(reglas: list[dict]) -> set[str]:
     }
 
 
+def descarta_reviews_al_push(reglas: list[dict]) -> bool:
+    """¿Alguna regla pull_request de la ruleset descarta las reviews al hacer push?"""
+    return any((r.get("parameters") or {}).get("dismiss_stale_reviews_on_push")
+               for r in reglas if r.get("type") == "pull_request")
+
+
 def _leer_json(codigo: int, salida: str, error: str, que: str):
     """Interpreta la salida de gh. Devuelve None si no hay datos fiables (se reintenta)."""
     if salida:
@@ -917,7 +941,27 @@ def _leer_json(codigo: int, salida: str, error: str, que: str):
     return None
 
 
-CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest"
+CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest,reviewDecision,headRefOid,reviews"
+
+
+def cambios_pedidos(datos: dict) -> Optional[dict]:
+    """La review que pide cambios sobre el commit ACTUAL del PR, o None.
+
+    GitHub mantiene reviewDecision en CHANGES_REQUESTED hasta que llega otra review (y un bot que
+    solo deja un comentario no la limpia): por eso solo cuenta si, POR AUTOR, su última review decisiva
+    (APPROVED o CHANGES_REQUESTED) es CHANGES_REQUESTED y se hizo sobre headRefOid. Que otro autor apruebe
+    después no oculta la petición de cambios. Tras un push, la review vieja no vuelve a disparar."""
+    if datos.get("reviewDecision") != "CHANGES_REQUESTED":
+        return None
+    head = datos.get("headRefOid") or ""
+    ultima_por_autor: dict = {}
+    for r in datos.get("reviews") or []:
+        if r.get("state") in ("CHANGES_REQUESTED", "APPROVED"):
+            ultima_por_autor.pop((r.get("author") or {}).get("login", ""), None)  # reinsertar: conserva el orden
+            ultima_por_autor[(r.get("author") or {}).get("login", "")] = r
+    pedidas = [r for r in ultima_por_autor.values()
+               if r["state"] == "CHANGES_REQUESTED" and head and (r.get("commit") or {}).get("oid") == head]
+    return pedidas[-1] if pedidas else None
 
 
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
@@ -926,6 +970,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
 
     - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
+    - Una review CHANGES_REQUESTED sobre el commit actual lanza ErrorCambiosPedidos (ver cambios_pedidos).
     - Si el check requerido no aparece en ESPERA_APARICION_CHECKS: «el CI no arrancó».
     - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
     - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
@@ -946,6 +991,11 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 return (datos.get("mergeCommit") or {}).get("oid", "")
             if estado == "cerrado":
                 raise ErrorFusion(f"El PR {url_pr} se ha cerrado sin fusionar.")
+            pedida = cambios_pedidos(datos)  # antes que checks y timeout, aunque los checks estén en verde
+            if pedida:
+                autor = (pedida.get("author") or {}).get("login", "")
+                raise ErrorCambiosPedidos(f"El revisor pidió cambios en {url_pr}", pedida.get("url", ""),
+                                          pedida.get("body") or "", autor, datos.get("headRefOid", ""))
 
         checks = _leer_json(*ejecutar("gh", "pr", "checks", url_pr, "--json",
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
@@ -974,13 +1024,23 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
       sin requisitos pendientes lo fusiona al momento, sin esperar al CI.
     - Sin ruleset o sin auto-merge, espera a los checks y fusiona él mismo (--match-head-commit).
     - Con auto-merge, si los checks pasan pero el PR no tiene auto-merge activo, fusiona él mismo.
-    Ante cualquier fallo limpia (ver _limpiar_pr) y re-lanza, salvo que el PR ya esté fusionado.
+    Ante cualquier fallo limpia (ver _limpiar_pr) y re-lanza, salvo que el PR ya esté fusionado o el
+    revisor tenga una petición de cambios vigente (ARQ-149).
+
+    OJO (ARQ-149): la seguridad de la carrera tras el push de una vuelta depende de que la ruleset NO tenga
+    dismiss_stale_reviews_on_push y de que la review CHANGES_REQUESTED vieja siga bloqueando. Si se activara,
+    GitHub fusionaría el commit nuevo con `tests` en verde sin esperar a revision-claude (se avisa en el log).
     """
     def ejecutar(*args, **kw):
         return sh_resultado(*args, **kw)  # se resuelve en cada llamada (los tests lo parchean)
 
-    def fusionar_yo(_datos=None) -> bool:
+    def fusionar_yo(datos=None) -> bool:
         c, _, e = ejecutar("gh", "pr", "merge", url_pr, "--squash", "--match-head-commit", sha_head, cwd=cwd)
+        if c != 0 and isinstance(datos, dict) and datos.get("reviewDecision") == "CHANGES_REQUESTED":
+            # Tras el push de una vuelta, la review vieja sigue bloqueando hasta el nuevo veredicto:
+            # no es un fallo (cerrar el PR iría contra ARQ-149). Se reintenta en el siguiente sondeo.
+            log(f"Merge de {url_pr} rechazado con una petición de cambios vigente: espero al nuevo veredicto.")
+            return False
         if c != 0:
             raise RuntimeError(f"Falló el merge de {url_pr} tras pasar los checks: {e[-500:]}")
         return True
@@ -989,12 +1049,15 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
         if not datos or datos.get("autoMergeRequest") or estado_pr(datos) != "abierto":
             return False  # GitHub se encarga (o no sabemos): se vuelve a mirar en el siguiente sondeo
         log(f"Checks en verde pero {url_pr} no tiene auto-merge activo: fusiono yo.")
-        return fusionar_yo()
+        return fusionar_yo(datos)
 
     try:
         codigo, salida, error = ejecutar("gh", "api", f"repos/{repo_de_url_pr(url_pr)}/rules/branches/main",
                                          cwd=cwd)
         reglas = _leer_json(codigo, salida, error, "las reglas de main")
+        if isinstance(reglas, list) and descarta_reviews_al_push(reglas):
+            log("AVISO: la ruleset de main tiene dismiss_stale_reviews_on_push: tras el push de una vuelta GitHub "
+                "descartará la review CHANGES_REQUESTED y podría fusionar con `tests` en verde sin esperar al revisor.")
         puerta = isinstance(reglas, list) and set(CHECKS_REQUERIDOS) <= checks_requeridos_en_reglas(reglas)
 
         if puerta:
@@ -1011,11 +1074,18 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
             log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
         return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, al_pasar_checks=al_pasar)
+    except ErrorCambiosPedidos:
+        raise  # el PR sigue abierto: lo corrige el bucle de publicar() (ni cierre ni borrado de rama)
     except Exception as e:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
         if isinstance(datos, dict) and estado_pr(datos) == "fusionado":
             log(f"{e} — pero el PR {url_pr} ya está fusionado: sigo.")
             return (datos.get("mergeCommit") or {}).get("oid", "")
+        if (isinstance(datos, dict) and estado_pr(datos) == "abierto" and not isinstance(e, ErrorCI)
+                and datos.get("reviewDecision") == "CHANGES_REQUESTED"):
+            # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
+            raise ErrorRevisionRechaza(f"{e}\nEl revisor tiene una petición de cambios vigente y no se ha pronunciado "
+                                       f"sobre el último commit. PR: {url_pr}") from e
         _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar)
         raise
 
@@ -1035,6 +1105,104 @@ def _limpiar_pr(url_pr: str, cwd: Path, rama: str, motivo: str, ejecutar: Callab
         codigo, _, error = ejecutar(*comando, cwd=cwd)
         if codigo != 0:
             log(f"Limpieza: `{' '.join(comando[:4])}` terminó con código {codigo}: {error[-300:]}")
+
+
+# --- Hallazgos de la revisión del PR (ARQ-149) -----------------------------------------------
+def _leer_paginas(codigo: int, salida: str, error: str, que: str):
+    """`gh api --paginate` de un endpoint de lista escribe un array por página (`[..][..]`): los une."""
+    if codigo != 0:
+        log(f"No pude leer {que} con gh (código {codigo}): {error[-300:]}")
+        return None
+    decodificador, pos, todo = json.JSONDecoder(), 0, []
+    try:
+        while pos < len(salida):
+            if salida[pos].isspace():
+                pos += 1
+                continue
+            pagina, pos = decodificador.raw_decode(salida, pos)
+            if not isinstance(pagina, list):
+                return None
+            todo += pagina
+    except json.JSONDecodeError:
+        log(f"No pude interpretar {que} (JSON roto)")
+        return None
+    return todo
+
+
+def numero_de_url_pr(url_pr: str) -> str:
+    return url_pr.rstrip("/").rsplit("/", 1)[-1]
+
+
+def localizar_review(url_pr: str, head: str, cwd: Path, ejecutar: Optional[Callable] = None) -> Optional[dict]:
+    """La review REST (id numérico y html_url) que pidió cambios sobre `head`. Mejor esfuerzo: None si falla.
+    `gh pr view --json reviews` no trae la URL ni el id numérico, y los comentarios en línea cuelgan de ese id."""
+    ejecutar = ejecutar or (lambda *a, **k: sh_resultado(*a, **k))
+    try:
+        ruta = f"repos/{repo_de_url_pr(url_pr)}/pulls/{numero_de_url_pr(url_pr)}/reviews?per_page=100"
+        lista = _leer_paginas(*ejecutar("gh", "api", "--paginate", ruta, cwd=cwd), "las reviews")
+    except Exception as e:  # nunca debe romper el bucle
+        log(f"No pude localizar la review: {e}")
+        return None
+    if not isinstance(lista, list):
+        return None
+    pedidas = [r for r in lista if r.get("state") == "CHANGES_REQUESTED" and r.get("commit_id") == head]
+    return pedidas[-1] if pedidas else None
+
+
+def formatear_hallazgos(cuerpo: str, en_linea: list[dict]) -> str:
+    """Texto para el programador: cuerpo de la review y un `fichero:línea — texto` por comentario."""
+    partes = []
+    if cuerpo.strip():
+        partes.append(cuerpo.strip())
+    lineas = []
+    for c in en_linea:
+        linea = c.get("line") or c.get("original_line")
+        sitio = f"{c.get('path', '?')}:{linea}" if linea else c.get("path", "?")
+        lineas.append(f"- {sitio} — {(c.get('body') or '').strip()}")
+    if lineas:
+        partes.append("Comentarios en línea:\n" + "\n".join(lineas))
+    return "\n\n".join(partes)
+
+
+def hallazgos_de_pr(e: ErrorCambiosPedidos, url_pr: str, cwd: Path, ejecutar: Optional[Callable] = None) -> str:
+    """Hallazgos de la review que pidió cambios: su cuerpo (ya leído en `e`) más los comentarios en línea
+    (gh api). Si gh falla se degrada al cuerpo; si no hay nada que leer, RuntimeError claro."""
+    ejecutar = ejecutar or (lambda *a, **k: sh_resultado(*a, **k))
+    rest = localizar_review(url_pr, e.head, cwd, ejecutar)
+    en_linea = []
+    try:
+        ruta = f"repos/{repo_de_url_pr(url_pr)}/pulls/{numero_de_url_pr(url_pr)}/comments?per_page=100"
+        comentarios = _leer_paginas(*ejecutar("gh", "api", "--paginate", ruta, cwd=cwd), "los comentarios en línea")
+        if isinstance(comentarios, list):
+            if rest:
+                en_linea = [c for c in comentarios if c.get("pull_request_review_id") == rest.get("id")]
+            else:
+                en_linea = [c for c in comentarios if c.get("commit_id") == e.head]
+    except Exception as err:
+        log(f"No pude leer los comentarios en línea del PR: {err}")
+    texto = formatear_hallazgos(e.cuerpo, en_linea)
+    if not texto:
+        enlace = e.url_review or (rest or {}).get("html_url") or url_pr
+        raise RuntimeError(f"El revisor pidió cambios pero la review llegó sin texto ni comentarios legibles: {enlace}")
+    return acotar(texto)
+
+
+def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = None) -> None:
+    """Mitigación del riesgo de reintentar con un PR/rama remota de un intento anterior (límite de uso,
+    revisión rechazada...): se bloquea con un aviso claro en vez de fallar en el push. Si gh/git no
+    responden no se bloquea (se registra)."""
+    ejecutar = ejecutar or (lambda *a, **k: sh_resultado(*a, **k))
+    codigo, salida, error = ejecutar("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=cwd)
+    if codigo == 0 and salida.strip():
+        raise ErrorRamaPrevia(f"Ya existe la rama remota {rama} de un intento anterior. Cierra su PR (si lo hay) "
+                              "y borra la rama a mano antes de reintentar.")
+    if codigo != 0:
+        log(f"No pude comprobar la rama remota {rama}: {error[-200:]}")
+    codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", "open", "--json", "url", cwd=cwd)
+    lista = _leer_json(codigo, salida, error, "los PR abiertos") if codigo == 0 else None
+    if isinstance(lista, list) and lista:
+        raise ErrorRamaPrevia(f"Ya hay un PR abierto de un intento anterior ({lista[0].get('url', '?')}). "
+                              "Ciérralo o resuélvelo a mano antes de reintentar.")
 
 
 # --- Publicación en GitHub Actions ---------------------------------------------------------
@@ -1851,7 +2019,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
-    sha_merge = fusionar_con_puerta(url_pr, ruta, sh("git", "rev-parse", "HEAD", cwd=ruta), rama)
+    sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
     # A partir de aquí el código ya está en main: cualquier fallo es ErrorPublicacion
     # (no se cierra el PR ni se devuelve el ticket a «Tareas por hacer»)
@@ -1862,6 +2030,42 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     except Exception as e:
         raise ErrorPublicacion(f"v{nueva} ya está en main, pero falló su publicación: {e}") from e
     return nueva, url_pr
+
+
+def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
+    """fusionar_con_puerta con hasta VUELTAS_REVISOR vueltas del programador si el revisor pide cambios.
+    Cada vuelta: hallazgos de la review → programador (mismo worktree) → push SIN --force a la misma
+    rama → de nuevo la puerta con el SHA nuevo. Tras agotarlas, ErrorRevisionRechaza: el PR sigue abierto."""
+    sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    for vuelta in range(VUELTAS_REVISOR + 1):
+        try:
+            sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama)
+            t.pop("pr_abierto", None)
+            return sha_merge
+        except ErrorCambiosPedidos as e:
+            t["pr_abierto"] = (url_pr, rama)  # lo que diga bloquear(): el PR no se cierra
+            if vuelta == VUELTAS_REVISOR:
+                review_rest = None if e.url_review else localizar_review(url_pr, e.head, ruta)
+                enlace = e.url_review or (review_rest or {}).get("html_url") or "(sin enlace a la review)"
+                raise ErrorRevisionRechaza(
+                    f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas de corrección. "
+                    f"Revisión: {enlace} — PR: {url_pr}\n\n{acotar(e.cuerpo, 1000)}") from e
+            try:
+                sha = corregir_con_programador(t, ruta, hallazgos_de_pr(e, url_pr, ruta), vuelta + 1, "revisión")
+            except ErrorSinCambios as s:
+                try:  # el despachador no puede forzar otro veredicto: deja la justificación en el PR
+                    sh("gh", "pr", "comment", url_pr, "--body",
+                       f"El despachador no ha cambiado nada tras la revisión.\n\n{str(s)[:1500]}", cwd=ruta)
+                except Exception as err:
+                    log(f"No pude comentar en el PR {url_pr}: {err}")
+                raise
+            sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
+        except ErrorRevisionRechaza:
+            t["pr_abierto"] = (url_pr, rama)  # petición de cambios vigente sin veredicto: el PR sigue abierto
+            raise
+        except Exception:
+            t.pop("pr_abierto", None)  # fusionar_con_puerta ya limpió el PR (o nunca hubo cambios pedidos)
+            raise
 
 
 def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: str, sha_merge: str) -> None:
@@ -1929,7 +2133,13 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True) -> N
             jira("issue", "move", t["clave"], T_POR_HACER)
         jira("issue", "edit", t["clave"], "--label", ETIQUETA_BLOQUEO, "--no-input")
         if devolver:
-            texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500]}\n\n"
+            aviso_pr = ""
+            if t.get("pr_abierto"):
+                url_pr, rama = t["pr_abierto"]
+                aviso_pr = (f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Resuélvelo a mano o "
+                            "ciérralo (y borra la rama remota) ANTES de quitar la etiqueta; si no, el reintento "
+                            "chocará con ellos.\n\n")
+            texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500]}\n\n{aviso_pr}"
                      f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
         else:
             id_run = id_de_run(motivo)
@@ -2138,6 +2348,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     final, verificado = "fallo", False
     try:
         ruta, rama = preparar_worktree(t)
+        exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         verificar_con_correccion(t, ruta)
         verificado = True
