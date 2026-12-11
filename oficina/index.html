@@ -79,7 +79,7 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
    <text x="60" y="82" text-anchor="middle" font-size="12" fill="currentColor" id="ringtxt">próxima pasada</text></svg>
   <b id="cd" role="timer" aria-label="Tiempo hasta la próxima pasada del despachador">--:--</b>
  </div>
- <div id="meter" class="panel" style="min-width:210px"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Presupuesto</h2><div id="cons">…</div><div id="bars"></div></div>
+ <div id="meter" class="panel" style="min-width:230px"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div><h2 class="mut titulo" style="font-size:13px;font-weight:600;margin-top:10px">Despachador</h2><div id="bars"></div></div>
 </header>
 <main>
 <div id="board"></div>
@@ -136,6 +136,22 @@ function tick(){
  const k=despierto?"d":"z";if(k!==modoCol){modoCol=k;$("bossfig").innerHTML=boss(despierto?"despierto":"dormido");}
  if(r<=15&&ds.modo!=="trabajando"){$("bubble").innerHTML="¡Ring! Voy a mirar Jira…<small>Pasada en curso</small>";}
 }
+function anillo(pct,centro,nombre,sub,color){const C=138.2,p=Math.max(0,Math.min(100,pct));
+ return`<div style="text-align:center;width:72px"><svg width="64" height="64" viewBox="0 0 56 56" role="img" aria-label="${esc(nombre)}: ${esc(centro)}, ${esc(sub)}"><circle cx="28" cy="28" r="22" fill="none" stroke="var(--line)" stroke-width="6"/><circle cx="28" cy="28" r="22" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(p*C/100).toFixed(1)} ${C}" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">${esc(centro)}</text></svg><div style="font-size:11px;font-weight:600">${esc(nombre)}</div><div class="mut" style="font-size:10px">${esc(sub)}</div></div>`}
+function bloqueCuota(c){
+ const boton='<button id="anotar" type="button" style="font:inherit;font-size:11px;padding:3px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer;margin-top:4px">Anotar lo que ves en /usage</button>';
+ if(!c)return'<div class="mut" style="font-size:11px">Sin dato. Claude no publica tu cuota real; anótala a mano.</div>'+boton;
+ const col=v=>v>=95?"#ef4444":v>=80?"#f59e0b":"#10b981";
+ const h=(Date.now()-Date.parse(c.anotado))/3600000,viejo=!(h<6);
+ const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>c[k]!==undefined).map(([k,n])=>anillo(c[k],Math.round(c[k])+" %",n,c["reinicio_"+k]||"",viejo?"#94a3b8":col(c[k]))).join("");
+ const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d";
+ return`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">Anotado a mano ${hace}${viejo?" · desactualizado":""}</div>`+boton}
+function bloqueDespachador(m,ds){
+ if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>';
+ const f=m.map(x=>[x[1],+x[2],+x[3]]),sob=f.some(r=>r[1]>r[2]),cer=f.some(r=>r[1]>=.8*r[2]);
+ const v=sob?(ds.nitro?"🚀 Nitro: sin límite de ritmo":"⏸ Ritmo agotado: espera"):cer?"Cerca del ritmo":"✓ Con margen";
+ const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana","de "+t.toFixed(2)+" $eq",g>t&&!ds.nitro?"#f59e0b":"#64748b")).join("");
+ return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage.</div>`}
 function pintar(){
  const ds=S.despachador;
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
@@ -144,9 +160,9 @@ function pintar(){
   a=esc(a);b=esc(b);
   $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
  const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro";
- $("cons").textContent=S.consumo.replace(/^Consumo:\s*/,"")||"—";
- const m=[...S.consumo.matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
- $("bars").innerHTML=m.length?(()=>{const f=m.map(x=>[x[1],+x[2],+x[3]]),sob=f.some(r=>r[1]>r[2]),cer=f.some(r=>r[1]>=.8*r[2]),v=sob?(ds.nitro?"🚀 Nitro: sin límite de ritmo":"⏸ Ritmo agotado: espera"):cer?"Cerca del ritmo":"✓ Con margen";return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><table title="$eq = dólares equivalentes de API, medidos por ejecución" style="font-size:11px;border-collapse:collapse;width:100%"><thead><tr class="mut"><th style="text-align:left;font-weight:500"></th><th style="text-align:right;font-weight:500">Gastado</th><th style="text-align:right;font-weight:500">Ritmo</th></tr></thead><tbody>`+f.map(([n,g,t])=>`<tr><td>${n}</td><td style="text-align:right"><b>${g.toFixed(2)}</b></td><td style="text-align:right" class="mut">${t.toFixed(2)}</td></tr><tr><td colspan="3" style="padding-bottom:5px"><div style="height:4px;border-radius:2px;background:var(--line)"><div style="height:4px;border-radius:2px;width:${Math.min(100,100*g/t)}%;background:#94a3b8"></div></div></td></tr>`).join("")+'</tbody></table><div class="mut" style="font-size:10px;margin-top:2px">$eq. Solo gasto del despachador; no es la cuota de /usage</div>'})():"";
+ const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
+ $("cuota").innerHTML=bloqueCuota(S.cuota);
+ $("bars").innerHTML=bloqueDespachador(m,ds);
  const trab=ds.modo==="trabajando";
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
@@ -164,7 +180,7 @@ function anunciar(){const ds=S.despachador;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
+  const h=JSON.stringify([S.despachador,S.consumo,S.cuota,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick()}
  catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
@@ -180,6 +196,16 @@ $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed"
   if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
  catch(e){$("estado").textContent="No se pudo cambiar el Modo Nitro"}
  b.disabled=false};
+$("meter").addEventListener("click",async e=>{if(e.target.id!=="anotar")return;
+ const c=S.cuota||{},pide=(t,v)=>{const r=prompt(t,v===undefined?"":v);if(r===null||r.trim()==="")return undefined;const n=Number(r.replace(",","."));return Number.isFinite(n)&&n>=0&&n<=100?n:NaN};
+ const se=pide("% de la SESIÓN en /usage (0-100; vacío = no cambiar):",c.sesion),sm=pide("% de la SEMANA en /usage (0-100; vacío = no cambiar):",c.semana);
+ if(Number.isNaN(se)||Number.isNaN(sm)){$("estado").textContent="Introduce un número entre 0 y 100";return}
+ const cuerpo={};if(se!==undefined)cuerpo.sesion=se;if(sm!==undefined)cuerpo.semana=sm;if(!Object.keys(cuerpo).length)return;
+ const rs=se!==undefined?prompt("Cuándo se reinicia la sesión (texto corto, p. ej. «19:00»):",c.reinicio_sesion||""):null,rw=sm!==undefined?prompt("Cuándo se reinicia la semana (p. ej. «vie 11 dic 16:00»):",c.reinicio_semana||""):null;
+ if(rs)cuerpo.reinicio_sesion=rs;if(rw)cuerpo.reinicio_semana=rw;
+ try{const r=await fetch("/cuota",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify(cuerpo)});
+  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo anotar la cuota"}
+ catch(err){$("estado").textContent="No se pudo anotar la cuota"}});
 cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)cargar()});
 </script>

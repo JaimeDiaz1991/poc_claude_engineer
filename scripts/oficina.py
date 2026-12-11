@@ -30,6 +30,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
+CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
 MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
 PROYECTOS = ("ARQ", "BOLO")
@@ -186,6 +187,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
                         "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante()},
         "consumo": consumo,
+        "cuota": leer_cuota(),
         "tickets": tickets,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
@@ -227,6 +229,47 @@ def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
         ruta.unlink(missing_ok=True)
 
 
+def _porcentaje(v) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100:
+        return None
+    return round(float(v), 1)
+
+
+def guardar_cuota(datos: dict, ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None) -> dict:
+    """Anota a mano el % de /usage (sesión y/o semana). Lanza ValueError si el dato no es válido.
+
+    Solo se guarda lo que escribe el usuario, con su fecha; nunca se calcula ni se infiere.
+    """
+    ruta = CUOTA if ruta is None else ruta
+    if not isinstance(datos, dict):
+        raise ValueError
+    cuota = {}
+    for clave in ("sesion", "semana"):
+        if clave in datos:
+            valor = _porcentaje(datos[clave])
+            if valor is None:
+                raise ValueError
+            cuota[clave] = valor
+            texto = datos.get(f"reinicio_{clave}", "")
+            cuota[f"reinicio_{clave}"] = texto.strip()[:40] if isinstance(texto, str) else ""
+    if not cuota:
+        raise ValueError
+    cuota.update(anotado=(ahora or dt.datetime.now()).isoformat(timespec="seconds"), origen="manual")
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(cuota, ensure_ascii=False))
+    return cuota
+
+
+def leer_cuota(ruta: Optional[Path] = None) -> Optional[dict]:
+    """La última cuota anotada, o None si no hay o el fichero no es válido."""
+    ruta = CUOTA if ruta is None else ruta
+    try:
+        c = json.loads(ruta.read_text())
+    except (OSError, ValueError):
+        return None
+    return c if isinstance(c, dict) and "anotado" in c else None
+
+
 def reiniciar() -> None:
     """Sustituye el proceso por una copia nueva con los mismos argumentos (mismo puerto).
 
@@ -238,7 +281,7 @@ def reiniciar() -> None:
 class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro"):
+        if ruta not in ("/reiniciar", "/nitro", "/cuota"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -248,11 +291,31 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/nitro":
             self._nitro()
             return
+        if ruta == "/cuota":
+            self._cuota()
+            return
         self.send_response(202)
         self.send_header("Content-Length", "0")
         self.end_headers()
         self.wfile.flush()
         threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+
+    def _cuota(self) -> None:
+        """Cuerpo JSON {"sesion": 0-100, "semana": 0-100, "reinicio_*": texto}; otra cosa es 400."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            cuota = guardar_cuota(json.loads(self.rfile.read(largo)))
+        except ValueError:
+            self.send_error(400)
+            return
+        cuerpo = json.dumps(cuota).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
 
     def _nitro(self) -> None:
         """Cuerpo JSON {"activo": bool}; cualquier otra cosa es 400 (que "false" no active nada)."""
