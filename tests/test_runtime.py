@@ -1,0 +1,168 @@
+"""ARQ-164: runtime aislado del despachador (logs, actualizador por tag y plantilla del plist)."""
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+RAIZ = Path(__file__).resolve().parent.parent
+SCRIPTS = RAIZ / "scripts"
+
+HAY_BASH_GIT = bool(shutil.which("bash") and shutil.which("git"))
+HAY_PYTEST = importlib.util.find_spec("pytest") is not None
+
+
+def correr(cmd, cwd=None, env=None, **kw):
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, **kw)
+
+
+class TestLogsFueraDelRepo(unittest.TestCase):
+    def test_rutas_cuelgan_de_despachador_logs(self):
+        env = dict(os.environ, DESPACHADOR_LOGS="/x")
+        codigo = ("import sys; sys.path.insert(0, %r); import despachador as d; "
+                  "print(*[str(p) for p in (d.CUOTA_REAL, d.HOY_DESDE, d.SIN_TOPE_DIA, d.LIMITE_USO)], sep='\\n')"
+                  % str(SCRIPTS))
+        r = correr([sys.executable, "-c", codigo], env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for linea in r.stdout.split():
+            self.assertTrue(linea.startswith("/x/"), linea)
+
+    def test_la_suite_no_usa_logs_del_repo(self):
+        import despachador
+        self.assertNotEqual(Path(despachador.LOGS).resolve(), (RAIZ / "logs").resolve())
+        self.assertNotIn(str((RAIZ / "logs").resolve()), str(despachador.CUOTA_REAL))
+
+
+class TestPlantillaPlist(unittest.TestCase):
+    def setUp(self):
+        self.texto = (SCRIPTS / "despachador.plist").read_text()
+
+    def test_sin_rutas_personales(self):
+        self.assertIn("__HOME__", self.texto)
+        self.assertIn("__PYTHON__", self.texto)
+        self.assertNotIn("/Users/", self.texto)
+        self.assertNotIn("/usr/bin/python3", self.texto)
+
+    def test_sustituida_es_xml_valido(self):
+        sustituido = self.texto.replace("__HOME__", "/h").replace("__PYTHON__", "/p/python3.12")
+        ET.fromstring(sustituido.split("?>", 1)[1].replace(
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">', ""))
+        self.assertIn("agentes-lab-runtime/scripts/despachador.py", sustituido)
+
+
+class TestControl(unittest.TestCase):
+    def setUp(self):
+        self.texto = (SCRIPTS / "despachador-control.sh").read_text()
+
+    def test_genera_plist_y_exige_python_311(self):
+        self.assertIn("scripts/despachador.plist", self.texto)
+        self.assertIn("__PYTHON__", self.texto)
+        self.assertIn("(3, 11)", self.texto)
+        self.assertIn("actualizar-runtime.sh", self.texto)
+
+    def test_estado_muestra_version_del_runtime(self):
+        self.assertIn("describe --tags", self.texto)
+        self.assertIn("sin runtime", self.texto)
+
+
+@unittest.skipUnless(HAY_BASH_GIT and HAY_PYTEST, "hacen falta bash, git y pytest")
+class TestActualizarRuntime(unittest.TestCase):
+    def git(self, cwd, *args):
+        r = correr(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], cwd=cwd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def publicar(self, tag, ok=True):
+        """Commit en el repo origen con tests verdes o rotos, y tag empujado al remoto."""
+        (self.src / "tests").mkdir(exist_ok=True)
+        (self.src / "tests" / "test_x.py").write_text("def test_x():\n    assert %s\n" % ok)
+        (self.src / "VERSION").write_text(tag + "\n")
+        self.git(self.src, "add", "-A")
+        self.git(self.src, "commit", "-m", tag)
+        self.git(self.src, "tag", tag)
+        self.git(self.src, "push", "origin", "HEAD", "--tags")
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name).resolve()
+        self.origen = base / "origen.git"
+        self.src = base / "src"
+        self.repo = base / "agentes-lab"
+        self.runtime = base / "runtime"
+        self.logs = base / "logs"
+        self.git(base, "init", "--bare", "-q", str(self.origen))
+        self.git(base, "init", "-q", str(self.src))
+        self.git(self.src, "remote", "add", "origin", str(self.origen))
+        (self.src / "scripts").mkdir()
+        shutil.copy(SCRIPTS / "actualizar-runtime.sh", self.src / "scripts")
+        # despachador de mentira: --simular termina bien
+        (self.src / "scripts" / "despachador.py").write_text("import sys\nsys.exit(0)\n")
+        self.publicar("v1.0.0")
+        self.git(base, "clone", "-q", str(self.origen), str(self.repo))
+        self.env = dict(os.environ, DESPACHADOR_RUNTIME=str(self.runtime),
+                        DESPACHADOR_LOGS=str(self.logs), DESPACHADOR_PYTHON=sys.executable)
+
+    def actualizar(self):
+        r = correr(["bash", str(self.repo / "scripts" / "actualizar-runtime.sh")], cwd="/", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def version_runtime(self):
+        return self.git(self.runtime, "describe", "--tags", "--exact-match").strip()
+
+    def log(self):
+        p = self.logs / "despachador.log"
+        return p.read_text() if p.exists() else ""
+
+    def test_tag_nuevo_ok_mueve_el_runtime(self):
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.0.0")
+        self.publicar("v1.0.1")
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.0.1")
+        self.assertIn("v1.0.1", self.log())
+
+    def test_mismo_tag_no_hace_nada(self):
+        self.actualizar()
+        antes = self.log()
+        self.actualizar()
+        self.assertEqual(self.log(), antes)
+        self.assertEqual(self.version_runtime(), "v1.0.0")
+
+    def test_comparacion_numerica_de_versiones(self):
+        self.publicar("v1.9.0")
+        self.publicar("v1.10.0")
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.10.0")
+
+    def test_tag_con_tests_rotos_no_cambia_el_runtime_y_no_se_reintenta(self):
+        self.actualizar()
+        self.publicar("v1.0.1", ok=False)
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.0.0")
+        self.assertEqual((self.logs / "runtime-fallido").read_text().split(), ["v1.0.1"])
+        log = self.log()
+        self.assertIn("v1.0.1", log)
+        self.assertIn(str(self.logs), str(self.logs.resolve()))
+        self.actualizar()  # segunda vez: no reintenta
+        self.assertEqual(self.log(), log)
+        self.assertEqual((self.logs / "runtime-fallido").read_text().split(), ["v1.0.1"])
+        self.publicar("v1.0.2")  # un tag posterior sí se prueba
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.0.2")
+
+    def test_log_con_ruta_absoluta_aunque_logs_sea_relativo(self):
+        base = Path(self.tmp.name).resolve()
+        self.env["DESPACHADOR_LOGS"] = "rel-logs"
+        r = correr(["bash", str(self.repo / "scripts" / "actualizar-runtime.sh")], cwd=str(base), env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((base / "rel-logs" / "despachador.log").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

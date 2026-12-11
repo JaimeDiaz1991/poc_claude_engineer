@@ -253,6 +253,15 @@ python3 scripts/recuperar_costes.py --aplicar                    # escribe en Ji
 
 Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones interactivas; las ejecuciones en la nube anteriores a este cambio solo se recuperan mientras exista el artefacto (7 días); con ejecuciones `sin-dato` (log sin resultado) el coste real es un mínimo; los EUR son imputados (reparto de la cuota fija), no un gasto adicional; y la capacidad de 120 $eq (rango 110-130) no está contrastada, así que EUR y % pueden desviarse en torno a un 10 %.
 
+### Runtime del despachador
+
+El despachador de launchd no corre desde esta copia de trabajo, sino desde un worktree propio, `~/agentes-lab-runtime`, detached en el último tag `vX.Y.Z` **verificado**, con Python >= 3.11 y los logs en `~/agentes-lab/logs`. Así, cambiar de rama o editar a mano aquí no afecta al despachador.
+
+- `./scripts/despachador-control.sh encender` genera el plist desde la plantilla `scripts/despachador.plist` (sustituye `__HOME__` y `__PYTHON__`), crea el runtime y arranca. Exige Python >= 3.11 (`DESPACHADOR_PYTHON` o `python3.12`/`python3.11`/`python3`); `/usr/bin/python3` no vale. `estado` muestra la versión del runtime.
+- Antes de cada pasada, el plist ejecuta `scripts/actualizar-runtime.sh`: hace `git fetch --tags`, y si hay un tag más nuevo lo prueba en un worktree temporal (`pytest -q` y `despachador.py --simular`). Solo si pasa mueve el runtime a ese tag. Si falla, no toca el runtime, anota una línea en `logs/despachador.log`, guarda el tag en `logs/runtime-fallido` (no se reintenta) y deja la salida en `logs/runtime-verificacion.txt`.
+- **El Python del runtime necesita `pytest`**: `$PY -m pip install pytest`. Sin él, la verificación falla y el runtime nunca se actualiza.
+- Volver atrás: `git -C ~/agentes-lab-runtime checkout --detach vX.Y.Z` y borrar ese tag de `logs/runtime-fallido` si estaba.
+
 ### Despachador en la nube
 
 `.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `ARQ` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.

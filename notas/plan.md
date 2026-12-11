@@ -1,30 +1,48 @@
-# Plan ARQ-161: puerta de fusión = puerta de despliegue
+# Plan ARQ-164: runtime aislado, actualización por versión verificada, Python fijado
 
 ## Objetivo
-El despachador espera exactamente a los checks que exige la ruleset de `main` (`CHECKS_REQUERIDOS` ∪ `checks_requeridos_en_reglas(reglas)`), para no quedarse fusionando/esperando solo `tests` cuando deploy exige más.
+El despachador de launchd corre desde un worktree propio (`~/agentes-lab-runtime`, detached en el último tag `vX.Y.Z` verificado), con Python >=3.11 y logs en `~/agentes-lab/logs`, desacoplado de la copia de trabajo.
 
-## Pasos (todo en `scripts/despachador.py` salvo el 6)
-1. Constante `WORKFLOW_DE_CHECK = {"revision-claude": "Revisión Claude", "a11y": "Tests"}`. Filtro por workflow solo para `tests` (`WORKFLOW_CI`); el resto usa el mapa; sin filtro si no está en el mapa. Verificable: test unitario de `clasificar_checks`.
-2. `clasificar_checks(checks, requeridos, workflow=...)`: el filtro de workflow pasa a calcularse por check (función auxiliar `_workflow_de(nombre)`; `tests` -> `WORKFLOW_CI`). Regla: `revision-claude` con bucket `cancel` = PENDIENTE (no fallo); `fail` sigue siendo fallo; `a11y` en fail/cancel = fallo.
-3. `esperar_fusion(..., requeridos=CHECKS_REQUERIDOS, ...)`: pasa `requeridos` a `clasificar_checks`. En `fallo`:
-   - a11y (o cualquier otro) -> `ErrorCI` inmediato con enlace (sin esperar los 25 min).
-   - `revision-claude` en failure: si `cambios_pedidos(datos)` (review CHANGES_REQUESTED sobre el head) -> `ErrorCambiosPedidos` (camino ARQ-149; ya se evalúa antes, comprobar que el orden lo garantiza y que nunca llega a `ErrorCI`). Sin review sobre el head: relanzar UNA vez `gh run rerun <id> --failed` (id sacado del `link` `/actions/runs/<id>`), marcar `relanzado=True` y seguir esperando. Si vuelve a fallar sin review -> `ErrorFusion("la revisión externa falló sin revisar", enlace al run)`, sin mencionar el ajuste de Actions. Si el rerun falla al lanzarse, tratarlo como segundo fallo.
-   - `ErrorFusion` (no `ErrorCI`) para el segundo fallo: pasa por `_limpiar_pr`/camino existente de `fusionar_con_puerta`; revisar que no hay `except ErrorCI` que lo trate distinto por error.
-4. `fusionar_con_puerta`: calcular `requeridos = tuple(CHECKS_REQUERIDOS) + sorted(checks_requeridos_en_reglas(reglas) - set(CHECKS_REQUERIDOS))` (filtrando `None`; si `reglas` no es lista, solo `CHECKS_REQUERIDOS`) y pasarlo a `esperar_fusion`. `puerta` queda igual.
-5. Dejar el valor por defecto de `esperar_fusion`/`clasificar_checks` compatible: los tests existentes siguen verdes sin cambios.
-6. README, «Puesta en marcha de la puerta», paso 3: la ruleset debe exigir todo lo que necesite el deploy (los checks de `publicar.yml`, p. ej. `a11y`), más `revision-claude`; el despachador espera a esos checks. No tocar `VERSION`.
+## Pasos (cada uno verificable)
+1. `scripts/despachador.py`: `CUOTA_REAL` (l.265), `HOY_DESDE` (l.303) y `SIN_TOPE_DIA` (l.304) pasan a `LOGS / ...`. `LIMITE_USO` (l.645) ya usa `LOGS`: solo confirmarlo. `LOGS` se define en l.127 (antes de l.265), así que no hay problema de orden.
+2. `tests/conftest.py`: antes de `import despachador` (nivel de módulo, tras el `sys.path.insert`) poner `os.environ["DESPACHADOR_LOGS"]` en un directorio temporal (`tempfile.mkdtemp`). Los fixtures autouse existentes se pueden mantener. Revisar `tests/test_despachador.py` l.1108, que espera `ruta_logs({}) == RAIZ_DESPACHADOR/"logs"`: usa un env explícito, así que no debería romperse.
+3. `scripts/actualizar-runtime.sh` (NUEVO; `#!/usr/bin/env bash`, `set -euo pipefail`, compatible con bash 3.2: sin arrays asociativos ni `mapfile`).
+   - Variables: `DESPACHADOR_RUNTIME` (por defecto `~/agentes-lab-runtime`), `DESPACHADOR_LOGS`, `DESPACHADOR_PYTHON`, y el repo de origen deducido del propio script.
+   - Hace `git fetch --tags`, localiza el último `vX.Y.Z` con `sort -V` (o `sort -t. -k1,1n ...` si `sort -V` falta en bash 3.2/BSD) y lo compara con `git -C runtime describe --tags --exact-match`.
+   - Si difiere y el tag no está en `logs/runtime-fallido`: crea un worktree temporal en ese tag y ejecuta allí `$PY -m pytest -q` y `scripts/despachador.py --simular` con un `DESPACHADOR_LOGS` temporal.
+   - Si todo pasa: crea el runtime con `git worktree add --detach` si no existe, o `git -C runtime checkout --detach <tag>` si existe. Luego borra el worktree temporal.
+   - Si algo falla: no toca el runtime, escribe una línea en `logs/despachador.log` y guarda el tag en `logs/runtime-fallido`.
+   - Siempre sale con 0 para que el plist continúe con el despachador.
+4. `scripts/despachador.plist` pasa a plantilla.
+   - `ProgramArguments`: `/bin/bash -c 'bash "$HOME/agentes-lab/scripts/actualizar-runtime.sh"; exec "__PYTHON__" "$HOME/agentes-lab-runtime/scripts/despachador.py"'`. Mejor con `__HOME__` en lugar de `$HOME`.
+   - `EnvironmentVariables`: `DESPACHADOR_LOGS=__HOME__/agentes-lab/logs`, `PATH` con `__HOME__` y `DESPACHADOR_PYTHON=__PYTHON__`.
+   - `WorkingDirectory` = runtime. Logs de stdout/stderr bajo `__HOME__/agentes-lab/logs`. Sin rutas personales.
+   - Actualizar `tests/test_despachador.py::TestPlistPorDefecto` (l.1218): hoy prohíbe cualquier `DESPACHADOR_`. Pasa a prohibir solo los filtros (`DESPACHADOR_PROYECTOS`, etc.) y permitir `DESPACHADOR_LOGS` y `DESPACHADOR_PYTHON`.
+5. `scripts/despachador-control.sh`.
+   - `encender`: resuelve Python (`DESPACHADOR_PYTHON` o `python3.12`, `python3.11`, `python3` con comprobación `sys.version_info >= (3,11)`) y falla con mensaje claro si no hay. Rechaza `/usr/bin/python3`. Genera el plist con `sed` sustituyendo `__HOME__` y `__PYTHON__`. Ejecuta `actualizar-runtime.sh` una vez para crear el runtime, y después `bootstrap`.
+   - `estado`: añade la versión del runtime (`git -C ~/agentes-lab-runtime describe --tags`, o «sin runtime»). No exige Python 3.11.
+   - Cuidado: el script está en `#!/bin/zsh` y es de macOS; no se toca el shebang, pero los tests solo lo comprueban con `bash -n` o por texto.
+6. README: sección «Runtime del despachador». Contenido: qué es, cómo se actualiza (por tag verificado, con tests y `--simular`), cómo volver atrás (`git -C ~/agentes-lab-runtime checkout --detach vX.Y.Z` y borrar la línea en `logs/runtime-fallido`), y que requiere `pytest` instalado en ese Python (`$PY -m pip install pytest`).
+7. Tests nuevos, p. ej. `tests/test_runtime.py`.
 
-## Tests (nuevo bloque en `tests/test_revision_pr.py`, ejecutor simulado `EjecutorRevision`/`td.EjecutorFalso` + `td.Reloj`; añadir al ejecutor soporte para registrar `gh run rerun`)
-- `clasificar_checks`: `revision-claude` cancel -> pendiente; homónimo de otro workflow ignorado; `tests` sigue filtrado por "Tests"; check desconocido sin filtro.
-- Caso 1: `revision-claude` failure + review CHANGES_REQUESTED sobre el head -> `ErrorCambiosPedidos`, sin `ErrorCI`, sin rerun, sin cierre del PR (vía `fusionar_con_puerta`).
-- Caso 2: `revision-claude` failure sin review -> un solo `gh run rerun <id> --failed`, sigue esperando; si luego pasa, se fusiona.
-- Caso 3: segundo failure sin review -> `ErrorFusion` con «falló sin revisar» y enlace, y sin «Actions» en el mensaje; solo un rerun.
-- Caso 4: `a11y` en rojo -> `ErrorCI` inmediato con enlace (reloj en 0, sin dormir).
-- `fusionar_con_puerta` con ruleset `tests`+`a11y`+`revision-claude`: `esperar_fusion` recibe los tres; con ruleset solo `tests` o sin ruleset, solo `tests`.
-- Final: `python3 -m pytest -q` completo en verde.
+## Tests que lo demuestran
+- Subproceso con `DESPACHADOR_LOGS=/x`: importar `despachador` y comprobar que `CUOTA_REAL`, `HOY_DESDE`, `SIN_TOPE_DIA` y `LIMITE_USO` cuelgan de `/x`.
+- Ningún test crea ni modifica ficheros bajo `<repo>/logs`: comparar el listado y los mtimes antes y después de importar con el conftest, o comprobar que `despachador.LOGS` está bajo el tmp.
+- `actualizar-runtime.sh`, con `bash` y `skipif` si faltan `bash`, `git` o `shutil.which("python3")`. Repo git temporal con origen y tags:
+  - Tag nuevo OK: el runtime se mueve al tag.
+  - Tag con tests rotos (un `tests/` que falla): el runtime no cambia, queda una línea en el log y el tag va a `runtime-fallido`.
+  - Segunda ejecución: no reintenta el tag fallido.
+  - Mismo tag: no hace nada.
+  - Estos tests necesitan un `pytest` mínimo en el repo falso: usar un `tests/test_ok.py` trivial. Si el `python3` del entorno no tiene pytest, `skipif`.
+- Plantilla del plist: contiene `__HOME__` y `__PYTHON__`, no contiene `/Users/` ni `/usr/bin/python3`, y tras sustituir pasa `plutil -lint` (skipif si falta) o `xml.etree`.
+- `despachador-control.sh` contiene la generación desde la plantilla y la versión del runtime (comprobación por texto, `bash -n` no aplica a zsh).
+- Suite completa: `python3 -m pytest -q`.
 
 ## Riesgos y dudas
-- Nombre exacto del job/workflow de a11y y revision-claude en `.github/workflows/` (verificar con `git ls-files .github` y leerlos; los nombres del mapa deben coincidir con el campo `workflow` de `gh pr checks`).
-- El `link` de `gh pr checks` no siempre trae `/runs/<id>`; si no se puede extraer el id, saltar el rerun y tratarlo como segundo fallo.
-- Carrera: review CHANGES_REQUESTED que llega después del check fallido; se cubre porque `cambios_pedidos` se evalúa antes en cada sondeo, pero el rerun podría lanzarse antes de que llegue la review. Aceptable (un solo rerun).
-- Cambiar los checks exigidos en GitHub (ruleset) no es del código: queda como pendiente de comprobar por el orquestador/usuario con `gh api` (solo lectura).
+- El `--simular` del despachador necesita Jira/gh: confirmar que `--simular` no hace llamadas de red ni escribe fuera de `DESPACHADOR_LOGS`. Si no es así, ajustarlo o documentarlo.
+- `sort -V` no existe en bash 3.2/BSD antiguo; hay que implementar la comparación de versiones con `sort -t. -k1,1n -k2,2n -k3,3n`.
+- El plist deja de ser autocontenido: `~/agentes-lab` sigue siendo necesario para `actualizar-runtime.sh` y los logs. En el primer arranque, `VERSION` y `config/` del runtime serán los del tag. Comprobar que `RUTA_CONFIG` (l.247) no depende de ficheros sin versionar.
+- El worktree del runtime comparte `.git` con `~/agentes-lab`; el `git fetch` allí actualiza los tags para ambos.
+- Python 3.11 puede no tener pytest: el actualizador debe fallar con una línea clara en el log, y el runtime no se actualiza.
+- `oficina.py` l.41 menciona `StartInterval` del plist: sigue siendo 600.
+- Bash 3.2 y `set -u` con arrays vacíos: evitarlos.

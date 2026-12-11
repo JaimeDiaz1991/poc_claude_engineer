@@ -167,7 +167,8 @@ class Proyecto:
 
 
 TODOS_LOS_PROYECTOS = {p.clave: p for p in (
-    Proyecto("ARQ", RAIZ_DESPACHADOR, "https://poc-conversor.agentes-lab.workers.dev"),
+    # ARQ-164: desde el runtime aislado, el repo de trabajo de ARQ lo fija DESPACHADOR_REPO_ARQ
+    Proyecto("ARQ", Path(os.environ.get("DESPACHADOR_REPO_ARQ") or RAIZ_DESPACHADOR), "https://poc-conversor.agentes-lab.workers.dev"),
     Proyecto("BOLO", RAIZ_DESPACHADOR.parent / "bolometro", "https://bolometro.agentes-lab.workers.dev"),
 )}
 
@@ -262,7 +263,7 @@ class Presupuesto:
     sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
 
 
-CUOTA_REAL = RAIZ_DESPACHADOR / "logs" / "cuota.json"  # lo escribe scripts/statusline-cuota.py
+CUOTA_REAL = LOGS / "cuota.json"  # lo escribe scripts/statusline-cuota.py
 
 
 def ventanas_reales(cuota: Optional[dict], ahora: dt.datetime) -> dict:
@@ -300,8 +301,8 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     return replace(p, **ventanas) if ventanas else p
 
 
-HOY_DESDE = RAIZ_DESPACHADOR / "logs" / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
-SIN_TOPE_DIA = RAIZ_DESPACHADOR / "logs" / "sin-tope-diario"  # señal: no aplicar el tope de hoy
+HOY_DESDE = LOGS / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
+SIN_TOPE_DIA = LOGS / "sin-tope-diario"  # señal: no aplicar el tope de hoy
 
 
 def con_ajustes_manuales(p: "Presupuesto", ahora: dt.datetime) -> "Presupuesto":
