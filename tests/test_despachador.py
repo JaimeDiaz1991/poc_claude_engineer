@@ -1395,3 +1395,83 @@ class VerificarNpm(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLatido(unittest.TestCase):
+    """ARQ-163: latido por pasada."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.ruta = self.tmp / "latido.json"
+        p = mock.patch.object(d, "LATIDO", self.ruta)
+        p.start()
+        self.addCleanup(p.stop)
+        self.notif = mock.Mock()
+        import informe_consumo
+        p2 = mock.patch.object(informe_consumo, "notificar", self.notif)
+        p2.start()
+        self.addCleanup(p2.stop)
+        p3 = mock.patch.object(d, "RUTA_CONFIG", self.tmp / "no-existe.json")
+        p3.start()
+        self.addCleanup(p3.stop)
+        p4 = mock.patch.object(sys, "argv", ["despachador.py"])
+        p4.start()
+        self.addCleanup(p4.stop)
+
+    def leer(self):
+        return json.loads(self.ruta.read_text())
+
+    def test_exito(self):
+        def fake(reloj=None):
+            d._marca("hecho", "v1.0.0 url", "ARQ-1")
+            return 0
+        with mock.patch.object(d, "main", fake):
+            self.assertEqual(d.main_con_latido(), 0)
+        l = self.leer()
+        self.assertEqual((l["resultado"], l["ticket"]), ("hecho", "ARQ-1"))
+        self.assertEqual(l["version"], (RAIZ / "VERSION").read_text().strip())
+        self.assertFalse(self.ruta.with_name("latido.json.tmp").exists())
+        for k in ("inicio", "fin", "motivo", "traza"):
+            self.assertIn(k, l)
+
+    def test_espera(self):
+        def fake(reloj=None):
+            d._marca("espera", "presupuesto agotado")
+            return 0
+        with mock.patch.object(d, "main", fake):
+            d.main_con_latido()
+        self.assertEqual(self.leer()["resultado"], "espera")
+
+    def test_excepcion_relanza_y_notifica_una_vez(self):
+        def fake(reloj=None):
+            raise AttributeError("'dict' object has no attribute 'splitlines'")
+        with mock.patch.object(d, "main", fake):
+            with self.assertRaises(AttributeError):
+                d.main_con_latido()
+            l = self.leer()
+            self.assertEqual(l["resultado"], "error")
+            self.assertIn("splitlines", l["traza"])
+            self.assertLessEqual(len(l["traza"]), 1500)
+            with self.assertRaises(AttributeError):  # la segunda caída seguida no vuelve a avisar
+                d.main_con_latido()
+
+    def test_error_notifica_con_titulo(self):
+        import config_despachador
+        cfg = mock.Mock(notificar=True)
+        with mock.patch.object(config_despachador, "cargar", return_value=cfg), \
+                mock.patch.object(d, "main", side_effect=RuntimeError("x")):
+            with self.assertRaises(RuntimeError):
+                d.main_con_latido()
+        self.assertEqual(self.notif.call_count, 1)
+        self.assertEqual(self.notif.call_args[0][0], "Despachador caído: ")
+
+    def test_salto_agrupado_en_una_linea(self):
+        issues = [{"key": f"X-{n}", "fields": {"labels": [], "issuelinks": [], "description": ""}} for n in range(3)]
+        with mock.patch.object(d, "api", return_value={"issues": issues}), \
+                mock.patch.object(d, "bloqueantes_pendientes", return_value=["X-9"]), \
+                mock.patch.object(d, "log") as lg:
+            d.siguiente_ticket()
+        saltos = [c.args[0] for c in lg.call_args_list if c.args[0].startswith("Salto")]
+        self.assertEqual(len(saltos), 1)
+        self.assertIn("Salto 3 tickets con dependencias pendientes: X-0←X-9", saltos[0])
+        self.assertLessEqual(len(saltos[0]), 300)

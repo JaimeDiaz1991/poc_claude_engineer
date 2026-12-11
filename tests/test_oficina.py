@@ -351,3 +351,32 @@ def test_aviso_nitro_visible_con_cuenta_atras():
     h = _html()
     assert 'id="avisonitro"' in h and 'id="avisonitro" class' not in h
     assert "se aplicará en la próxima pasada (" in h and "an.hidden=" in h
+
+
+def _latido(tmp_path, fin, resultado="hecho", motivo=""):
+    import json
+    r = tmp_path / "latido.json"
+    r.write_text(json.dumps({"fin": fin.isoformat(), "resultado": resultado, "motivo": motivo}))
+    return r
+
+
+def test_latido_viejo_avisa_si_no_hay_agente(tmp_path):
+    ahora = dt.datetime(2026, 12, 11, 15, 0)
+    r = _latido(tmp_path, ahora - dt.timedelta(minutes=30))
+    assert oficina.leer_latido(r, ahora)["viejo"] is True
+    assert oficina.leer_latido(r, ahora, trabajando=True)["viejo"] is False
+    r = _latido(tmp_path, ahora - dt.timedelta(minutes=5))
+    assert oficina.leer_latido(r, ahora)["viejo"] is False
+
+
+def test_latido_con_error_y_sin_fichero(tmp_path):
+    ahora = dt.datetime(2026, 12, 11, 15, 0)
+    r = _latido(tmp_path, ahora, "error", "AttributeError: boom")
+    l = oficina.leer_latido(r, ahora)
+    assert l["error"] is True and "boom" in l["motivo"]
+    assert oficina.leer_latido(tmp_path / "no.json", ahora) is None
+
+
+def test_pagina_pinta_los_avisos_del_latido():
+    h = _html()
+    assert "Despachador con error desde" in h and "Sin pasadas desde" in h and 'id="avisolatido"' in h
