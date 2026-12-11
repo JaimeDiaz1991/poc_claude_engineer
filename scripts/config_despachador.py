@@ -18,11 +18,11 @@ NOMBRES_DIAS = ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "
 
 # Presupuestos en $eq; «cuota_*» es la cuota total estimada del plan (para la reserva). En «api» no hay cuota: sin ventana de 5 h y la semana empieza el lunes.
 PERFILES = {
-    "pro":   {"dia": 6.0, "5h": 4.0, "semana": 35.0, "reinicio": (4, 9),
+    "pro":   {"dia": 6.0, "5h": 4.0, "semana": 35.0, "reinicio": (4, 16),
               "cuota_5h": 8.0, "cuota_semana": 110.0},
-    "max5":  {"dia": 30.0, "5h": 20.0, "semana": 175.0, "reinicio": (4, 9),
+    "max5":  {"dia": 30.0, "5h": 20.0, "semana": 175.0, "reinicio": (4, 16),
               "cuota_5h": 40.0, "cuota_semana": 550.0},
-    "max20": {"dia": 120.0, "5h": 80.0, "semana": 700.0, "reinicio": (4, 9),
+    "max20": {"dia": 120.0, "5h": 80.0, "semana": 700.0, "reinicio": (4, 16),
               "cuota_5h": 160.0, "cuota_semana": 2200.0},
     "api":   {"dia": 5.0, "5h": None, "semana": 25.0, "reinicio": (0, 0),
               "cuota_5h": None, "cuota_semana": None},

@@ -176,7 +176,7 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 |---|---|---|
 | `plan` | `pro`, `max5`, `max20` o `api` | `pro` |
 | `presupuestos` | `dia`, `5h` y `semana` en $eq; solo lo que quieras cambiar del perfil | `{}` |
-| `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 09` | el del perfil |
+| `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 16` | el del perfil |
 | `descanso_minutos` | Entre el inicio de dos tickets | 20 |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
