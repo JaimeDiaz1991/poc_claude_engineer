@@ -373,6 +373,59 @@ def tabla_consumo(registros: list[dict]) -> str:
     return "\n".join(filas)
 
 
+def texto_momento(momento: dt.datetime, ahora: dt.datetime) -> str:
+    """«a las 17:40», «mañana a las 00:00» o «el 18/12 a las 16:00»."""
+    dias = (momento.date() - ahora.date()).days
+    hora = f"a las {momento:%H:%M}"
+    return hora if dias <= 0 else f"mañana {hora}" if dias == 1 else f"el {momento:%d/%m} {hora}"
+
+
+def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> Optional[dt.datetime]:
+    """ARQ-137: primer momento en que un ticket de esta talla cabría en todos los presupuestos,
+    solo con gasto ya medido que va saliendo de las ventanas y con reinicios conocidos. None si
+    no hay nada que esperar o si no se libera nunca (el ticket no cabe ni con la ventana vacía).
+    """
+    medio = coste_estimado(talla, registros)
+    momentos = []
+    if registros:
+        ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
+        if (ahora - ultimo).total_seconds() < p.descanso:
+            momentos.append(ultimo + dt.timedelta(seconds=p.descanso))
+    inicio_sem = p.inicio_semana or inicio_semana(ahora, p.reinicio)
+    inicio_5h = p.inicio_5h or ahora - dt.timedelta(hours=5)
+    medianoche = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
+    # (desde, límite, reinicio fijo o None si la ventana es móvil, duración de la ventana móvil)
+    ventanas = (
+        (medianoche, p.dia, medianoche + dt.timedelta(days=1), None),
+        (inicio_5h, p.ventana_5h if p.reserva_5h is None else p.reserva_5h,
+         p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None, dt.timedelta(hours=5)),
+        (inicio_sem, p.semana if p.reserva_semana is None else p.reserva_semana,
+         inicio_sem + dt.timedelta(days=7), None),
+    )
+    for desde, limite, reinicio, movil in ventanas:
+        if limite is None or gastado(registros, desde) + medio <= limite:
+            continue
+        if medio > limite:
+            return None
+        if reinicio is not None:
+            momentos.append(reinicio)
+            continue
+        exceso = gastado(registros, desde) + medio - limite
+        acumulado = 0.0
+        for r in sorted((r for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde),
+                        key=lambda r: r["inicio"]):
+            acumulado += r.get("coste", 0.0)
+            if acumulado >= exceso:
+                momentos.append(dt.datetime.fromisoformat(r["inicio"]) + movil)
+                break
+    return max(momentos) if momentos else None
+
+
+def con_liberacion(motivo: str, talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
+    cuando = cuando_cabe(talla, registros, ahora, p)
+    return motivo if cuando is None else f"{motivo}; se libera {texto_momento(cuando, ahora)}"
+
+
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
          nitro: bool = False) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
@@ -384,7 +437,7 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
-            return False, "descanso entre tickets"
+            return False, con_liberacion("descanso entre tickets", talla, registros, ahora, p)
     medio = coste_estimado(talla, registros)
     limites = (
         ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia, None),
@@ -396,12 +449,12 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
             g = gastado(registros, desde)
             if g + medio > reserva:
                 corto = nombre.replace("ventana de ", "")
-                return False, f"reserva alcanzada ({corto}: {g:.2f} + {medio:.2f} > {reserva:.2f} $eq)"
+                return False, con_liberacion(f"reserva alcanzada ({corto}: {g:.2f} + {medio:.2f} > {reserva:.2f} $eq)", talla, registros, ahora, p)
         elif tope is None:
             continue
         g = gastado(registros, desde)
         if tope is not None and g + medio > tope:
-            return False, f"presupuesto de {nombre} ({g:.2f} + {medio:.2f} > {tope:.2f} $eq)"
+            return False, con_liberacion(f"presupuesto de {nombre} ({g:.2f} + {medio:.2f} > {tope:.2f} $eq)", talla, registros, ahora, p)
     return True, "ok"
 
 

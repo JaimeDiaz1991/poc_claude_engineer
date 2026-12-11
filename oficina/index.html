@@ -105,6 +105,7 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 let S=null,modoCol="",huella="",modoPrev="",nitroPrev=null;
+function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
 function traducir(d){
  const m=d.motivo||"";
  if(d.modo==="bloqueado")return["Ticket "+d.ticket+" bloqueado, lo devuelvo a la cola",m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
@@ -113,8 +114,8 @@ function traducir(d){
  if(d.modo==="durmiendo"){
   const q=m.match(/presupuesto de (día|ventana de 5 h|semana) \(([\d.]+) \+ ([\d.]+) > ([\d.]+)/);
   if(q){const g=+q[2],med=+q[3],tope=+q[4],c=q[1]==="día"?"hoy":q[1]==="semana"?"esta semana":"la ventana de 5 h";
-   if(g>tope)return["Zzz… me he pasado del presupuesto de "+c,"Gastado "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq. Reviso Jira en cada pasada"];
-   return["Zzz… el siguiente ticket (~"+med.toFixed(2)+" $eq) no cabe en lo que queda de "+c,"Llevo "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq. Reviso Jira en cada pasada"];}
+   if(g>tope)return["Zzz… me he pasado del presupuesto de "+c,"Gastado "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq."+(liberacion(m)?" Se libera "+liberacion(m)+".":" Reviso Jira en cada pasada")];
+   return["Zzz… el siguiente ticket (~"+med.toFixed(2)+" $eq) no cabe en lo que queda de "+c,"Llevo "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq."+(liberacion(m)?" Se libera "+liberacion(m)+".":" Reviso Jira en cada pasada")];}
   if(/descanso/.test(m))return["Zzz… descanso entre tickets","Me lo he ganado"];
   return["Zzz… espero: "+m,""];}
  if(d.modo==="ocioso")return["Todo al día, me echo una siesta","No hay tickets pendientes"];
@@ -149,7 +150,7 @@ function bloqueCuota(c){
 function bloqueDespachador(m,ds){
  if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>';
  const f=m.map(x=>[x[1],+x[2],+x[3]]),sob=f.some(r=>r[1]>r[2]),cer=f.some(r=>r[1]>=.8*r[2]);
- const v=sob?(ds.nitro?"🚀 Nitro: sin límite de ritmo":"⏸ Ritmo agotado: espera"):cer?"Cerca del ritmo":"✓ Con margen";
+ const v=sob?(ds.nitro?"🚀 Nitro: sin límite de ritmo":"⏸ Ritmo agotado"+(liberacion(ds.motivo)?": se libera "+liberacion(ds.motivo):": espera")):cer?"Cerca del ritmo":"✓ Con margen";
  const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana","de "+t.toFixed(2)+" $eq",g>t&&!ds.nitro?"#f59e0b":"#64748b")).join("");
  return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage.</div>`}
 function pintar(){

@@ -242,6 +242,11 @@ def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
     assert '"X-Oficina":"1"' in h and "S.despachador.nitro" in h or "ds.nitro" in h
 
 
+def test_pagina_muestra_cuando_se_libera_el_presupuesto():
+    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert "se libera" in html and "Se libera" in html and "liberacion(ds.motivo)" in html  # ARQ-137
+
+
 def test_pagina_presupuesto_en_dos_bloques_con_anillos():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
     assert "Cuota de Claude (/usage)" in html and ">Despachador<" in html  # dos bloques separados
