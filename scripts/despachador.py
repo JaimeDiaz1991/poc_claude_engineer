@@ -1545,16 +1545,19 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     r = api("GET", "/rest/api/3/search/jql", params={
         "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority", "maxResults": "100"})
     candidatos = []
+    saltados: list[str] = []
     for i in r["issues"]:
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
         if not bloqueantes:
             bloqueantes = dependencias_textuales_pendientes(i["key"], i["fields"].get("description") or "")
         if bloqueantes:
-            log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
+            saltados.append(f"{i['key']}←{','.join(bloqueantes)}")
         else:
             candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", []),
                                "descripcion": i["fields"].get("description"),
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
+    if saltados:  # ARQ-163: una sola línea por pasada
+        log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
     if solo_opencode:
         candidatos = [c for c in candidatos if not es_prioridad_maxima(c) and apto_opencode(c["etiquetas"], c["descripcion"])
                       and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
@@ -2471,6 +2474,72 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
     ))
 
 
+LATIDO = LOGS / "latido.json"
+_PASADA: dict = {}  # resultado/motivo/ticket de la pasada en curso (lo rellena main para el latido)
+
+
+def _marca(resultado: str, motivo: str = "", ticket: str = "") -> None:
+    _PASADA.update(resultado=resultado, motivo=motivo, ticket=ticket)
+
+
+def escribir_latido(inicio: dt.datetime, resultado: str, motivo: str = "", ticket: str = "", traza: str = "",
+                    ruta: Optional[Path] = None, fin: Optional[dt.datetime] = None) -> None:
+    """ARQ-163: latido atómico (tmp + replace) de la pasada. Nunca propaga errores."""
+    ruta = ruta or LATIDO
+    try:
+        version = (RAIZ_DESPACHADOR / "VERSION").read_text().strip()
+    except OSError:
+        version = ""
+    datos = {"inicio": inicio.isoformat(timespec="seconds"),
+             "fin": (fin or dt.datetime.now()).isoformat(timespec="seconds"),
+             "resultado": resultado, "motivo": (motivo or "")[:300], "ticket": ticket or "",
+             "version": version, "traza": (traza or "")[-1500:]}
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ruta.with_name(ruta.name + ".tmp")
+        tmp.write_text(json.dumps(datos, ensure_ascii=False))
+        os.replace(tmp, ruta)
+    except OSError as e:
+        log(f"Aviso: no pude escribir el latido ({e}).")
+
+
+def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
+    """Ejecuta main() y deja el latido; si hay excepción lo escribe como «error» y la relanza."""
+    if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular")):
+        return main(reloj)
+    import traceback
+    inicio = dt.datetime.now()
+    _PASADA.clear()
+    try:
+        previo = json.loads(LATIDO.read_text()).get("resultado")
+    except (OSError, ValueError, AttributeError):
+        previo = None
+    try:
+        rc = main(reloj)
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except Exception as e:
+        escribir_latido(inicio, "error", f"{type(e).__name__}: {e}", _PASADA.get("ticket", ""), traceback.format_exc())
+        if previo != "error":
+            try:
+                import informe_consumo
+                informe_consumo.notificar("Despachador caído: ", f"{type(e).__name__}: {e}"[:200],
+                                          config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+            except Exception:
+                pass
+        raise
+    resultado = _PASADA.get("resultado") or ("sin_tickets" if rc == 0 else "error")
+    escribir_latido(inicio, resultado, _PASADA.get("motivo", ""), _PASADA.get("ticket", ""))
+    if resultado == "error" and previo != "error":
+        try:
+            import informe_consumo
+            informe_consumo.notificar("Despachador caído: ", (_PASADA.get("motivo") or "pasada con error")[:200],
+                                      config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+        except Exception:
+            pass
+    return rc
+
+
 def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
@@ -2519,6 +2588,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         config = config_despachador.cargar(RUTA_CONFIG, os.environ)
     except config_despachador.ErrorConfig as e:
         log(f"Configuración incorrecta, no arranco: {e}")
+        _marca("error", f"Configuración incorrecta: {e}")
         return 1
     presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     registros = leer_consumo(CONSUMO)
@@ -2531,6 +2601,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         motivo = "Hay una sesión interactiva de Claude abierta: no arranco nada."
     if motivo:
         log(motivo)
+        _marca("pausa", motivo)
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
@@ -2539,11 +2610,13 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if "--simular" not in sys.argv:
         recoger_huerfanos()
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
+        _marca("pausa", f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
         return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
     if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
+        _marca("espera", "Ollama no responde")
         return 0
     nitro = nitro_activo()
     if nitro:
@@ -2552,11 +2625,16 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera)
     if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
             and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
+        _marca("espera", espera.get("motivo") or "presupuesto")
         return intentar_con_opencode(config, registros, ahora)  # el presupuesto no deja lanzar Claude
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
     if t is None:
+        if espera.get("motivo"):
+            _marca("espera", espera["motivo"])
+        else:
+            _marca("sin_tickets")
         return 0
     log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
     if "--simular" in sys.argv:
@@ -2567,8 +2645,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     ruta, rama = None, ""
     t["modelo"] = config.modelo
     if not reclamar_seguro(t):
+        _marca("bloqueado", "No pude reclamar el ticket", t["clave"])
         return 1
     anotar_presupuesto(t)
+    _marca("bloqueado", "", t["clave"])
     final, verificado = "fallo", False
     try:
         ruta, rama = preparar_worktree(t)
@@ -2579,12 +2659,15 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         version, url_pr = publicar(t, ruta, rama, datos)
         cerrar_en_jira(t, version, url_pr)
         final = "ok"
+        _marca("hecho", f"v{version} {url_pr}", t["clave"])
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorLimiteUso as e:
         final = "limite"
+        _marca("pausa", f"Límite de uso con {t['clave']}", t["clave"])
         soltar_por_limite(t, e)
         return 0
     except Exception as e:
+        _marca("bloqueado", str(e), t["clave"])
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1
     finally:
@@ -2596,4 +2679,4 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main_con_latido())

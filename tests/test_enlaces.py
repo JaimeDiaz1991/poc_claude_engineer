@@ -46,7 +46,7 @@ def test_siguiente_ticket_salta_el_bloqueado(monkeypatch, capsys):
 
     monkeypatch.setattr(d, "api", api)
     assert d.siguiente_ticket()["clave"] == "ARQ-29"
-    assert "Salto ARQ-27: bloqueado por ARQ-17" in capsys.readouterr().out
+    assert "ARQ-27←ARQ-17" in capsys.readouterr().out
 
 
 def test_claves_citadas_como_dependencia():
@@ -79,7 +79,7 @@ def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
 
     monkeypatch.setattr(d, "api", api)
     assert d.siguiente_ticket()["clave"] == "ARQ-29"
-    assert "Salto BOLO-157: bloqueado por ARQ-9" in capsys.readouterr().out
+    assert "BOLO-157←ARQ-9" in capsys.readouterr().out
 
 
 # ARQ-142: ventanas reales de /usage

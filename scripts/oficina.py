@@ -33,6 +33,7 @@ NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
 HOY_DESDE = RAIZ / "logs" / "hoy-desde"          # ARQ-143: mismas señales que scripts/despachador.py
 SIN_TOPE_DIA = RAIZ / "logs" / "sin-tope-diario"
+LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
@@ -193,6 +194,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "consumo": consumo,
         "cuota": leer_cuota(),
         "limite": leer_limite(),
+        "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
@@ -311,6 +313,25 @@ def leer_hoy_desde(ruta: Optional[Path] = None) -> str:
     except (OSError, ValueError):
         return ""
     return t.isoformat(timespec="seconds") if t.date() == dt.datetime.now().date() else ""
+
+
+def leer_latido(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None,
+                trabajando: bool = False) -> Optional[dict]:
+    """ARQ-163: latido del despachador con sus avisos: «error» si la última pasada falló,
+    «viejo» si hace más de 25 min y no hay agente trabajando."""
+    ruta = LATIDO if ruta is None else ruta
+    ahora = ahora or dt.datetime.now()
+    try:
+        c = json.loads(ruta.read_text())
+        fin = dt.datetime.fromisoformat(c["fin"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(c, dict):
+        return None
+    viejo = (ahora - fin) > dt.timedelta(minutes=25) and not trabajando
+    return {"fin": fin.isoformat(timespec="seconds"), "resultado": c.get("resultado"),
+            "motivo": str(c.get("motivo") or "")[:300], "ticket": c.get("ticket") or "",
+            "error": c.get("resultado") == "error", "viejo": viejo}
 
 
 def leer_limite(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None) -> Optional[dict]:

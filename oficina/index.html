@@ -64,6 +64,7 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 <h1>Oficina de agentes</h1>
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
+<div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -129,6 +130,8 @@ function tick(){
  let r=Math.max(0,Math.round((sig-now)/1000));
  $("cd").textContent=dos(Math.floor(r/60))+":"+dos(r%60);
  const an=$("avisonitro");an.hidden=!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando");if(!an.hidden)an.textContent="🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")";
+ const al=$("avisolatido"),lt=S.latido,hh=x=>{const q=new Date(x);return dos(q.getHours())+":"+dos(q.getMinutes())};
+ al.hidden=!(lt&&(lt.error||lt.viejo));if(!al.hidden){const e=lt.error;al.style.border="2px solid "+(e?"#ef4444":"#f59e0b");al.textContent=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)"}
  const frac=Math.min(1,r/ds.intervalo);$("ring").style.strokeDashoffset=326.7*(1-frac);
  const despierto=ds.modo==="trabajando"||ds.modo==="celebrando"||r<=15;
  $("bell").textContent=r<=15?"🔔":"⏰";
@@ -192,7 +195,7 @@ function anunciar(){const ds=S.despachador;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.cuota,S.limite,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
+  const h=JSON.stringify([S.despachador,S.consumo,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick()}
  catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
