@@ -1668,6 +1668,43 @@ def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
     return [c for c in candidatos if (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
 
 
+ETIQUETA_ARREGLA_MAIN = "arregla-main"
+
+
+def main_en_rojo(proyecto: Proyecto, ejecutar: Optional[Callable] = None) -> str:
+    """ARQ-167: URL del último run de push a main si concluyó en failure; "" si no o si gh falla
+    (entonces no se filtra). Mismo workflow que _publicar_lo_fusionado."""
+    ejecutar = ejecutar or sh_resultado
+    ruta = proyecto.repo
+    workflow = WORKFLOW_PUBLICAR if publica_en_actions(ruta) else ARCHIVO_CI
+    try:
+        codigo, salida, error = ejecutar("gh", "run", "list", "--workflow", workflow, "--branch", "main",
+                                         "--event", "push", "--limit", "1",
+                                         "--json", "conclusion,url", cwd=ruta)
+        runs = json.loads(salida or "[]") if codigo == 0 else None
+    except Exception as e:  # noqa: BLE001
+        codigo, error, runs = -1, str(e), None
+    if not isinstance(runs, list):
+        log(f"{proyecto.clave}: no pude consultar el CI de main ({(error or '')[:120]}); no filtro")
+        return ""
+    if runs and isinstance(runs[0], dict) and runs[0].get("conclusion") == "failure":
+        return runs[0].get("url") or "sin URL"
+    return ""
+
+
+def filtrar_main_en_rojo(candidatos: list[dict], ejecutar: Optional[Callable] = None) -> list[dict]:
+    """Descarta los candidatos de proyectos con main en rojo, salvo los con etiqueta arregla-main."""
+    rojos: dict[str, str] = {}
+    for clave in {c["clave"].rsplit("-", 1)[0] for c in candidatos}:
+        if clave in PROYECTOS:
+            url = main_en_rojo(PROYECTOS[clave], ejecutar)
+            if url:
+                rojos[clave] = url
+                log(f"{clave} en pausa: main en rojo ({url})")
+    return [c for c in candidatos if c["clave"].rsplit("-", 1)[0] not in rojos
+            or ETIQUETA_ARREGLA_MAIN in (c["etiquetas"] or [])]
+
+
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None) -> dict | None:
@@ -1689,6 +1726,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
+    candidatos = filtrar_main_en_rojo(candidatos)
     if solo_opencode:
         candidatos = [c for c in candidatos if not es_prioridad_maxima(c) and apto_opencode(c["etiquetas"], c["descripcion"])
                       and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]

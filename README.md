@@ -161,6 +161,7 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 - **Equivalencia $eq → % de cuota Pro: pendiente de medir.** Anota el % semanal de Ajustes > Uso al empezar y al acabar una semana, sin uso interactivo (o descontándolo), y divide la diferencia entre los $eq de `consumo.jsonl` en esas fechas.
 - Los presupuestos, el reinicio semanal, el descanso entre tickets y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
 - El agente usa el modelo configurado (`sonnet` por defecto), recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
+- **Main en rojo (ARQ-167)**: antes de elegir, `siguiente_ticket` consulta con `gh run list --branch main --event push --limit 1` el último run de `publicar.yml` (o `ci.yml`) de cada proyecto. Si concluyó en `failure`, descarta sus candidatos salvo los que tengan la etiqueta `arregla-main` (ponla en el ticket que arregla main), escribe «BOLO en pausa: main en rojo (url)» y no bloquea ningún ticket. Si `gh` falla, no filtra y lo anota en el log.
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
 
