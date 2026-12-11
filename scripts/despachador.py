@@ -192,6 +192,10 @@ CONFIG_JIRA_CLI = Path.home() / ".config" / ".jira" / ".config.yml"
 # de la ruleset de main: si se renombra allí, hay que cambiarlo aquí y en la ruleset.
 CHECKS_REQUERIDOS = ("tests",)
 WORKFLOW_CI = "Tests"                                    # `name:` de ci.yml (filtra checks homónimos)
+# Workflow de cada check requerido conocido (los checks homónimos de otro workflow no cuentan).
+# Un check que no esté aquí no se filtra por workflow.
+WORKFLOW_DE_CHECK = {"tests": WORKFLOW_CI, "revision-claude": "Revisión Claude", "a11y": "Tests"}
+CHECK_REVISION = "revision-claude"                       # el revisor externo (ver revision-claude.yml)
 TIEMPO_MAX_FUSION = 25 * 60                              # segundos esperando a que se fusione
 ESPERA_APARICION_CHECKS = 3 * 60                         # si el check no aparece: el CI no arrancó
 INTERVALO_SONDEO = 15
@@ -863,22 +867,32 @@ def _inicio_check(c: dict) -> tuple[bool, str]:
     return en_cola, inicio
 
 
-def clasificar_checks(checks: list[dict], requeridos=CHECKS_REQUERIDOS,
-                      workflow: str = WORKFLOW_CI) -> tuple[str, list[dict]]:
+def _workflow_de(nombre: str) -> Optional[str]:
+    """Workflow esperado del check `nombre`, o None si no se filtra por workflow."""
+    return WORKFLOW_DE_CHECK.get(nombre)
+
+
+def clasificar_checks(checks: list[dict], requeridos=CHECKS_REQUERIDOS) -> tuple[str, list[dict]]:
     """Devuelve ("ok" | "fallo" | "pendiente", checks problemáticos). Solo cuentan los requeridos,
-    y solo si vienen del workflow de CI (un check homónimo de otro workflow no cuenta).
+    y solo si vienen de su workflow (un check homónimo de otro workflow no cuenta; ver WORKFLOW_DE_CHECK).
 
     Si un requerido aparece varias veces (re-run), manda el más reciente.
+    `revision-claude` cancelado (p. ej. por una concurrencia al hacer push) es PENDIENTE, no fallo:
+    se relanza solo. Para el resto, `cancel` cuenta como fallo.
     """
     fallos, pendientes = [], []
     for nombre in requeridos:
-        propios = [c for c in checks if c.get("name") == nombre and c.get("workflow") == workflow]
+        workflow = _workflow_de(nombre)
+        propios = [c for c in checks if c.get("name") == nombre
+                   and (workflow is None or c.get("workflow") == workflow)]
         if not propios:
             pendientes.append({"name": nombre, "bucket": "ausente", "link": ""})
             continue
         ultimo = max(propios, key=_inicio_check)
         bucket = ultimo.get("bucket")
-        if bucket in ("fail", "cancel"):
+        if bucket == "cancel" and nombre == CHECK_REVISION:
+            pendientes.append(ultimo)
+        elif bucket in ("fail", "cancel"):
             fallos.append(ultimo)
         elif bucket not in ("pass", "skipping"):
             pendientes.append(ultimo)
@@ -967,12 +981,22 @@ def cambios_pedidos(datos: dict) -> Optional[dict]:
     return pedidas[-1] if pedidas else None
 
 
+def id_de_run(link: str) -> str:
+    """https://github.com/o/r/actions/runs/123/job/4 → "123" ("" si el enlace no trae el run)."""
+    m = re.search(r"/actions/runs/(\d+)", link or "")
+    return m.group(1) if m else ""
+
+
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
                    dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
+                   requeridos=CHECKS_REQUERIDOS,
                    al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None) -> str:
     """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
 
     - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
+    - `revision-claude` en rojo SIN review que pida cambios sobre el head (el bot falló sin revisar) se
+      relanza UNA vez (`gh run rerun --failed`); si vuelve a fallar: ErrorFusion «la revisión externa falló
+      sin revisar» (no ErrorCI, no es culpa del código).
     - Una review CHANGES_REQUESTED sobre el commit actual lanza ErrorCambiosPedidos (ver cambios_pedidos).
     - Si el check requerido no aparece en ESPERA_APARICION_CHECKS: «el CI no arrancó».
     - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
@@ -986,6 +1010,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     reloj = reloj or time.monotonic
     inicio = reloj()
     fusionado_por_mi = False
+    relanzado = False       # ¿ya se relanzó revision-claude?
+    inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
         if isinstance(datos, dict):
@@ -1004,10 +1030,26 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
         transcurrido = reloj() - inicio
         if isinstance(checks, list):
-            resultado, problemas = clasificar_checks(checks)
+            resultado, problemas = clasificar_checks(checks, requeridos)
             if resultado == "fallo":
                 enlaces = ", ".join(f"{c.get('name')}: {c.get('link') or '(sin enlace)'}" for c in problemas)
-                raise ErrorCI(f"Falló el CI del PR {url_pr} → {enlaces}")
+                otros = [c for c in problemas if c.get("name") != CHECK_REVISION]
+                if otros:
+                    raise ErrorCI(f"Falló el CI del PR {url_pr} → {enlaces}")
+                rev = problemas[0]  # solo falla revision-claude y no hay review de cambios sobre el head
+                if relanzado and rev.get("startedAt") == inicio_relanzado and rev.get("bucket") == "fail":
+                    resultado = "pendiente"  # todavía se ve el intento viejo: esperar al nuevo
+                elif not relanzado and id_de_run(rev.get("link", "")):
+                    relanzado, inicio_relanzado = True, rev.get("startedAt") or ""
+                    codigo, _, error = ejecutar("gh", "run", "rerun", id_de_run(rev["link"]), "--failed", cwd=cwd)
+                    if codigo == 0:
+                        log(f"revision-claude falló sin revisar en {url_pr}: relanzado una vez.")
+                        resultado = "pendiente"
+                    else:
+                        log(f"No pude relanzar revision-claude (código {codigo}): {error[-200:]}")
+                if resultado == "fallo":
+                    raise ErrorFusion(f"la revisión externa falló sin revisar en {url_pr} → "
+                                      f"{rev.get('link') or '(sin enlace)'}")
             if resultado == "ok" and al_pasar_checks and not fusionado_por_mi:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
@@ -1061,7 +1103,10 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
         if isinstance(reglas, list) and descarta_reviews_al_push(reglas):
             log("AVISO: la ruleset de main tiene dismiss_stale_reviews_on_push: tras el push de una vuelta GitHub "
                 "descartará la review CHANGES_REQUESTED y podría fusionar con `tests` en verde sin esperar al revisor.")
-        puerta = isinstance(reglas, list) and set(CHECKS_REQUERIDOS) <= checks_requeridos_en_reglas(reglas)
+        exigidos = checks_requeridos_en_reglas(reglas) - {None} if isinstance(reglas, list) else set()
+        puerta = set(CHECKS_REQUERIDOS) <= exigidos
+        # Se espera a lo mismo que exige la ruleset (lo que necesita el deploy + revision-claude), no solo a «tests»
+        requeridos = tuple(CHECKS_REQUERIDOS) + tuple(sorted(exigidos - set(CHECKS_REQUERIDOS)))
 
         if puerta:
             codigo, salida, error = ejecutar("gh", "pr", "merge", url_pr, "--auto", "--squash",
@@ -1076,7 +1121,7 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
         else:
             log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
-        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, al_pasar_checks=al_pasar)
+        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar)
     except ErrorCambiosPedidos:
         raise  # el PR sigue abierto: lo corrige el bucle de publicar() (ni cierre ni borrado de rama)
     except Exception as e:
