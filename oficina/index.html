@@ -139,14 +139,23 @@ function tick(){
 }
 function anillo(pct,centro,nombre,sub,color){const C=138.2,p=Math.max(0,Math.min(100,pct));
  return`<div style="text-align:center;width:72px"><svg width="64" height="64" viewBox="0 0 56 56" role="img" aria-label="${esc(nombre)}: ${esc(centro)}, ${esc(sub)}"><circle cx="28" cy="28" r="22" fill="none" stroke="var(--line)" stroke-width="6"/><circle cx="28" cy="28" r="22" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(p*C/100).toFixed(1)} ${C}" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">${esc(centro)}</text></svg><div style="font-size:11px;font-weight:600">${esc(nombre)}</div><div class="mut" style="font-size:10px">${esc(sub)}</div></div>`}
-function bloqueCuota(c){
- if(!c||(c.sesion===undefined&&c.semana===undefined))return'<div class="mut" style="font-size:11px">Sin dato todavía. Se rellena solo cuando hay una sesión de Claude Code abierta.</div>';
+function hora(iso){const t=new Date(iso),ahora=new Date(),h=t.toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"});
+ return t.toDateString()===ahora.toDateString()?"a las "+h:"el "+t.toLocaleDateString("es-ES",{day:"numeric",month:"short"})+" a las "+h}
+function bloqueCuota(c,lim){
+ // un límite alcanzado solo manda si es más reciente que el dato de /usage (si no, /usage ya lo refleja)
+ const usa=lim&&!(c&&c.anotado&&Date.parse(c.anotado)>Date.parse(lim.detectado||0));
+ const aviso=usa?`<div style="font-size:12px;font-weight:600;margin:2px 0 6px;color:#ef4444">⛔ Límite ${lim.tipo==="5h"?"de 5 h":lim.tipo==="semana"?"semanal":"de uso"} alcanzado · se reinicia ${esc(hora(lim.reinicio))}</div>`:"";
+ const d={...(c||{})};
+ if(usa&&lim.tipo==="5h"){d.sesion=100;d.reinicio_sesion=hora(lim.reinicio).replace(/^a las /,"")}
+ if(usa&&lim.tipo==="semana"){d.semana=100;d.reinicio_semana=hora(lim.reinicio).replace(/^a las /,"")}
+ const hay=d.sesion!==undefined||d.semana!==undefined;
+ if(!hay)return aviso+'<div class="mut" style="font-size:11px">Sin dato todavía. Se rellena solo cuando hay una sesión de Claude Code abierta.</div>';
  const col=v=>v>=95?"#ef4444":v>=80?"#f59e0b":"#10b981";
- const h=(Date.now()-Date.parse(c.anotado))/3600000,viejo=!(h<6);
- const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>c[k]!==undefined).map(([k,n])=>anillo(c[k],Math.round(c[k])+" %",n,c["reinicio_"+k]?"se reinicia "+c["reinicio_"+k]:"",viejo?"#94a3b8":col(c[k]))).join("");
+ const h=(Date.now()-Date.parse(c&&c.anotado||lim&&lim.detectado))/3600000,viejo=!(h<6)&&!usa;
+ const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>d[k]!==undefined).map(([k,n])=>anillo(d[k],Math.round(d[k])+" %",n,d["reinicio_"+k]?"se reinicia "+d["reinicio_"+k]:"",viejo?"#94a3b8":col(d[k]))).join("");
  const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d";
- const origen=c.origen==="manual"?"Anotado a mano":"Leído de Claude Code";
- return`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">${origen} ${hace}${viejo?" · desactualizado":""}</div>`}
+ const origen=usa?"Límite alcanzado (lo detectó el despachador)":c.origen==="manual"?"Anotado a mano":"Leído de Claude Code";
+ return aviso+`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">${origen} ${hace}${viejo?" · desactualizado":""}</div>`}
 function bloqueDespachador(m,ds){
  if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>';
  const sin=!!ds.sin_tope_diario,f=m.map(x=>[x[1],+x[2],+x[3]]),cuentan=f.filter(r=>!(sin&&r[0]==="hoy")),sob=cuentan.some(r=>r[1]>r[2]),cer=cuentan.some(r=>r[1]>=.8*r[2]);
@@ -164,7 +173,7 @@ function pintar(){
   $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
  const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro";
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
- $("cuota").innerHTML=bloqueCuota(S.cuota);
+ $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
  const trab=ds.modo==="trabajando";
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
@@ -183,7 +192,7 @@ function anunciar(){const ds=S.despachador;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.cuota,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
+  const h=JSON.stringify([S.despachador,S.consumo,S.cuota,S.limite,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick()}
  catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;

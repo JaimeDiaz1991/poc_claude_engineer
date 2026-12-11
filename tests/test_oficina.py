@@ -148,6 +148,7 @@ def servidor(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "CUOTA", tmp_path / "logs" / "cuota.json")
     monkeypatch.setattr(oficina, "HOY_DESDE", tmp_path / "logs" / "hoy-desde")
     monkeypatch.setattr(oficina, "SIN_TOPE_DIA", tmp_path / "logs" / "sin-tope-diario")
+    monkeypatch.setattr(oficina, "LIMITE_USO", tmp_path / "logs" / "limite.json")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), oficina.Manejador)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv.server_address[1]
@@ -255,6 +256,28 @@ def test_post_hoy_cabecera_y_cuerpo(servidor):
     assert status == 200 and j.loads(cuerpo)["hoy_desde"] and oficina.HOY_DESDE.exists()
     status, cuerpo = _post(servidor, "/hoy", j.dumps({"ignorar": True}))
     assert status == 200 and j.loads(cuerpo)["sin_tope_diario"] is True and oficina.SIN_TOPE_DIA.exists()
+
+
+def test_leer_limite_activo_pasado_o_invalido(tmp_path):
+    import json as j
+    f = tmp_path / "limite.json"
+    ahora = dt.datetime(2026, 12, 11, 16, 30)
+    assert oficina.leer_limite(f, ahora) is None                                   # sin fichero
+    f.write_text(j.dumps({"tipo": "5h", "detectado": "2026-12-11T16:20:00", "reinicio": "2026-12-11T19:00:00",
+                          "hasta": "2026-12-11T19:05:00"}))
+    assert oficina.leer_limite(f, ahora) == {"tipo": "5h", "detectado": "2026-12-11T16:20:00",
+                                             "reinicio": "2026-12-11T19:00:00", "origen": "limite"}
+    assert oficina.leer_limite(f, dt.datetime(2026, 12, 11, 19, 0)) is None        # ya llegó el reinicio
+    f.write_text(j.dumps({"tipo": "semana", "detectado": "x", "reinicio": None, "hasta": "2026-12-18T16:05:00"}))
+    assert oficina.leer_limite(f, ahora)["reinicio"] == "2026-12-18T16:05:00"       # sin reinicio exacto: la pausa
+    for malo in ('{"tipo": "otra", "hasta": "2026-12-18T16:05:00"}', "[]", "basura", '{"tipo": "5h"}'):
+        f.write_text(malo)
+        assert oficina.leer_limite(f, ahora) is None
+
+
+def test_pagina_muestra_limite_alcanzado_en_la_cuota():
+    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert "S.limite" in html and "alcanzado · se reinicia" in html and "lo detectó el despachador" in html  # ARQ-144
 
 
 def test_estado_incluye_nitro(tmp_path, monkeypatch):

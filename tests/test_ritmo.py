@@ -166,7 +166,10 @@ class TestLimiteDeUso(unittest.TestCase):
                          T(2026, 12, 4, 12, 55))
         self.assertEqual(d.hora_de_reinicio("resets 3:50am", T(2026, 12, 5, 3, 1)), T(2026, 12, 5, 3, 55))
         self.assertEqual(d.hora_de_reinicio("resets 9pm", T(2026, 12, 5, 22)), T(2026, 12, 6, 21, 5))
-        self.assertEqual(d.hora_de_reinicio("resets Dec 11, 9am", ahora), ahora + dt.timedelta(hours=6))
+        # ARQ-144: con fecha ya se entiende (antes caía en 6 h)
+        self.assertEqual(d.hora_de_reinicio("resets Dec 11, 9am", ahora), T(2026, 12, 11, 9, 5))
+        self.assertEqual(d.hora_de_reinicio("You've hit your weekly limit · resets Dec 18, 4pm (Europe/Madrid)", ahora),
+                         T(2026, 12, 18, 16, 5))
         self.assertEqual(d.hora_de_reinicio("???", ahora), ahora + dt.timedelta(hours=6))
 
     def _lanzar(self, salida_claude: dict, escribe_resultado: bool):
