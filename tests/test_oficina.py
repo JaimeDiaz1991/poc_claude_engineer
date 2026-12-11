@@ -145,6 +145,7 @@ import pytest  # noqa: E402
 @pytest.fixture
 def servidor(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "NITRO", tmp_path / "logs" / "nitro")
+    monkeypatch.setattr(oficina, "CUOTA", tmp_path / "logs" / "cuota.json")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), oficina.Manejador)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv.server_address[1]
@@ -193,6 +194,38 @@ def test_post_nitro_cuerpo_invalido_es_400(servidor, cuerpo):
     assert not oficina.NITRO.exists()
 
 
+def test_guardar_y_leer_cuota_manual(tmp_path):
+    f = tmp_path / "logs" / "cuota.json"
+    assert oficina.leer_cuota(f) is None
+    ahora = dt.datetime(2026, 12, 11, 15, 0)
+    c = oficina.guardar_cuota({"sesion": 1, "semana": 99, "reinicio_semana": " vie 11 dic 16:00 "}, f, ahora)
+    assert c["semana"] == 99.0 and c["sesion"] == 1.0 and c["origen"] == "manual"
+    assert c["anotado"] == "2026-12-11T15:00:00" and c["reinicio_semana"] == "vie 11 dic 16:00"
+    assert oficina.leer_cuota(f) == c
+
+
+@pytest.mark.parametrize("datos", [{}, [], None, {"semana": 101}, {"semana": -1}, {"semana": "99"},
+                                   {"sesion": True}, {"otra": 5}])
+def test_guardar_cuota_invalida_lanza_error(tmp_path, datos):
+    with pytest.raises(ValueError):
+        oficina.guardar_cuota(datos, tmp_path / "cuota.json")
+    assert not (tmp_path / "cuota.json").exists()
+
+
+def test_post_cuota_guarda_y_estado_la_expone(servidor):
+    import json as j
+    status, cuerpo = _post(servidor, "/cuota", j.dumps({"semana": 99, "sesion": 1}))
+    assert status == 200 and j.loads(cuerpo)["semana"] == 99.0
+    assert oficina.leer_cuota()["origen"] == "manual"
+
+
+def test_post_cuota_sin_cabecera_es_403_y_invalida_es_400(servidor):
+    assert _post(servidor, "/cuota", '{"semana": 5}', {"Content-Type": "application/json"})[0] == 403
+    assert _post(servidor, "/cuota", '{"semana": 500}')[0] == 400
+    assert _post(servidor, "/cuota", "{roto")[0] == 400
+    assert oficina.leer_cuota() is None
+
+
 def test_estado_incluye_nitro(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "NITRO", tmp_path / "nitro")
     monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
@@ -209,15 +242,16 @@ def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
     assert '"X-Oficina":"1"' in h and "S.despachador.nitro" in h or "ds.nitro" in h
 
 
-def test_pagina_presupuesto_es_tabla_con_veredicto_sin_rojo_ni_porcentajes():
+def test_pagina_presupuesto_en_dos_bloques_con_anillos():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
-    panel = html.split('$("bars")')[1].split("\n")[0]
-    assert "Math.min(100," in panel                        # la barra nunca pasa del 100 %
-    assert "Gastado" in panel and "Ritmo" in panel         # columnas: medido y configurado
+    assert "Cuota de Claude (/usage)" in html and ">Despachador<" in html  # dos bloques separados
+    assert "stroke-dasharray" in html and "Math.min(100" in html           # anillos que nunca pasan del 100 %
+    assert "Anotado a mano" in html and "desactualizado" in html           # la cuota real es manual y lleva fecha
+    assert '"/cuota"' in html and '"X-Oficina":"1"' in html
     for veredicto in ("Con margen", "Cerca del ritmo", "Ritmo agotado", "Nitro: sin límite de ritmo"):
-        assert veredicto in panel                          # una línea de estado en palabras
-    assert "no es la cuota de /usage" in panel
-    assert "#ef4444" not in panel and "Math.round" not in panel  # sin rojo ni porcentajes
+        assert veredicto in html
+    assert "No es tu cuota de /usage" in html
+    assert "Math.round(r)" not in html and "S.cuota" in html               # sin % inventados sobre topes
 
 
 LOG_NITRO_BLOQUEADO = """[2026-12-11 11:15:25] Hay 2 tickets, pero espero: presupuesto de ventana de 5 h (4.27 + 1.03 > 4.00 $eq).
