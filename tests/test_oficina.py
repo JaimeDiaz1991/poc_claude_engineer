@@ -277,7 +277,7 @@ def test_pagina_permite_reiniciar_hoy_e_ignorar_tope_diario():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
     assert 'id="hoy-reiniciar"' in html and 'id="hoy-ignorar"' in html and '"/hoy"' in html  # ARQ-143
     assert "confirm(" in html and "ds.hoy_desde" in html and "ds.sin_tope_diario" in html
-    assert "todos los contadores empiezan de cero" in html
+    assert "empiezan de cero hoy y la semana" in html and "bloque real de Claude" in html
 
 
 def test_pagina_muestra_cuando_se_libera_el_presupuesto():

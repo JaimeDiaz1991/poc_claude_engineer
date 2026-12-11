@@ -306,13 +306,19 @@ def con_ajustes_manuales(p: "Presupuesto", ahora: dt.datetime) -> "Presupuesto":
 
 
 def ventanas_desde(ahora: dt.datetime, p: "Presupuesto") -> dict:
-    """Desde cuándo cuenta cada contador (ARQ-143). El reinicio semanal reinicia TODOS: el gasto
-    anterior a él no cuenta ni hoy ni en la ventana de 5 h. «Reiniciar hoy» solo mueve el de hoy."""
+    """Desde cuándo cuenta cada contador (ARQ-143).
+
+    - semana: el reinicio semanal de Claude (real si hay dato de /usage; si no, el de la config).
+    - hoy: medianoche, pero el reinicio semanal también lo reinicia; «Reiniciar hoy» lo mueve.
+    - 5 h: el bloque REAL de Claude (o ventana móvil sin dato). El reinicio semanal NO lo reinicia:
+      Claude mantiene su sesión de 5 h aunque cambie la semana (comprobado con /usage), así que
+      el gasto de ese bloque sigue contando para que el contador encaje con el de Claude.
+    """
     sem = p.inicio_semana or inicio_semana(ahora, p.reinicio)
     medianoche = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
     return {"semana": sem,
             "dia": max(medianoche, sem, p.hoy_desde or medianoche),
-            "5h": max(p.inicio_5h or ahora - dt.timedelta(hours=5), sem),
+            "5h": p.inicio_5h or ahora - dt.timedelta(hours=5),
             "medianoche": medianoche}
 
 
