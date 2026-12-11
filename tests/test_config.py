@@ -24,7 +24,7 @@ class TestConfig(unittest.TestCase):
     def test_fichero_del_repo_es_el_perfil_pro(self):
         cfg = c.cargar(d.RUTA_CONFIG, {})
         self.assertEqual(cfg.plan, "pro")
-        self.assertEqual(d.presupuesto_de_config(cfg), d.Presupuesto())
+        self.assertEqual(d.presupuesto_de_config(cfg), d.Presupuesto(dia_dinamico=True))
         self.assertEqual(cfg.modelo, d.MODELO_AGENTE)
 
     def test_notificar_y_ticket_tracker(self):
@@ -53,7 +53,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(self.cargar(datos, {"DESPACHADOR_PRESUPUESTO_DIA": "2"}).dia, 2)
 
     def test_api_sin_ventana_de_5h(self):
-        p = d.presupuesto_de_config(self.cargar({"plan": "api", "reinicio": "vie 09"}))
+        p = d.presupuesto_de_config(self.cargar({"plan": "api", "reinicio": "vie 09", "presupuestos": {"dia": 5}}))
         self.assertIsNone(p.ventana_5h)
         self.assertEqual(p.reinicio, (0, 0))
         ahora = T(2026, 12, 8, 12)
@@ -64,7 +64,7 @@ class TestConfig(unittest.TestCase):
     def test_descanso_configurable(self):
         r, ahora = [reg(T(2026, 12, 8, 11, 50), 0.1)], T(2026, 12, 8, 12)
         self.assertTrue(d.cabe(d.TALLAS["talla-s"], r, ahora, d.Presupuesto(descanso=5 * 60))[0])
-        self.assertFalse(d.cabe(d.TALLAS["talla-s"], r, ahora, d.Presupuesto())[0])
+        self.assertFalse(d.cabe(d.TALLAS["talla-s"], r, ahora, d.Presupuesto(descanso=20 * 60))[0])
 
     def test_errores_legibles(self):
         casos = [

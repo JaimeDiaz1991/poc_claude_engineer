@@ -30,7 +30,7 @@ PERFILES = {
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
-          "notificar", "ticket_tracker")
+          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos")
 CLAVES_PRESUPUESTOS = ("dia", "5h", "semana")
 CLAVES_TAREA = ("horario", "tope")
 CLAVES_FRANJAS = ("permitidas", "prohibidas")
@@ -62,6 +62,9 @@ class Config:
     aceptar_talla_auto: bool = False
     notificar: bool = False              # notificación macOS al pausarse el despachador
     ticket_tracker: Optional[str] = None  # ticket donde comentar las alertas de presupuesto
+    reserva_sesion_pct: float = 15.0     # ARQ-165: % de la sesión de 5 h que se deja libre (cuota real)
+    descanso_tras_fallo_minutos: float = 15.0
+    dia_explicito: bool = False          # ARQ-165: el tope diario lo fijó el usuario (si no, es dinámico)
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -169,7 +172,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     if plan == "api" and "5h" in presupuestos:
         raise ErrorConfig(f"{ruta}: presupuestos.5h: el plan «api» no tiene ventanas de cuota; quítalo")
 
-    descanso = _numero(datos.get("descanso_minutos", 20), f"{ruta}: descanso_minutos")
+    descanso = _numero(datos.get("descanso_minutos", 0), f"{ruta}: descanso_minutos")
     modelo = datos.get("modelo", "sonnet")
     if not isinstance(modelo, str) or not MODELOS.fullmatch(modelo):
         raise ErrorConfig(f"{ruta}: modelo {modelo!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
@@ -178,6 +181,10 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     reserva = _numero(datos.get("reserva_pct", 40), f"{ruta}: reserva_pct")
     if reserva > 100:
         raise ErrorConfig(f"{ruta}: reserva_pct: tiene que estar entre 0 y 100, no {reserva:g}")
+    reserva_sesion = _numero(datos.get("reserva_sesion_pct", 15), f"{ruta}: reserva_sesion_pct")
+    if reserva_sesion > 100:
+        raise ErrorConfig(f"{ruta}: reserva_sesion_pct: tiene que estar entre 0 y 100, no {reserva_sesion:g}")
+    tras_fallo = _numero(datos.get("descanso_tras_fallo_minutos", 15), f"{ruta}: descanso_tras_fallo_minutos")
     pausa_sesion = datos.get("pausa_sesion_interactiva", False)
     if not isinstance(pausa_sesion, bool):
         raise ErrorConfig(f"{ruta}: pausa_sesion_interactiva: usa true o false, no {pausa_sesion!r}")
@@ -191,14 +198,17 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     if tracker is not None and (not isinstance(tracker, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", tracker)):
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
+    dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
         if texto:
             valores[clave] = _numero_env(texto, variable)
+            dia_explicito = dia_explicito or clave == "dia"
     texto = (env.get("DESPACHADOR_REINICIO") or "").strip()
     if texto:
         valores["reinicio"] = leer_reinicio(texto, "DESPACHADOR_REINICIO")
 
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
-                  valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker)
+                  valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
+                  reserva_sesion, tras_fallo, dia_explicito)

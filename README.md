@@ -181,9 +181,23 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 | `plan` | `pro`, `max5`, `max20` o `api` | `pro` |
 | `presupuestos` | `dia`, `5h` y `semana` en $eq; solo lo que quieras cambiar del perfil | `{}` |
 | `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 16` | el del perfil |
-| `descanso_minutos` | Entre el inicio de dos tickets | 20 |
+| `descanso_minutos` | Entre el inicio de dos tickets (ARQ-165: sin descanso fijo) | 0 |
+| `descanso_tras_fallo_minutos` | Espera tras un ticket fallido | 15 |
+| `reserva_sesion_pct` | % de la sesión de 5 h que se deja libre según la cuota real | 15 |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
+
+**Frenos del ritmo (ARQ-165)**, en el orden en que se aplican (`--estado` muestra «Freno actual» con el que manda):
+
+| Freno | Cuándo frena | Por defecto |
+|---|---|---|
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato viejo se usan los topes en $eq | 15 % y 40 % |
+| Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
+| Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos» | 60 min |
+| Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |
+| 5 h y semana | Presupuestos en $eq (y su reserva) | ver perfil |
+
+Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan.
 
 | Perfil | Día | 5 h | Semana | Reinicio |
 |---|---|---|---|---|

@@ -40,7 +40,7 @@ class TestTallas(unittest.TestCase):
 
 
 class TestPresupuesto(unittest.TestCase):
-    P = d.Presupuesto(dia=6, semana=35, ventana_5h=4, reinicio=(4, 9))
+    P = d.Presupuesto(dia=6, semana=35, ventana_5h=4, reinicio=(4, 9), descanso=20 * 60)
 
     def test_inicio_semana(self):
         # sábado 5 dic 2026 → viernes 4 dic 09:00
@@ -89,12 +89,12 @@ class TestPresupuesto(unittest.TestCase):
         p = d.presupuesto_desde_env({"DESPACHADOR_PRESUPUESTO_DIA": "8,5", "DESPACHADOR_REINICIO": "jue 18"})
         self.assertEqual(p.dia, 8.5)
         self.assertEqual(p.reinicio, (3, 18))
-        self.assertEqual(d.presupuesto_desde_env({}), d.Presupuesto())
+        self.assertEqual(d.presupuesto_desde_env({}), d.Presupuesto(dia_dinamico=True))
 
 
 class TestNitro(unittest.TestCase):
     """ARQ-113: con logs/nitro se ignora el presupuesto de ritmo; sin él, todo igual."""
-    P = d.Presupuesto(dia=6, semana=35, ventana_5h=4, reinicio=(4, 9), reserva_5h=3, reserva_semana=30)
+    P = d.Presupuesto(dia=6, semana=35, ventana_5h=4, reinicio=(4, 9), reserva_5h=3, reserva_semana=30, descanso=20 * 60)
     AHORA = T(2026, 12, 5, 10)
 
     def agotados(self):
@@ -267,3 +267,253 @@ class TestDescansoReconocido(unittest.TestCase):
                     mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}):
                 self.assertEqual(d.main(), 0)
             oc.assert_not_called()
+
+
+# --- ARQ-165: cuota real, día dinámico, descanso tras fallo, encadenar ----------------------
+def reg_res(inicio, resultado, coste=0.1):
+    return {**reg(inicio, coste), "resultado": resultado}
+
+
+class TestCuotaReal(unittest.TestCase):
+    AHORA = T(2026, 12, 11, 12)
+
+    def cuota(self, minutos=5, origen="claude-code", sesion=50, semana=10):
+        return {"origen": origen, "sesion": sesion, "semana": semana,
+                "anotado": (self.AHORA - dt.timedelta(minutes=minutos)).isoformat()}
+
+    def p(self, cuota):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "cuota.json"
+            ruta.write_text(json.dumps(cuota))
+            base = d.Presupuesto(dia=50, semana=500, ventana_5h=None)
+            with mock.patch.object(d, "LIMITE_USO", Path(tmp) / "no-existe"):
+                return d.con_ventanas_reales(base, self.AHORA, ruta)
+
+    def test_fresca_se_lee(self):
+        p = self.p(self.cuota(sesion=70, semana=30))
+        self.assertEqual((p.cuota_sesion_pct, p.cuota_semana_pct), (70.0, 30.0))
+
+    def test_vieja_o_de_otro_origen_se_ignora(self):
+        for c in (self.cuota(minutos=21), self.cuota(origen="estimado")):
+            p = self.p(c)
+            self.assertEqual((p.cuota_sesion_pct, p.cuota_semana_pct), (None, None))
+            self.assertTrue(d.cabe(d.TALLAS["talla-s"], [], self.AHORA, p)[0])
+
+    def test_sesion_alta_frena_con_porcentaje(self):
+        p = self.p(self.cuota(sesion=85))
+        ok, motivo = d.cabe(d.TALLAS["talla-xs"], [], self.AHORA, p)
+        self.assertFalse(ok)
+        self.assertIn("cuota real", motivo)
+        self.assertIn("85", motivo)
+        self.assertTrue(d.cabe(d.TALLAS["talla-xs"], [], self.AHORA, self.p(self.cuota(sesion=84)))[0])
+
+    def test_semana_alta_frena(self):
+        ok, motivo = d.cabe(d.TALLAS["talla-xs"], [], self.AHORA, self.p(self.cuota(semana=60)))
+        self.assertFalse(ok)
+        self.assertIn("semana al 60", motivo)
+
+    def test_se_libera_al_reinicio_real(self):
+        p = d.Presupuesto(cuota_sesion_pct=90, inicio_5h=T(2026, 12, 11, 10))
+        self.assertEqual(d.cuando_cabe(d.TALLAS["talla-xs"], [], self.AHORA, p), T(2026, 12, 11, 15))
+
+    def test_nitro_la_ignora(self):
+        p = d.Presupuesto(cuota_sesion_pct=99)
+        self.assertEqual(d.cabe(d.TALLAS["talla-xs"], [], self.AHORA, p, nitro=True), (True, "nitro"))
+
+
+class TestDiaDinamico(unittest.TestCase):
+    # reinicio vie 16: semana desde vie 4 dic 16:00; ahora vie 11 dic 12:00 -> quedan 4 h = 1 día mínimo
+    def p(self, **k):
+        return d.Presupuesto(dia=6, semana=35, ventana_5h=None, reinicio=(4, 16), dia_dinamico=True, **k)
+
+    def test_calculo(self):
+        ahora = T(2026, 12, 8, 12)  # quedan 3 d 4 h -> 4 días
+        r = [reg(T(2026, 12, 7, 10), 11.0)]
+        self.assertAlmostEqual(d.tope_dia(r, ahora, self.p()), (35 - 11) / 4)
+
+    def test_minimo_un_dia(self):
+        self.assertAlmostEqual(d.tope_dia([], T(2026, 12, 11, 12), self.p()), 35.0)
+
+    def test_gasto_de_hoy_no_reduce_el_tope(self):
+        ahora = T(2026, 12, 8, 12)  # 4 días por delante
+        antes = d.tope_dia([], ahora, self.p())
+        hoy = d.tope_dia([reg(T(2026, 12, 8, 8), 4.0)], ahora, self.p())
+        self.assertAlmostEqual(hoy, 4.0 + (35 - 4.0) / 4)
+        self.assertAlmostEqual(antes, 35 / 4)
+
+    def test_dia_explicito_se_respeta(self):
+        p = d.Presupuesto(dia=6, semana=35, reinicio=(4, 16), dia_dinamico=False)
+        self.assertEqual(d.tope_dia([], T(2026, 12, 8, 12), p), 6)
+
+    def test_sin_tope_dia(self):
+        self.assertIsNone(d.tope_dia([], T(2026, 12, 8, 12), self.p(sin_tope_dia=True)))
+
+    def test_cabe_usa_el_tope_dinamico(self):
+        ahora = T(2026, 12, 8, 12)
+        r = [reg(T(2026, 12, 8, 1), 34.9)]  # queda 0,1 de semana: tope de hoy = 34,9 + 0,025
+        ok, motivo = d.cabe(d.TALLAS["talla-xs"], r, ahora, self.p())
+        self.assertFalse(ok)
+        self.assertIn("día", motivo)
+
+    def test_config_marca_dinamico_solo_sin_dia(self):
+        c = d.config_despachador
+        self.assertTrue(d.presupuesto_de_config(c.cargar(None, {})).dia_dinamico)
+        self.assertFalse(d.presupuesto_de_config(c.cargar(None, {"DESPACHADOR_PRESUPUESTO_DIA": "3"})).dia_dinamico)
+
+
+class TestDescansoFallo(unittest.TestCase):
+    P = d.Presupuesto(dia=50, semana=500, ventana_5h=None)
+    TALLA = d.TALLAS["talla-xs"]
+
+    def test_sin_descanso_por_defecto(self):
+        self.assertEqual(d.DESCANSO_ENTRE_TICKETS, 0)
+        r = [reg_res(T(2026, 12, 8, 11, 59), "ok")]
+        self.assertTrue(d.cabe(self.TALLA, r, T(2026, 12, 8, 12), self.P)[0])
+
+    def test_tras_fallo_espera_15_min(self):
+        r = [reg_res(T(2026, 12, 8, 11, 50), "fallo")]
+        ok, motivo = d.cabe(self.TALLA, r, T(2026, 12, 8, 12), self.P)
+        self.assertFalse(ok)
+        self.assertTrue(motivo.startswith(d.MOTIVO_DESCANSO))
+        self.assertTrue(d.cabe(self.TALLA, r, T(2026, 12, 8, 12, 5), self.P)[0])
+
+    def test_tres_fallos_pausa_60_min_con_corte(self):
+        r = [reg_res(T(2026, 12, 8, 10, m), "fallo") for m in (0, 20, 40)]
+        self.assertEqual(d.fallos_seguidos(r), 3)
+        ok, motivo = d.cabe(self.TALLA, r, T(2026, 12, 8, 11, 30), self.P)
+        self.assertFalse(ok)
+        self.assertIn("corte por fallos", motivo)
+        self.assertTrue(d.cabe(self.TALLA, r, T(2026, 12, 8, 11, 41), self.P)[0])
+
+    def test_un_exito_corta_la_racha(self):
+        r = [reg_res(T(2026, 12, 8, 8), "fallo"), reg_res(T(2026, 12, 8, 9), "ok"), reg_res(T(2026, 12, 8, 10), "fallo")]
+        self.assertEqual(d.fallos_seguidos(r), 1)
+
+
+class TestEncadenar(unittest.TestCase):
+    def correr(self, tickets, relojes=None, cabe_tras=None):
+        """Ejecuta main con N tickets simulados y devuelve cuántos se procesaron."""
+        procesados = []
+        cola = list(tickets)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = mock.MagicMock()
+            cfg.pausa_sesion_interactiva = False
+            ts = iter(relojes) if relojes else None
+
+            def procesar(t, config, registros):
+                procesados.append(t["clave"])
+                return 0, True
+
+            def siguiente(*a, **k):
+                return cola.pop(0) if cola else None
+            ahora_real = dt.datetime
+
+            class Reloj(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return next(ts) if ts else ahora_real.now(tz)
+            with mock.patch.multiple(d, LOGS=Path(tmp), PAUSA=Path(tmp) / "pausa", CONSUMO=Path(tmp) / "c.jsonl",
+                                     cargar_token=mock.DEFAULT, proponer_tallas=mock.DEFAULT, log=mock.DEFAULT,
+                                     recoger_huerfanos=mock.DEFAULT), \
+                    mock.patch.object(d, "siguiente_ticket", side_effect=siguiente), \
+                    mock.patch.object(d, "procesar_ticket", side_effect=procesar), \
+                    mock.patch.object(d.config_despachador, "cargar", return_value=cfg), \
+                    mock.patch.object(d, "presupuesto_de_config"), \
+                    mock.patch.object(d, "con_ventanas_reales", side_effect=lambda p, a: p), \
+                    mock.patch.object(d, "con_ajustes_manuales", side_effect=lambda p, a: p), \
+                    mock.patch.object(d.horarios, "en_franja", return_value=True), \
+                    mock.patch.object(d.horarios, "pausa_manual", return_value=None), \
+                    mock.patch.object(d, "nitro_activo", return_value=False), \
+                    mock.patch.object(d, "ollama_responde", return_value=True), \
+                    mock.patch.object(d.sys, "argv", ["despachador.py"]), \
+                    mock.patch.object(d.dt, "datetime", Reloj if ts else ahora_real), \
+                    mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}):
+                d.main()
+        return procesados
+
+    def ticket(self, n):
+        return {"clave": f"ARQ-{n}", "tipo": "Task", "resumen": "r", "talla": d.TALLAS["talla-xs"]}
+
+    def test_encadena_hasta_cinco(self):
+        self.assertEqual(len(self.correr([self.ticket(n) for n in range(8)])), 5)
+
+    def test_para_si_no_hay_mas_o_no_caben(self):
+        self.assertEqual(self.correr([self.ticket(1), self.ticket(2)]), ["ARQ-1", "ARQ-2"])
+        self.assertEqual(self.correr([self.ticket(1)]), ["ARQ-1"])
+
+    def test_corte_a_los_45_minutos(self):
+        base = T(2026, 12, 11, 12)
+        # now(): reloj de main, inicio_pasada, tras el 1.º (50 min: corta)
+        relojes = [base, base, base + dt.timedelta(minutes=50), base + dt.timedelta(minutes=50)] + [base] * 20
+        self.assertEqual(self.correr([self.ticket(n) for n in range(4)], relojes), ["ARQ-0"])
+
+    def test_constantes_de_pasada(self):
+        self.assertEqual(d.TICKETS_POR_PASADA, 5)
+        self.assertEqual(d.PASADA_MAX, dt.timedelta(minutes=45))
+
+
+class TestEstadoFreno(unittest.TestCase):
+    AHORA = T(2026, 12, 8, 12)
+
+    def test_ninguno(self):
+        p = d.Presupuesto(dia=50, semana=500, ventana_5h=None)
+        self.assertEqual(d.freno_actual([], self.AHORA, p), "ninguno")
+
+    def test_cuota_real_manda(self):
+        p = d.Presupuesto(cuota_sesion_pct=90)
+        self.assertIn("cuota real", d.freno_actual([], self.AHORA, p))
+
+    def test_fallos_seguidos(self):
+        r = [reg_res(T(2026, 12, 8, 11, 55), "fallo")]
+        self.assertIn("fallos seguidos", d.freno_actual(r, self.AHORA, d.Presupuesto(dia=50, semana=500)))
+
+    def test_dia_5h_y_semana(self):
+        casos = {"día": (d.Presupuesto(dia=1, semana=500, ventana_5h=None), [reg(T(2026, 12, 8, 8), 2.0)]),
+                 "5 h": (d.Presupuesto(dia=50, semana=500, ventana_5h=1), [reg(T(2026, 12, 8, 8), 2.0)]),
+                 "semana": (d.Presupuesto(dia=50, semana=1, ventana_5h=None), [reg(T(2026, 12, 7, 1), 2.0)])}
+        for nombre, (p, r) in casos.items():
+            with self.subTest(nombre):
+                self.assertTrue(d.freno_actual(r, self.AHORA, p).startswith(nombre))
+
+    def test_informe_estado_lo_muestra(self):
+        cfg = d.config_despachador.cargar(None, {})
+        with mock.patch.object(d, "CONSUMO", Path("/no/existe.jsonl")), \
+                mock.patch.object(d, "nitro_activo", return_value=False), \
+                mock.patch.object(d, "leer_pausa", return_value=None), \
+                mock.patch.object(d, "con_ventanas_reales", side_effect=lambda p, a: p):
+            texto = d.informe_estado(cfg, self.AHORA.astimezone(), self.AHORA)
+        self.assertIn("Freno actual:", texto)
+
+
+class TestConfigRitmo(unittest.TestCase):
+    def test_valores_por_defecto(self):
+        c = d.config_despachador.cargar(None, {})
+        self.assertEqual((c.descanso_minutos, c.descanso_tras_fallo_minutos, c.reserva_sesion_pct, c.reserva_pct),
+                         (0, 15, 15, 40))
+        self.assertFalse(c.dia_explicito)
+        c2 = d.config_despachador.cargar(d.RUTA_CONFIG, {})
+        self.assertEqual((c2.descanso_minutos, c2.reserva_sesion_pct), (0, 15))
+
+    def test_rangos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "c.json"
+            for dato in ({"reserva_sesion_pct": 101}, {"descanso_tras_fallo_minutos": -1}):
+                f.write_text(json.dumps(dato))
+                with self.assertRaises(d.config_despachador.ErrorConfig):
+                    d.config_despachador.cargar(f, {})
+            f.write_text(json.dumps({"presupuestos": {"dia": 3}}))
+            self.assertTrue(d.config_despachador.cargar(f, {}).dia_explicito)
+
+
+class TestOpencodeUnSoloIntento(unittest.TestCase):
+    def test_no_encadena_ni_usa_el_pipeline_de_claude(self):
+        t = {"clave": "ARQ-1", "descripcion": "", "talla": d.TALLAS["talla-xs"]}
+        with mock.patch.object(d, "ollama_responde", return_value=True), \
+                mock.patch.object(d, "siguiente_ticket", side_effect=[t, t]) as sig, \
+                mock.patch.object(d, "reclamar_seguro", return_value=False), \
+                mock.patch.object(d, "procesar_ticket") as proc, \
+                mock.patch.object(d, "log"):
+            self.assertEqual(d.intentar_con_opencode(mock.MagicMock(), [], T(2026, 12, 8, 12)), 1)
+        self.assertEqual(sig.call_count, 1)
+        proc.assert_not_called()
+        self.assertEqual(sum(1 for n in dir(d) if n == "procesar_ticket"), 1)

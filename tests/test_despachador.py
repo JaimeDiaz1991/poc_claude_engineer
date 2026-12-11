@@ -1324,7 +1324,7 @@ class TestRegistroDeEjecucion(unittest.TestCase):
                 "comentar", "cargar_token", "reclamar", "anotar_presupuesto", "cerrar_en_jira", "log",
                 "bloquear", "anotar_coste_real", "limpiar", "exigir_sin_rama_previa")}
             with mock.patch.multiple(d, LOGS=ruta, CONSUMO=ruta / "c.jsonl", PAUSA=ruta / "p", **dobles), \
-                    mock.patch.object(d, "siguiente_ticket", return_value=t), \
+                    mock.patch.object(d, "siguiente_ticket", side_effect=[t, None]), \
                     mock.patch.object(d, "preparar_worktree", return_value=(ruta, "rama")), \
                     mock.patch.object(d, "verificar", side_effect=verificar), \
                     mock.patch.object(d, "publicar", return_value=("1.0.0", "url")), \
