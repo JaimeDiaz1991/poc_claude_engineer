@@ -86,6 +86,10 @@ def estado_despachador(eventos: list[dict]) -> dict:
             res.update(modo="ocioso", motivo="No hay tickets pendientes")
         elif msg.startswith("Ya hay un despachador"):
             res.update(modo="ocupado", motivo="Otra instancia está trabajando")
+        elif msg.startswith("BLOQUEADO "):
+            res.update(modo="bloqueado", motivo=msg[:120], ticket=(RE_CLAVE.search(msg) or [None, None])[1])
+        elif msg.startswith("Modo Nitro:"):
+            res.update(modo="nitro", motivo="Nitro: el despachador ignora el presupuesto de ritmo")
         elif msg.startswith("HECHO "):
             res.update(modo="celebrando", motivo=msg[:90], ticket=(RE_CLAVE.search(msg) or [None, None])[1])
         else:

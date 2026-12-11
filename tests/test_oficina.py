@@ -214,3 +214,22 @@ def test_pagina_presupuesto_muestra_porcentaje_y_exceso_sin_romper_barra():
     assert "Math.min(100," in html          # el ancho de la barra nunca pasa del 100 %
     assert "por encima del tope" in html     # el exceso se indica con texto, no solo con color
     assert "Solo gasto del despachador" in html  # aclara que no es la cuota real de /usage
+
+
+LOG_NITRO_BLOQUEADO = """[2026-12-11 11:15:25] Hay 2 tickets, pero espero: presupuesto de ventana de 5 h (4.27 + 1.03 > 4.00 $eq).
+[2026-12-11 11:16:43] Modo Nitro: ignoro presupuesto
+[2026-12-11 11:16:44] Siguiente ticket: BOLO-157 [Tarea, M] x
+[2026-12-11 11:16:50] Lanzando agente [M, tope 1.80 $eq] en /x/bolometro-worktrees/BOLO-157 (log: /l)
+[2026-12-11 11:16:59] BLOQUEADO BOLO-157: depende de CONV-14
+"""
+
+
+def test_estado_tras_bloqueado_no_arrastra_el_aviso_de_presupuesto_viejo():
+    d = oficina.estado_despachador(oficina.parsear_log(LOG_NITRO_BLOQUEADO))
+    assert d["modo"] == "bloqueado" and d["ticket"] == "BOLO-157" and "presupuesto" not in d["motivo"]
+
+
+def test_estado_con_nitro_sin_ticket_no_dice_presupuesto_agotado():
+    log = LOG_NITRO_BLOQUEADO.splitlines()[0] + "\n[2026-12-11 11:16:43] Modo Nitro: ignoro presupuesto\n"
+    d = oficina.estado_despachador(oficina.parsear_log(log))
+    assert d["modo"] == "nitro" and "agotado" not in d["motivo"]
