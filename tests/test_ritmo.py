@@ -92,6 +92,62 @@ class TestPresupuesto(unittest.TestCase):
         self.assertEqual(d.presupuesto_desde_env({}), d.Presupuesto())
 
 
+class TestNitro(unittest.TestCase):
+    """ARQ-113: con logs/nitro se ignora el presupuesto de ritmo; sin él, todo igual."""
+    P = d.Presupuesto(dia=6, semana=35, ventana_5h=4, reinicio=(4, 9), reserva_5h=3, reserva_semana=30)
+    AHORA = T(2026, 12, 5, 10)
+
+    def agotados(self):
+        return {
+            "día": [reg(T(2026, 12, 5, h), 1.4) for h in (1, 2, 3, 4)],
+            "5 h": [reg(T(2026, 12, 5, 7), 3.5)],
+            "semana": [reg(T(2026, 12, 4, 10) + dt.timedelta(hours=i), 2.0) for i in range(17)],
+            "descanso": [reg(T(2026, 12, 5, 9, 55), 0.1)],
+        }
+
+    def test_nitro_ignora_cada_limite(self):
+        for nombre, r in self.agotados().items():
+            with self.subTest(nombre):
+                self.assertFalse(d.cabe(d.TALLAS["talla-l"], r, self.AHORA, self.P)[0])
+                self.assertFalse(d.cabe(d.TALLAS["talla-l"], r, self.AHORA, self.P, nitro=False)[0])
+                self.assertEqual(d.cabe(d.TALLAS["talla-l"], r, self.AHORA, self.P, nitro=True), (True, "nitro"))
+
+    def test_sin_argumento_no_cambia(self):
+        self.assertEqual(d.cabe(d.TALLAS["talla-l"], [], self.AHORA, self.P), (True, "ok"))
+
+    def test_elegir_ticket_con_nitro(self):
+        r = self.agotados()["día"]
+        cands = [{"clave": "ARQ-1", "etiquetas": ["talla-l"]}]
+        self.assertIsNone(d.elegir_ticket(cands, r, self.AHORA, self.P)[0])
+        self.assertEqual(d.elegir_ticket(cands, r, self.AHORA, self.P, nitro=True)[0]["clave"], "ARQ-1")
+
+    def test_nitro_activo_lee_el_fichero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "nitro"
+            self.assertFalse(d.nitro_activo(f))
+            f.touch()
+            self.assertTrue(d.nitro_activo(f))
+            with mock.patch.object(d, "NITRO", f):
+                self.assertTrue(d.nitro_activo())
+            f.unlink()
+            with mock.patch.object(d, "NITRO", f):
+                self.assertFalse(d.nitro_activo())
+
+    def test_informe_estado_muestra_nitro(self):
+        import config_despachador as cfg
+        Config = lambda: cfg.cargar(None, {})  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "nitro"
+            ahora = dt.datetime(2026, 12, 5, 10)
+            momento = ahora.astimezone()
+            with mock.patch.object(d, "NITRO", f), mock.patch.object(d, "LOGS", Path(tmp)), \
+                    mock.patch.object(d, "CONSUMO", Path(tmp) / "c.jsonl"), \
+                    mock.patch.object(d, "PAUSA", Path(tmp) / "p"):
+                self.assertIn("Modo Nitro: no", d.informe_estado(Config(), momento, ahora))
+                f.touch()
+                self.assertIn("NITRO", d.informe_estado(Config(), momento, ahora).split("Modo Nitro:")[1])
+
+
 class TestLimiteDeUso(unittest.TestCase):
     def test_hora_de_reinicio(self):
         ahora = T(2026, 12, 4, 11, 35)

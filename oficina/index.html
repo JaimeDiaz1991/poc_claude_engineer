@@ -13,6 +13,10 @@ body{margin:0;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(
 #reiniciar{float:right;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 #reiniciar:hover,#reiniciar:focus-visible{border-color:#7c5cff}
 #reiniciar:disabled{opacity:.6;cursor:progress}
+#nitro{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+#nitro:hover,#nitro:focus-visible{border-color:#f97316}
+#nitro[aria-pressed="true"]{border:2px solid #f97316;background:#9a3412;color:#fff;font-weight:600}
+#nitro:disabled{opacity:.6;cursor:progress}
 header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wrap}
 .panel{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px 14px}
 #boss{flex:1;min-width:340px;display:flex;gap:14px;align-items:center;position:relative}
@@ -59,6 +63,7 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 <body>
 <h1>Oficina de agentes</h1>
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
+<button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
  <div id="boss" class="panel dormido">
@@ -98,7 +103,7 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
 }
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-let S=null,modoCol="",huella="",modoPrev="";
+let S=null,modoCol="",huella="",modoPrev="",nitroPrev=null;
 function traducir(d){
  const m=d.motivo||"";
  if(d.modo==="durmiendo"){
@@ -128,8 +133,10 @@ function pintar(){
  const ds=S.despachador;
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
+  if(ds.nitro)b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
   a=esc(a);b=esc(b);
   $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
+ const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo":"🚀 Nitro";
  $("cons").textContent=S.consumo.replace(/^Consumo:\s*/,"")||"—";
  const m=[...S.consumo.matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("bars").innerHTML=m.map(x=>{const p=Math.min(100,100*x[2]/x[3]);return`<div style="font-size:11px">${x[1]}<div style="height:7px;border-radius:4px;background:var(--line)"><div style="height:7px;border-radius:4px;width:${p}%;background:${p>=100?"#ef4444":"#10b981"}"></div></div></div>`}).join("");
@@ -144,7 +151,9 @@ function pintar(){
   ${ts.length>shown.length?`<li class="mas">+${ts.length-shown.length} más</li>`:""}</ul></div>`}).join("");
  $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<p><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</p>`).join("");
 }
-function anunciar(){const ds=S.despachador;if(ds.modo===modoPrev)return;
+function anunciar(){const ds=S.despachador;
+ if(nitroPrev!==null&&ds.nitro!==nitroPrev)$("estado").textContent=ds.nitro?"Modo Nitro activado":"Modo Nitro desactivado";
+ nitroPrev=ds.nitro;if(ds.modo===modoPrev)return;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
@@ -157,6 +166,13 @@ $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la ofic
  for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500)); // espera a que el servidor nuevo responda y recarga
   try{if((await fetch("/estado.json",{cache:"no-store"})).ok){location.reload();return}}catch(e){}}
  b.disabled=false;b.textContent="↻ Reiniciar";$("bubble").textContent="El servidor no volvió: relánzalo a mano"};
+$("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
+ if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. ¿Activarlo?"))return;
+ const b=$("nitro");b.disabled=true;
+ try{const r=await fetch("/nitro",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({activo})});
+  if(r.ok){huella="";await cargar()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
+ catch(e){$("estado").textContent="No se pudo cambiar el Modo Nitro"}
+ b.disabled=false};
 cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)cargar()});
 </script>

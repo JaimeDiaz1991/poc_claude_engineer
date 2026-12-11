@@ -160,6 +160,26 @@ class TestMain(Base):
         self.no_arranca()
         self.assertIn("fuera de franja", self.texto.lower())
 
+    def test_nitro_se_loguea_y_se_pasa_a_siguiente_ticket(self):
+        (self.dir / "nitro").touch()
+        with mock.patch.object(d, "NITRO", self.dir / "nitro"):
+            self.lanzar([], madrid(7, 3), franjas=NOCHES)
+        self.assertIn("Modo Nitro: ignoro presupuesto", self.texto)
+        self.assertTrue(self.mocks["siguiente_ticket"].call_args.kwargs["nitro"])
+
+    def test_sin_nitro_no_se_loguea(self):
+        with mock.patch.object(d, "NITRO", self.dir / "nitro"):
+            self.lanzar([], madrid(7, 3), franjas=NOCHES)
+        self.assertNotIn("Modo Nitro", self.texto)
+        self.assertFalse(self.mocks["siguiente_ticket"].call_args.kwargs["nitro"])
+
+    def test_nitro_no_salta_la_pausa_manual(self):
+        (self.dir / "nitro").touch()
+        h.escribir_pausa(self.dir / "pausa-manual", madrid(7, 3) + dt.timedelta(hours=2))
+        with mock.patch.object(d, "NITRO", self.dir / "nitro"):
+            self.lanzar([], madrid(7, 3), franjas=NOCHES)
+        self.no_arranca()
+
     def test_dentro_de_franja_sigue(self):
         self.lanzar([], madrid(7, 3), franjas=NOCHES)
         self.mocks["siguiente_ticket"].assert_called_once()

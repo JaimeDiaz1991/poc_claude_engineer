@@ -44,6 +44,12 @@ no se despacha) y solo si su coste estimado (media móvil del real) cabe en los 
 semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
 
+Modo Nitro (ARQ-113): si existe logs/nitro (lo crea y borra el botón de la oficina, o `touch`),
+se ignora el presupuesto de ritmo: descanso entre tickets, día, ventana de 5 h, semana y reserva.
+Sigue vigente todo lo demás: tope por ticket (--max-budget-usd), pausa por límite real de uso,
+pausa manual, franjas, sesión interactiva, bloqueos y dependencias. `--estado` lo muestra.
+No caduca: hay que desactivarlo.
+
 Configuración (ARQ-22, scripts/config_despachador.py): config/despachador.json (plan,
 presupuestos, reinicio, descanso, modelo, tareas); las variables DESPACHADOR_PRESUPUESTO_* y
 DESPACHADOR_REINICIO mandan sobre el fichero.
@@ -119,6 +125,12 @@ def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str]) -> Path:
 LOGS = ruta_logs(os.environ)
 CONSUMO = LOGS / "consumo.jsonl"
 PAUSA = LOGS / "pausa-hasta"
+NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo (lo crea la oficina)
+
+
+def nitro_activo(ruta: Optional[Path] = None) -> bool:
+    """Modo Nitro (ARQ-113): ¿existe logs/nitro? Se lee en cada llamada para poder parchearlo."""
+    return (NITRO if ruta is None else ruta).exists()
 
 
 @dataclass(frozen=True)
@@ -310,8 +322,14 @@ def tabla_consumo(registros: list[dict]) -> str:
     return "\n".join(filas)
 
 
-def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> tuple[bool, str]:
-    """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?"""
+def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
+         nitro: bool = False) -> tuple[bool, str]:
+    """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
+
+    Con nitro=True (logs/nitro) se ignoran descanso, día, ventana de 5 h, semana y reserva.
+    """
+    if nitro:
+        return True, "nitro"
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
@@ -935,7 +953,7 @@ def bloqueantes_pendientes(enlaces) -> list[str]:
 
 
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
-                  p: Presupuesto) -> tuple[Optional[dict], str]:
+                  p: Presupuesto, nitro: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
@@ -943,7 +961,7 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
         talla = talla_de(c["etiquetas"])
         if talla is None:
             continue
-        ok, motivo = cabe(talla, registros, ahora, p)
+        ok, motivo = cabe(talla, registros, ahora, p, nitro)
         if ok:
             return c, "ok"
         if motivo == "descanso entre tickets":
@@ -959,7 +977,7 @@ def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
 
 
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
-                     ahora: Optional[dt.datetime] = None) -> dict | None:
+                     ahora: Optional[dt.datetime] = None, nitro: bool = False) -> dict | None:
     r = api("GET", "/rest/api/3/search/jql", params={
         "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks", "maxResults": "100"})
     candidatos = []
@@ -973,7 +991,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
-    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p)
+    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro)
     if elegido is None:
         if candidatos:
             log(f"Hay {len(candidatos)} tickets, pero espero: {motivo}.")
@@ -1433,6 +1451,7 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
         f"Pausa por sesión interactiva: {sesion}",
+        "Modo Nitro: " + ("NITRO (ignora el presupuesto de ritmo)" if nitro_activo() else "no"),
     ))
 
 
@@ -1506,7 +1525,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
         return 0
-    t = siguiente_ticket(registros, presupuesto, ahora)
+    nitro = nitro_activo()
+    if nitro:
+        log("Modo Nitro: ignoro presupuesto")
+    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro)
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
