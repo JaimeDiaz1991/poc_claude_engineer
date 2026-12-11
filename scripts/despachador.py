@@ -128,9 +128,25 @@ PAUSA = LOGS / "pausa-hasta"
 NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo (lo crea la oficina)
 
 
+NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: Nitro caduca solo a las 2 h de activarlo (mtime de logs/nitro)
+
+
+def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> int:
+    """Segundos de Nitro que quedan (0 = inactivo). Si caducó, borra la señal."""
+    ruta = NITRO if ruta is None else ruta
+    try:
+        edad = (time.time() if ahora is None else ahora) - ruta.stat().st_mtime
+    except OSError:
+        return 0
+    if edad >= NITRO_SEGUNDOS:
+        ruta.unlink(missing_ok=True)
+        return 0
+    return max(1, int(NITRO_SEGUNDOS - edad))
+
+
 def nitro_activo(ruta: Optional[Path] = None) -> bool:
-    """Modo Nitro (ARQ-113): ¿existe logs/nitro? Se lee en cada llamada para poder parchearlo."""
-    return (NITRO if ruta is None else ruta).exists()
+    """Modo Nitro (ARQ-113): ¿hay logs/nitro y no ha caducado (ARQ-117)? Se lee en cada llamada."""
+    return nitro_restante(ruta) > 0
 
 
 @dataclass(frozen=True)

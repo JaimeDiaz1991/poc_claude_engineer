@@ -143,7 +143,7 @@ function pintar(){
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
   a=esc(a);b=esc(b);
   $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
- const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo":"🚀 Nitro";
+ const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro";
  $("cons").textContent=S.consumo.replace(/^Consumo:\s*/,"")||"—";
  const m=[...S.consumo.matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("bars").innerHTML=m.map(x=>{const r=100*x[2]/x[3],p=Math.min(100,r),ex=r>100;return`<div style="font-size:11px">${x[1]} <b>${Math.round(r)} %</b>${ex?" (por encima del tope)":""}<div style="height:7px;border-radius:4px;background:var(--line)"><div style="height:7px;border-radius:4px;width:${p}%;background:${ex?"#ef4444":"#10b981"}"></div></div></div>`}).join("")+(m.length?'<div class="mut" style="font-size:10px;margin-top:4px">Solo gasto del despachador, no la cuota real de /usage</div>':"");
@@ -174,7 +174,7 @@ $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la ofic
   try{if((await fetch("/estado.json",{cache:"no-store"})).ok){location.reload();return}}catch(e){}}
  b.disabled=false;b.textContent="↻ Reiniciar";$("bubble").textContent="El servidor no volvió: relánzalo a mano"};
 $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
- if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. ¿Activarlo?"))return;
+ if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. Se apaga solo a las 2 h. ¿Activarlo?"))return;
  const b=$("nitro");b.disabled=true;
  try{const r=await fetch("/nitro",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({activo})});
   if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
