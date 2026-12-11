@@ -172,7 +172,7 @@ class TestCorregirConProgramador(BaseMotor):
                                            "api_error": "usage_limit_reached" if limite else None,
                                            "result": "You've hit your limit · resets 3pm" if limite else ""}))
             if datos is not None:
-                (self.logs / f"ARQ-1-resultado-v{self.vuelta}.json").write_text(json.dumps(datos))
+                d.ruta_resultado("ARQ-1", f"-v{self.vuelta}").write_text(json.dumps(datos))
             return mock.Mock(returncode=0)
         return mock.patch.object(d.subprocess, "run", side_effect=falso)
 
@@ -282,7 +282,7 @@ class TestCorregirConProgramador(BaseMotor):
                 mock.patch.object(d, "lanzar_opencode", return_value=d.salida_opencode({"programador": 1})) as lo, \
                 mock.patch.object(d, "sh", side_effect=self.sh_falso):
             def escribe(*a, **k):
-                (self.logs / "ARQ-1-resultado-v1.json").write_text('{"resultado": "ok", "resumen": "x"}')
+                d.ruta_resultado("ARQ-1", "-v1").write_text('{"resultado": "ok", "resumen": "x"}')
                 return d.salida_opencode({"programador": 1})
             lo.side_effect = escribe
             d.corregir_con_programador(self.t, self.ruta, "falla test_x", 1, "tests", verificar_fn=lambda r: None)

@@ -892,12 +892,32 @@ def escribir_salida(t: Optional[dict], env: Mapping[str, str]) -> None:
 
 
 TOKENS_GITHUB = ("GH_TOKEN", "GITHUB_TOKEN", "DESPACHADOR_GH_TOKEN")
+SECRETOS_AGENTE = TOKENS_GITHUB + ("JIRA_API_TOKEN", "JIRA_LOGIN", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+CREDENCIALES_MODELO = ("CLAUDE_CODE_OAUTH_TOKEN",)  # el propio claude -p la necesita; no da acceso a GH/Jira/CF
+HERRAMIENTAS_PROHIBIDAS = ("Bash(git push:*)", "Bash(gh:*)", "Bash(jira:*)", "Bash(wrangler:*)", "Bash(npx wrangler:*)")
 
 
 def entorno_agente(env: Mapping[str, str]) -> dict:
-    """Entorno del subproceso claude sin tokens de GitHub: el agente lee texto de tickets
-    (posible inyección de prompt) y no debe poder hacer push; eso lo hace el despachador."""
-    return {k: v for k, v in env.items() if k not in TOKENS_GITHUB}
+    """Entorno del subproceso claude sin secretos: el agente lee texto de terceros (posible inyección
+    de prompt) y no debe publicar, fusionar ni tocar Jira/Cloudflare; eso lo hace el despachador (ARQ-166).
+    La barrera real son las variables quitadas y GH_CONFIG_DIR vacío; los patrones de --disallowedTools
+    son una capa extra y se pueden esquivar (p. ej. `git -C x push`). No cubre claves SSH ni ~/.config/jira."""
+    limpio = {k: v for k, v in env.items()
+              if k in CREDENCIALES_MODELO or (k not in SECRETOS_AGENTE and not k.endswith(("_TOKEN", "_SECRET")))}
+    gh_vacio = Path(env.get("TMPDIR") or "/tmp") / "agente-gh-config-vacio"
+    gh_vacio.mkdir(parents=True, exist_ok=True)
+    limpio.update({
+        "GH_CONFIG_DIR": str(gh_vacio), "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+    })
+    return limpio
+
+
+def ruta_resultado(clave: str, sufijo: str = "") -> Path:
+    """JSON de resultado en un directorio propio por ticket: lo único que ve el agente con --add-dir."""
+    d = LOGS / "agentes" / clave
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"resultado{sufijo}.json"
 
 
 def modo_permisos(env: Mapping[str, str]) -> str:
@@ -2083,7 +2103,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             r = subprocess.run(
                 ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
                  "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{tope:.2f}",
-                 "--add-dir", str(LOGS), "--output-format", "json", "--strict-mcp-config"],
+                 "--add-dir", str(resultado.parent),
+                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, "--output-format", "json", "--strict-mcp-config"],
                 cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
                 env=entorno_agente(os.environ))
         salida_json = leer_salida_claude(log_agente)
@@ -2160,7 +2181,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
 
     marca = f"{dt.datetime.now():%Y%m%d-%H%M%S}"
     log_vuelta = LOGS / f"{t['clave']}-v{vuelta}-{marca}.log"
-    resultado = LOGS / f"{t['clave']}-resultado-v{vuelta}.json"
+    resultado = ruta_resultado(t["clave"], f"-v{vuelta}")
     t.setdefault("logs_extra", []).append(log_vuelta)  # para sumar su coste real en Jira
 
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
@@ -2289,7 +2310,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     t["motor"], t["modelo"] = "opencode", config.modelo
     log(f"Sin Claude disponible: intento {t['clave']} con opencode.")
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
-    resultado = LOGS / f"{t['clave']}-resultado.json"
+    resultado = ruta_resultado(t["clave"])
     ruta, rama, final, verificado = None, "", "fallo", False
     if not reclamar_seguro(t):
         return 1
@@ -2774,7 +2795,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[dict]) -> tuple[int, bool]:
     """Un ticket de principio a fin. Devuelve (código de salida, ¿se puede encadenar otro?)."""
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
-    resultado = LOGS / f"{t['clave']}-resultado.json"
+    resultado = ruta_resultado(t["clave"])
     ruta, rama = None, ""
     t["modelo"] = config.modelo
     if not reclamar_seguro(t):

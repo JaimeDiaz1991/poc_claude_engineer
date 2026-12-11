@@ -319,7 +319,7 @@ class TestMain(ConTmp):
 
         def falso_run(args, **kw):
             self.orden.append(("agente", dict(jira.valores.get("ARQ-1", {}))))
-            return mock.Mock(returncode=agente(kw["stdout"], logs / "ARQ-1-resultado.json"))
+            return mock.Mock(returncode=agente(kw["stdout"], d.ruta_resultado("ARQ-1")))
 
         parches = {
             "LOGS": logs, "CONSUMO": logs / "consumo.jsonl", "PAUSA": logs / "pausa", "api": jira,

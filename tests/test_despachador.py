@@ -1156,7 +1156,7 @@ class TestEntornoAgente(unittest.TestCase):
         r = d.entorno_agente(self.ENV)
         for k in ("GH_TOKEN", "GITHUB_TOKEN", "DESPACHADOR_GH_TOKEN"):
             self.assertNotIn(k, r)
-        for k in ("JIRA_API_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "PATH"):
+        for k in ("PATH",):
             self.assertEqual(r[k], self.ENV[k])
         self.assertIn("GH_TOKEN", self.ENV)  # no muta el original
 
@@ -1179,7 +1179,7 @@ class TestEntornoAgente(unittest.TestCase):
                 d.lanzar_agente(t, ruta, resultado, ruta / "a.log")
             kw = run.call_args.kwargs
             self.assertNotIn("GH_TOKEN", kw["env"])
-            self.assertIn("JIRA_API_TOKEN", kw["env"])
+            self.assertNotIn("JIRA_API_TOKEN", kw["env"])
             self.assertIn("auto", run.call_args.args[0])  # permisos por defecto
 
     def test_permisos_configurables(self):
@@ -1315,7 +1315,7 @@ class TestRegistroDeEjecucion(unittest.TestCase):
             t = {"clave": "ARQ-1", "tipo": "Task", "resumen": "r", "talla": d.TALLAS["talla-s"]}
 
             def falso(*a, **kw):
-                (ruta / "ARQ-1-resultado.json").write_text('{"resultado": "ok"}')
+                d.ruta_resultado("ARQ-1").write_text('{"resultado": "ok"}')
                 kw["stdout"].write(json.dumps({"total_cost_usd": 0.4,
                                                "subagent_stats": {"by_type": {"revisor": 1}}}))
                 return mock.Mock(returncode=0)
