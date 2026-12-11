@@ -121,6 +121,17 @@ class TestNitro(unittest.TestCase):
         self.assertIsNone(d.elegir_ticket(cands, r, self.AHORA, self.P)[0])
         self.assertEqual(d.elegir_ticket(cands, r, self.AHORA, self.P, nitro=True)[0]["clave"], "ARQ-1")
 
+    def test_nitro_caduca_a_las_2h(self):
+        import os, time
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "nitro"
+            f.touch()
+            self.assertTrue(d.nitro_activo(f))
+            viejo = time.time() - d.NITRO_SEGUNDOS - 5
+            os.utime(f, (viejo, viejo))
+            self.assertFalse(d.nitro_activo(f))
+            self.assertFalse(f.exists())
+
     def test_nitro_activo_lee_el_fichero(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "nitro"

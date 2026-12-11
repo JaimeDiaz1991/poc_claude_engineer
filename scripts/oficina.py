@@ -184,7 +184,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
-                        "nitro": NITRO.exists()},
+                        "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante()},
         "consumo": consumo,
         "tickets": tickets,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
@@ -202,6 +202,19 @@ def peticion_local_valida(ip_cliente: str, host: str, cabecera: str) -> bool:
     una web externa abierta en el navegador no puede lanzar el POST (CSRF / DNS rebinding).
     """
     return ip_cliente == "127.0.0.1" and host.rsplit(":", 1)[0] in HOSTS_LOCALES and cabecera == "1"
+
+
+NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: igual que en scripts/despachador.py
+
+
+def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> int:
+    """Segundos de Nitro que quedan (0 = inactivo o caducado)."""
+    ruta = NITRO if ruta is None else ruta
+    try:
+        edad = (time.time() if ahora is None else ahora) - ruta.stat().st_mtime
+    except OSError:
+        return 0
+    return 0 if edad >= NITRO_SEGUNDOS else max(1, int(NITRO_SEGUNDOS - edad))
 
 
 def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
