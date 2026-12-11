@@ -240,3 +240,10 @@ def test_mensaje_presupuesto_solo_dice_pasado_si_el_gasto_supera_el_tope():
     assert "g>tope" in html and "no cabe en lo que queda de" in html
     # el motivo de «día» ya no se traduce siempre como «me he pasado»
     assert 'test(m))return["Zzz… me he pasado' not in html
+
+
+def test_aviso_nitro_visible_con_cuenta_atras():
+    """ARQ-116: al activar Nitro se ve «se aplicará en la próxima pasada (mm:ss)»; no solo para lectores."""
+    h = _html()
+    assert 'id="avisonitro"' in h and 'id="avisonitro" class' not in h
+    assert "se aplicará en la próxima pasada (" in h and "an.hidden=" in h
