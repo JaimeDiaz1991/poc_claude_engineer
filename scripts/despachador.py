@@ -1256,10 +1256,16 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
     return None, motivo
 
 
+def es_prioridad_maxima(candidato: dict) -> bool:
+    """Los tickets Highest nunca van a opencode (modelo local)."""
+    return (candidato.get("prioridad") or "").lower() == "highest"
+
+
 def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
     """Con opencode solo valen los tickets de TALLAS_OPENCODE; el resto espera a Claude sin estorbar."""
     if motor != "opencode":
         return candidatos
+    candidatos = [c for c in candidatos if not es_prioridad_maxima(c)]  # los Highest son solo de Claude
     return [c for c in candidatos if (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
 
 
@@ -1269,7 +1275,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
     `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
     r = api("GET", "/rest/api/3/search/jql", params={
-        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description", "maxResults": "100"})
+        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority", "maxResults": "100"})
     candidatos = []
     for i in r["issues"]:
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
@@ -1279,9 +1285,10 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
             log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
         else:
             candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", []),
-                               "descripcion": i["fields"].get("description")})
+                               "descripcion": i["fields"].get("description"),
+                               "prioridad": (i["fields"].get("priority") or {}).get("name")})
     if solo_opencode:
-        candidatos = [c for c in candidatos if apto_opencode(c["etiquetas"], c["descripcion"])
+        candidatos = [c for c in candidatos if not es_prioridad_maxima(c) and apto_opencode(c["etiquetas"], c["descripcion"])
                       and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
         if not candidatos:
             return None
