@@ -7,6 +7,7 @@ Sin red: los comandos (`sh`, `sh_resultado`), el reloj y el sueño se inyectan o
 
 import importlib.util
 import json
+import os
 import re
 import sys
 import tempfile
@@ -1047,11 +1048,12 @@ class TestRegresion(unittest.TestCase):
 # --- Multiproyecto -------------------------------------------------------------------------
 class TestProyectos(unittest.TestCase):
     def test_cada_clave_va_a_su_repo(self):
-        self.assertEqual(d.proyecto_de("ARQ-12").repo, RAIZ)
+        repo_arq = Path(os.environ.get("DESPACHADOR_REPO_ARQ") or RAIZ)  # ARQ-164
+        self.assertEqual(d.proyecto_de("ARQ-12").repo, repo_arq)
         bolo = d.proyecto_de("BOLO-3")
         self.assertEqual(bolo.repo, RAIZ.parent / "bolometro")
         self.assertEqual(bolo.worktrees, RAIZ.parent / "bolometro-worktrees")
-        self.assertEqual(d.proyecto_de("ARQ-1").worktrees, RAIZ.parent / f"{RAIZ.name}-worktrees")
+        self.assertEqual(d.proyecto_de("ARQ-1").worktrees, repo_arq.parent / f"{repo_arq.name}-worktrees")
         self.assertIn("bolometro", bolo.web)
 
     def test_proyecto_desconocido_lanza_error(self):
