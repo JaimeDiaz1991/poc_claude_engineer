@@ -224,3 +224,46 @@ class TestLimiteDeUso(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDescansoReconocido(unittest.TestCase):
+    """ARQ-160: el motivo del descanso lleva sufijo «; se libera…» y debe reconocerse igual."""
+    MOTIVO = d.MOTIVO_DESCANSO + "; se libera a las 18:29"
+
+    def test_elegir_ticket_corta_en_el_primero(self):
+        llamadas = []
+
+        def falso_cabe(talla, *a, **k):
+            llamadas.append(talla)
+            return False, self.MOTIVO
+        cands = [{"clave": "A-1", "etiquetas": ["talla-s"]}, {"clave": "A-2", "etiquetas": ["talla-xs"]}]
+        with mock.patch.object(d, "cabe", falso_cabe):
+            t, motivo = d.elegir_ticket(cands, [], dt.datetime(2026, 12, 11, 18, 20), mock.MagicMock())
+        self.assertIsNone(t)
+        self.assertEqual(motivo, self.MOTIVO)
+        self.assertEqual(len(llamadas), 1)
+
+    def test_main_no_llama_a_opencode_en_descanso(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = mock.MagicMock()
+            cfg.pausa_sesion_interactiva = False
+
+            def siguiente(*a, salida=None, **k):
+                salida.update({"hay_candidatos": True, "motivo": self.MOTIVO})
+                return None
+            with mock.patch.multiple(d, LOGS=Path(tmp), PAUSA=Path(tmp) / "pausa", CONSUMO=Path(tmp) / "c.jsonl",
+                                     cargar_token=mock.DEFAULT, proponer_tallas=mock.DEFAULT, log=mock.DEFAULT), \
+                    mock.patch.object(d, "siguiente_ticket", side_effect=siguiente), \
+                    mock.patch.object(d, "intentar_con_opencode") as oc, \
+                    mock.patch.object(d.config_despachador, "cargar", return_value=cfg), \
+                    mock.patch.object(d, "presupuesto_de_config"), \
+                    mock.patch.object(d, "con_ventanas_reales", side_effect=lambda p, a: p), \
+                    mock.patch.object(d, "con_ajustes_manuales", side_effect=lambda p, a: p), \
+                    mock.patch.object(d.horarios, "en_franja", return_value=True), \
+                    mock.patch.object(d.horarios, "pausa_manual", return_value=None), \
+                    mock.patch.object(d, "nitro_activo", return_value=False), \
+                    mock.patch.object(d, "ollama_responde", return_value=True), \
+                    mock.patch.object(d.sys, "argv", ["despachador.py"]), \
+                    mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}):
+                self.assertEqual(d.main(), 0)
+            oc.assert_not_called()

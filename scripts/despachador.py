@@ -487,6 +487,9 @@ def con_liberacion(motivo: str, talla: Talla, registros: list[dict], ahora: dt.d
     return motivo if cuando is None else f"{motivo}; se libera {texto_momento(cuando, ahora)}"
 
 
+MOTIVO_DESCANSO = "descanso entre tickets"
+
+
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
          nitro: bool = False) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
@@ -498,7 +501,7 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     if registros:
         ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
         if (ahora - ultimo).total_seconds() < p.descanso:
-            return False, con_liberacion("descanso entre tickets", talla, registros, ahora, p)
+            return False, con_liberacion(MOTIVO_DESCANSO, talla, registros, ahora, p)
     medio = coste_estimado(talla, registros)
     v = ventanas_desde(ahora, p)
     limites = (
@@ -1419,7 +1422,7 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
         ok, motivo = cabe(talla, registros, ahora, p, nitro)
         if ok:
             return c, "ok"
-        if motivo == "descanso entre tickets":
+        if motivo.startswith(MOTIVO_DESCANSO):
             break
     return None, motivo
 
@@ -2358,7 +2361,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     espera: dict = {}
     t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera)
     if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
-            and espera.get("motivo") != "descanso entre tickets"):
+            and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
         return intentar_con_opencode(config, registros, ahora)  # el presupuesto no deja lanzar Claude
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
