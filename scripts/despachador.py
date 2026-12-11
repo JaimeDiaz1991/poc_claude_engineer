@@ -87,11 +87,13 @@ import math
 import os
 import re
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -791,25 +793,75 @@ def modo_permisos(env: Mapping[str, str]) -> str:
     return env.get("DESPACHADOR_PERMISOS") or "auto"
 
 
-def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None = None):
+ESPERAS_JIRA = (5, 15, 45)  # segundos entre reintentos (ARQ-162); inyectables en los tests
+_TRANSITORIO = re.compile(r"\b(5\d\d|429)\b|timeout|timed out|no such host|temporary failure|"
+                          r"name resolution|connection (reset|refused)|unexpected eof|service unavailable", re.I)
+
+
+def es_transitorio(e: BaseException) -> bool:
+    """Fallos de Jira que merece la pena reintentar: 5xx, 429, timeout y red. Los 4xx, no."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500 or e.code == 429
+    if isinstance(e, (urllib.error.URLError, TimeoutError, socket.timeout, subprocess.TimeoutExpired)):
+        return True
+    if isinstance(e, RuntimeError):  # salida de la CLI jira (sh)
+        msg = str(e)
+        if "):\n" in msg:  # quitar la cabecera «Falló `jira issue move ARQ-503…`» (la clave no es un código)
+            msg = msg.split("):\n", 1)[1]
+        return bool(_TRANSITORIO.search(msg))
+    return False
+
+
+def con_reintentos(fn: Callable, esperas=None, dormir: Optional[Callable] = None):
+    esperas = ESPERAS_JIRA if esperas is None else esperas
+    dormir = dormir or time.sleep
+    for espera in esperas:
+        try:
+            return fn()
+        except Exception as e:
+            if not es_transitorio(e):
+                raise
+            log(f"Fallo transitorio de Jira ({str(e)[:120]}); reintento en {espera} s")
+            dormir(espera)
+    return fn()
+
+
+def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None = None,
+        esperas=None, dormir: Optional[Callable] = None):
     url = JIRA + ruta + ("?" + urllib.parse.urlencode(params) if params else "")
     datos = json.dumps(cuerpo).encode() if cuerpo is not None else None
     login = resolver_login(os.environ, leer_config_jira())
     cred = base64.b64encode(f"{login}:{os.environ['JIRA_API_TOKEN']}".encode()).decode()
-    req = urllib.request.Request(url, data=datos, method=metodo, headers={
-        "Authorization": f"Basic {cred}", "Accept": "application/json",
-        "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        texto = r.read().decode()
-    return json.loads(texto) if texto else None
+
+    def una_vez():
+        req = urllib.request.Request(url, data=datos, method=metodo, headers={
+            "Authorization": f"Basic {cred}", "Accept": "application/json",
+            "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            texto = r.read().decode()
+        return json.loads(texto) if texto else None
+
+    return con_reintentos(una_vez, esperas, dormir)
 
 
-def jira(*args: str) -> str:
-    return sh("jira", *args, timeout=120)
+def jira(*args: str, esperas=None, dormir: Optional[Callable] = None) -> str:
+    return con_reintentos(lambda: sh("jira", *args, timeout=120), esperas, dormir)
 
 
 def comentar(clave: str, texto: str) -> None:
-    jira("issue", "comment", "add", clave, texto, "--no-input")
+    """Comenta por la API REST (la CLI se cuelga a veces); con reintentos."""
+    cuerpo = {"body": {"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": parrafo}]} if parrafo else
+        {"type": "paragraph"} for parrafo in texto.split("\n")]}}
+    api("POST", f"/rest/api/3/issue/{clave}/comment", cuerpo)
+
+
+def comentar_info(clave: str, texto: str) -> None:
+    """Comentario informativo: si falla tras los reintentos se anota y se sigue (no bloquea el ticket)."""
+    try:
+        comentar(clave, texto)
+    except Exception as e:
+        log(f"No pude comentar en {clave} (se sigue): {e}")
 
 
 def slug(texto: str) -> str:
@@ -1579,6 +1631,96 @@ def reclamar(t: dict) -> None:
     comentar(t["clave"], f"🤖 El equipo de agentes toma este ticket ({ahora()}).")
 
 
+def reclamar_seguro(t: dict) -> bool:
+    """reclamar() sin dejar el ticket huérfano: si falla a medias se intenta devolverlo a «Por hacer»
+    sin etiqueta y la pasada termina sin traza (ARQ-162)."""
+    try:
+        reclamar(t)
+        return True
+    except Exception as e:
+        log(f"Falló el reclamo de {t['clave']}: {e}")
+        try:
+            jira("issue", "move", t["clave"], T_POR_HACER)
+        except Exception as e2:
+            log(f"Tampoco pude devolver {t['clave']} a «{T_POR_HACER}» (lo recogerá el recolector): {e2}")
+        return False
+
+
+MARCA_RECLAMO = "El equipo de agentes toma este ticket"
+HORAS_HUERFANO = 3
+
+
+def _fecha_jira(texto: str) -> Optional[dt.datetime]:
+    """«2026-12-11T10:00:00.000+0100» → datetime con zona (None si no se entiende)."""
+    try:
+        return dt.datetime.strptime(texto, "%Y-%m-%dT%H:%M:%S.%f%z")
+    except (ValueError, TypeError):
+        return None
+
+
+def pr_abierto_de(clave: str, ejecutar: Optional[Callable] = None) -> Optional[str]:
+    """URL del PR abierto cuya rama empieza por «CLAVE-», o None. Si gh falla se lanza (no se asume nada)."""
+    ejecutar = ejecutar or sh_resultado
+    codigo, salida, error = ejecutar("gh", "pr", "list", "--state", "open", "--json", "url,headRefName",
+                                     cwd=proyecto_de(clave).repo)
+    if codigo != 0:
+        raise RuntimeError(f"gh pr list falló: {error[-200:]}")
+    for pr in json.loads(salida or "[]"):
+        if str(pr.get("headRefName", "")).startswith(clave + "-"):
+            return pr.get("url", "?")
+    return None
+
+
+def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, comentarios=None,
+                      pr_de=None, mover=None, etiquetar=None, comentar_fn=None) -> list[str]:
+    """Recolector (ARQ-162): se llama con el cerrojo ya tomado (ningún otro despachador vivo). Un ticket
+    «En curso» reclamado hace más de 3 h y sin PR abierto vuelve a «Por hacer» con «bloqueado»; con PR
+    abierto solo se comenta y se etiqueta. Nunca lanza: cada ticket va aparte."""
+    ahora_utc = ahora_utc or dt.datetime.now(dt.timezone.utc)
+    buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "En curso" AND labels NOT IN ({ETIQUETA_BLOQUEO})',
+        "fields": "summary", "maxResults": "50"})["issues"])
+    comentarios = comentarios or (lambda k: api("GET", f"/rest/api/3/issue/{k}/comment",
+                                                params={"maxResults": "100"})["comments"])
+    pr_de = pr_de or pr_abierto_de
+    mover = mover or (lambda k: jira("issue", "move", k, T_POR_HACER))
+    etiquetar = etiquetar or (lambda k: jira("issue", "edit", k, "--label", ETIQUETA_BLOQUEO, "--no-input"))
+    comentar_fn = comentar_fn or comentar
+    recuperados: list[str] = []
+    try:
+        issues = buscar()
+    except Exception as e:
+        log(f"Recolector: no pude buscar tickets «En curso»: {e}")
+        return recuperados
+    for issue in issues:
+        k = issue["key"]
+        try:
+            reclamos = [c for c in comentarios(k) if MARCA_RECLAMO in texto_de_descripcion(c.get("body"))]
+            if not reclamos:
+                continue
+            fecha = _fecha_jira(reclamos[-1].get("created", ""))
+            if fecha is None or ahora_utc - fecha < dt.timedelta(hours=HORAS_HUERFANO):
+                continue
+            hora = ahora_utc.astimezone().strftime("%H:%M")
+            pr = pr_de(k)
+            if pr:
+                etiquetar(k)
+                comentar_fn(k, f"Recuperado: la ejecución anterior se interrumpió ({hora}). Hay un PR abierto "
+                               f"({pr}): no se toca; resuélvelo a mano y quita «{ETIQUETA_BLOQUEO}».")
+            else:
+                etiquetar(k)  # primero la etiqueta: si algo falla después, no se vuelve a coger
+                mover(k)
+                try:
+                    comentar_fn(k, f"Recuperado: la ejecución anterior se interrumpió ({hora})")
+                except Exception as e:
+                    log(f"Recolector: {k} recuperado, pero no pude comentar: {e}")
+            log(f"Recolector: {k} recuperado" + (f" (PR abierto {pr})" if pr else ""))
+            recuperados.append(k)
+        except Exception as e:
+            log(f"Recolector: no pude revisar {k}: {e}")
+    return recuperados
+
+
 def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
@@ -1879,7 +2021,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
     coste = salida_json.get("total_cost_usd") or 0
-    comentar(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
+    comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
                          f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}")
     return datos
@@ -1928,7 +2070,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
     verificar_fn(ruta)
-    comentar(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
+    comentar_info(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
                          + (f"\n\nHallazgos rechazados:\n{texto_rechazos}" if texto_rechazos else ""))
     return sha
 
@@ -2035,7 +2177,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama, final, verificado = None, "", "fallo", False
-    reclamar(t)
+    if not reclamar_seguro(t):
+        return 1
     try:
         ruta, rama = preparar_worktree(t)
         datos = lanzar_agente(t, ruta, resultado, log_agente)
@@ -2194,7 +2337,7 @@ def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
             "description": f"{t['clave']}: {t['resumen']}"})
     jira("issue", "edit", t["clave"], "--fix-version", nombre, "--no-input")
     jira("issue", "move", t["clave"], T_LISTO)
-    comentar(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}\nWeb: {p.web}")
+    comentar_info(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}\nWeb: {p.web}")
 
 
 def debe_devolver(e: Exception) -> bool:
@@ -2393,6 +2536,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 0
 
     cargar_token()
+    if "--simular" not in sys.argv:
+        recoger_huerfanos()
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
         return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
@@ -2421,7 +2566,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     resultado = LOGS / f"{t['clave']}-resultado.json"
     ruta, rama = None, ""
     t["modelo"] = config.modelo
-    reclamar(t)
+    if not reclamar_seguro(t):
+        return 1
     anotar_presupuesto(t)
     final, verificado = "fallo", False
     try:
