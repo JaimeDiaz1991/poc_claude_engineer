@@ -1218,7 +1218,9 @@ class TestDescripcionLog(unittest.TestCase):
 class TestPlistPorDefecto(unittest.TestCase):
     def test_plist_no_define_filtro(self):
         texto = (RAIZ / "scripts" / "despachador.plist").read_text()
-        self.assertNotIn("DESPACHADOR_", texto)
+        # ARQ-164: DESPACHADOR_LOGS y DESPACHADOR_PYTHON son del runtime, no filtros
+        self.assertNotIn("DESPACHADOR_PROYECTOS", texto)
+        self.assertNotIn("DESPACHADOR_MOTOR", texto)
 
 
 def reg(clave, coste, dia=1, talla="S", **extra):

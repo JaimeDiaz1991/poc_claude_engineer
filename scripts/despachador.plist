@@ -1,20 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Plantilla: despachador-control.sh encender sustituye __HOME__ y __PYTHON__ -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>dev.agentes-lab.despachador</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/python3</string>
-    <string>/Users/jdt/agentes-lab/scripts/despachador.py</string>
+    <string>/bin/zsh</string>
+    <string>-c</string>
+    <string>__HOME__/agentes-lab/scripts/actualizar-runtime.sh; exec __PYTHON__ __HOME__/agentes-lab-runtime/scripts/despachador.py</string>
   </array>
-  <key>WorkingDirectory</key><string>/Users/jdt/agentes-lab</string>
+  <key>WorkingDirectory</key><string>__HOME__/agentes-lab-runtime</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>/Users/jdt/.local/bin:/Users/jdt/.local/node/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>__HOME__/.local/bin:__HOME__/.local/node/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DESPACHADOR_LOGS</key><string>__HOME__/agentes-lab/logs</string>
+    <key>DESPACHADOR_PYTHON</key><string>__PYTHON__</string>
   </dict>
   <key>StartInterval</key><integer>600</integer>
-  <key>StandardOutPath</key><string>/Users/jdt/agentes-lab/logs/despachador.log</string>
-  <key>StandardErrorPath</key><string>/Users/jdt/agentes-lab/logs/despachador.log</string>
+  <key>StandardOutPath</key><string>__HOME__/agentes-lab/logs/despachador.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/agentes-lab/logs/despachador.log</string>
 </dict>
 </plist>

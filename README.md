@@ -273,7 +273,7 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 4. Otros secretos del environment: `JIRA_API_TOKEN`, `JIRA_LOGIN` (correo; secreto, no variable) y `CLAUDE_CODE_OAUTH_TOKEN` (copiarlo también aquí si ya existe como secreto de repo).
 5. Comprobar la ruleset de `main` (check `tests`) y «Allow auto-merge» (ver «Puesta en marcha de la puerta»).
 6. Probar a mano: Actions, «Despachador», Run workflow con `simular=true`; después un ticket pequeño con `simular=false`. Comprobar que el PR del PAT dispara `Tests` y que la fusión dispara `Publicar`; si no, pasar a una GitHub App.
-7. Decidir qué hace el Mac para no duplicar: `./scripts/despachador-control.sh apagar`, o dejarlo solo con BOLO añadiendo `DESPACHADOR_PROYECTOS=BOLO` en `EnvironmentVariables` de `scripts/despachador.plist` (el plist del repo no lo trae).
+7. Decidir qué hace el Mac para no duplicar: `./scripts/despachador-control.sh apagar`, o dejarlo solo con BOLO añadiendo `DESPACHADOR_PROYECTOS=BOLO` en `EnvironmentVariables` del plist generado (la plantilla `scripts/despachador.plist` no lo trae).
 8. Activar el cron con la variable de repo `DESPACHADOR_NUBE=true`. Para detenerlo, borrarla o deshabilitar el workflow.
 
 Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de ARQ); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).
@@ -302,3 +302,12 @@ Los tickets se acotan a la ventana del informe (resueltos dentro de ella, más l
 Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecuciones fallidas registradas; el informe de consumo
 no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
 solo incluye el gasto.
+
+## Runtime del despachador
+
+El despachador de launchd no corre desde la copia de trabajo, sino desde `~/agentes-lab-runtime`, un worktree detached en el último tag `vX.Y.Z` verificado. Así, editar la copia no afecta al servicio. Los logs, la cuota y las señales viven en `~/agentes-lab/logs` (variable `DESPACHADOR_LOGS`).
+
+- **Actualización**: en cada ciclo, `scripts/actualizar-runtime.sh` busca el último tag, lo prueba en un worktree temporal (`python3 -m pytest -q` y `despachador.py --simular`) y solo si pasa mueve el runtime. Si falla, el runtime queda como estaba y se anota en `despachador.log`.
+- **Primera vez**: `git worktree add --detach ~/agentes-lab-runtime vX.Y.Z` desde la copia.
+- **Volver atrás**: `git -C ~/agentes-lab-runtime checkout --detach vX.Y.Z`; para que no se actualice, quita la llamada a `actualizar-runtime.sh` del plist o apaga con `despachador-control.sh apagar`.
+- **Python**: se necesita >= 3.11. `DESPACHADOR_PYTHON` lo fija; si no, `despachador-control.sh encender` autodetecta uno en `/opt/homebrew/bin` (solo `encender` exige >= 3.11; `estado`, `pausar`, `reanudar`, `consumo` y `log` no fallan sin él). El Python elegido necesita además `pytest` y las dependencias del proyecto instaladas, porque la actualización del runtime ejecuta los tests con él. Un tag que falla queda en `logs/runtime-fallido` y se salta hasta que haya otro tag. `scripts/despachador.plist` es una plantilla (`__HOME__`, `__PYTHON__`).

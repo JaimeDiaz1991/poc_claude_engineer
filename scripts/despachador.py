@@ -262,7 +262,7 @@ class Presupuesto:
     sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
 
 
-CUOTA_REAL = RAIZ_DESPACHADOR / "logs" / "cuota.json"  # lo escribe scripts/statusline-cuota.py
+CUOTA_REAL = LOGS / "cuota.json"  # lo escribe scripts/statusline-cuota.py
 
 
 def ventanas_reales(cuota: Optional[dict], ahora: dt.datetime) -> dict:
@@ -300,8 +300,8 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     return replace(p, **ventanas) if ventanas else p
 
 
-HOY_DESDE = RAIZ_DESPACHADOR / "logs" / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
-SIN_TOPE_DIA = RAIZ_DESPACHADOR / "logs" / "sin-tope-diario"  # señal: no aplicar el tope de hoy
+HOY_DESDE = LOGS / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
+SIN_TOPE_DIA = LOGS / "sin-tope-diario"  # señal: no aplicar el tope de hoy
 
 
 def con_ajustes_manuales(p: "Presupuesto", ahora: dt.datetime) -> "Presupuesto":

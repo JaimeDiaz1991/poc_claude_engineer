@@ -1,9 +1,13 @@
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+# ARQ-164: los logs de la suite van a un directorio temporal, antes de importar despachador
+os.environ["DESPACHADOR_LOGS"] = tempfile.mkdtemp(prefix="despachador-logs-")
 
 
 @pytest.fixture(autouse=True)
