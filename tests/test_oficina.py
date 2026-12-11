@@ -132,3 +132,78 @@ def test_reiniciar_relanza_con_los_mismos_argumentos(monkeypatch):
 def test_pagina_tiene_boton_reiniciar_con_confirmacion_y_recarga():
     h = _html()
     assert 'id="reiniciar"' in h and "confirm(" in h and '"X-Oficina":"1"' in h and "location.reload()" in h
+
+
+# --- ARQ-113: Modo Nitro --------------------------------------------------------------------
+import http.client  # noqa: E402
+import threading  # noqa: E402
+from http.server import ThreadingHTTPServer  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def servidor(tmp_path, monkeypatch):
+    monkeypatch.setattr(oficina, "NITRO", tmp_path / "logs" / "nitro")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), oficina.Manejador)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+def _post(puerto, ruta, cuerpo, cabeceras=None):
+    c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=5)
+    h = {"X-Oficina": "1", "Content-Type": "application/json"} if cabeceras is None else cabeceras
+    c.request("POST", ruta, body=cuerpo, headers=h)
+    r = c.getresponse()
+    return r.status, r.read()
+
+
+def test_cambiar_nitro_crea_y_borra(tmp_path):
+    f = tmp_path / "logs" / "nitro"
+    oficina.cambiar_nitro(True, f)
+    assert f.exists()
+    oficina.cambiar_nitro(False, f)
+    assert not f.exists()
+    oficina.cambiar_nitro(False, f)  # borrar lo inexistente no falla
+
+
+def test_post_nitro_activa_y_desactiva(servidor):
+    import json as j
+    status, cuerpo = _post(servidor, "/nitro", j.dumps({"activo": True}))
+    assert status == 200 and j.loads(cuerpo) == {"nitro": True} and oficina.NITRO.exists()
+    status, cuerpo = _post(servidor, "/nitro", j.dumps({"activo": False}))
+    assert status == 200 and j.loads(cuerpo) == {"nitro": False} and not oficina.NITRO.exists()
+
+
+def test_post_nitro_sin_cabecera_es_403(servidor):
+    assert _post(servidor, "/nitro", '{"activo": true}', {"Content-Type": "application/json"})[0] == 403
+    assert not oficina.NITRO.exists()
+
+
+def test_post_ruta_desconocida_es_404(servidor):
+    assert _post(servidor, "/otra", "{}")[0] == 404
+
+
+@pytest.mark.parametrize("cuerpo", ["{roto", "{}", '{"activo": "si"}', '{"activo": 1}',
+                                    '{"activo": "false"}', "", "[true]", "null"])
+def test_post_nitro_cuerpo_invalido_es_400(servidor, cuerpo):
+    assert _post(servidor, "/nitro", cuerpo)[0] == 400
+    assert not oficina.NITRO.exists()
+
+
+def test_estado_incluye_nitro(tmp_path, monkeypatch):
+    monkeypatch.setattr(oficina, "NITRO", tmp_path / "nitro")
+    monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
+    monkeypatch.setattr(oficina, "PAUSA", tmp_path / "no-pausa")
+    monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
+    assert oficina.estado()["despachador"]["nitro"] is False
+    (tmp_path / "nitro").touch()
+    assert oficina.estado()["despachador"]["nitro"] is True
+
+
+def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
+    h = _html()
+    assert 'id="nitro"' in h and "aria-pressed" in h and '"/nitro"' in h and "confirm(" in h
+    assert '"X-Oficina":"1"' in h and "S.despachador.nitro" in h or "ds.nitro" in h

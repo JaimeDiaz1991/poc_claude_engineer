@@ -5,8 +5,11 @@
     python3 scripts/oficina.py --puerto 9000
 
 Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
-y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. No escribe en Jira ni en logs.
+y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. No escribe en Jira; en logs solo
+crea o borra `logs/nitro`.
 `POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
+`POST /nitro` con `{"activo": true|false}` (solo desde esta máquina) activa o desactiva el Modo Nitro
+(ARQ-113): con `logs/nitro` el despachador ignora el presupuesto de ritmo.
 """
 from __future__ import annotations
 
@@ -26,6 +29,8 @@ from typing import Optional
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
+NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
+MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
 PROYECTOS = ("ARQ", "BOLO")
 INTERVALO = 600  # segundos: StartInterval de despachador.plist
@@ -174,7 +179,8 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
-                        "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa},
+                        "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
+                        "nitro": NITRO.exists()},
         "consumo": consumo,
         "tickets": tickets,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
@@ -194,6 +200,16 @@ def peticion_local_valida(ip_cliente: str, host: str, cabecera: str) -> bool:
     return ip_cliente == "127.0.0.1" and host.rsplit(":", 1)[0] in HOSTS_LOCALES and cabecera == "1"
 
 
+def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
+    """Crea o borra el fichero señal del Modo Nitro."""
+    ruta = NITRO if ruta is None else ruta
+    if activo:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.touch()
+    else:
+        ruta.unlink(missing_ok=True)
+
+
 def reiniciar() -> None:
     """Sustituye el proceso por una copia nueva con los mismos argumentos (mismo puerto).
 
@@ -204,18 +220,42 @@ def reiniciar() -> None:
 
 class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
-        if self.path.split("?")[0] != "/reiniciar":
+        ruta = self.path.split("?")[0]
+        if ruta not in ("/reiniciar", "/nitro"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
                                      self.headers.get("X-Oficina", "")):
             self.send_error(403)
             return
+        if ruta == "/nitro":
+            self._nitro()
+            return
         self.send_response(202)
         self.send_header("Content-Length", "0")
         self.end_headers()
         self.wfile.flush()
         threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+
+    def _nitro(self) -> None:
+        """Cuerpo JSON {"activo": bool}; cualquier otra cosa es 400 (que "false" no active nada)."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict) or not isinstance(datos.get("activo"), bool):
+                raise ValueError
+        except ValueError:  # incluye JSON roto y UnicodeDecodeError
+            self.send_error(400)
+            return
+        cambiar_nitro(datos["activo"])
+        cuerpo = json.dumps({"nitro": datos["activo"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
 
     def do_GET(self):  # noqa: N802
         ruta = self.path.split("?")[0]

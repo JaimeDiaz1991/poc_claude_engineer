@@ -160,6 +160,14 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
 
+### Modo Nitro (oficina)
+
+Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
+
+- **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota y el descanso entre tickets.
+- **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos y las dependencias.
+- **Aviso**: no caduca y no hay tope diario, así que el gasto puede dispararse. Desactívalo al terminar. El despachador y la oficina deben usar el mismo `logs/` (se lanzan desde el mismo clon; `DESPACHADOR_LOGS` solo lo cambia en el despachador).
+
 ### Configuración y perfil de plan
 
 `config/despachador.json` se lee en cada arranque. El repo es público: no pongas datos personales. Si está mal (JSON roto, clave desconocida, número negativo, reinicio mal escrito), el despachador no arranca y dice qué corregir. Para comprobarlo: `python3 scripts/despachador.py --estado` (sin una pausa activa ni otro despachador en marcha, que salen antes de leer la configuración).
