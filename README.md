@@ -91,7 +91,7 @@ Existe además una copia pública en GitHub Pages (https://jaimediaz1991.github.
 
 1. Ajustes del repo: solo *squash*, **Allow auto-merge** y borrar la rama al fusionar (`gh repo edit --enable-auto-merge --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge`).
 2. Subir la rama que trae esta puerta y abrir su PR, para que el check `tests` se ejecute al menos una vez.
-3. Crear la ruleset de `main` con `tests` como check requerido (comando en `notas/plan.md`) y comprobarla con `gh api repos/<repo>/rules/branches/main`.
+3. Crear la ruleset de `main` exigiendo todo lo que necesite el deploy (los checks de los que depende `publicar.yml`, p. ej. `tests` y `a11y`) más `revision-claude` (comando en `notas/plan.md`), y comprobarla con `gh api repos/<repo>/rules/branches/main`. El despachador espera exactamente a esos checks (`tests` más los que lea de la ruleset): un check en rojo cierra el PR, salvo `revision-claude`, que si falla sin haber revisado se relanza una vez y, si vuelve a fallar, bloquea el ticket («la revisión externa falló sin revisar») con el enlace al run.
 4. **Solo después**, fusionar esa rama. Hasta que existan los ajustes y la ruleset, ni el despachador ni el workflow de Dependabot usan `--auto`: el despachador espera a los checks él mismo y Dependabot no fusiona nada.
 
 ## Skills de terceros: política y guardarraíles
