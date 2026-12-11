@@ -53,6 +53,18 @@ def test_claves_citadas_como_dependencia():
     assert d.claves_citadas_como_dependencia(txt, "BOLO-1") == ["CONV-14", "ARQ-7"]
 
 
+def test_claves_citadas_acepta_descripcion_adf():
+    # ARQ-139: la API v3 devuelve la descripción como ADF (dict), no como texto
+    adf = {"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "Ver también ARQ-5 (contexto)."}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "Depende de CONV-14"},
+                                          {"type": "hardBreak"},
+                                          {"type": "text", "text": "bloqueado por ARQ-7"}]}]}
+    assert d.claves_citadas_como_dependencia(adf, "ARQ-1") == ["CONV-14", "ARQ-7"]
+    assert d.claves_citadas_como_dependencia({"type": "doc"}, "ARQ-1") == []
+    assert d.claves_citadas_como_dependencia(None, "ARQ-1") == []
+
+
 def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
     def api(metodo, ruta, cuerpo=None, params=None):
         if ruta.endswith("/search/jql"):

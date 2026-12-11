@@ -972,11 +972,37 @@ RE_CLAVE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 RE_DEPENDENCIA = re.compile(r"depend|bloquead|requiere|necesita|despu[eé]s de|blocked|requires|needs|after", re.I)
 
 
-def claves_citadas_como_dependencia(descripcion: str, propia: str = "") -> list[str]:
+def texto_de_descripcion(descripcion) -> str:
+    """La API v3 de Jira devuelve la descripción en ADF (un dict); la v2 y los tests, en texto."""
+    if isinstance(descripcion, str):
+        return descripcion
+    if not isinstance(descripcion, dict):
+        return ""
+    partes: list[str] = []
+
+    def recorre(nodo) -> None:
+        if isinstance(nodo, dict):
+            if isinstance(nodo.get("text"), str):
+                partes.append(nodo["text"])
+            elif nodo.get("type") == "hardBreak":
+                partes.append("\n")
+            for hijo in nodo.get("content") or ():
+                recorre(hijo)
+            if nodo.get("type") in ("paragraph", "heading", "listItem", "codeBlock", "blockquote"):
+                partes.append("\n")
+        elif isinstance(nodo, list):
+            for hijo in nodo:
+                recorre(hijo)
+
+    recorre(descripcion)
+    return "".join(partes)
+
+
+def claves_citadas_como_dependencia(descripcion, propia: str = "") -> list[str]:
     """ARQ-118: claves de otros tickets citadas en líneas que expresan dependencia («depende de
     CONV-14», «bloqueado por…») aunque no haya enlace «is blocked by» en Jira."""
     claves: list[str] = []
-    for linea in (descripcion or "").splitlines():
+    for linea in texto_de_descripcion(descripcion).splitlines():
         if RE_DEPENDENCIA.search(linea):
             for k in RE_CLAVE.findall(linea):
                 if k != propia and k not in claves:
