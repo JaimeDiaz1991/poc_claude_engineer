@@ -213,6 +213,7 @@ def test_pagina_presupuesto_muestra_porcentaje_y_exceso_sin_romper_barra():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
     assert "Math.min(100," in html          # el ancho de la barra nunca pasa del 100 %
     assert "por encima del tope" in html     # el exceso se indica con texto, no solo con color
+    assert "Nitro: tope ignorado" in html      # con Nitro el exceso no se pinta como fallo
     assert "Solo gasto del despachador" in html  # aclara que no es la cuota real de /usage
 
 
