@@ -1240,7 +1240,10 @@ def elegibles_para_motor(candidatos: list[dict], motor: str) -> list[dict]:
 
 
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
-                     ahora: Optional[dt.datetime] = None, nitro: bool = False) -> dict | None:
+                     ahora: Optional[dt.datetime] = None, nitro: bool = False,
+                     solo_opencode: bool = False, salida: Optional[dict] = None) -> dict | None:
+    """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
+    `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
     r = api("GET", "/rest/api/3/search/jql", params={
         "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description", "maxResults": "100"})
     candidatos = []
@@ -1251,18 +1254,33 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         if bloqueantes:
             log(f"Salto {i['key']}: bloqueado por {', '.join(bloqueantes)}.")
         else:
-            candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", [])})
+            candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", []),
+                               "descripcion": i["fields"].get("description")})
+    if solo_opencode:
+        candidatos = [c for c in candidatos if apto_opencode(c["etiquetas"], c["descripcion"])
+                      and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
+        if not candidatos:
+            return None
+        elegido = candidatos[0]
+        total = len(candidatos)
+        return _detalle_ticket(elegido, registros)
     total = len(candidatos)
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro)
+    if salida is not None:
+        salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
     if elegido is None:
         if candidatos:
             log(f"Hay {len(candidatos)} tickets, pero espero: {motivo}.")
         else:
             log("No hay tickets pendientes.")
         return None
+    return _detalle_ticket(elegido, registros)
+
+
+def _detalle_ticket(elegido: dict, registros) -> dict:
     clave = elegido["clave"]
     f = api("GET", f"/rest/api/2/issue/{clave}", params={
         "fields": "summary,description,issuetype,priority,comment"})["fields"]
@@ -1340,6 +1358,30 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/version"
 MODELO_OPENCODE = "ollama/nemotron-bolt-64k:latest"
 TALLAS_OPENCODE = ("XS", "S")                            # el resto espera a Claude
 VUELTAS_REVISOR = 2
+ETIQUETA_OPENCODE = "motor-opencode"                     # la pone una persona (ARQ-35)
+SECCIONES_OPENCODE = ("OBJETIVO", "FICHEROS", "HECHO CUANDO")
+SIEMPRE_PERMITIDOS = ("tests/", "notas/")                # además de los FICHEROS del ticket
+
+
+def apto_opencode(etiquetas, descripcion) -> bool:
+    """Solo con la etiqueta motor-opencode y una descripción con OBJETIVO, FICHEROS y HECHO CUANDO."""
+    texto = texto_de_descripcion(descripcion).upper()
+    return ETIQUETA_OPENCODE in (etiquetas or []) and all(s in texto for s in SECCIONES_OPENCODE)
+
+
+def ficheros_permitidos(descripcion) -> list[str]:
+    """Rutas citadas en la sección FICHEROS (hasta la siguiente sección)."""
+    texto = texto_de_descripcion(descripcion)
+    m = re.search(r"FICHEROS\W*(.*?)(?=HECHO CUANDO|OBJETIVO|\Z)", texto, re.S | re.I)
+    if not m:
+        return []
+    return [r.strip("`.,;:()") for r in re.findall(r"[\w./-]+\.\w+|[\w.-]+/[\w./-]*", m.group(1))]
+
+
+def fuera_de_ficheros(cambiados: list[str], permitidos: list[str]) -> list[str]:
+    """Cambios fuera de los ficheros del ticket (o de tests/ y notas/)."""
+    ok = [*permitidos, *SIEMPRE_PERMITIDOS]
+    return [c for c in cambiados if not any(c == a or (a.endswith("/") and c.startswith(a)) for a in ok)]
 
 
 def motor_de(env: Mapping[str, str]) -> str:
@@ -1430,7 +1472,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     resultado.unlink(missing_ok=True)
     log(f"Lanzando agente [{talla.nombre}, tope {talla.tope:.2f} $eq] en {ruta} (log: {log_agente})")
     inicio = dt.datetime.now()
-    if motor_de(os.environ) == "opencode":
+    if t.get("motor") == "opencode" or motor_de(os.environ) == "opencode":
         salida_json = lanzar_opencode(prompt, ruta, log_agente)
         r = subprocess.CompletedProcess([], 0)
     else:
@@ -1454,7 +1496,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         "coste": round(float(salida_json.get("total_cost_usd") or 0), 4),
         "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
         "limite": limite, "subagentes": subagentes,
-        "tope": talla.tope, "motor": motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
+        "tope": talla.tope, "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     })
     aviso_talla(leer_consumo(CONSUMO), talla)
     alertas_presupuesto()
@@ -1510,6 +1552,80 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso") -> None:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as err:
         log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
+
+
+def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
+    """Camino de opencode (ARQ-35): sube la versión, abre el PR y lo deja SIN fusionar ni auto-merge."""
+    actual = (ruta / "VERSION").read_text().strip()
+    nueva = subir_version(actual, t["tipo"])
+    (ruta / "VERSION").write_text(nueva + "\n")
+    sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+    sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
+    cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{datos.get('resumen', '')}\n\n"
+              f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
+              "⚠️ Hecho con opencode (modelo local) sin presupuesto de Claude: "
+              "NO se fusiona solo; lo revisa una persona o Claude.\n\n"
+              "🤖 Desarrollado por el despachador de agentes.")
+    url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
+                "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+    return nueva, url_pr
+
+
+def descartar_opencode(t: dict, motivo: str) -> None:
+    """El intento falló: se descarta y el ticket vuelve a la cola normal de Claude (sin «bloqueado»)."""
+    log(f"opencode descartado en {t['clave']}: {motivo}")
+    try:
+        jira("issue", "move", t["clave"], T_POR_HACER)
+        jira("issue", "edit", t["clave"], "--label", f"-{ETIQUETA_OPENCODE}", "--no-input")
+        comentar(t["clave"], f"↩️ El intento con opencode (modelo local) falló y se descarta; el ticket vuelve a la "
+                             f"cola normal de Claude (he quitado «{ETIQUETA_OPENCODE}»).\n\n{motivo[:1500]}")
+    except Exception as e:
+        log(f"Además falló al actualizar Jira: {e}")
+
+
+def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> int:
+    """Sin presupuesto o con el límite de uso, avanza un ticket motor-opencode (ARQ-35). Un solo intento."""
+    if not ollama_responde():
+        log("Ollama no responde en 127.0.0.1:11434: no hay alternativa local.")
+        return 0
+    t = siguiente_ticket(registros, solo_opencode=True)
+    if t is None:
+        log("No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S).")
+        return 0
+    t["motor"], t["modelo"] = "opencode", config.modelo
+    log(f"Sin Claude disponible: intento {t['clave']} con opencode.")
+    log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
+    resultado = LOGS / f"{t['clave']}-resultado.json"
+    ruta, rama, final, verificado = None, "", "fallo", False
+    reclamar(t)
+    try:
+        ruta, rama = preparar_worktree(t)
+        datos = lanzar_agente(t, ruta, resultado, log_agente)
+        cambiados = sh("git", "diff", "--name-only", "origin/main..HEAD", cwd=ruta).split()
+        fuera = fuera_de_ficheros(cambiados, ficheros_permitidos(t["descripcion"]))
+        if fuera:
+            raise RuntimeError("opencode tocó ficheros fuera de los del ticket: " + ", ".join(fuera[:10]))
+        verificar(ruta)
+        verificado = True
+        version, url_pr = publicar_pr_abierto(t, ruta, rama, datos)
+        final = "ok"  # el PR ya existe: un fallo de Jira no debe descartarlo
+        try:
+            jira("issue", "move", t["clave"], "In Review")
+            comentar(t["clave"], f"🔎 PR abierto con opencode (v{version}), sin auto-merge: {url_pr}\n"
+                                 "Pendiente de revisión por una persona o Claude.")
+        except Exception as e:
+            log(f"PR abierto ({url_pr}) pero Jira no se actualizó: {e}")
+        log(f"PR abierto {t['clave']} → {url_pr}")
+    except Exception as e:
+        descartar_opencode(t, str(e))
+        if rama:
+            sh("git", "push", "origin", "--delete", rama, cwd=ruta, check=False)
+        return 0
+    finally:
+        anotar_resultado(t, final, verificado, registros)
+        if ruta is not None:
+            limpiar(t, ruta, rama)
+    return 0
 
 
 def verificar(ruta: Path) -> None:
@@ -1767,9 +1883,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 
     manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)
-    if not manual and pausa and ahora < pausa and "--simular" not in sys.argv:
+    en_pausa = bool(not manual and pausa and ahora < pausa and "--simular" not in sys.argv)
+    if en_pausa:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
-        return 0
     try:
         config = config_despachador.cargar(RUTA_CONFIG, os.environ)
     except config_despachador.ErrorConfig as e:
@@ -1791,6 +1907,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 0
 
     cargar_token()
+    if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
+        return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
     if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
@@ -1799,7 +1917,11 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     nitro = nitro_activo()
     if nitro:
         log("Modo Nitro: ignoro presupuesto")
-    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro)
+    espera: dict = {}
+    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera)
+    if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
+            and espera.get("motivo") != "descanso entre tickets"):
+        return intentar_con_opencode(config, registros, ahora)  # el presupuesto no deja lanzar Claude
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
