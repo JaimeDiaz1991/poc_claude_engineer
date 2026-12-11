@@ -247,3 +247,40 @@ class TestLanzarAgenteElige(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DESC = "OBJETIVO: x\nFICHEROS: `src/a.py`, scripts/b.py\nHECHO CUANDO: pasa"
+
+
+class TestFallbackOpencode(unittest.TestCase):
+    """ARQ-35: opencode solo con la etiqueta, descripción completa y ficheros acotados."""
+
+    def test_apto(self):
+        self.assertTrue(d.apto_opencode(["motor-opencode"], DESC))
+        self.assertFalse(d.apto_opencode([], DESC))
+        self.assertFalse(d.apto_opencode(["motor-opencode"], "OBJETIVO: x"))
+
+    def test_ficheros(self):
+        self.assertEqual(d.ficheros_permitidos(DESC), ["src/a.py", "scripts/b.py"])
+        self.assertEqual(d.fuera_de_ficheros(["src/a.py", "tests/t.py", "notas/p.md", "VERSION", "src/c.py"],
+                                             ["src/a.py"]), ["VERSION", "src/c.py"])
+
+    def test_cola_solo_opencode(self):
+        def api(metodo, ruta, cuerpo=None, params=None):
+            if ruta.endswith("/search/jql"):
+                return {"issues": [
+                    {"key": "ARQ-1", "fields": {"labels": ["talla-s"], "issuelinks": [], "description": DESC}},
+                    {"key": "ARQ-2", "fields": {"labels": ["talla-s", "motor-opencode"], "issuelinks": [], "description": DESC}},
+                    {"key": "ARQ-3", "fields": {"labels": ["talla-m", "motor-opencode"], "issuelinks": [], "description": DESC}}]}
+            return {"fields": {"summary": "x", "issuetype": {"name": "Tarea"}, "comment": {"comments": []}}}
+        with mock.patch.object(d, "api", api), mock.patch.object(d, "log"):
+            self.assertEqual(d.siguiente_ticket(solo_opencode=True)["clave"], "ARQ-2")
+
+    def test_pr_sin_automerge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "VERSION").write_text("1.0.0\n")
+            llamadas = []
+            with mock.patch.object(d, "sh", lambda *a, **k: llamadas.append(a) or "https://pr"):
+                v, url = d.publicar_pr_abierto({"clave": "ARQ-9", "tipo": "Tarea", "resumen": "r"}, Path(tmp), "rama", {})
+            self.assertEqual(url, "https://pr")
+            self.assertFalse(any("merge" in x for a in llamadas for x in a))
