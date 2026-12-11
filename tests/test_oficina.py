@@ -209,12 +209,14 @@ def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
     assert '"X-Oficina":"1"' in h and "S.despachador.nitro" in h or "ds.nitro" in h
 
 
-def test_pagina_presupuesto_muestra_porcentaje_y_exceso_sin_romper_barra():
+def test_pagina_presupuesto_solo_muestra_datos_medidos_y_configurados():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
-    assert "Math.min(100," in html          # el ancho de la barra nunca pasa del 100 %
-    assert "por encima del tope" in html     # el exceso se indica con texto, no solo con color
-    assert "Nitro: tope ignorado" in html      # con Nitro el exceso no se pinta como fallo
-    assert "Solo gasto del despachador" in html  # aclara que no es la cuota real de /usage
+    assert "Math.min(100," in html           # el ancho de la barra nunca pasa del 100 %
+    assert "(medido)" in html and "ritmo configurado" in html  # se distingue lo medido de lo configurado
+    assert "supera el ritmo" in html         # el exceso se indica con texto, no solo con color
+    assert "Nitro: ritmo ignorado" in html   # con Nitro el exceso no se pinta como fallo
+    assert "no se estima" in html            # aclara que no es la cuota real de /usage
+    assert "Math.round(r)" not in html       # ningún % sobre un tope se presenta como dato de cuota
 
 
 LOG_NITRO_BLOQUEADO = """[2026-12-11 11:15:25] Hay 2 tickets, pero espero: presupuesto de ventana de 5 h (4.27 + 1.03 > 4.00 $eq).
