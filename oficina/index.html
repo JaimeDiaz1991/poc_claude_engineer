@@ -64,6 +64,7 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 <h1>Oficina de agentes</h1>
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
+<div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
  <div id="boss" class="panel dormido">
@@ -126,6 +127,7 @@ function tick(){
  if(!S)return;const ds=S.despachador,now=Date.now(),sig=new Date(ds.siguiente).getTime();
  let r=Math.max(0,Math.round((sig-now)/1000));
  $("cd").textContent=dos(Math.floor(r/60))+":"+dos(r%60);
+ const an=$("avisonitro");an.hidden=!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando");if(!an.hidden)an.textContent="🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")";
  const frac=Math.min(1,r/ds.intervalo);$("ring").style.strokeDashoffset=326.7*(1-frac);
  const despierto=ds.modo==="trabajando"||ds.modo==="celebrando"||r<=15;
  $("bell").textContent=r<=15?"🔔":"⏰";
@@ -175,7 +177,7 @@ $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed"
  if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. ¿Activarlo?"))return;
  const b=$("nitro");b.disabled=true;
  try{const r=await fetch("/nitro",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({activo})});
-  if(r.ok){huella="";await cargar()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
+  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
  catch(e){$("estado").textContent="No se pudo cambiar el Modo Nitro"}
  b.disabled=false};
 cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
