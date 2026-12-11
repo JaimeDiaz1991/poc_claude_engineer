@@ -119,3 +119,17 @@ def test_clave_con_numero_5xx_en_un_404_no_se_reintenta():
     e = RuntimeError("Falló `jira issue move ARQ-503…` (código 1):\nerror 404 not found")
     assert not d.es_transitorio(e)
     assert d.es_transitorio(RuntimeError("Falló `jira issue move ARQ-404…` (código 1):\n503 Service Unavailable"))
+
+
+def test_recolector_jql_usa_estado_en_ingles():
+    llamadas = []
+
+    def falso_api(metodo, ruta, **kw):
+        llamadas.append(kw.get("params", {}))
+        return {"issues": []}
+
+    with mock.patch.object(d, "api", falso_api):
+        d.recoger_huerfanos(dt.datetime.now(dt.timezone.utc))
+    jql = llamadas[0]["jql"]
+    assert 'status = "In Progress"' in jql
+    assert "En curso" not in jql

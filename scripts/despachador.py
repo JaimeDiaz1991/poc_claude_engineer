@@ -1678,7 +1678,7 @@ def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, c
     abierto solo se comenta y se etiqueta. Nunca lanza: cada ticket va aparte."""
     ahora_utc = ahora_utc or dt.datetime.now(dt.timezone.utc)
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
-        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "En curso" AND labels NOT IN ({ETIQUETA_BLOQUEO})',
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Progress" AND labels NOT IN ({ETIQUETA_BLOQUEO})',
         "fields": "summary", "maxResults": "50"})["issues"])
     comentarios = comentarios or (lambda k: api("GET", f"/rest/api/3/issue/{k}/comment",
                                                 params={"maxResults": "100"})["comments"])
