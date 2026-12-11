@@ -47,3 +47,16 @@ def test_guardar_escribe_con_origen_claude_code_y_no_reescribe_si_nada_cambia(tm
     assert sl.guardar(d, f, AHORA) is True                        # fichero viejo: refresca la fecha
     assert sl.guardar({}, tmp_path / "otro.json", AHORA) is False  # sin datos no se crea nada
     assert not (tmp_path / "otro.json").exists()
+
+
+def test_extraer_guarda_el_reinicio_exacto_en_epoch():
+    d = sl.extraer(PAYLOAD, AHORA)
+    assert d["reinicio_sesion_ts"] == PAYLOAD["rate_limits"]["five_hour"]["resets_at"]
+    assert d["reinicio_semana_ts"] == PAYLOAD["rate_limits"]["seven_day"]["resets_at"]
+
+
+def test_guardar_conserva_reinicio_ts(tmp_path):
+    f = tmp_path / "cuota.json"
+    sl.guardar(sl.extraer(PAYLOAD, AHORA), f, AHORA)
+    c = oficina.leer_cuota(f)
+    assert c["reinicio_semana_ts"] == int(PAYLOAD["rate_limits"]["seven_day"]["resets_at"])

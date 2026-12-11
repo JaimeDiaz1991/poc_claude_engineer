@@ -254,6 +254,9 @@ def guardar_cuota(datos: dict, ruta: Optional[Path] = None, ahora: Optional[dt.d
             cuota[clave] = valor
             texto = datos.get(f"reinicio_{clave}", "")
             cuota[f"reinicio_{clave}"] = texto.strip()[:40] if isinstance(texto, str) else ""
+            ts = datos.get(f"reinicio_{clave}_ts")
+            if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0:
+                cuota[f"reinicio_{clave}_ts"] = int(ts)  # ARQ-142: fecha exacta del reinicio (epoch)
     if not cuota:
         raise ValueError
     cuota.update(anotado=(ahora or dt.datetime.now()).isoformat(timespec="seconds"), origen=origen)

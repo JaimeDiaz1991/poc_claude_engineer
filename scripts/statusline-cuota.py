@@ -43,6 +43,8 @@ def extraer(payload, ahora: dt.datetime) -> dict:
             continue
         datos[clave] = pct
         datos["reinicio_" + clave] = texto_reinicio(v.get("resets_at"), ahora)
+        if isinstance(v.get("resets_at"), (int, float)) and not isinstance(v.get("resets_at"), bool):
+            datos["reinicio_" + clave + "_ts"] = v["resets_at"]
     return datos
 
 
@@ -58,8 +60,8 @@ def guardar(datos: dict, ruta: Path, ahora: dt.datetime) -> bool:
     import oficina
     try:
         previo = json.loads(ruta.read_text())
-        igual = all(previo.get(k) == (round(float(v), 1) if not isinstance(v, str) else v.strip()[:40])
-                    for k, v in datos.items()) and previo.get("origen") == "claude-code"
+        igual = all(previo.get(k) == (v.strip()[:40] if isinstance(v, str) else int(v) if k.endswith("_ts")
+                                      else round(float(v), 1)) for k, v in datos.items()) and previo.get("origen") == "claude-code"
         if igual and time.time() - ruta.stat().st_mtime < REFRESCO:
             return False
     except (OSError, ValueError):

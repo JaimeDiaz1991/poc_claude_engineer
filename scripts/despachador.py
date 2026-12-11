@@ -250,6 +250,41 @@ class Presupuesto:
     descanso: float = DESCANSO_ENTRE_TICKETS  # segundos
     reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
     reserva_semana: Optional[float] = None
+    inicio_5h: Optional[dt.datetime] = None      # ARQ-142: inicio real del bloque de 5 h (de /usage)
+    inicio_semana: Optional[dt.datetime] = None  # ARQ-142: inicio real de la semana (de /usage)
+
+
+CUOTA_REAL = RAIZ_DESPACHADOR / "logs" / "cuota.json"  # lo escribe scripts/statusline-cuota.py
+
+
+def ventanas_reales(cuota: Optional[dict], ahora: dt.datetime) -> dict:
+    """Inicio del bloque de 5 h y de la semana según el reinicio que da Claude Code (ARQ-142).
+
+    Solo vale si el dato viene de Claude Code y el reinicio aún no ha pasado; si no, {} y se
+    mantiene la ventana móvil de 5 h y el reinicio de la config. Nunca se infiere.
+    """
+    if not isinstance(cuota, dict) or cuota.get("origen") != "claude-code":
+        return {}
+    res = {}
+    for clave, campo, horas in (("sesion", "inicio_5h", 5), ("semana", "inicio_semana", 7 * 24)):
+        ts = cuota.get(f"reinicio_{clave}_ts")
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            continue
+        try:
+            fin = dt.datetime.fromtimestamp(ts)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if ahora < fin <= ahora + dt.timedelta(hours=horas):
+            res[campo] = fin - dt.timedelta(hours=horas)
+    return res
+
+
+def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Path] = None) -> "Presupuesto":
+    try:
+        cuota = json.loads((CUOTA_REAL if ruta is None else ruta).read_text())
+    except (OSError, ValueError):
+        return p
+    return replace(p, **ventanas_reales(cuota, ahora))
 
 
 def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
@@ -353,8 +388,8 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     medio = coste_estimado(talla, registros)
     limites = (
         ("día", ahora.replace(hour=0, minute=0, second=0, microsecond=0), p.dia, None),
-        ("ventana de 5 h", ahora - dt.timedelta(hours=5), p.ventana_5h, p.reserva_5h),
-        ("semana", inicio_semana(ahora, p.reinicio), p.semana, p.reserva_semana),
+        ("ventana de 5 h", p.inicio_5h or ahora - dt.timedelta(hours=5), p.ventana_5h, p.reserva_5h),
+        ("semana", p.inicio_semana or inicio_semana(ahora, p.reinicio), p.semana, p.reserva_semana),
     )
     for nombre, desde, tope, reserva in limites:
         if reserva is not None:
@@ -375,8 +410,8 @@ def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto
     semana = p.semana if p.reserva_semana is None else p.reserva_semana
     return (f"Consumo: hoy {gastado(registros, ahora.replace(hour=0, minute=0, second=0)):.2f}/{p.dia:.2f}, "
             + ("" if ventana is None else
-               f"5 h {gastado(registros, ahora - dt.timedelta(hours=5)):.2f}/{ventana:.2f}, ") +
-            f"semana {gastado(registros, inicio_semana(ahora, p.reinicio)):.2f}/{semana:.2f} $eq")
+               f"5 h {gastado(registros, p.inicio_5h or ahora - dt.timedelta(hours=5)):.2f}/{ventana:.2f}, ") +
+            f"semana {gastado(registros, p.inicio_semana or inicio_semana(ahora, p.reinicio)):.2f}/{semana:.2f} $eq")
 
 
 def leer_consumo(ruta: Path) -> list[dict]:
@@ -1293,7 +1328,7 @@ def alertas_presupuesto() -> None:
         p = presupuesto_de_config(c)
         informe_consumo.evaluar_alertas(
             leer_consumo(CONSUMO), p.semana if p.reserva_semana is None else p.reserva_semana,
-            inicio_semana(dt.datetime.now(), p.reinicio), CONSUMO.parent / "alertas-semana.json",
+            (lambda ahora: con_ventanas_reales(p, ahora).inicio_semana or inicio_semana(ahora, p.reinicio))(dt.datetime.now()), CONSUMO.parent / "alertas-semana.json",
             c.ticket_tracker, None, log)
     except Exception as err:
         log(f"No pude evaluar las alertas de presupuesto: {err}")
@@ -1506,7 +1541,7 @@ def pausar(texto: str, momento: dt.datetime) -> int:
 
 
 def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime) -> str:
-    p = presupuesto_de_config(config)
+    p = con_ventanas_reales(presupuesto_de_config(config), ahora)
     if config.cuota_semana is None:
         reserva = "no se aplica (plan sin cuota)"
     else:
@@ -1579,7 +1614,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     except config_despachador.ErrorConfig as e:
         log(f"Configuración incorrecta, no arranco: {e}")
         return 1
-    presupuesto = presupuesto_de_config(config)
+    presupuesto = con_ventanas_reales(presupuesto_de_config(config), ahora)
     registros = leer_consumo(CONSUMO)
     motivo = None
     if manual:
