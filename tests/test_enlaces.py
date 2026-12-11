@@ -111,7 +111,7 @@ def test_ventanas_reales_ignora_datos_manuales_caducados_o_absurdos():
 def test_presupuesto_cuenta_desde_el_inicio_real_del_bloque():
     ahora = dt.datetime(2026, 12, 11, 16, 30)
     registros = [{"inicio": "2026-12-11T12:30:00", "coste": 3.0}, {"inicio": "2026-12-11T15:00:00", "coste": 0.5}]
-    p = d.Presupuesto(reinicio=(4, 16))
+    p = d.Presupuesto(reinicio=(0, 0))
     assert "5 h 3.50/4.00" in d.estado_presupuesto(registros, ahora, p)           # móvil: desde las 11:30
     real = d.replace(p, inicio_5h=dt.datetime(2026, 12, 11, 14, 0))
     assert "5 h 0.50/4.00" in d.estado_presupuesto(registros, ahora, real)         # bloque real: desde las 14:00

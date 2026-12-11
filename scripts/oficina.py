@@ -31,6 +31,8 @@ LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
+HOY_DESDE = RAIZ / "logs" / "hoy-desde"          # ARQ-143: mismas señales que scripts/despachador.py
+SIN_TOPE_DIA = RAIZ / "logs" / "sin-tope-diario"
 MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
 PROYECTOS = ("ARQ", "BOLO")
@@ -185,7 +187,8 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
-                        "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante()},
+                        "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante(),
+                        "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists()},
         "consumo": consumo,
         "cuota": leer_cuota(),
         "tickets": tickets,
@@ -275,6 +278,39 @@ def leer_cuota(ruta: Optional[Path] = None) -> Optional[dict]:
     return c if isinstance(c, dict) and "anotado" in c else None
 
 
+def cambiar_hoy(datos: dict, ahora: Optional[dt.datetime] = None,
+                ruta_hoy: Optional[Path] = None, ruta_sin_tope: Optional[Path] = None) -> dict:
+    """ARQ-143. {"accion": "reiniciar"}: el contador de hoy cuenta desde ahora (no borra registros).
+    {"ignorar": bool}: no aplicar (o volver a aplicar) el tope diario. ValueError si no es ninguna."""
+    ruta_hoy = HOY_DESDE if ruta_hoy is None else ruta_hoy
+    ruta_sin_tope = SIN_TOPE_DIA if ruta_sin_tope is None else ruta_sin_tope
+    if not isinstance(datos, dict):
+        raise ValueError
+    if datos.get("accion") == "reiniciar" and "ignorar" not in datos:
+        ruta_hoy.parent.mkdir(parents=True, exist_ok=True)
+        ruta_hoy.write_text((ahora or dt.datetime.now()).isoformat(timespec="seconds"))
+    elif isinstance(datos.get("ignorar"), bool) and "accion" not in datos:
+        if datos["ignorar"]:
+            ruta_sin_tope.parent.mkdir(parents=True, exist_ok=True)
+            ruta_sin_tope.touch()
+        else:
+            ruta_sin_tope.unlink(missing_ok=True)
+    else:
+        raise ValueError
+    _cache["t"] = 0.0  # que el panel muestre ya el contador nuevo
+    return {"hoy_desde": leer_hoy_desde(ruta_hoy), "sin_tope_diario": ruta_sin_tope.exists()}
+
+
+def leer_hoy_desde(ruta: Optional[Path] = None) -> str:
+    """Hora (ISO) del último «Reiniciar hoy» de hoy, o cadena vacía."""
+    ruta = HOY_DESDE if ruta is None else ruta
+    try:
+        t = dt.datetime.fromisoformat(ruta.read_text().strip())
+    except (OSError, ValueError):
+        return ""
+    return t.isoformat(timespec="seconds") if t.date() == dt.datetime.now().date() else ""
+
+
 def reiniciar() -> None:
     """Sustituye el proceso por una copia nueva con los mismos argumentos (mismo puerto).
 
@@ -286,7 +322,7 @@ def reiniciar() -> None:
 class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/cuota"):
+        if ruta not in ("/reiniciar", "/nitro", "/cuota", "/hoy"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -299,11 +335,31 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/cuota":
             self._cuota()
             return
+        if ruta == "/hoy":
+            self._hoy()
+            return
         self.send_response(202)
         self.send_header("Content-Length", "0")
         self.end_headers()
         self.wfile.flush()
         threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+
+    def _hoy(self) -> None:
+        """Cuerpo {"accion": "reiniciar"} o {"ignorar": bool}; cualquier otra cosa es 400."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            res = cambiar_hoy(json.loads(self.rfile.read(largo)))
+        except ValueError:
+            self.send_error(400)
+            return
+        cuerpo = json.dumps(res).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
 
     def _cuota(self) -> None:
         """Cuerpo JSON {"sesion": 0-100, "semana": 0-100, "reinicio_*": texto}; otra cosa es 400."""
