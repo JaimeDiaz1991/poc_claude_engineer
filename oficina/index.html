@@ -106,6 +106,9 @@ const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>
 let S=null,modoCol="",huella="",modoPrev="",nitroPrev=null;
 function traducir(d){
  const m=d.motivo||"";
+ if(d.modo==="bloqueado")return["Ticket "+d.ticket+" bloqueado, lo devuelvo a la cola",m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
+ if(d.modo==="nitro")return["Nitro: sin esperar presupuesto","Cojo el siguiente ticket en cuanto toca"];
+ if(d.modo==="durmiendo"&&d.nitro&&/presupuesto|ventana|descanso|reserva/.test(m))return["Nitro activo: este aviso es de antes de activarlo","Se aplica en la próxima pasada"];
  if(d.modo==="durmiendo"){
   if(/presupuesto de día/.test(m))return["Zzz… me he pasado del presupuesto de hoy","Reviso Jira en cada pasada por si cambia algo"];
   if(/ventana/.test(m))return["Zzz… presupuesto de la ventana de 5 h agotado","Espero a que se libere cuota"];
@@ -133,7 +136,7 @@ function pintar(){
  const ds=S.despachador;
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
-  if(ds.nitro)b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
+  if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
   a=esc(a);b=esc(b);
   $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
  const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo":"🚀 Nitro";
