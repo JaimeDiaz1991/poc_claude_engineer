@@ -1673,6 +1673,10 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
 MARCADOR_HALLAZGOS = "<!-- MODO:hallazgos -->"
 DELIMITADOR_HALLAZGOS = "=====HALLAZGOS====="
 MAX_HALLAZGOS = 6000  # caracteres que se pasan al programador
+DELIMITADOR_TICKET = "=====TICKET====="  # acota la descripción del ticket en el cuerpo del PR
+MAX_TICKET_PR = 1500  # caracteres (extracto saneado) de la descripción que van al cuerpo del PR
+MAX_RESUMEN_PR = 2000  # caracteres del resumen del agente en el cuerpo del PR
+_RE_DELIMITADOR_TICKET = re.compile(r"=+\s*ticket\s*=+", re.I)
 
 # Modo «hallazgos» por defecto: se usa si el prompt-agente.md del repo del proyecto no trae el marcador
 PROMPT_HALLAZGOS_POR_DEFECTO = """Trabajas en MODO AUTÓNOMO: nadie va a responderte ni a aprobar nada. No hagas preguntas; decide tú con criterio.
@@ -1718,6 +1722,28 @@ def acotar(texto: str, limite: int = MAX_HALLAZGOS) -> str:
         return texto
     marca = "[…recortado]\n"
     return marca + texto[-(limite - len(marca)):]
+
+
+def recortar_inicio(texto: str, limite: int) -> str:
+    """Conserva el INICIO (lo importante de un ticket suele ir primero) y marca el recorte al final."""
+    if len(texto) <= limite:
+        return texto
+    marca = "[…recortado]"
+    return texto[:limite - len(marca)] + marca
+
+
+def sanear_para_pr(texto: str) -> str:
+    """El PR vive en un repo público: sin correos, menciones ni referencias que notifiquen o enlacen."""
+    texto = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "[correo]", texto)
+    texto = re.sub(r"\[~accountid:[^\]]*\]", "[mención]", texto)
+    texto = texto.replace("@", "@\u200b")
+    return re.sub(r"#(?=\d)", "#\u200b", texto)
+
+
+def texto_de_tercero_para_pr(texto: str, limite: int) -> str:
+    """Sanea, neutraliza el delimitador (también en variantes) y recorta conservando el inicio."""
+    texto = _RE_DELIMITADOR_TICKET.sub("[delimitador]", sanear_para_pr(texto)).strip()
+    return recortar_inicio(texto, limite)
 
 
 def prompt_hallazgos(plantilla: str, t: dict, hallazgos: str, origen: str, vuelta: int, resultado: Path) -> str:
@@ -2013,7 +2039,11 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
 
-    cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{datos.get('resumen', '')}\n\n"
+    # Extracto saneado de la descripción, como dato delimitado: el revisor externo no ve Jira
+    pide = texto_de_tercero_para_pr(texto_de_descripcion(t.get("descripcion")), MAX_TICKET_PR) or "(sin descripción)"
+    resumen = texto_de_tercero_para_pr(str(datos.get("resumen", "")), MAX_RESUMEN_PR)
+    cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{resumen}\n\n"
+              f"## Lo que pide el ticket\n{DELIMITADOR_TICKET}\n{pide}\n{DELIMITADOR_TICKET}\n\n"
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
               "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,

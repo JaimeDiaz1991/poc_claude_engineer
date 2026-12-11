@@ -137,6 +137,8 @@ python3 scripts/despachador.py --simular    # qué ticket cogería, sin hacer na
 python3 scripts/despachador.py --estado     # consumo de hoy, de las últimas 5 h y de la semana
 ```
 
+El cuerpo del PR que abre el despachador incluye «Lo que pide el ticket»: un **extracto saneado** (unos 1500 caracteres, conservando el inicio) de la descripción de Jira, delimitado con `=====TICKET=====`, para que `revision-claude` (que no ve Jira) sepa el alcance. Como el repo es público, se sustituyen correos por `[correo]` y menciones Jira por `[mención]`, y se neutralizan las `@usuario` y `#N`.
+
 Login de Jira: el despachador **no lleva el correo en el código** (el repo es público). Lo toma de la variable de entorno `JIRA_LOGIN` o, si no está, de la línea `login:` del config de jira-cli (`~/.config/.jira/.config.yml`, o `$JIRA_CONFIG_FILE`), así que en el Mac funciona sin tocar nada. El token sigue saliendo de `JIRA_API_TOKEN` o del llavero. Requiere `gh` >= 2.40 (`gh pr checks --json` con el campo `bucket`, y `gh run list --commit`).
 
 ### Ritmo y presupuesto (tallas)
