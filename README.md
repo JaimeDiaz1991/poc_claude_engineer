@@ -192,13 +192,13 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
-| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato viejo se usan los topes en $eq | 15 % y 40 % |
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos» | 60 min |
 | Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |
-| 5 h y semana | Presupuestos en $eq (y su reserva) | ver perfil |
+| 5 h y semana | Presupuestos en $eq (y su reserva); solo frenan si no hay cuota real fresca que los sustituya | ver perfil |
 
-Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan.
+Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log).
 
 | Perfil | Día | 5 h | Semana | Reinicio |
 |---|---|---|---|---|
