@@ -64,6 +64,10 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
 9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `ARQ-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
+## Skills en el flujo
+
+Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador: `search-first` y ADRs en `notas/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan (ARQ-15): sus pautas útiles están resumidas en los agentes.
+
 ## Laboratorio de innovación
 
 Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se prueban con una PoC antes de incorporarlas. Guía completa: `docs/laboratorio-innovacion.md`.

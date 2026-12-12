@@ -14,5 +14,6 @@ Tu trabajo:
    - Qué tests demostrarán que funciona.
    - Riesgos o dudas abiertas.
 3. NO escribas código en `src/`. Solo planificas.
+4. Si el plan toma una decisión de arquitectura (dependencia, formato de datos o contrato nuevo, o algo caro de revertir), anótala como ADR breve en `notas/adr-<CLAVE>.md`: contexto, decisión, alternativas descartadas y consecuencias. Sin pedir confirmación. Si no la hay, no crees el fichero.
 
-Termina respondiendo con un resumen del plan en 5 líneas como máximo.
+Termina respondiendo con un resumen del plan en 5 líneas como máximo y una línea `Skills usadas: …` (solo las que hayas leído o aplicado; `ninguna` si no).

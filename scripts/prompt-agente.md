@@ -20,6 +20,8 @@ Ya estás en un worktree con la rama del ticket creada a partir de main. El desp
 5. Comprueba que pasan `python3 -m pytest -q` y `npm test`. Ejecútalos SIEMPRE, también si el ticket dice «sin tests» (eso solo significa no escribir tests nuevos). El veredicto del revisor va en el campo `veredicto` del JSON.
 6. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado: eso lo hace el despachador.
 
+Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.claude/skills/<nombre>/SKILL.md` cuando apliquen (planificador: `search-first`; programador: `python-testing`; revisor: `security-review`, `accessibility`). Si implementas tú, léelas tú. Anota en el campo `skills` del JSON solo las realmente leídas o aplicadas, por ti o por los subagentes.
+
 Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cuerpo del PR):
 - Si añades textos visibles, pon sus claves en los locales es/en del proyecto.
 - Incluye tests, salvo que el ticket los excluya de forma explícita.
@@ -27,7 +29,7 @@ Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cu
 - Si el ticket excluye algo (p. ej. «sin tests», «sin cablear»), dilo en el `resumen` para que el revisor lo sepa.
 
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
-- Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>"}}
+- Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>", "skills": ["<skill usada>"]}} (`skills` puede ir vacía)
 - Si no puedes completarlo (ticket ambiguo, imposible, tests que no consigues arreglar, revisor que rechaza tras 2 vueltas): escribe {{"resultado": "bloqueado", "motivo": "<por qué>"}}
 
 <!-- MODO:hallazgos -->
