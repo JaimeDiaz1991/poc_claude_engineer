@@ -403,7 +403,7 @@ class TestPublicar(BasePublicar, unittest.TestCase):
         self.assertEqual((version, url), ("1.2.0", URL_PR))
         i_create = self.indice(lambda a: a[:3] == ("gh", "pr", "create"))
         i_merge = self.indice(lambda a: a[:3] == ("gh", "pr", "merge"))
-        i_view = self.indice(lambda a: a[:3] == ("gh", "pr", "view"))
+        i_view = self.indice(lambda a: a[:3] == ("gh", "pr", "view") and a[-1] != "headRefOid")
         self.assertLess(i_create, i_merge)
         self.assertLess(i_merge, i_view)
         merge = self.orden[i_merge]
