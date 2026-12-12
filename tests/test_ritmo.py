@@ -321,6 +321,54 @@ class TestCuotaReal(unittest.TestCase):
         self.assertEqual(d.cabe(d.TALLAS["talla-xs"], [], self.AHORA, p, nitro=True), (True, "nitro"))
 
 
+class TestCuotaSustituyeEq(unittest.TestCase):
+    """ARQ-171: con cuota real fresca, los topes en $eq no frenan."""
+    AHORA = T(2026, 12, 11, 12)
+    GASTO = [reg(T(2026, 12, 11, 9), 9.0)]  # supera día, 5 h y semana de abajo
+
+    def p(self, **k):
+        base = dict(dia=1, semana=2, ventana_5h=1, inicio_5h=T(2026, 12, 11, 8))
+        return d.Presupuesto(**{**base, **k})
+
+    def test_fresca_bajo_umbral_cabe_con_eq_por_encima(self):
+        p = self.p(cuota_sesion_pct=54, cuota_semana_pct=16)
+        self.assertEqual(d.cabe(d.TALLAS["talla-s"], self.GASTO, self.AHORA, p), (True, "ok"))
+        self.assertIsNone(d.cuando_cabe(d.TALLAS["talla-s"], self.GASTO, self.AHORA, p))
+        self.assertTrue(d.freno_actual(self.GASTO, self.AHORA, p).startswith("ninguno (cuota real (sesión 54 %, semana 16 %)"))
+
+    def test_fresca_alta_no_cabe_y_cita_el_porcentaje(self):
+        p = self.p(cuota_sesion_pct=90, cuota_semana_pct=16)
+        ok, motivo = d.cabe(d.TALLAS["talla-s"], [], self.AHORA, p)
+        self.assertFalse(ok)
+        self.assertIn("90", motivo)
+        self.assertIn("cuota real (sesión 90 %, semana 16 %)", d.freno_actual([], self.AHORA, p))
+        self.assertEqual(d.cuando_cabe(d.TALLAS["talla-s"], [], self.AHORA, p), T(2026, 12, 11, 13))
+
+    def test_dato_viejo_mandan_los_eq(self):
+        p = self.p()
+        self.assertFalse(d.cabe(d.TALLAS["talla-s"], self.GASTO, self.AHORA, p)[0])
+        self.assertIn("$eq (dato de cuota viejo o ausente)", d.freno_actual(self.GASTO, self.AHORA, p))
+
+    def test_solo_sesion_la_semana_la_cubre_el_eq(self):
+        p = self.p(cuota_sesion_pct=10)
+        ok, motivo = d.cabe(d.TALLAS["talla-s"], self.GASTO, self.AHORA, p)
+        self.assertFalse(ok)
+        self.assertIn("semana", motivo)
+        self.assertTrue(d.freno_actual(self.GASTO, self.AHORA, p).startswith("semana"))
+
+    def test_solo_semana_dia_y_5h_los_cubre_el_eq(self):
+        p = self.p(cuota_semana_pct=10)
+        ok, motivo = d.cabe(d.TALLAS["talla-s"], self.GASTO, self.AHORA, p)
+        self.assertFalse(ok)
+        self.assertNotIn("semana", motivo)
+
+    def test_nitro_descanso_y_fallos_siguen(self):
+        p = self.p(cuota_sesion_pct=1, cuota_semana_pct=1, descanso=3600)
+        self.assertFalse(d.cabe(d.TALLAS["talla-s"], [reg(T(2026, 12, 11, 11, 30), 0.1)], self.AHORA, p)[0])
+        fallo = [reg_res(T(2026, 12, 11, 11, 55), "fallo")]
+        self.assertFalse(d.cabe(d.TALLAS["talla-s"], fallo, self.AHORA, self.p(cuota_sesion_pct=1, cuota_semana_pct=1))[0])
+
+
 class TestDiaDinamico(unittest.TestCase):
     # reinicio vie 16: semana desde vie 4 dic 16:00; ahora vie 11 dic 12:00 -> quedan 4 h = 1 día mínimo
     def p(self, **k):
@@ -391,17 +439,18 @@ class TestDescansoFallo(unittest.TestCase):
 
 
 class TestEncadenar(unittest.TestCase):
-    def correr(self, tickets, relojes=None, cabe_tras=None):
+    def correr(self, tickets, relojes=None, cabe_tras=None, pausa=None):
         """Ejecuta main con N tickets simulados y devuelve cuántos se procesaron."""
-        procesados = []
+        procesados, frenar = [], []  # «frenar» se llena al procesar el primero: desde ahí la pausa aplica
         cola = list(tickets)
         with tempfile.TemporaryDirectory() as tmp:
             cfg = mock.MagicMock()
-            cfg.pausa_sesion_interactiva = False
+            cfg.pausa_sesion_interactiva = pausa == "sesion"
             ts = iter(relojes) if relojes else None
 
             def procesar(t, config, registros):
                 procesados.append(t["clave"])
+                frenar.append(1)
                 return 0, True
 
             def siguiente(*a, **k):
@@ -421,8 +470,13 @@ class TestEncadenar(unittest.TestCase):
                     mock.patch.object(d, "presupuesto_de_config"), \
                     mock.patch.object(d, "con_ventanas_reales", side_effect=lambda p, a: p), \
                     mock.patch.object(d, "con_ajustes_manuales", side_effect=lambda p, a: p), \
-                    mock.patch.object(d.horarios, "en_franja", return_value=True), \
-                    mock.patch.object(d.horarios, "pausa_manual", return_value=None), \
+                    mock.patch.object(d.horarios, "en_franja",
+                                      side_effect=lambda *a: not (pausa == "franja" and frenar)), \
+                    mock.patch.object(d.horarios, "pausa_manual",
+                                      side_effect=lambda *a: T(2999, 1, 1) if pausa == "manual" and frenar else None), \
+                    mock.patch.object(d, "sesion_abierta", side_effect=lambda *a: pausa == "sesion" and bool(frenar)), \
+                    mock.patch.object(d, "leer_pausa",
+                                      side_effect=lambda *a: dt.datetime(2999, 1, 1) if pausa == "limite" and frenar else None), \
                     mock.patch.object(d, "nitro_activo", return_value=False), \
                     mock.patch.object(d, "ollama_responde", return_value=True), \
                     mock.patch.object(d.sys, "argv", ["despachador.py"]), \
@@ -446,6 +500,11 @@ class TestEncadenar(unittest.TestCase):
         # now(): reloj de main, inicio_pasada, tras el 1.º (50 min: corta)
         relojes = [base, base, base + dt.timedelta(minutes=50), base + dt.timedelta(minutes=50)] + [base] * 20
         self.assertEqual(self.correr([self.ticket(n) for n in range(4)], relojes), ["ARQ-0"])
+
+    def test_no_encadena_si_una_pausa_frena(self):
+        for pausa in ("manual", "franja", "sesion", "limite"):
+            with self.subTest(pausa):
+                self.assertEqual(self.correr([self.ticket(n) for n in range(4)], pausa=pausa), ["ARQ-0"])
 
     def test_constantes_de_pasada(self):
         self.assertEqual(d.TICKETS_POR_PASADA, 5)

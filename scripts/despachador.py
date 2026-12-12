@@ -510,6 +510,21 @@ def freno_cuota(p: Presupuesto, ahora: dt.datetime) -> Optional[tuple[str, Optio
     return None
 
 
+def cuota_cubre(p: Presupuesto) -> tuple[bool, bool]:
+    """ARQ-171: (sesión, semana) = qué % reales frescos hay; sustituyen a los topes en $eq.
+    Sesión cubre día y 5 h; semana cubre semana. Lo que no cubre la cuota lo siguen cubriendo los $eq."""
+    return p.cuota_sesion_pct is not None, p.cuota_semana_pct is not None
+
+
+def texto_cuota_real(p: Presupuesto) -> str:
+    partes = []
+    if p.cuota_sesion_pct is not None:
+        partes.append(f"sesión {p.cuota_sesion_pct:g} %")
+    if p.cuota_semana_pct is not None:
+        partes.append(f"semana {p.cuota_semana_pct:g} %")
+    return "cuota real (" + ", ".join(partes) + ")"
+
+
 def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
@@ -555,8 +570,10 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
         (v["semana"], p.semana if p.reserva_semana is None else p.reserva_semana,
          v["semana"] + dt.timedelta(days=7), None),
     )
-    for desde, limite, reinicio, movil in ventanas:
-        if limite is None or gastado(registros, desde) + medio <= limite:
+    por_sesion, por_semana = cuota_cubre(p)
+    cubiertas = (por_sesion, por_sesion, por_semana)  # día, 5 h, semana
+    for (desde, limite, reinicio, movil), cubierta in zip(ventanas, cubiertas):
+        if cubierta or limite is None or gastado(registros, desde) + medio <= limite:
             continue
         if medio > limite:
             return None
@@ -604,7 +621,10 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
         ("ventana de 5 h", v["5h"], p.ventana_5h, p.reserva_5h),
         ("semana", v["semana"], p.semana, p.reserva_semana),
     )
-    for nombre, desde, tope, reserva in limites:
+    por_sesion, por_semana = cuota_cubre(p)
+    for (nombre, desde, tope, reserva), cubierta in zip(limites, (por_sesion, por_sesion, por_semana)):
+        if cubierta:  # ARQ-171: con cuota real fresca no frenan los $eq
+            continue
         if reserva is not None:
             g = gastado(registros, desde)
             if g + medio > reserva:
@@ -633,20 +653,27 @@ def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> s
     """ARQ-165: qué freno manda ahora (con cifras), en el orden en que los aplica `cabe`."""
     freno = freno_cuota(p, ahora)
     if freno:
-        return freno[0]
+        return f"{texto_cuota_real(p)}: {freno[0]}"
     motivo, hasta = espera_por_fallos(registros, p)
     if hasta and ahora < hasta:
         return f"fallos seguidos: {motivo} hasta las {hasta:%H:%M}"
     v = ventanas_desde(ahora, p)
+    por_sesion, por_semana = cuota_cubre(p)
+    if not (por_sesion or por_semana):
+        sufijo = " — $eq (dato de cuota viejo o ausente)"
+    else:
+        sufijo = ""
     dia = tope_dia(registros, ahora, p)
-    if dia is not None and gastado(registros, v["dia"]) >= dia:
-        return f"día ({gastado(registros, v['dia']):.2f} de {dia:.2f} $eq)"
+    if not por_sesion and dia is not None and gastado(registros, v["dia"]) >= dia:
+        return f"día ({gastado(registros, v['dia']):.2f} de {dia:.2f} $eq){sufijo}"
     h5 = p.ventana_5h if p.reserva_5h is None else p.reserva_5h
-    if h5 is not None and gastado(registros, v["5h"]) >= h5:
-        return f"5 h ({gastado(registros, v['5h']):.2f} de {h5:.2f} $eq)"
+    if not por_sesion and h5 is not None and gastado(registros, v["5h"]) >= h5:
+        return f"5 h ({gastado(registros, v['5h']):.2f} de {h5:.2f} $eq){sufijo}"
     sem = p.semana if p.reserva_semana is None else p.reserva_semana
-    if gastado(registros, v["semana"]) >= sem:
-        return f"semana ({gastado(registros, v['semana']):.2f} de {sem:.2f} $eq)"
+    if not por_semana and gastado(registros, v["semana"]) >= sem:
+        return f"semana ({gastado(registros, v['semana']):.2f} de {sem:.2f} $eq){sufijo}"
+    if por_sesion or por_semana:
+        return f"ninguno ({texto_cuota_real(p)})"
     return "ninguno"
 
 
@@ -2712,6 +2739,24 @@ def escribir_latido(inicio: dt.datetime, resultado: str, motivo: str = "", ticke
         log(f"Aviso: no pude escribir el latido ({e}).")
 
 
+def motivo_de_pausa(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime,
+                    con_limite: bool = False) -> str:
+    """ARQ-171: motivo por el que no se debe arrancar nada (pausa manual, franja, sesión interactiva y,
+    con «con_limite», pausa por límite de uso). Cadena vacía si nada frena. La usan main() y el encadenado."""
+    manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
+    if manual:
+        return f"Despachador en pausa manual hasta {manual:%Y-%m-%d %H:%M}."
+    if con_limite:
+        limite = leer_pausa(PAUSA)
+        if limite and ahora < limite:
+            return f"En pausa por límite de uso hasta {limite:%Y-%m-%d %H:%M}."
+    if not horarios.en_franja(momento, config.franjas):
+        return "Fuera de franja: no arranco nada."
+    if config.pausa_sesion_interactiva and sesion_abierta():
+        return "Hay una sesión interactiva de Claude abierta: no arranco nada."
+    return ""
+
+
 def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """Ejecuta main() y deja el latido; si hay excepción lo escribe como «error» y la relanza."""
     if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular")):
@@ -2801,13 +2846,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 1
     presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     registros = leer_consumo(CONSUMO)
-    motivo = None
-    if manual:
-        motivo = f"Despachador en pausa manual hasta {manual:%Y-%m-%d %H:%M}."
-    elif not horarios.en_franja(momento, config.franjas):
-        motivo = "Fuera de franja: no arranco nada."
-    elif config.pausa_sesion_interactiva and sesion_abierta():
-        motivo = "Hay una sesión interactiva de Claude abierta: no arranco nada."
+    motivo = motivo_de_pausa(config, momento, ahora)
     if motivo:
         log(motivo)
         _marca("pausa", motivo)
@@ -2860,6 +2899,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if hechos >= TICKETS_POR_PASADA or dt.datetime.now() - inicio_pasada >= PASADA_MAX:
             return rc
         ahora = dt.datetime.now()
+        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=True)
+        if motivo:
+            log(f"Pasada terminada sin encadenar: {motivo}")
+            return rc
         registros = leer_consumo(CONSUMO)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
         t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={})
