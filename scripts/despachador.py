@@ -505,7 +505,7 @@ def tabla_skills(registros: list[dict]) -> str:
     for talla in TALLAS.values():
         tickets: dict = {}
         for r in registros:
-            if r.get("talla") != talla.nombre or r.get("limite"):
+            if r.get("talla") != talla.nombre or r.get("limite") or r.get("motor") == "opencode":
                 continue
             x = tickets.setdefault(r.get("clave"), {"coste": 0.0, "rondas": 0, "skills": None})
             x["coste"] += r.get("coste") or 0
@@ -2489,8 +2489,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
     coste = salida_json.get("total_cost_usd") or 0
-    declaradas = datos.get("skills") if isinstance(datos.get("skills"), list) else []
-    if t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
+    declaradas = datos.get("skills")
+    if isinstance(declaradas, list) and t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"],
                            {"skills": [s for s in config_despachador.SKILLS if s in declaradas]})
     if datos.get("plan"):
