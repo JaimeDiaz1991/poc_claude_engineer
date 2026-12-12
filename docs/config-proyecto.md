@@ -12,5 +12,14 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].repo` | sí | Ruta del repo: relativa a la raíz de este, absoluta o con `~`. `DESPACHADOR_REPO_<CLAVE>` la sustituye |
 | `proyectos[].web` | no | URL `https://…` publicada |
 | `proyectos[].tests` | no | Comandos que verifica el despachador, en orden y sin shell. Por defecto `python3 -m pytest -q` y `npm test`. Los `npm` se omiten sin `package.json` (con lock, antes va `npm ci`) |
+| `proyectos[].bloques` | no | Bloques opcionales del `scripts/prompt-agente.md` de ese repo que se incluyen (p. ej. `["web"]`). Por defecto ninguno |
 | `proyectos[].publicacion` | no | `auto` (por defecto: detecta), `actions` (`publicar.yml`), `deploy-ci` (job `deploy` de `ci.yml`) o `script` (desde el Mac) |
 | `proyectos[].en_actions` | no | `true` si lo atiende el despachador en GitHub Actions (`DESPACHADOR_EN_ACTIONS=1`) |
+
+## Plantilla `scripts/prompt-agente.md` (una por repo)
+
+El despachador la rellena con `str.format`, así que las llaves literales van dobladas (`{{` y `}}`).
+
+- Campos: `{clave}`, `{tipo}`, `{resumen}`, `{descripcion}`, `{comentarios}`, `{resultado}` (ruta del JSON) y `{verificacion}` (los comandos `tests` del proyecto).
+- Tras el marcador `<!-- MODO:hallazgos -->` va el prompt de corrección, que además admite `{hallazgos}`, `{origen}`, `{vuelta}` y `{maximo}`.
+- Bloques opcionales: lo que quede entre `<!-- BLOQUE:web -->` y `<!-- /BLOQUE:web -->` solo se envía si el proyecto declara `web` en `bloques`. Cada marcador ocupa su propia línea y los bloques no se anidan. Un marcador sin pareja detiene el ticket.

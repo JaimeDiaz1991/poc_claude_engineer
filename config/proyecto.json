@@ -8,7 +8,9 @@
       "clave": "ARQ",
       "repo": ".",
       "web": "https://poc-conversor.agentes-lab.workers.dev",
-      "en_actions": true
+      "en_actions": true,
+      "tests": ["python3 -m pytest -q", "npm test"],
+      "bloques": ["web"]
     },
     {
       "clave": "BOLO",

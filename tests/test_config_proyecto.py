@@ -43,3 +43,32 @@ def test_errores_claros(campo, valor, mensaje):
 def test_fichero_ausente(tmp_path):
     with pytest.raises(cp.ErrorProyecto, match="proyecto.ejemplo.json"):
         cp.cargar(tmp_path / "no.json")
+
+
+# ARQ-56: bloques del prompt y comandos de verificación por proyecto
+
+def test_bloques_del_prompt_segun_proyecto():
+    import despachador as d
+    texto = "a\n<!-- BLOQUE:web -->\nsw\n<!-- /BLOQUE:web -->\nb\n"
+    assert d.aplicar_bloques(texto, ("web",)) == "a\nsw\nb\n"
+    assert d.aplicar_bloques(texto, ()) == "a\nb\n"
+    with pytest.raises(RuntimeError):
+        d.aplicar_bloques("<!-- BLOQUE:web -->\nsin cierre\n", ("web",))
+
+
+def test_verificacion_usa_los_comandos_del_proyecto(monkeypatch):
+    import dataclasses
+    import despachador as d
+    arq = dataclasses.replace(d.TODOS_LOS_PROYECTOS["ARQ"], tests=("make check",))
+    monkeypatch.setitem(d.TODOS_LOS_PROYECTOS, "ARQ", arq)
+    assert d.texto_verificacion("ARQ-1") == "`make check`"
+    normas = d.normas_de_consumo(d.TALLAS["talla-xs"], clave="ARQ-1")
+    assert "`make check`" in normas and "pytest" not in normas
+
+
+def test_bloques_mal_declarados():
+    import config_proyecto
+    datos = {"jira": {"sitio": "https://x.example", "board": "B"},
+             "proyectos": [{"clave": "AB", "repo": ".", "bloques": "web"}]}
+    with pytest.raises(config_proyecto.ErrorProyecto):
+        config_proyecto.validar(datos)

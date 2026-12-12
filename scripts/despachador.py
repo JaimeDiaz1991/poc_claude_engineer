@@ -170,6 +170,7 @@ class Proyecto:
     tests: tuple = config_proyecto.TESTS_POR_DEFECTO
     publicacion: str = "auto"
     en_actions: bool = False
+    bloques: tuple = ()
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
@@ -185,7 +186,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         # normpath: «../bolometro» debe quedar como ruta hermana, sin «..»
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
-    return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions)
+    return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques)
             for p in config.proyectos}
 
 
@@ -941,7 +942,7 @@ def normas_de_skills(ajuste: dict) -> str:
 
 
 def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = None,
-                      ajuste: Optional[dict] = None) -> str:
+                      ajuste: Optional[dict] = None, clave: str = "") -> str:
     web = (
         "- El ticket lleva la etiqueta `web`: puedes buscar en la web cuando el ticket lo necesite (con cualquier talla).\n"
         if ETIQUETA_WEB in (etiquetas or ()) else
@@ -954,7 +955,7 @@ def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = Non
         "- NO uses la CLI `jira` (ni comentar ni mover): el despachador publicará en el ticket tu "
         "resumen, el plan, el veredicto y los tests a partir del JSON de resultado.\n"
         "- «Sin tests» o «tests excluidos» significa NO ESCRIBIR tests nuevos; NO significa no ejecutarlos. "
-        "Ejecuta SIEMPRE `python3 -m pytest -q` y, si hay package.json, `npm test` antes de escribir el resultado.\n"
+        f"Ejecuta SIEMPRE {texto_verificacion(clave)} antes de escribir el resultado.\n"
         "- Prohibido subir umbrales de CI, presupuestos de tamaño o rendimiento y cobertura salvo que el ticket lo pida "
         "expresamente. Si es la única salida, escribe resultado `bloqueado` con el motivo.\n"
         "- No dejes comandos ni subagentes en segundo plano: espera a que terminen.\n"
@@ -2326,7 +2327,7 @@ Esta es la vuelta {vuelta} de {maximo} de corrección. Ya estás en el worktree 
 
 Reglas:
 1. NO replanifiques ni delegues en `planificador` ni en `revisor`. Corrige solo lo que señalan los hallazgos.
-2. Los tests deben seguir en verde: ejecuta `python3 -m pytest -q` y, si hay `package.json`, `npm test`.
+2. Los tests deben seguir en verde: ejecuta {verificacion}.
 3. Si un hallazgo contradice la descripción del ticket, puedes RECHAZARLO con una justificación escrita. Los rechazos van en el JSON de resultado, no en el ticket.
 4. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
 5. No uses la CLI `jira`: el despachador publicará el resumen en el ticket a partir del JSON.
@@ -2336,6 +2337,25 @@ Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
 - Si rechazas TODOS los hallazgos y no cambias nada: {{"resultado": "rechazado", "resumen": "<resumen>", "rechazados": [{{"hallazgo": "<el hallazgo>", "motivo": "<por qué no procede>"}}]}}
 - Si no puedes corregirlo: {{"resultado": "bloqueado", "motivo": "<por qué>"}}
 """
+
+
+_RE_BLOQUE = re.compile(r"^<!-- BLOQUE:([a-z0-9-]+) -->\n(.*?)^<!-- /BLOQUE:\1 -->\n", re.M | re.S)
+
+
+def aplicar_bloques(texto: str, declarados: tuple) -> str:
+    """ARQ-56: deja los bloques del prompt que declara el proyecto, quita el resto y los marcadores."""
+    texto = _RE_BLOQUE.sub(lambda m: m[2] if m[1] in declarados else "", texto)
+    if re.search(r"<!-- /?BLOQUE:", texto):
+        raise RuntimeError("prompt-agente.md: hay un marcador BLOQUE sin pareja o mal escrito")
+    return texto
+
+
+def texto_verificacion(clave: str) -> str:
+    """Comandos de verificación del proyecto del ticket, tal como se le dictan al agente."""
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-")[0])
+    comandos = proyecto.tests if proyecto else config_proyecto.TESTS_POR_DEFECTO
+    return ", ".join(f"`{c}`" + (" (si hay `package.json`)" if shlex.split(c)[0] == "npm" else "")
+                     for c in comandos)
 
 
 def plantilla_de(texto: str, modo: str) -> str:
@@ -2387,7 +2407,8 @@ def prompt_hallazgos(plantilla: str, t: dict, hallazgos: str, origen: str, vuelt
     campos = {k: t.get(k, "") for k in ("clave", "tipo", "resumen", "descripcion")}
     try:
         return plantilla.format(**campos, hallazgos=bloque, origen=origen, vuelta=vuelta,
-                                maximo=VUELTAS_REVISOR, resultado=resultado)
+                                maximo=VUELTAS_REVISOR, resultado=resultado,
+                                verificacion=texto_verificacion(t.get("clave", "")))
     except (KeyError, IndexError, ValueError) as e:
         raise RuntimeError(f"La plantilla del prompt de hallazgos no se puede formatear: {e!r}") from e
 
@@ -2473,15 +2494,17 @@ def texto_skills(skills) -> str:
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
     exigir_guardarrailes(ruta)
     texto_plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
+    proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
+    texto_plantilla = aplicar_bloques(texto_plantilla, proyecto.bloques if proyecto else ())
     plantilla = plantilla_de(texto_plantilla, "completo")
     # Copia de confianza para las vueltas de corrección: el agente podría modificar el fichero del worktree
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]
-    prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas", "ajustes")})
+    prompt = plantilla.format(resultado=resultado, verificacion=texto_verificacion(t["clave"]), **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas", "ajustes")})
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
-    prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste)
+    prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste, t["clave"])
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -2527,7 +2550,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
     prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(
-        talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"), ajuste_de(t, talla))
+        talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"), ajuste_de(t, talla), t["clave"])
     if motor_de(os.environ) == "opencode":  # el contexto pasa por fichero: orden_opencode lo lee
         (ruta / "notas").mkdir(exist_ok=True)
         (ruta / "notas" / "hallazgos.md").write_text(acotar(hallazgos) + "\n")

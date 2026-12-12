@@ -13,11 +13,17 @@ Ya estás en un worktree con la rama del ticket creada a partir de main. El desp
 
 1. Delega en `planificador` (pásale el ticket completo). Guarda el plan en `notas/plan.md` e inclúyelo en el campo `plan` del JSON de resultado (el despachador lo comenta en el ticket).
    NO esperes aprobación: continúa.
-2. Delega en `programador`. Recuerda las reglas del README (p. ej., si cambias algo en `web/`, sube VERSION en `web/sw.js` y ejecuta `npm run sellar-sw`).
+2. Delega en `programador`. Recuerda las reglas del README del repo.
+<!-- BLOQUE:web -->
+   Si cambias algo en `web/`, sube VERSION en `web/sw.js` y ejecuta `npm run sellar-sw`.
    Si el ticket toca HTML, CSS o JS de cliente, aplica la skill `modern-web-guidance` (`search` y `retrieve`, siempre con `DISABLE_TELEMETRY=1` delante) antes de escribirlo, también si implementas tú.
-3. Delega en `revisor` (con cambios web, debe ejecutar `legacy-scan .`).
+<!-- /BLOQUE:web -->
+3. Delega en `revisor`.
+<!-- BLOQUE:web -->
+   Con cambios web, el revisor debe ejecutar `legacy-scan .`.
+<!-- /BLOQUE:web -->
 4. Si el revisor pide cambios, vuelve al paso 2 con sus hallazgos (máximo 2 vueltas).
-5. Comprueba que pasan `python3 -m pytest -q` y `npm test`. Ejecútalos SIEMPRE, también si el ticket dice «sin tests» (eso solo significa no escribir tests nuevos). El veredicto del revisor va en el campo `veredicto` del JSON.
+5. Comprueba que pasan {verificacion}. Ejecútalos SIEMPRE, también si el ticket dice «sin tests» (eso solo significa no escribir tests nuevos). El veredicto del revisor va en el campo `veredicto` del JSON.
 6. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado: eso lo hace el despachador.
 
 Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.claude/skills/<nombre>/SKILL.md` cuando apliquen (planificador: `search-first`; programador: `python-testing`; revisor: `security-review`, `accessibility`). Si implementas tú, léelas tú. Anota en el campo `skills` del JSON solo las realmente leídas o aplicadas, por ti o por los subagentes.
@@ -25,7 +31,9 @@ Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.c
 Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cuerpo del PR):
 - Si añades textos visibles, pon sus claves en los locales es/en del proyecto.
 - Incluye tests, salvo que el ticket los excluya de forma explícita.
+<!-- BLOQUE:web -->
 - Si añades clases nuevas, añade sus estilos.
+<!-- /BLOQUE:web -->
 - Si el ticket excluye algo (p. ej. «sin tests», «sin cablear»), dilo en el `resumen` para que el revisor lo sepa.
 
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
@@ -47,7 +55,7 @@ Esta es la vuelta {vuelta} de {maximo} de corrección. Ya estás en el worktree 
 
 Reglas:
 1. NO replanifiques ni delegues en `planificador` ni en `revisor`. Corrige solo lo que señalan los hallazgos.
-2. Los tests deben seguir en verde: ejecuta `python3 -m pytest -q` y, si hay `package.json`, `npm test`.
+2. Los tests deben seguir en verde: ejecuta {verificacion}.
 3. Si un hallazgo contradice la descripción del ticket, puedes RECHAZARLO con una justificación escrita. Los rechazos van en el JSON de resultado, no en el ticket.
 4. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
 5. No uses la CLI `jira`: el despachador publicará el resumen en el ticket a partir del JSON.
