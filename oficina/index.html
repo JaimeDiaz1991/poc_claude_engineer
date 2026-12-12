@@ -66,6 +66,7 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 <body>
 <h1>Oficina de agentes</h1>
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
+<button id="despertar" type="button" title="Lanza ya una pasada del despachador sin esperar a la próxima (launchctl kickstart, sin interrumpir una pasada en curso)">⏰ Despertar ya</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
@@ -110,7 +111,7 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
 }
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-let S=null,modoCol="",huella="",modoPrev="",nitroPrev=null;
+let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null;
 function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
 function traducir(d){
  const m=d.motivo||"";
@@ -196,7 +197,9 @@ function pintar(){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
   a=esc(a);b=esc(b);
-  $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");}
+  $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");
+  if(despertando){const m=ds.ultima_pasada+"|"+((S.latido||{}).fin||"");
+   if(marca===null)marca=m;if(m===marca)$("bubble").textContent="Despertando…";else despertando=false}}
  const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro";
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
@@ -227,6 +230,14 @@ $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la ofic
  for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500)); // espera a que el servidor nuevo responda y recarga
   try{if((await fetch("/estado.json",{cache:"no-store"})).ok){location.reload();return}}catch(e){}}
  b.disabled=false;b.textContent="↻ Reiniciar";$("bubble").textContent="El servidor no volvió: relánzalo a mano"};
+$("despertar").onclick=async()=>{const b=$("despertar"),st=$("estado");b.disabled=true;
+ let msg;try{const r=await fetch("/despertar",{method:"POST",headers:{"X-Oficina":"1"}});let d={};try{d=await r.json()}catch(e){}
+  if(r.status===409)msg="Ya hay una pasada en curso";
+  else if(r.status===503)msg="El despachador está apagado: ./scripts/despachador-control.sh encender";
+  else if(r.ok){msg=d.aviso||"Despertando al despachador…";despertando=true;marca=S?S.despachador.ultima_pasada+"|"+((S.latido||{}).fin||""):null;setTimeout(()=>{despertando=false},60000)}
+  else msg="No se pudo despertar al despachador ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
+ st.textContent=msg;if(despertando)$("bubble").textContent="Despertando…";
+ huella="";cargar();setTimeout(()=>{b.disabled=false},10000)};
 $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
  if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. Se apaga solo a las 2 h. ¿Activarlo?"))return;
  const b=$("nitro");b.disabled=true;

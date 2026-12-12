@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -33,6 +34,10 @@ NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
 HOY_DESDE = RAIZ / "logs" / "hoy-desde"          # ARQ-143: mismas señales que scripts/despachador.py
 SIN_TOPE_DIA = RAIZ / "logs" / "sin-tope-diario"
+CERROJO = RAIZ / "logs" / "despachador.lock"  # ARQ-172: lo toma el despachador durante la pasada
+PAUSA_MANUAL = RAIZ / "logs" / "pausa-manual"
+CONFIG_DESPACHADOR = RAIZ / "config" / "despachador.json"
+SERVICIO = "dev.agentes-lab.despachador"
 LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
@@ -346,6 +351,65 @@ def peticion_local_valida(ip_cliente: str, host: str, cabecera: str) -> bool:
     return ip_cliente == "127.0.0.1" and host.rsplit(":", 1)[0] in HOSTS_LOCALES and cabecera == "1"
 
 
+def pasada_en_curso(ruta: Optional[Path] = None) -> bool:
+    """True si el cerrojo del despachador está tomado (hay una pasada en curso). Lo suelta enseguida."""
+    ruta = CERROJO if ruta is None else ruta
+    try:
+        f = open(ruta, "a")
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+    finally:
+        f.close()
+
+
+def motivo_pausa(ahora: Optional[dt.datetime] = None) -> str:
+    """Motivo de pausa activa (manual, límite de uso o fuera de franja); cadena vacía si no hay."""
+    ahora = ahora or dt.datetime.now()
+    try:
+        import horarios
+        m = horarios.pausa_manual(PAUSA_MANUAL, ahora)
+        if m:
+            return f"pausa manual hasta {m:%H:%M}"
+        lim = leer_limite(ahora=ahora)
+        if lim:
+            return f"límite de uso hasta {lim['reinicio'][11:16]}"
+        import config_despachador
+        cfg = config_despachador.cargar(CONFIG_DESPACHADOR if CONFIG_DESPACHADOR.exists() else None, os.environ)
+        if not horarios.en_franja(ahora.astimezone(), cfg.franjas):
+            return "fuera de franja"
+    except Exception:  # noqa: BLE001 - el aviso es informativo; nunca debe impedir despertar
+        return ""
+    return ""
+
+
+def despertar(ejecutar=subprocess.run, cerrojo: Optional[Path] = None, uid: Optional[int] = None,
+              pausa=None) -> tuple:
+    """(estado HTTP, cuerpo). Sin -k: nunca mata una pasada en curso."""
+    if pasada_en_curso(cerrojo):
+        return 409, {"estado": "en_curso"}
+    argv = ["launchctl", "kickstart", f"gui/{os.getuid() if uid is None else uid}/{SERVICIO}"]
+    try:
+        r = ejecutar(argv, capture_output=True, text=True, timeout=15)
+        ok, err = r.returncode == 0, (r.stderr or r.stdout or "")
+    except (OSError, subprocess.SubprocessError) as e:
+        ok, err = False, str(e)
+    if not ok:
+        return 503, {"estado": "apagado", "detalle": err.strip()[:200]}
+    cuerpo = {"estado": "lanzado"}
+    motivo = (motivo_pausa if pausa is None else pausa)()
+    if motivo:
+        cuerpo["pausa"] = motivo
+        cuerpo["aviso"] = f"Despertado, pero está en pausa ({motivo}): la pasada terminará sin coger ticket"
+    return 202, cuerpo
+
+
 NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: igual que en scripts/despachador.py
 
 
@@ -521,7 +585,7 @@ def reiniciar() -> None:
 class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/cuota", "/hoy", "/talla"):
+        if ruta not in ("/reiniciar", "/nitro", "/cuota", "/hoy", "/talla", "/despertar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -539,6 +603,15 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/talla":
             self._talla()
+            return
+        if ruta == "/despertar":
+            status, res = despertar()
+            cuerpo = json.dumps(res).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
             return
         self.send_response(202)
         self.send_header("Content-Length", "0")
