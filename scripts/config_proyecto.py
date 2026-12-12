@@ -17,6 +17,8 @@ RUTA = RAIZ / "config" / "proyecto.json"
 CLAVE = re.compile(r"[A-Z][A-Z0-9]+")
 PUBLICACIONES = ("auto", "ninguna", "cloudflare", "script", "actions", "deploy-ci")
 SECRETOS_CLOUDFLARE = {"secreto_token": "CLOUDFLARE_API_TOKEN", "secreto_cuenta": "CLOUDFLARE_ACCOUNT_ID"}
+AUTONOMIAS = (0, 1, 2, 3)          # ARQ-92: ver FACTORY_RULES.md
+AUTONOMIA_POR_DEFECTO = 1
 TESTS_POR_DEFECTO = ("python3 -m pytest -q", "npm test")
 
 
@@ -34,6 +36,7 @@ class DatosProyecto:
     en_actions: bool = False
     bloques: tuple = ()            # bloques opcionales del prompt-agente.md (ARQ-56)
     cloudflare: tuple = ()          # pares (opción, valor) de publicar.yml (ARQ-57)
+    autonomia: int = AUTONOMIA_POR_DEFECTO
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,7 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
 
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
-    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare"), ("clave", "repo"))
+    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia"), ("clave", "repo"))
     clave = _texto(d["clave"], f"{donde}.clave")
     if not CLAVE.fullmatch(clave):
         raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
@@ -115,9 +118,13 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
     bloques = d.get("bloques", [])
     if not isinstance(bloques, list) or not all(isinstance(b, str) and re.fullmatch(r"[a-z0-9-]+", b) for b in bloques):
         raise ErrorProyecto(f"{donde}.bloques: debe ser una lista de nombres (minúsculas, p. ej. «web»)")
+    autonomia = d.get("autonomia", AUTONOMIA_POR_DEFECTO)
+    if type(autonomia) is not int or autonomia not in AUTONOMIAS:  # bool y 1.0 no valen
+        raise ErrorProyecto(f"{donde}.autonomia: debe ser un entero de 0 a 3")
     web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
-                         _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"))
+                         _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
+                         autonomia)
 
 
 def validar(datos) -> ConfigProyecto:

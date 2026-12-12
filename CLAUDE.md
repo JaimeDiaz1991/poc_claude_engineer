@@ -64,6 +64,10 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
 9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CLAVE-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
+## Guía de la factoría
+
+`MISSION.md` (alcance) y `FACTORY_RULES.md` (límites con autonomía) los leen planificador y revisor. Si el planificador responde `RECHAZADO`, comenta el motivo en el ticket, ponle `bloqueado` y para (en autónomo: resultado `bloqueado`).
+
 ## Skills en el flujo
 
 Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador: `search-first` y ADRs en `notas/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan: sus pautas útiles están resumidas en los agentes.

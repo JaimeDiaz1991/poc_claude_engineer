@@ -6,6 +6,7 @@
   "proyectos": [
     {
       "clave": "ARQ",
+      "autonomia": 2,
       "repo": ".",
       "web": "https://poc-conversor.agentes-lab.workers.dev",
       "en_actions": true,
@@ -16,6 +17,7 @@
     },
     {
       "clave": "BOLO",
+      "autonomia": 1,
       "repo": "../bolometro",
       "web": "https://bolometro.agentes-lab.workers.dev"
     }

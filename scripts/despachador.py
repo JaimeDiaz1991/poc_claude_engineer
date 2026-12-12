@@ -171,6 +171,7 @@ class Proyecto:
     publicacion: str = "auto"
     en_actions: bool = False
     bloques: tuple = ()
+    autonomia: int = config_proyecto.AUTONOMIA_POR_DEFECTO
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
@@ -186,7 +187,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         # normpath: «../bolometro» debe quedar como ruta hermana, sin «..»
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
-    return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques)
+    return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia)
             for p in config.proyectos}
 
 
@@ -2358,6 +2359,25 @@ def texto_verificacion(clave: str) -> str:
                      for c in comandos)
 
 
+def guia_factoria(clave: str) -> str:
+    """ARQ-92: misión del proyecto y reglas de la factoría, para añadirlas al prompt. Se leen del
+    repo principal o del motor, nunca del worktree que el agente puede modificar."""
+    prefijo = clave.split("-")[0]
+    proyecto = TODOS_LOS_PROYECTOS.get(prefijo)
+    if not proyecto:
+        return ""
+    candidatas = (proyecto.repo / "MISSION.md", RAIZ_DESPACHADOR / "docs" / "misiones" / f"{prefijo}.md")
+    mision = next((r for r in candidatas if r.is_file()), None)
+    reglas = RAIZ_DESPACHADOR / "FACTORY_RULES.md"
+    partes = [r.read_text(encoding="utf-8").strip() for r in (mision, reglas) if r and r.is_file()]
+    if not partes:
+        return ""
+    return ("\n\n## GUÍA DE LA FACTORÍA (pásala íntegra a `planificador` y `revisor`)\n"
+            f"Nivel de autonomía de {prefijo}: {proyecto.autonomia}.\n"
+            "Si el ticket contradice la misión, no implementes: escribe el JSON de resultado con "
+            "`bloqueado` y el motivo.\n\n" + "\n\n".join(partes) + "\n")
+
+
 def plantilla_de(texto: str, modo: str) -> str:
     """Parte del prompt-agente.md según el modo: «completo» (antes del marcador) u «hallazgos»
     (después; si el fichero no lo trae, el prompt por defecto)."""
@@ -2501,6 +2521,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]
     prompt = plantilla.format(resultado=resultado, verificacion=texto_verificacion(t["clave"]), **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas", "ajustes")})
+    prompt += guia_factoria(t["clave"])
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
@@ -2549,7 +2570,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
 
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
-    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(
+    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + guia_factoria(t["clave"]) + normas_de_consumo(
         talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"), ajuste_de(t, talla), t["clave"])
     if motor_de(os.environ) == "opencode":  # el contexto pasa por fichero: orden_opencode lo lee
         (ruta / "notas").mkdir(exist_ok=True)
