@@ -1,5 +1,8 @@
-# ARQ-34: guía de usuario y contribución
+# ARQ-57: publicación enchufable (talla XS, sin subagentes)
 
-1. `USER_GUIDE.md` en la raíz, en español: primeros pasos, agentes, flujo interactivo, despachador, tallas y costes, contribución. Fuente: `CLAUDE.md` y `README.md`; sin datos personales ni rutas locales.
-2. Enlace desde `README.md`.
-3. `tests/test_guia_usuario.py`: tabla de tallas igual a `despachador.TALLAS`, sin datos personales y enlaces válidos.
+1. `proyecto.json`: modos `ninguna`, `cloudflare`, `script` (se conservan `auto`, `actions`, `deploy-ci`) y objeto `cloudflare` (worker, directorio, nombres de secretos `CLOUDFLARE_*`).
+2. `publicar.yml`: lee el modo con `config_proyecto.py publicacion` y condiciona los pasos; sin `${{ }}` en `run`.
+3. Despachador: espera al run si hay `publicar.yml`; `ninguna` sin él solo crea tag y release.
+4. Tests y documentación.
+
+Pendiente de comprobar: el run real de `publicar.yml` tras fusionar (no se puede probar en local).

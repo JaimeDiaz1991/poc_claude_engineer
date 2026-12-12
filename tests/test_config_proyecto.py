@@ -72,3 +72,40 @@ def test_bloques_mal_declarados():
              "proyectos": [{"clave": "AB", "repo": ".", "bloques": "web"}]}
     with pytest.raises(config_proyecto.ErrorProyecto):
         config_proyecto.validar(datos)
+
+
+class TestPublicacionEnchufable:
+    """ARQ-57: modos ninguna/cloudflare/script y parámetros de Cloudflare."""
+
+    def proyecto(self, **extra):
+        return cp.validar({
+            "jira": {"sitio": "https://x.atlassian.net", "board": "B"},
+            "proyectos": [{"clave": "AB", "repo": ".", **extra}]}).proyectos[0]
+
+    def test_modos(self):
+        for dado, modo in (("auto", "cloudflare"), ("ninguna", "ninguna"), ("cloudflare", "cloudflare"),
+                           ("script", "script"), ("deploy-ci", "ninguna")):
+            salidas = cp.salidas_publicacion(self.proyecto(publicacion=dado))
+            assert salidas["modo"] == modo
+
+    def test_parametros_cloudflare(self):
+        s = cp.salidas_publicacion(self.proyecto(cloudflare={"worker": "mi-web", "directorio": "dist"}))
+        assert (s["worker"], s["directorio"], s["secreto_token"]) == ("mi-web", "dist", "CLOUDFLARE_API_TOKEN")
+
+    def test_rechaza_valores_peligrosos(self):
+        for mal in ({"worker": "a b"}, {"directorio": "../x"}, {"directorio": "a\nmodo=script"},
+                    {"secreto_token": "GITHUB_TOKEN"}, {"otra": "x"}):
+            with pytest.raises(cp.ErrorProyecto):
+                self.proyecto(cloudflare=mal)
+
+
+def test_modo_ninguna_sin_publicar_yml_solo_etiqueta_y_publica_release(tmp_path, monkeypatch):
+    """ARQ-57: con «ninguna» no se ejecuta ningún script de publicación."""
+    import dataclasses
+    llamadas = []
+    proyecto = dataclasses.replace(d.TODOS_LOS_PROYECTOS["ARQ"], publicacion="ninguna")
+    monkeypatch.setitem(d.TODOS_LOS_PROYECTOS, "ARQ", proyecto)
+    monkeypatch.setattr(d, "sh", lambda *a, **k: llamadas.append(a) or "")
+    d._publicar_lo_fusionado({"clave": "ARQ-1", "resumen": "r"}, tmp_path, "rama", "1.0.0", "url", "a" * 40)
+    assert any(a[:3] == ("gh", "release", "create") for a in llamadas)
+    assert not any(str(a[0]).endswith(".sh") for a in llamadas)

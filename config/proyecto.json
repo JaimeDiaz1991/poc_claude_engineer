@@ -9,6 +9,8 @@
       "repo": ".",
       "web": "https://poc-conversor.agentes-lab.workers.dev",
       "en_actions": true,
+      "publicacion": "cloudflare",
+      "cloudflare": {"worker": "poc-conversor", "directorio": "dist"},
       "tests": ["python3 -m pytest -q", "npm test"],
       "bloques": ["web"]
     },
