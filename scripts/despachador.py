@@ -107,6 +107,7 @@ import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
+from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
 JIRA = "https://jaime-is-a-dev.atlassian.net"
@@ -864,7 +865,7 @@ def sh(*args: str, cwd: Path | None = None, timeout: int = 600, check: bool = Tr
     """Ejecuta un comando y devuelve stdout. Si check y falla, lanza RuntimeError."""
     r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     if check and r.returncode != 0:
-        salida = (r.stdout + r.stderr).strip()[-2000:]
+        salida = resumir_salida_tests((r.stdout + r.stderr).strip())
         raise RuntimeError(f"Falló `{' '.join(args[:4])}…` (código {r.returncode}):\n{salida}")
     return r.stdout.strip()
 
