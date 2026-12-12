@@ -333,4 +333,14 @@ solo incluye el gasto.
 
 ## Modelo, esfuerzo y contexto por talla (ARQ-27)
 
-`config/despachador.json`, clave `tallas` (`xs`, `s`, `m`, `l`): `turnos`, `contexto` (`max_skills`, `max_tokens`) y `roles` (`principal`, `planificador`, `programador`, `revisor`) con `modelo` (sonnet o haiku, nunca Opus) y `esfuerzo`. `null` deja el comportamiento de siempre. No afecta a opencode. Medición y límites de la CLI en `docs/innovacion/ARQ-27-medicion.md`.
+`config/despachador.json`, clave `tallas` (`xs`, `s`, `m`, `l`): `turnos`, `contexto` (`max_skills`, `max_tokens`) y `roles` (`principal`, `planificador`, `programador`, `revisor`) con `modelo` (sonnet o haiku, nunca Opus) y `esfuerzo`. `null` deja el comportamiento de siempre. No afecta a opencode.
+
+**Skills por talla (ARQ-28)**: `skills` (siempre) y `skills_web` (solo si se tocan `web/` o `web-pyodide/`). El despachador las indica en el prompt y veta las demás con `--disallowedTools`. `[]` es «ninguna»; `null`, sin restricción.
+
+| Talla | `skills` | `skills_web` |
+|---|---|---|
+| XS | ninguna | ninguna |
+| S | `python-testing` | `modern-web-guidance`, `accessibility` |
+| M y L | `python-testing`, `search-first`, `security-review` | `modern-web-guidance`, `accessibility` |
+
+`verification-loop`, `tdd-workflow` y `code-reviewer` no están vendorizadas (ARQ-15): sus pautas ya van en los agentes. `python3 scripts/despachador.py --consumo` compara coste y rondas del revisor con y sin cada skill (las declaradas por el agente); con suficientes tickets, se quitan de la tabla las que no compensen. No es un experimento controlado: tickets distintos, tómese como indicio. Medición y límites de la CLI en `docs/innovacion/ARQ-27-medicion.md`.

@@ -39,7 +39,9 @@ VARIABLES = {"dia": "DESPACHADOR_PRESUPUESTO_DIA", "5h": "DESPACHADOR_PRESUPUEST
              "semana": "DESPACHADOR_PRESUPUESTO_SEMANA"}
 MODELOS = re.compile(r"sonnet|haiku|claude-(sonnet|haiku)-[a-z0-9-]+")  # nunca Opus en automático
 TALLAS_AJUSTES = ("xs", "s", "m", "l")
-CLAVES_TALLA = ("turnos", "contexto", "roles")
+CLAVES_TALLA = ("turnos", "contexto", "roles", "skills", "skills_web")
+# ARQ-28: las vendorizadas en .claude/skills (ARQ-16); «skills_web» solo valen si se toca web/ o web-pyodide/
+SKILLS = ("search-first", "python-testing", "security-review", "accessibility", "modern-web-guidance")
 CLAVES_CONTEXTO = ("max_skills", "max_tokens")
 ROLES = ("principal", "planificador", "programador", "revisor")  # principal = la sesión de `claude -p`
 CLAVES_ROL = ("modelo", "esfuerzo")
@@ -177,6 +179,13 @@ def _tallas(valor, donde: str) -> dict:
                 roles[rol] = r
         if roles:
             ajuste["roles"] = roles
+        for clave in ("skills", "skills_web"):
+            lista = datos.get(clave)
+            if lista is None:
+                continue
+            if not isinstance(lista, list) or any(s not in SKILLS for s in lista):
+                raise ErrorConfig(f"{aqui}.{clave}: usa una lista con {', '.join(SKILLS)} (o null), no {lista!r}")
+            ajuste[clave] = lista  # [] es «ninguna», distinto de null
         if ajuste:
             salida[talla] = ajuste
     return salida
