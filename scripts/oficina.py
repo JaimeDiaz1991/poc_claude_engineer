@@ -111,6 +111,33 @@ def proximo_ciclo(ultimo: Optional[dt.datetime], ahora: dt.datetime, intervalo: 
     return ultimo + dt.timedelta(seconds=max(k, 1) * intervalo)
 
 
+RE_DEP = re.compile(r"depend|bloquead|requiere|necesita|despu[eé]s de|blocked|requires|needs|after", re.I)
+RE_TALLA = re.compile(r"^talla-(xs|s|m|l|xl)$")
+TALLAS_CONFIRMABLES = ("xs", "s", "m", "l")
+PRIORIDADES = {"Highest": 0, "High": 1, "Medium": 2, "Low": 3, "Lowest": 4}
+
+
+def _texto(cuerpo) -> str:
+    """Texto plano de un comentario o descripción de Jira (cadena o documento ADF)."""
+    if isinstance(cuerpo, str):
+        return cuerpo
+    if isinstance(cuerpo, dict):
+        partes = [cuerpo.get("text", "")] if "text" in cuerpo else []
+        sub = [_texto(c) for c in cuerpo.get("content", [])]
+        sep = "\n" if cuerpo.get("type") in ("doc", "bulletList", "orderedList") else ""
+        return "".join(partes) + sep.join(sub) + ("\n" if cuerpo.get("type") == "paragraph" else "")
+    return ""
+
+
+def _bloqueo(comentarios: list) -> tuple[str, str]:
+    """Primera línea y fecha del último comentario que empieza por ⛔ o ⚠️."""
+    for c in reversed(comentarios):
+        txt = _texto(c.get("body")).strip()
+        if txt.startswith(("⛔", "⚠")):
+            return txt.splitlines()[0][:160], c.get("created", "")
+    return "", ""
+
+
 def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALIZADAS) -> list[dict]:
     salida, hechas = [], 0
     for it in proyecto_json:
@@ -121,9 +148,26 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
             if hechas > max_finalizadas:
                 continue
         etiquetas = f.get("labels") or []
-        salida.append({"clave": it.get("key"), "resumen": f.get("summary", ""), "estado": estado,
-                       "bloqueado": "bloqueado" in etiquetas,
-                       "talla": next((e.split("-")[-1].upper() for e in etiquetas if e.startswith("talla-propuesta-")), None)})
+        conf = next((m.group(1) for e in etiquetas if (m := RE_TALLA.match(e))), None)
+        prop = next((e.rsplit("-", 1)[-1] for e in etiquetas if e.startswith("talla-propuesta-")), None)
+        bloqueantes = []
+        for l in f.get("issuelinks") or []:
+            ing = l.get("inwardIssue")
+            if ing and "blocked by" in (l.get("type") or {}).get("inward", "") and \
+                    ing.get("fields", {}).get("status", {}).get("statusCategory", {}).get("key") != "done":
+                bloqueantes.append(ing.get("key"))
+        clave = it.get("key")
+        citadas = []
+        for linea in _texto(f.get("description")).splitlines():
+            if RE_DEP.search(linea):
+                citadas += [k for k in RE_CLAVE.findall(linea) if k != clave and k not in citadas]
+        motivo, desde = _bloqueo((f.get("comment") or {}).get("comments") or [])
+        salida.append({"clave": clave, "resumen": f.get("summary", ""), "estado": estado,
+                       "bloqueado": "bloqueado" in etiquetas, "etiquetas": etiquetas,
+                       "talla": (conf or prop or "").upper() or None, "talla_propuesta": conf is None and prop is not None,
+                       "prioridad": (f.get("priority") or {}).get("name", "Medium"),
+                       "bloqueantes": bloqueantes, "citadas": citadas,
+                       "motivo_bloqueo": motivo, "bloqueado_desde": desde})
     return salida
 
 
@@ -140,28 +184,113 @@ def _entorno_jira() -> dict:
     return env
 
 
+def jql_proyecto(p: str, hechas: bool) -> str:
+    if hechas:
+        return f"project = {p} AND statusCategory = Done ORDER BY updated DESC"
+    return f"project = {p} AND statusCategory != Done ORDER BY created ASC"
+
+
+PAGINA_JIRA, MAX_ABIERTOS = 100, 300
+
+
+def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
+    tramos = ["0:4"] if hechas else [f"{d}:{PAGINA_JIRA}" for d in range(0, MAX_ABIERTOS, PAGINA_JIRA)]
+    datos: list[dict] = []
+    for tramo in tramos:
+        r = subprocess.run(["jira", "issue", "list", "-p", p, "--raw", "-q", jql_proyecto(p, hechas), "--paginate", tramo],
+                           capture_output=True, text=True, timeout=60, env=env)
+        pagina = json.loads(r.stdout) if r.returncode == 0 else []
+        datos += pagina
+        if len(pagina) < PAGINA_JIRA:
+            break
+    return datos
+
+
 def leer_tickets() -> list[dict]:
     env, tickets = _entorno_jira(), []
     for p in PROYECTOS:
         try:
-            r = subprocess.run(["jira", "issue", "list", "-p", p, "--raw", "--paginate", "0:40"],
-                               capture_output=True, text=True, timeout=40, env=env)
-            tickets += parsear_tickets(json.loads(r.stdout) if r.returncode == 0 else [])
+            tickets += parsear_tickets(_lista_jira(p, False, env) + _lista_jira(p, True, env))
         except (subprocess.SubprocessError, ValueError, OSError):
             continue
     return tickets
 
 
-def leer_consumo() -> str:
+def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
+    """Por qué el despachador no cogería este ticket «por hacer» (vacío si es elegible). Solo mira Jira."""
+    et = t.get("etiquetas") or []
+    estados = {x["clave"]: x["estado"] for x in todos}
+    pend = list(t.get("bloqueantes") or []) + [k for k in t.get("citadas") or []
+                                               if estados.get(k) not in (None, "hecho") and k not in (t.get("bloqueantes") or [])]
+    if "bloqueado" in et:
+        return "bloqueado"
+    if pend:
+        return "depende de " + ", ".join(pend)
+    if "motor-opencode" in et:
+        return "manual (motor-opencode)"
+    if "talla-xl" in et:
+        return "XL por partir"
+    if t.get("talla_propuesta"):
+        return f"propuesta {t['talla']}?, sin confirmar"
+    if not t.get("talla"):
+        return "sin talla"
+    return ""
+
+
+def cola_despachador(tickets: list[dict]) -> dict:
+    """Siguiente ticket elegible (prioridad y luego orden de creación, que es el de la lista) y los que esperan."""
+    por_hacer = [t for t in tickets if t["estado"] == "por_hacer"]
+    orden = sorted(por_hacer, key=lambda t: PRIORIDADES.get(t.get("prioridad"), 2))  # sort estable
+    siguiente, esperando = None, []
+    for t in orden:
+        m = motivo_no_elegible(t, tickets)
+        if m:
+            esperando.append({"clave": t["clave"], "motivo": m})
+        elif siguiente is None:
+            siguiente = t["clave"]
+    return {"siguiente": siguiente, "esperando": esperando}
+
+
+def atencion(tickets: list[dict]) -> dict:
+    """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
+    vivos = [t for t in tickets if t["estado"] != "hecho"]
+    bloq = [{"clave": t["clave"], "resumen": t["resumen"], "motivo": t.get("motivo_bloqueo", ""),
+             "desde": t.get("bloqueado_desde", "")} for t in vivos if t["bloqueado"]]
+    tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
+              for t in vivos if t.get("talla_propuesta")]
+    xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos if "talla-xl" in (t.get("etiquetas") or [])]
+    return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "total": len(bloq) + len(tallas) + len(xl)}
+
+
+def confirmar_talla(clave: str, talla: str) -> None:
+    """Quita la propuesta del ticket (si la tiene en la caché) y pone la talla confirmada. Lanza RuntimeError."""
+    cmd = ["jira", "issue", "edit", clave, "--no-input"]
+    t = next((x for x in _cache["tickets"] if x["clave"] == clave), None)
+    if t and t.get("talla_propuesta"):
+        cmd += ["--label", "-talla-propuesta-" + t["talla"].lower()]
+    cmd += ["--label", "+talla-" + talla]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=_entorno_jira())
+    except (subprocess.SubprocessError, OSError) as e:
+        raise RuntimeError("jira no responde") from e
+    if r.returncode != 0:
+        raise RuntimeError("jira rechazó el cambio")
+    _cache["t"] = 0  # fuerza releer Jira en el próximo estado
+
+
+def leer_consumo() -> tuple[str, str]:
+    """(primera línea del --estado, línea «Freno actual: …» tal cual la escribe el despachador)."""
     try:
         r = subprocess.run(["python3", str(RAIZ / "scripts" / "despachador.py"), "--estado"],
                            capture_output=True, text=True, timeout=20)
-        return r.stdout.splitlines()[0] if r.returncode == 0 and r.stdout else ""
+        lineas = r.stdout.splitlines() if r.returncode == 0 else []
+        return (lineas[0] if lineas else "",
+                next((l for l in lineas if l.startswith("Freno actual: ")), ""))
     except (subprocess.SubprocessError, OSError):
-        return ""
+        return "", ""
 
 
-_cache: dict = {"t": 0.0, "tickets": [], "consumo": ""}
+_cache: dict = {"t": 0.0, "tickets": [], "consumo": "", "freno": ""}
 _cerrojo = threading.Lock()
 
 
@@ -169,8 +298,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
         if time.time() - _cache["t"] > 30:
-            _cache.update(t=time.time(), tickets=leer_tickets(), consumo=leer_consumo())
-        tickets, consumo = list(_cache["tickets"]), _cache["consumo"]
+            consumo, freno = leer_consumo()
+            _cache.update(t=time.time(), tickets=leer_tickets(), consumo=consumo, freno=freno)
+        tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
     try:
         eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
     except OSError:
@@ -192,6 +322,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante(),
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists()},
         "consumo": consumo,
+        "freno": freno,
+        "cola": cola_despachador(tickets),
+        "atencion": atencion(tickets),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
@@ -388,7 +521,7 @@ def reiniciar() -> None:
 class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/cuota", "/hoy"):
+        if ruta not in ("/reiniciar", "/nitro", "/cuota", "/hoy", "/talla"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -404,11 +537,40 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/hoy":
             self._hoy()
             return
+        if ruta == "/talla":
+            self._talla()
+            return
         self.send_response(202)
         self.send_header("Content-Length", "0")
         self.end_headers()
         self.wfile.flush()
         threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+
+    def _talla(self) -> None:
+        """Cuerpo {"clave": "ARQ-12", "talla": "xs|s|m|l"}; XL nunca se confirma desde aquí."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            clave, talla = d["clave"], d["talla"]
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z]+-\d+", clave)
+                    and clave.split("-")[0] in PROYECTOS and talla in TALLAS_CONFIRMABLES):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            self.send_error(400)
+            return
+        try:
+            confirmar_talla(clave, talla)
+        except RuntimeError as e:
+            self.send_error(502, str(e))
+            return
+        cuerpo = json.dumps({"clave": clave, "talla": talla}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
 
     def _hoy(self) -> None:
         """Cuerpo {"accion": "reiniciar"} o {"ignorar": bool}; cualquier otra cosa es 400."""

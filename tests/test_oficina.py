@@ -395,3 +395,187 @@ def test_latido_con_error_y_sin_fichero(tmp_path):
 def test_pagina_pinta_los_avisos_del_latido():
     h = _html()
     assert "Despachador con error desde" in h and "Sin pasadas desde" in h and 'id="avisolatido"' in h
+
+
+# ---------------------------------------------------------------- ARQ-169
+import json as _json  # noqa: E402
+
+
+def _it(k, est="Tareas por hacer", labels=(), prio="Medium", links=(), comentarios=(), desc=""):
+    return {"key": k, "fields": {"summary": "s " + k, "status": {"name": est}, "labels": list(labels),
+                                 "priority": {"name": prio}, "issuelinks": list(links), "description": desc,
+                                 "comment": {"comments": [{"body": b, "created": c} for b, c in comentarios]}}}
+
+
+def test_talla_confirmada_propuesta_ambas_y_ninguna():
+    t = {x["clave"]: x for x in oficina.parsear_tickets([
+        _it("A-1", labels=["talla-s"]), _it("A-2", labels=["talla-propuesta-m"]),
+        _it("A-3", labels=["talla-propuesta-m", "talla-l"]), _it("A-4")])}
+    assert (t["A-1"]["talla"], t["A-1"]["talla_propuesta"]) == ("S", False)
+    assert (t["A-2"]["talla"], t["A-2"]["talla_propuesta"]) == ("M", True)
+    assert (t["A-3"]["talla"], t["A-3"]["talla_propuesta"]) == ("L", False)
+    assert t["A-4"]["talla"] is None and not t["A-4"]["talla_propuesta"]
+
+
+def test_motivo_y_antiguedad_del_ultimo_comentario_de_bloqueo():
+    t = oficina.parsear_tickets([_it("A-1", labels=["bloqueado"], comentarios=[
+        ("⛔ viejo", "2026-12-01T10:00:00.000+0000"),
+        ("hola", "2026-12-02T10:00:00.000+0000"),
+        ("⚠️ CI falló\nmás detalle", "2026-12-03T10:00:00.000+0000")])])[0]
+    assert t["motivo_bloqueo"] == "⚠️ CI falló" and t["bloqueado_desde"].startswith("2026-12-03")
+
+
+def test_motivo_bloqueo_recortado_y_adf():
+    adf = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "⛔ " + "x" * 300}]}]}
+    t = oficina.parsear_tickets([_it("A-1", comentarios=[(adf, "2026-12-03T10:00:00.000+0000")])])[0]
+    assert len(t["motivo_bloqueo"]) == 160
+
+
+def test_bloqueantes_de_enlaces_sin_terminar():
+    def enl(k, cat):
+        return {"type": {"inward": "is blocked by", "outward": "blocks"},
+                "inwardIssue": {"key": k, "fields": {"status": {"statusCategory": {"key": cat}}}}}
+    t = oficina.parsear_tickets([_it("A-1", links=[enl("A-8", "new"), enl("A-9", "done")], desc="depende de AB-7")])[0]
+    assert t["bloqueantes"] == ["A-8"] and t["citadas"] == ["AB-7"]
+
+
+def test_tope_de_finalizadas():
+    datos = [_it(f"A-{n}", "Finalizada") for n in range(7)]
+    assert len(oficina.parsear_tickets(datos, max_finalizadas=4)) == 4
+
+
+def test_jql_proyecto():
+    assert "project = ARQ" in oficina.jql_proyecto("ARQ", False) and "statusCategory != Done" in oficina.jql_proyecto("ARQ", False)
+    assert "statusCategory = Done" in oficina.jql_proyecto("BOLO", True) and "updated DESC" in oficina.jql_proyecto("BOLO", True)
+
+
+def test_leer_tickets_pagina_abiertos_y_pide_4_hechas(monkeypatch):
+    monkeypatch.setattr(oficina, "PROYECTOS", ("ARQ",))
+    monkeypatch.setattr(oficina, "_entorno_jira", lambda: {})
+    llamadas = []
+
+    class R:
+        returncode = 0
+
+        def __init__(self, s):
+            self.stdout = s
+
+    def run(cmd, **k):
+        llamadas.append(cmd)
+        pag = cmd[cmd.index("--paginate") + 1]
+        if "Done" in " ".join(cmd) and "!=" not in " ".join(cmd):
+            return R(_json.dumps([_it("A-900", "Finalizada")]))
+        ini = int(pag.split(":")[0])
+        return R(_json.dumps([_it(f"A-{ini + i}") for i in range(100 if ini < 200 else 20)]))
+    monkeypatch.setattr(oficina.subprocess, "run", run)
+    ts = oficina.leer_tickets()
+    assert sum(t["estado"] == "por_hacer" for t in ts) == 220 and sum(t["estado"] == "hecho" for t in ts) == 1
+    assert any(c[c.index("--paginate") + 1] == "0:4" for c in llamadas)
+    assert all(c[0] == "jira" for c in llamadas)
+
+
+def _p(k, labels=(), prio="Medium", **kw):
+    return oficina.parsear_tickets([_it(k, labels=labels, prio=prio, **kw)])[0]
+
+
+def test_motivo_no_elegible_cada_caso():
+    todos = oficina.parsear_tickets([_it("AB-8", "En curso"), _it("AB-7", "Finalizada")])
+    m = lambda t: oficina.motivo_no_elegible(t, todos + [t])  # noqa: E731
+    assert m(_p("A-1", ["bloqueado", "talla-s"])) == "bloqueado"
+    assert m(_p("A-1", ["talla-s"], desc="depende de AB-8")) == "depende de AB-8"
+    assert m(_p("A-1", ["talla-s"], desc="depende de AB-7")) == ""
+    assert m(_p("A-1", ["talla-xl"])) == "XL por partir"
+    assert m(_p("A-1", ["talla-propuesta-s"])) == "propuesta S?, sin confirmar"
+    assert m(_p("A-1")) == "sin talla"
+    assert m(_p("A-1", ["talla-m"])) == ""
+    assert m(_p("A-1", ["motor-opencode", "talla-m"])) == "manual (motor-opencode)"
+
+
+def test_cola_despachador_orden_por_prioridad_y_siguiente():
+    ts = oficina.parsear_tickets([
+        _it("A-1", labels=["talla-s"], prio="Low"), _it("A-2", labels=["bloqueado"]),
+        _it("A-3", labels=["talla-s"], prio="High"), _it("A-4"), _it("A-5", "En curso")])
+    c = oficina.cola_despachador(ts)
+    assert c["siguiente"] == "A-3"
+    assert {"clave": "A-2", "motivo": "bloqueado"} in c["esperando"]
+    assert {"clave": "A-4", "motivo": "sin talla"} in c["esperando"]
+    assert all(e["clave"] != "A-5" for e in c["esperando"])
+
+
+def test_atencion_agrupa_bloqueados_tallas_y_xl():
+    ts = oficina.parsear_tickets([
+        _it("A-1", labels=["bloqueado"], comentarios=[("⛔ roto", "2026-12-03T10:00:00.000+0000")]),
+        _it("A-2", labels=["talla-propuesta-s"]), _it("A-3", labels=["talla-xl"]), _it("A-4", labels=["talla-s"])])
+    a = oficina.atencion(ts)
+    assert [x["clave"] for x in a["bloqueados"]] == ["A-1"] and a["bloqueados"][0]["motivo"] == "⛔ roto"
+    assert a["tallas"] == [{"clave": "A-2", "talla": "S", "resumen": "s A-2"}]
+    assert [x["clave"] for x in a["xl"]] == ["A-3"] and a["total"] == 3
+
+
+def test_leer_consumo_devuelve_primera_linea_y_freno(monkeypatch):
+    class R:
+        returncode = 0
+        stdout = "hoy 1.00/6.00 | 5 h 2.00/4.00\nOtra\nFreno actual: 5 h en $eq (4,50/4,00)\n"
+    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: R())
+    assert oficina.leer_consumo() == ("hoy 1.00/6.00 | 5 h 2.00/4.00", "Freno actual: 5 h en $eq (4,50/4,00)")
+
+
+def test_estado_expone_freno_cola_y_atencion(monkeypatch):
+    ts = oficina.parsear_tickets([_it("A-1", labels=["talla-s"])])
+    monkeypatch.setattr(oficina, "leer_tickets", lambda: ts)
+    monkeypatch.setattr(oficina, "leer_consumo", lambda: ("hoy 1/2", "Freno actual: ninguno"))
+    oficina._cache["t"] = 0
+    e = oficina.estado()
+    assert e["freno"] == "Freno actual: ninguno" and e["cola"]["siguiente"] == "A-1" and e["atencion"]["total"] == 0
+    oficina._cache["t"] = 0
+
+
+def test_confirmar_talla_argumentos_sin_shell(monkeypatch):
+    monkeypatch.setattr(oficina, "_entorno_jira", lambda: {})
+    oficina._cache.update(t=1e12, tickets=[_p("ARQ-12", ["talla-propuesta-m"])])
+    visto = {}
+
+    class R:
+        returncode = 0
+        stderr = ""
+
+    def run(cmd, **k):
+        visto.update(cmd=cmd, shell=k.get("shell"))
+        return R()
+    monkeypatch.setattr(oficina.subprocess, "run", run)
+    oficina.confirmar_talla("ARQ-12", "s")
+    assert visto["cmd"] == ["jira", "issue", "edit", "ARQ-12", "--no-input",
+                            "--label", "-talla-propuesta-m", "--label", "+talla-s"] and not visto["shell"]
+    assert oficina._cache["t"] == 0
+
+
+@pytest.mark.parametrize("cuerpo", ['{"clave":"ARQ-1","talla":"xl"}', '{"clave":"ARQ-1","talla":"foo"}',
+                                    '{"clave":"ARQ-1","talla":""}', '{"clave":"arq-1","talla":"s"}',
+                                    '{"clave":"ZZZ-1","talla":"s"}', "{roto", ""])
+def test_post_talla_invalido_es_400(servidor, monkeypatch, cuerpo):
+    monkeypatch.setattr(oficina, "confirmar_talla", lambda *a: pytest.fail("no debe llamarse"))
+    assert _post(servidor, "/talla", cuerpo)[0] == 400
+
+
+def test_post_talla_sin_cabecera_403_y_ok_200(servidor, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(oficina, "confirmar_talla", lambda c, t: llamadas.append((c, t)))
+    assert _post(servidor, "/talla", '{"clave":"ARQ-1","talla":"s"}', {"Content-Type": "application/json"})[0] == 403
+    assert not llamadas
+    assert _post(servidor, "/talla", '{"clave":"ARQ-1","talla":"s"}')[0] == 200 and llamadas == [("ARQ-1", "s")]
+
+
+def test_post_talla_fallo_de_jira_es_502(servidor, monkeypatch):
+    def falla(c, t):
+        raise RuntimeError("jira falló")
+    monkeypatch.setattr(oficina, "confirmar_talla", falla)
+    assert _post(servidor, "/talla", '{"clave":"ARQ-1","talla":"s"}')[0] == 502
+
+
+def test_pagina_panel_atencion_cola_y_titulo():
+    h = _html()
+    assert "Necesita tu atención" in h and "Cola del despachador" in h and "aria-labelledby" in h
+    assert "<h3" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
+    assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
+    for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):
+        assert crudo not in h.replace("${esc(", ""), f"dato sin escapar: {crudo}"
