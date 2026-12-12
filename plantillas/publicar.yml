@@ -1,0 +1,44 @@
+# Publica en Cloudflare Workers (requiere wrangler.toml o wrangler.jsonc en la raíz).
+name: Publicar
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      forzar:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+  publicar:
+    needs: tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: produccion
+    concurrency: produccion
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Desplegar y crear la release
+        env:
+          FORZAR: ${{ inputs.forzar }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          V="$(tr -d '[:space:]' < VERSION)"
+          if gh release view "v$V" >/dev/null 2>&1; then
+            [ "$FORZAR" = "true" ] || { echo "v$V ya publicada"; exit 0; }
+            npx --yes wrangler@4.170.0 deploy
+          else
+            npx --yes wrangler@4.170.0 deploy
+            gh release create "v$V" --target "$GITHUB_SHA" --title "v$V" --generate-notes
+          fi
