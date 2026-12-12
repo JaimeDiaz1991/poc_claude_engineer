@@ -57,6 +57,9 @@ header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wr
 .ocultar:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
 h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 .mut{color:var(--mut)}
+#atencion,#cola{margin-bottom:10px}#atencion h2,#cola h2{margin:0 0 6px;font-size:15px}#atencion h3{margin:6px 0 2px;font-size:13px}
+#atencion ul,#cola ul{margin:0;padding-left:18px}#atencion button{font:inherit;font-size:12px;padding:2px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+.t i.propuesta{border:1px dashed currentColor;font-style:italic;background:transparent}
 @media(max-width:800px){#board{grid-template-columns:1fr 1fr}#info{grid-template-columns:1fr}}
 </style>
 </head>
@@ -83,6 +86,8 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
  <div id="meter" class="panel" style="min-width:230px"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div><h2 class="mut titulo" style="font-size:13px;font-weight:600;margin-top:10px">Despachador</h2><div id="bars"></div></div>
 </header>
 <main>
+<section id="atencion" class="panel" aria-labelledby="h-atencion"></section>
+<section id="cola" class="panel" aria-labelledby="h-cola"></section>
 <div id="board"></div>
 <div id="info">
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Últimos eventos del despachador</h2><div id="log" tabindex="0" role="region" aria-label="Últimos eventos del despachador"></div></div>
@@ -167,8 +172,26 @@ function bloqueDespachador(m,ds){
  const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana",sub(n,t),g>t&&!ds.nitro&&!(sin&&n==="hoy")?"#f59e0b":"#64748b")).join("");
  const bt='type="button" style="font:inherit;font-size:11px;padding:3px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer"';
  return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="hoy-reiniciar" ${bt} title="El contador de hoy cuenta desde ahora; no borra registros">Reiniciar hoy</button><button id="hoy-ignorar" ${bt} aria-pressed="${sin}" title="El despachador no aplica el tope diario; siguen la ventana de 5 h y la semana">Tope diario: ${sin?"ignorado":"activo"}</button></div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage. Con el reinicio semanal empiezan de cero hoy y la semana; las 5 h siguen el bloque real de Claude.</div>`}
+function antig(iso){const d=Date.parse(iso);if(!d)return"";const h=(Date.now()-d)/3600000;return h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d"}
+function lista(titulo,items){return`<h3>${titulo}</h3>`+(items.length?`<ul>${items.join("")}</ul>`:`<p class="mut" style="margin:0">Nada pendiente</p>`)}
+function paneles(){
+ const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
+ $("atencion").innerHTML=`<h2 id="h-atencion">Necesita tu atención</h2>`+
+  lista("Bloqueados",a.bloqueados.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.motivo||x.resumen)} <span class="mut">${esc(antig(x.desde))}</span></li>`))+
+  lista("Tallas por confirmar",a.tallas.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button></li>`))+
+  lista("XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`));
+ $("cola").innerHTML=`<h2 id="h-cola">Cola del despachador</h2>`+(S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
+  `<p>Siguiente: <b>${esc(c.siguiente||"ninguno elegible")}</b></p>`+
+  (c.esperando.length?`<ul>${c.esperando.map(x=>`<li><b>${esc(x.clave)}</b>: ${esc(x.motivo)}</li>`).join("")}</ul>`:"")+
+  `<p class="mut" style="margin:0;font-size:12px">Solo refleja Jira; el freno de presupuesto se muestra arriba.</p>`;
+ document.title=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";
+}
+$("atencion").addEventListener("click",async e=>{const b=e.target.closest("button[data-clave]");if(!b)return;b.disabled=true;
+ try{const r=await fetch("/talla",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({clave:b.dataset.clave,talla:b.dataset.talla})});
+  if(r.ok){huella="";await cargar()}else{$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}}
+ catch(err){$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}});
 function pintar(){
- const ds=S.despachador;
+ const ds=S.despachador;paneles();
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
@@ -185,7 +208,7 @@ function pintar(){
   const shown=id==="por_hacer"?ts.slice(0,10):ts;
   return`<div class="col"><h2 style="background:${col};color:#fff"><span>${nom}</span><span aria-label="${ts.length} tickets">${ts.length}</span></h2>
   <div class="crew">${crew.map(([n,c])=>`<div class="a ${act?"on":"off"}">${fig(c)}${n}${act?" trabajando":" <span aria-hidden=\"true\">💤</span><span class=\"ocultar\"> inactivo</span>"}</div>`).join("")}</div>
-  <ul class="list" role="list" tabindex="0" aria-label="Tickets en ${nom}">${shown.map(t=>`<li class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${t.bloqueado?`<span aria-hidden="true">🔒</span><span class="ocultar">bloqueado</span>`:""}${t.talla?`<i>talla ${esc(t.talla)}</i>`:""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></li>`).join("")}
+  <ul class="list" role="list" tabindex="0" aria-label="Tickets en ${nom}">${shown.map(t=>`<li class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${t.bloqueado?`<span aria-hidden="true">🔒</span><span class="ocultar">bloqueado</span>`:""}${t.talla?(t.talla_propuesta?`<i class="propuesta">talla ${esc(t.talla)}?</i>`:`<i>talla ${esc(t.talla)}</i>`):""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></li>`).join("")}
   ${ts.length>shown.length?`<li class="mas">+${ts.length-shown.length} más</li>`:""}</ul></div>`}).join("");
  $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<p><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</p>`).join("");
 }
@@ -195,7 +218,7 @@ function anunciar(){const ds=S.despachador;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
+  const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick()}
  catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
