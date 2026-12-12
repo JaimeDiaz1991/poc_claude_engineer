@@ -785,16 +785,28 @@ def leer_pausa(ruta: Path) -> Optional[dt.datetime]:
         return None
 
 
-def normas_de_consumo(talla: Talla) -> str:
+ETIQUETA_WEB = "web"
+
+
+def normas_de_consumo(talla: Talla, etiquetas=()) -> str:
+    web = (
+        "- El ticket lleva la etiqueta `web`: puedes buscar en la web cuando el ticket lo necesite (con cualquier talla).\n"
+        if ETIQUETA_WEB in (etiquetas or ()) else
+        "- No busques en la web salvo que el ticket lo pida expresamente.\n"
+    )
     return (
         "\n\n## NORMAS DE CONSUMO (mandan sobre lo anterior)\n"
         f"- Talla del ticket: {talla.nombre}. Tope de gasto: {talla.tope:.2f} $eq; si lo pasas, te cortan.\n"
         f"- Flujo para esta talla: {talla.flujo}\n"
         "- NO uses la CLI `jira` (ni comentar ni mover): el despachador publicará en el ticket tu "
-        "resumen, el veredicto y los tests a partir del JSON de resultado.\n"
+        "resumen, el plan, el veredicto y los tests a partir del JSON de resultado.\n"
+        "- «Sin tests» o «tests excluidos» significa NO ESCRIBIR tests nuevos; NO significa no ejecutarlos. "
+        "Ejecuta SIEMPRE `python3 -m pytest -q` y, si hay package.json, `npm test` antes de escribir el resultado.\n"
+        "- Prohibido subir umbrales de CI, presupuestos de tamaño o rendimiento y cobertura salvo que el ticket lo pida "
+        "expresamente. Si es la única salida, escribe resultado `bloqueado` con el motivo.\n"
         "- No dejes comandos ni subagentes en segundo plano: espera a que terminen.\n"
         "- Lee solo los archivos que necesites; no recorras el repo entero ni repitas lecturas.\n"
-        "- No busques en la web salvo que el ticket lo pida expresamente.\n"
+        + web +
         "- Escribe el JSON de resultado en cuanto acabes y termina: no hagas comprobaciones extra.\n"
     )
 
@@ -1761,6 +1773,7 @@ def _detalle_ticket(elegido: dict, registros) -> dict:
         "clave": clave, "resumen": f["summary"], "descripcion": f.get("description") or "(sin descripción)",
         "tipo": f["issuetype"]["name"], "comentarios": comentarios or "(sin comentarios)",
         "talla": talla_calibrada(talla_de(elegido["etiquetas"]), registros),
+        "etiquetas": list(elegido.get("etiquetas") or []),
     }
 
 
@@ -2185,8 +2198,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     # Copia de confianza para las vueltas de corrección: el agente podría modificar el fichero del worktree
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]
-    prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos")})
-    prompt += normas_de_consumo(talla)
+    prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas")})
+    prompt += normas_de_consumo(talla, t.get("etiquetas"))
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -2194,6 +2207,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
     coste = salida_json.get("total_cost_usd") or 0
+    if datos.get("plan"):
+        comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}")
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
                          f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}")
@@ -2224,7 +2239,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
 
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
-    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(talla)
+    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(talla, t.get("etiquetas"))
     if motor_de(os.environ) == "opencode":  # el contexto pasa por fichero: orden_opencode lo lee
         (ruta / "notas").mkdir(exist_ok=True)
         (ruta / "notas" / "hallazgos.md").write_text(acotar(hallazgos) + "\n")
