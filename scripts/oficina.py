@@ -334,8 +334,33 @@ def leer_latido(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None
             "error": c.get("resultado") == "error", "viejo": viejo}
 
 
-def leer_limite(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None) -> Optional[dict]:
-    """El límite de uso alcanzado (5 h o semana) mientras no llegue su reinicio; None si no hay o ya pasó."""
+CONSUMO = RAIZ / "logs" / "consumo.jsonl"
+
+
+def _respaldado(c: dict, consumo: Path) -> bool:
+    """ARQ-158: hay en consumo.jsonl una ejecución real del ticket cercana a «detectado»."""
+    try:
+        det = dt.datetime.fromisoformat(c["detectado"])
+        clave = str(c["ticket"])
+        lineas = consumo.read_text().splitlines()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    for linea in lineas:
+        try:
+            r = json.loads(linea)
+            ini = dt.datetime.fromisoformat(r["inicio"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if isinstance(r, dict) and r.get("clave") == clave and dt.timedelta(minutes=-10) <= det - ini <= dt.timedelta(hours=12):
+            return True
+    return False
+
+
+def leer_limite(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None,
+                consumo: Optional[Path] = None) -> Optional[dict]:
+    """El límite de uso alcanzado (5 h o semana) mientras no llegue su reinicio; None si no hay o ya pasó.
+
+    Un límite de tipo «desconocido» solo se da por bueno si una ejecución real de consumo.jsonl lo respalda."""
     ruta = LIMITE_USO if ruta is None else ruta
     ahora = ahora or dt.datetime.now()
     try:
@@ -344,6 +369,9 @@ def leer_limite(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if not isinstance(c, dict) or ahora >= fin or c.get("tipo") not in ("5h", "semana", "desconocido"):
+        return None
+    if c["tipo"] == "desconocido" and not _respaldado(c, CONSUMO if consumo is None else consumo):
+        print("Aviso: limite.json «desconocido» sin ejecución real que lo respalde; se ignora.", file=sys.stderr)
         return None
     return {"tipo": c["tipo"], "detectado": c.get("detectado"), "reinicio": fin.isoformat(timespec="seconds"),
             "origen": "limite"}
