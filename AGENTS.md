@@ -40,6 +40,7 @@ versión publicada en Jira como fixVersion → «Finalizada». En los repos sin 
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
 Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
 
+- **Alternancia (ARQ-173)**: dentro de la misma prioridad el despachador alterna de proyecto (si el último despachado fue ARQ, prefiere el primer candidato de BOLO y viceversa); la prioridad manda, y con un solo proyecto o sin registros el orden es el de siempre. Se aplica también en `solo_opencode`. Se registra en el log.
 - **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver «Puesta en marcha de la publicación» en el README. No interpolar `${{ }}` dentro de `run:` (usar `env`).
 
 - **Puerta de CI**: `main` tiene (o debe tener; ver «Puesta en marcha de la puerta» en el README) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, cierra el PR, borra la rama remota y bloquea el ticket con el enlace al check.
