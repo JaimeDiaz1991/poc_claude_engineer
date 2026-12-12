@@ -22,13 +22,16 @@ Necesitas Python >= 3.11, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/
    python3 scripts/init-proyecto.py --sitio https://tu-sitio.atlassian.net --clave ABC --repo ../mi-repo \
      --reemplazar --publicacion ninguna --test "python3 -m pytest -q"   # o cloudflare | script
    ```
-3. Haz los pasos manuales que imprime (transiciones, secretos, ruleset) y comprueba: `python3 scripts/doctor.py --clave ABC`.
-4. Crea un ticket: `jira issue create --no-input -tTask -p ABC -s "<resumen>" -b "<descripción>"`.
+3. Haz los pasos manuales que imprime (transiciones, plantillas en `main`, secretos, ruleset).
+4. Crea un ticket con su talla (sin ella no se despacha): `jira issue create --no-input -tTask -p ABC -l talla-xs -s "<resumen>" -b "<descripción>"`
+   y comprueba: `python3 scripts/doctor.py --clave ABC`.
 5. Lánzalo: `python3 scripts/despachador.py` (cada 10 min en macOS con `scripts/despachador-control.sh`),
    o abre `claude` y pide que trabaje el ticket.
 
 `init-proyecto.py` añade el proyecto a `config/proyecto.json` (con `--reemplazar` descarta los ya configurados),
 copia las plantillas sin sobrescribir nada e imprime los pasos. `doctor.py` es de solo lectura.
+La prueba de humo recorre ese camino (init → doctor → ticket → PR → publicación) con un repo git real y
+Jira, GitHub y el agente simulados: `python3 -m pytest -q tests/test_humo_producto.py`.
 Para un proyecto que ya funciona, sigue [docs/adoptar-en-un-proyecto.md](docs/adoptar-en-un-proyecto.md).
 
 ## Referencia de `config/proyecto.json`

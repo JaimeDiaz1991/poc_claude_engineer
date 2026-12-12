@@ -21,6 +21,10 @@ MODOS = config_proyecto.PUBLICACIONES
 # Ficheros que delatan un proyecto que ya funciona: no se le imponen tests (ARQ-61)
 SENALES_EXISTENTE = ("scripts/prompt-agente.md", "scripts/publicar.sh", "scripts/publish.sh",
                      ".github/workflows/ci.yml", ".github/workflows/publicar.yml")
+# Sin .gitignore, las cachés de los tests dejan el worktree «sucio» y el despachador bloquea el ticket (ARQ-62)
+GITIGNORE = "__pycache__/\n.pytest_cache/\nnode_modules/\n"
+# Sin ningún test, pytest sale con código 5 y el CI de un repo vacío nace en rojo (ARQ-62)
+TEST_INICIAL = "def test_repo_listo():\n    assert True\n"
 PUBLISH_SH = '#!/bin/sh\nset -eu\necho "Edita scripts/publish.sh con tu despliegue" >&2\nexit 1\n'
 
 
@@ -62,8 +66,13 @@ def copiar_plantillas(repo: Path, *, sitio: str, clave: str, publicacion: str, t
     def plantilla(nombre: str) -> str:
         return (raiz / "plantillas" / nombre).read_text(encoding="utf-8")
 
+    sin_tests = (not (repo / ".github" / "workflows" / "ci.yml").exists()
+                 and any("pytest" in t for t in tests)
+                 and not any(repo.rglob("test_*.py")) and not any(repo.rglob("*_test.py")))
     ficheros = {
         "VERSION": "0.1.0\n",
+        ".gitignore": GITIGNORE,
+        **({"tests/test_inicial.py": TEST_INICIAL} if sin_tests else {}),
         "scripts/prompt-agente.md": (raiz / "scripts" / "prompt-agente.md").read_text(encoding="utf-8"),
         "CLAUDE.md": plantilla("CLAUDE.md").replace("{clave}", clave).replace("{sitio}", sitio)
                      .replace("{tests}", "\n".join(f"- `{t}`" for t in tests)),
@@ -94,7 +103,10 @@ def instrucciones(clave: str, publicacion: str) -> str:
         "«Listo» (jira-cli no puede crearlas). La etiqueta «bloqueado» se crea sola al ponerla en un ticket.",
         "Token de Jira en el llavero (lo pide de forma oculta): security add-generic-password -s jira-cli -a \"$USER\" -w",
         "GitHub: gh auth login; gh repo edit --enable-auto-merge --enable-squash-merge --delete-branch-on-merge",
-        "Sube las plantillas en un PR y crea en Settings → Rules una ruleset de main que exija PR y el check «tests».",
+        "Sube las plantillas a main (repo vacío: commit y git push -u origin main; si ya tiene main: en un PR) "
+        "y crea en Settings → Rules una ruleset de main que exija PR y el check «tests».",
+        f"Crea un primer ticket en {clave} antes de doctor (sin ninguno no puede leer las transiciones) "
+        "y ponle una etiqueta de talla (p. ej. talla-xs): sin ella el despachador no lo coge.",
     ]
     if publicacion == "cloudflare":
         pasos.append("Añade wrangler.toml, crea el environment «produccion» (solo main) y ejecuta: "
