@@ -498,6 +498,33 @@ def tabla_consumo(registros: list[dict]) -> str:
     return "\n".join(filas)
 
 
+def tabla_skills(registros: list[dict]) -> str:
+    """Coste y rondas del revisor por ticket, con y sin cada skill, dentro de cada talla (ARQ-28)."""
+    fila = "{:<6}{:<21}{:>4}{:>8}{:>8}{:>6}{:>8}{:>8}"
+    filas = [fila.format("Talla", "Skill", "Con", "Coste", "Rondas", "Sin", "Coste", "Rondas")]
+    for talla in TALLAS.values():
+        tickets: dict = {}
+        for r in registros:
+            if r.get("talla") != talla.nombre or r.get("limite"):
+                continue
+            x = tickets.setdefault(r.get("clave"), {"coste": 0.0, "rondas": 0, "skills": None})
+            x["coste"] += r.get("coste") or 0
+            x["rondas"] += r.get("rondas_revisor") or 0
+            if "skills" in r:
+                x["skills"] = r["skills"]
+        medidos = [x for x in tickets.values() if x["skills"] is not None]
+        for skill in config_despachador.SKILLS:
+            con = [x for x in medidos if skill in x["skills"]]
+            if not con:
+                continue
+            columnas = []
+            for grupo in (con, [x for x in medidos if skill not in x["skills"]]):
+                columnas += [len(grupo)] + [f"{statistics.mean(x[k] for x in grupo):.2f}" if grupo else "-"
+                                           for k in ("coste", "rondas")]
+            filas.append(fila.format(talla.nombre, skill, *columnas))
+    return "\n".join(filas) if len(filas) > 1 else "Skills: aún no hay tickets medidos."
+
+
 def texto_momento(momento: dt.datetime, ahora: dt.datetime) -> str:
     """«a las 17:40», «mañana a las 00:00» o «el 18/12 a las 16:00»."""
     dias = (momento.date() - ahora.date()).days
@@ -894,7 +921,27 @@ def agentes_ajustados(ruta: Path, ajuste: dict) -> dict:
     return agentes
 
 
-def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = None) -> str:
+def skills_vetadas(ajuste: dict) -> list[str]:
+    """Patrones de --disallowedTools para las skills que no son de la talla (sin tabla, ninguno)."""
+    if "skills" not in ajuste and "skills_web" not in ajuste:
+        return []
+    permitidas = {*ajuste.get("skills", ()), *ajuste.get("skills_web", ())}
+    return [patron for s in config_despachador.SKILLS if s not in permitidas
+            for patron in (f"Skill({s})", f"Read(.claude/skills/{s}/**)")]
+
+
+def normas_de_skills(ajuste: dict) -> str:
+    if "skills" not in ajuste and "skills_web" not in ajuste:
+        return ""
+    fijas, web = ajuste.get("skills", []), ajuste.get("skills_web", [])
+    texto = f"- Skills de esta talla: {', '.join(fijas) or 'ninguna'}."
+    if web:
+        texto += f" Además, solo si tocas ficheros de web/ o web-pyodide/: {', '.join(web)}."
+    return texto + " No leas ni apliques ninguna otra, aunque se pida más arriba; díselo así a los subagentes.\n"
+
+
+def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = None,
+                      ajuste: Optional[dict] = None) -> str:
     web = (
         "- El ticket lleva la etiqueta `web`: puedes buscar en la web cuando el ticket lo necesite (con cualquier talla).\n"
         if ETIQUETA_WEB in (etiquetas or ()) else
@@ -913,6 +960,7 @@ def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = Non
         "- No dejes comandos ni subagentes en segundo plano: espera a que terminen.\n"
         "- Lee solo los archivos que necesites; no recorras el repo entero ni repitas lecturas.\n"
         + web
+        + normas_de_skills(ajuste or {})
         + "".join(f"- Tope de contexto: como máximo {v} {nombre}.\n" for clave, nombre in
                   (("max_skills", "skills leídas"), ("max_tokens", "tokens de instrucciones y lecturas (estimados)"))
                   if (v := (contexto or {}).get(clave))) +
@@ -2369,7 +2417,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                 ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
                  "--model", modelo, "--max-budget-usd", f"{tope:.2f}",
                  "--add-dir", str(resultado.parent),
-                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, "--output-format", "json", "--strict-mcp-config", *extra],
+                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste), "--output-format", "json", "--strict-mcp-config", *extra],
                 cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
                 env=entorno_agente(os.environ))
         salida_json = leer_salida_claude(log_agente)
@@ -2433,7 +2481,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
-    prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"))
+    prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste)
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -2441,6 +2489,10 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
     coste = salida_json.get("total_cost_usd") or 0
+    declaradas = datos.get("skills") if isinstance(datos.get("skills"), list) else []
+    if t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
+        actualizar_consumo(CONSUMO, t["clave"], t["inicio"],
+                           {"skills": [s for s in config_despachador.SKILLS if s in declaradas]})
     if datos.get("plan"):
         comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}")
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
@@ -2474,7 +2526,8 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
 
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
-    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"))
+    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(
+        talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"), ajuste_de(t, talla))
     if motor_de(os.environ) == "opencode":  # el contexto pasa por fichero: orden_opencode lo lee
         (ruta / "notas").mkdir(exist_ok=True)
         (ruta / "notas" / "hallazgos.md").write_text(acotar(hallazgos) + "\n")
@@ -2995,7 +3048,7 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
-        print(tabla_consumo(leer_consumo(CONSUMO)))
+        print(tabla_consumo(leer_consumo(CONSUMO)) + "\n\n" + tabla_skills(leer_consumo(CONSUMO)))
         return 0
     momento = reloj() if reloj else dt.datetime.now().astimezone()
     ahora = momento.astimezone().replace(tzinfo=None)

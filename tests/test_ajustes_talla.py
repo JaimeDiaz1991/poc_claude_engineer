@@ -21,8 +21,44 @@ def cargar(tmp_path, tallas):
     return cfg.cargar(ruta, {}).tallas
 
 
-def test_tabla_del_repo_no_cambia_nada():
-    assert cfg.cargar(RAIZ / "config" / "despachador.json", {}).tallas == {}
+def test_tabla_del_repo_solo_fija_skills():
+    tallas = cfg.cargar(RAIZ / "config" / "despachador.json", {}).tallas
+    assert all(set(a) == {"skills", "skills_web"} for a in tallas.values())
+    assert set(tallas) == {"xs", "s", "m", "l"}
+    assert tallas["xs"] == {"skills": [], "skills_web": []}
+
+
+def test_skills_de_cada_talla_existen_en_el_repo():
+    for nombre in cfg.SKILLS:
+        assert (RAIZ / ".claude" / "skills" / nombre / "SKILL.md").is_file()
+
+
+def test_skills_invalidas(tmp_path):
+    with pytest.raises(cfg.ErrorConfig):
+        cargar(tmp_path, {"s": {"skills": ["tdd-workflow"]}})
+
+
+@pytest.mark.parametrize("talla", ["xs", "s", "m", "l"])
+def test_prompt_y_vetos_por_talla(talla):
+    ajuste = cfg.cargar(RAIZ / "config" / "despachador.json", {}).tallas[talla]
+    vetadas, normas = d.skills_vetadas(ajuste), d.normas_de_skills(ajuste)
+    for skill in cfg.SKILLS:
+        permitida = skill in ajuste["skills"] + ajuste["skills_web"]
+        assert (f"Skill({skill})" in vetadas) is not permitida
+        assert (skill in normas) is permitida
+    assert ("web-pyodide/" in normas) is bool(ajuste["skills_web"])
+
+
+def test_sin_tabla_de_skills_no_cambia_nada():
+    assert d.skills_vetadas({}) == [] and d.normas_de_skills({}) == ""
+
+
+def test_tabla_skills_suma_las_vueltas_del_ticket():
+    base = {"talla": "S", "clave": "ARQ-1", "coste": 0.5, "rondas_revisor": 1}
+    otro = {**base, "clave": "ARQ-2", "coste": 0.3, "skills": []}
+    tabla = d.tabla_skills([{**base, "skills": ["python-testing"]}, {**base, "fase": "correccion"}, otro])
+    assert tabla.splitlines()[1].split() == ["S", "python-testing", "1", "1.00", "2.00", "1", "0.30", "1.00"]
+    assert "aún no hay" in d.tabla_skills([base])
 
 
 def test_valores_validos(tmp_path):
