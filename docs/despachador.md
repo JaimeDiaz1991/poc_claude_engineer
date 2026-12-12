@@ -1,0 +1,125 @@
+# Despachador
+
+## Desarrollo autónomo desde Jira
+
+Los tickets de los proyectos Jira `ARQ` (este repo) y `BOLO` (`~/bolometro`) en «Tareas por hacer» se desarrollan solos, uno por ejecución y por orden de prioridad y antigüedad entre ambos. La tabla `PROYECTOS` de `scripts/despachador.py` asocia cada clave a su repo (worktrees en `../<repo>-worktrees`) y a su web; el prompt de los agentes es el `scripts/prompt-agente.md` de cada repo. `scripts/despachador.py` coge uno, lanza el equipo de agentes, verifica los tests, sube `VERSION`, fusiona el PR, espera a que `publicar.yml` despliegue y cree la release (o, con un job `deploy` en `ci.yml`, crea él la release y espera a ese job; en los repos sin ninguno, etiqueta y ejecuta `publish.sh`/`publicar.sh` él mismo) y cierra el ticket con su versión en Jira. Si falla, lo devuelve con la etiqueta `bloqueado`; si falla algo después de fusionar el PR (la publicación en Actions o desde el Mac, o el git posterior), el código ya está en `main`, así que el ticket se queda en «En curso» con `bloqueado` y un comentario con el motivo, el enlace al run si lo hay y cómo relanzar la publicación (después se cierra a mano: fixVersion y `Listo`).
+
+```bash
+./scripts/despachador-control.sh encender   # cada 10 min mientras el Mac esté encendido
+./scripts/despachador-control.sh apagar
+./scripts/despachador-control.sh log
+python3 scripts/despachador.py --simular    # qué ticket cogería, sin hacer nada
+python3 scripts/despachador.py --estado     # consumo de hoy, de las últimas 5 h y de la semana
+```
+
+El cuerpo del PR que abre el despachador incluye «Lo que pide el ticket»: un **extracto saneado** (unos 1500 caracteres, conservando el inicio) de la descripción de Jira, delimitado con `=====TICKET=====`, para que `revision-claude` (que no ve Jira) sepa el alcance. Como el repo es público, se sustituyen correos por `[correo]` y menciones Jira por `[mención]`, y se neutralizan las `@usuario` y `#N`.
+
+Login de Jira: el despachador **no lleva el correo en el código** (el repo es público). Lo toma de la variable de entorno `JIRA_LOGIN` o, si no está, de la línea `login:` del config de jira-cli (`~/.config/.jira/.config.yml`, o `$JIRA_CONFIG_FILE`), así que en el Mac funciona sin tocar nada. El token sigue saliendo de `JIRA_API_TOKEN` o del llavero. Requiere `gh` >= 2.40 (`gh pr checks --json` con el campo `bucket`, y `gh run list --commit`).
+
+### Despertar ya (oficina)
+
+El botón «⏰ Despertar ya» lanza una pasada inmediata del despachador (`launchctl kickstart gui/<uid>/dev.agentes-lab.despachador`, sin `-k`). Si ya hay una pasada en curso (cerrojo `logs/despachador.lock` tomado) no hace nada; si el servicio está apagado avisa de cómo encenderlo (`./scripts/despachador-control.sh encender`); si hay pausa manual, por límite o fuera de franja, la pasada terminará sin coger ticket y lo dice.
+
+### Modo Nitro (oficina)
+
+Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
+
+- **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota y el descanso entre tickets.
+- **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos y las dependencias.
+- **Aviso**: no caduca y no hay tope diario, así que el gasto puede dispararse. Desactívalo al terminar. El despachador y la oficina deben usar el mismo `logs/` (se lanzan desde el mismo clon; `DESPACHADOR_LOGS` solo lo cambia en el despachador).
+
+### Configuración y perfil de plan
+
+`config/despachador.json` se lee en cada arranque. El repo es público: no pongas datos personales. Si está mal (JSON roto, clave desconocida, número negativo, reinicio mal escrito), el despachador no arranca y dice qué corregir. Para comprobarlo: `python3 scripts/despachador.py --estado` (sin una pausa activa ni otro despachador en marcha, que salen antes de leer la configuración).
+
+| Clave | Qué es | Por defecto |
+|---|---|---|
+| `plan` | `pro`, `max5`, `max20` o `api` | `pro` |
+| `presupuestos` | `dia`, `5h` y `semana` en $eq; solo lo que quieras cambiar del perfil | `{}` |
+| `reinicio` | Día y hora en punto del reinicio semanal, p. ej. `vie 16` | el del perfil |
+| `descanso_minutos` | Entre el inicio de dos tickets (ARQ-165: sin descanso fijo) | 0 |
+| `descanso_tras_fallo_minutos` | Espera tras un ticket fallido | 15 |
+| `reserva_sesion_pct` | % de la sesión de 5 h que se deja libre según la cuota real | 15 |
+| `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
+| `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
+
+**Frenos del ritmo (ARQ-165)**, en el orden en que se aplican (`--estado` muestra «Freno actual» con el que manda):
+
+| Freno | Cuándo frena | Por defecto |
+|---|---|---|
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
+| Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
+| Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos» | 60 min |
+| Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |
+| 5 h y semana | Presupuestos en $eq (y su reserva); solo frenan si no hay cuota real fresca que los sustituya | ver perfil |
+
+Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log).
+
+| Perfil | Día | 5 h | Semana | Reinicio |
+|---|---|---|---|---|
+| `pro` | 6 | 4 | 35 | viernes 9 |
+| `max5` | 30 | 20 | 175 | viernes 9 |
+| `max20` | 120 | 80 | 700 | viernes 9 |
+| `api` | 5 | sin ventana | 25 | no hay cuota (la semana de gasto empieza el lunes) |
+
+**El perfil `pro`** (el de por defecto) deja al despachador gastar como mucho 6 $eq al día, 4 $eq en cualquier ventana de 5 h (≈ la mitad de lo que da una ventana) y 35 $eq por semana (≈ 30 % de la cuota semanal); el resto queda para tu uso. Las cifras de `max5` y `max20` son las de `pro` multiplicadas por 5 y por 20: son orientativas, recalíbralas con tu consumo real. En `api` solo hay topes de gasto (día y semana) y no se admite `presupuestos.5h`.
+
+**Hora de reinicio real**: el despachador no puede consultarla. Mírala en Claude, **Ajustes > Uso** (límite semanal), y anótala a mano en `reinicio` como día y hora local en punto (si cae a y pico, redondea hacia arriba). Revísala si cambias de plan.
+
+Las variables `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` mandan sobre el fichero (útil en Actions), también en `api`: si defines allí la de 5 h o la de reinicio, se aplican.
+
+### Runtime del despachador
+
+El despachador de launchd no corre desde esta copia de trabajo, sino desde un worktree propio, `~/agentes-lab-runtime`, detached en el último tag `vX.Y.Z` **verificado**, con Python >= 3.11 y los logs en `~/agentes-lab/logs`. Así, cambiar de rama o editar a mano aquí no afecta al despachador.
+
+- `./scripts/despachador-control.sh encender` genera el plist desde la plantilla `scripts/despachador.plist` (sustituye `__HOME__` y `__PYTHON__`), crea el runtime y arranca. Exige Python >= 3.11 (`DESPACHADOR_PYTHON` o `python3.12`/`python3.11`/`python3`); `/usr/bin/python3` no vale. `estado` muestra la versión del runtime.
+- Antes de cada pasada, el plist ejecuta `scripts/actualizar-runtime.sh`: hace `git fetch --tags`, y si hay un tag más nuevo lo prueba en un worktree temporal (`pytest -q` y `despachador.py --simular`). Solo si pasa mueve el runtime a ese tag. Si falla, no toca el runtime, anota una línea en `logs/despachador.log`, guarda el tag en `logs/runtime-fallido` (no se reintenta) y deja la salida en `logs/runtime-verificacion.txt`.
+- **El Python del runtime necesita `pytest`**: `$PY -m pip install pytest`. Sin él, la verificación falla y el runtime nunca se actualiza.
+- Volver atrás: `git -C ~/agentes-lab-runtime checkout --detach vX.Y.Z` y borrar ese tag de `logs/runtime-fallido` si estaba.
+
+### Despachador en la nube
+
+`.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `ARQ` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.
+
+Cómo funciona: el job `buscar` (solo Python) ejecuta `--simular` y publica `hay_ticket`; el job `despachar` solo se monta si hay ticket (instala `claude` y `jira-cli` con versión fijada; el sha256 de jira-cli se verifica), ejecuta el despachador y sube los logs como artefacto (7 días). Concurrencia 1. Git y `gh` usan un PAT propio (`DESPACHADOR_GH_TOKEN`), no `GITHUB_TOKEN`, porque con este último ni el PR ni la fusión dispararían los tests ni `publicar.yml`. El script quita los tokens de GitHub del entorno del agente `claude`, que lee texto de tickets y no debe poder hacer push.
+
+**Motor alternativo (opencode + Ollama, ARQ-51)**: con `DESPACHADOR_MOTOR=opencode` (por defecto `claude`) el despachador lanza tres `opencode run` seguidos (planificador → programador → revisor, máx. 2 vueltas de corrección) con el modelo `ollama/nemotron-bolt-64k:latest`; el contexto pasa por `notas/plan.md` y `notas/hallazgos.md`. Solo coge tickets talla XS/S, exige que Ollama responda en `127.0.0.1:11434` (si no, no coge ni bloquea el ticket), registra `motor` en `logs/consumo.jsonl` con coste 0 y no entra en la calibración de costes. Conmutación manual; la automática ante `usage_limit_reached` queda para otra fase. Pendiente: sincronizar `.claude/agents` con `.opencode/agent` y la configuración de permisos de opencode.
+
+**Opencode como alternativa automática (ARQ-35)**: cuando el presupuesto o la pausa por límite de uso no dejan lanzar Claude, el despachador coge UN ticket con la etiqueta `motor-opencode` (la pone una persona), talla XS/S y descripción con OBJETIVO, FICHEROS y HECHO CUANDO, y lo hace con opencode en su worktree. Si toca ficheros fuera de FICHEROS (salvo `tests/` y `notas/`) o fallan los tests, se descarta: se quita la etiqueta y el ticket vuelve a la cola normal de Claude (sin `bloqueado`). Si sale bien, el despachador sube `VERSION`, abre el PR **sin auto-merge** y pasa el ticket a «In Review» hasta que lo revise una persona o Claude.
+
+Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES`, `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
+
+#### Puesta en marcha (manual, antes de activar el cron)
+
+1. Fusionar el PR a `main` (el cron solo corre desde `main`).
+2. Settings, Environments: crear `despachador` con «Deployment branches: main».
+3. Crear un PAT fine-grained solo para este repo: Contents RW, Pull requests RW, Actions RW, Metadata R (más Workflows RW solo si la nube debe procesar tickets que editen `.github/workflows/`). Guardarlo como secreto del environment: `DESPACHADOR_GH_TOKEN`. No debe estar en la lista de bypass de la ruleset.
+4. Otros secretos del environment: `JIRA_API_TOKEN`, `JIRA_LOGIN` (correo; secreto, no variable) y `CLAUDE_CODE_OAUTH_TOKEN` (copiarlo también aquí si ya existe como secreto de repo).
+5. Comprobar la ruleset de `main` (check `tests`) y «Allow auto-merge» (ver [«Puesta en marcha de la puerta»](seguridad.md)).
+6. Probar a mano: Actions, «Despachador», Run workflow con `simular=true`; después un ticket pequeño con `simular=false`. Comprobar que el PR del PAT dispara `Tests` y que la fusión dispara `Publicar`; si no, pasar a una GitHub App.
+7. Decidir qué hace el Mac para no duplicar: `./scripts/despachador-control.sh apagar`, o dejarlo solo con BOLO añadiendo `DESPACHADOR_PROYECTOS=BOLO` en `EnvironmentVariables` de `scripts/despachador.plist` (el plist del repo no lo trae).
+8. Activar el cron con la variable de repo `DESPACHADOR_NUBE=true`. Para detenerlo, borrarla o deshabilitar el workflow.
+
+Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de ARQ); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).
+
+## Repo y proyecto nuevos: `init-proyecto` y `doctor`
+
+```sh
+python3 scripts/init-proyecto.py --sitio https://tu-sitio.atlassian.net --clave ABC --repo ../mi-repo \
+  --publicacion ninguna --test "python3 -m pytest -q"   # o cloudflare | script
+python3 scripts/doctor.py --clave ABC                    # qué falta y cómo arreglarlo
+```
+
+`init-proyecto.py` añade el proyecto a `config/proyecto.json` (con `--reemplazar` descarta los ya configurados), copia las plantillas sin sobrescribir nada e imprime los pasos manuales (transiciones, secretos, ruleset). `doctor.py` es de solo lectura.
+
+## Sprint semanal
+
+`scripts/sprint.py` genera cada viernes (desde `scripts/resumen-semanal.sh`) `notas/sprints/AAAA-Wss.md`
+con lo hecho, el gasto frente al presupuesto, incidencias y delta vs la semana anterior, y lo comenta en ARQ-66.
+Un solo fichero por semana (idempotente). Si Jira falla, el fichero se escribe igualmente.
+El fichero se nombra por la semana ISO de la fecha de inicio del informe (p. ej. `2026-W50.md`).
+A mano: `python3 scripts/sprint.py --semana-pasada [--comentar]` (sin `--comentar` solo escribe el fichero).
+Los tickets se acotan a la ventana del informe (resueltos dentro de ella, más los no resueltos para bloqueados y arrastrados).
+Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecuciones fallidas registradas; el informe de consumo
+no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
+solo incluye el gasto.

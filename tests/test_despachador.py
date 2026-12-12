@@ -150,14 +150,15 @@ class TestResolverLogin(unittest.TestCase):
         """
         patron = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
         binarios = {".png", ".ico", ".jpg", ".jpeg", ".webp", ".gif", ".woff", ".woff2"}
-        rutas = [RAIZ / "README.md", RAIZ / "CLAUDE.md"]
-        for carpeta in ("scripts", "src", "web", ".github"):
+        rutas = [RAIZ / "README.md", RAIZ / "CLAUDE.md", RAIZ / "USER_GUIDE.md"]
+        for carpeta in ("scripts", "docs", "examples", ".github"):
             rutas += sorted((RAIZ / carpeta).rglob("*"))
         revisados = 0
         for ruta in rutas:
             if not ruta.is_file() or ruta.suffix.lower() in binarios or "__pycache__" in ruta.parts:
                 continue
-            texto = ruta.read_text(errors="ignore")
+            # la dirección genérica de GitHub no identifica a nadie
+            texto = ruta.read_text(errors="ignore").replace("noreply@github.com", "")
             revisados += 1
             with self.subTest(archivo=str(ruta.relative_to(RAIZ))):
                 self.assertNotIn("@gmail.com", texto.lower())

@@ -1,0 +1,103 @@
+# Ritmo, presupuesto y consumo
+
+### Ritmo y presupuesto (tallas)
+
+Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste estimado cabe en el presupuesto:
+
+| Etiqueta | Coste por defecto | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
+|---|---|---|---|
+| `talla-xs` | 0,25 $eq | 0,60 | Solo, sin subagentes |
+| `talla-s` | 0,55 $eq | 1,10 | Sin planificador, una revisión |
+| `talla-m` | 0,90 $eq | 1,80 | Completo, una vuelta de cambios |
+| `talla-l` | 1,60 $eq | 3,00 | Completo, máx. 2 vueltas |
+| `talla-xl` | — | — | No se despacha: hay que partirlo |
+
+- «$eq» es el `total_cost_usd` que devuelve `claude -p`: con suscripción no se paga, pero mide el consumo de cuota. Cada ejecución se anota en `logs/consumo.jsonl`.
+- **Calibración:** la estimación de cada talla es la media móvil del coste real de sus últimos 10 tickets (la última ejecución de cada uno, sin las cortadas por límite), sin pasar del tope. Con menos de 3 se usa el valor de la tabla. Los topes no cambian.
+- Cada registro guarda además `tope`, `tokens`, `rondas_revisor`, `resultado` (`ok`/`fallo`/`limite`) y `verde_primera`.
+- `./scripts/despachador-control.sh consumo` muestra por talla muestras, media, desviación, estimación, tope y % del tope.
+- Si 2 de las últimas 3 muestras de una talla llegan al tope, o un mismo ticket llega al tope 2 o más veces, el log avisa de «posible talla mal asignada».
+- **Equivalencia $eq → % de cuota Pro: pendiente de medir.** Anota el % semanal de Ajustes > Uso al empezar y al acabar una semana, sin uso interactivo (o descontándolo), y divide la diferencia entre los $eq de `consumo.jsonl` en esas fechas.
+- Los presupuestos, el reinicio semanal, el descanso entre tickets y el modelo salen de `config/despachador.json` (ver abajo). Si el primer ticket no cabe, prueba con uno más pequeño.
+- El agente usa el modelo configurado (`sonnet` por defecto), recibe unas normas de consumo según la talla y no usa la CLI de `jira`: el despachador publica en el ticket su resumen, el veredicto y el coste.
+- **Main en rojo (ARQ-167)**: antes de elegir, `siguiente_ticket` consulta con `gh run list --branch main --event push --limit 1` el último run de `publicar.yml` (o `ci.yml`) de cada proyecto. Si concluyó en `failure`, descarta sus candidatos salvo los que tengan la etiqueta `arregla-main` (ponla en el ticket que arregla main), escribe «BOLO en pausa: main en rojo (url)» y no bloquea ningún ticket. Si `gh` falla, no filtra y lo anota en el log.
+- Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
+- En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
+
+### Horarios y reserva de cuota
+
+Todo en `config/despachador.json`. Solo impiden **arrancar**: un ticket ya en marcha termina.
+
+- `franjas`: `permitidas` y `prohibidas`, en hora de `Europe/Madrid` (`{}` = sin restricción; las prohibidas mandan). Cada franja admite `dias` (`lun`...`dom`; sin él, todos), `desde` y `hasta` (`HH:MM`, `hasta` incluso `24:00`; sin ellas, el día entero). El intervalo es `[desde, hasta)` y, si cruza medianoche, `dias` es el día en que empieza.
+  - Solo noches y fines de semana: `{"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}`
+  - Fuera del horario laboral: `{"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}`
+- `reserva_pct` (40): parte de la cuota del plan que queda para ti. El tope real de 5 h y de semana es `min(presupuesto, cuota × (1 − reserva_pct/100))`. Cuotas totales estimadas en $eq (5 h / semana): `pro` 8/110, `max5` 40/550, `max20` 160/2200 (extrapoladas); `api` no tiene reserva. Con los presupuestos por defecto y 40 % no recorta nada (`pro`: 4,8 y 66 frente a 4 y 35); actúa si subes los presupuestos o la reserva. Solo cuenta el gasto del despachador, no el tuyo en web o escritorio.
+- `pausa_sesion_interactiva` (`false`): no arranca si hay un `claude` abierto en una terminal (aunque esté inactivo).
+- `aceptar_talla_auto` (`false`): antes de buscar trabajo, el despachador estima la talla de los tickets pendientes sin ninguna etiqueta `talla-*` (heurística sin coste: longitud, puntos de lista y palabras clave; `scripts/estimar_talla.py`), les pone `talla-propuesta-x` y comenta el motivo. Confírmala cambiándola a `talla-x`. Con `true`, XS y S se aceptan solas (salvo tickets sin descripción). XL solo se propone, con la recomendación de partirlo. `--estimar` hace únicamente este paso.
+- `./scripts/despachador-control.sh pausar 3` / `reanudar`: pausa manual (admite decimales). `estado` muestra consumo, reserva, franja, pausas y sesión.
+
+La pausa manual y la detección de sesión son locales: el despachador en la nube solo aplica franjas y reserva.
+
+### Coste por ticket (presupuesto y real)
+
+El despachador rellena en cada ticket de `ARQ` y `BOLO` lo presupuestado y lo gastado. La lógica está en `scripts/costes.py`.
+
+- **Al reclamar** el ticket fija el presupuesto según su talla: previsto = coste medio y tope = tope de la tabla anterior. Se fija una sola vez, con los factores de conversión de ese momento; cambiar después la talla o los factores no lo altera, y el coste real de ese ticket usa los mismos factores.
+- **Al terminar cada ejecución** (bien, con error, publicación fallida, límite de uso o tiempo agotado) anota su coste y sus tokens (la suma de `modelUsage`). El real de un ticket suma todas sus ejecuciones, así que uno reintentado puede superar el tope, que es por ejecución.
+- El detalle (presupuesto, tope y cada ejecución con los cuatro tipos de tokens) va en la propiedad de incidencia `consumo-agentes`. Un fallo al anotar costes solo se registra en el log: no cambia el resultado del ticket.
+
+| Campo numérico en Jira | Contenido |
+|---|---|
+| `Presupuesto (EUR)` | Previsto de la talla (si ya tiene valor, no se toca) |
+| `Coste real (EUR)` | Suma de las ejecuciones, en EUR imputados |
+| `Cuota real (%)` | Lo mismo como % de la cuota semanal |
+| `Tokens` | Entrada + salida + lectura y creación de caché (domina la lectura de caché) |
+
+Los campos se crean a mano (administrador de Jira) y se añaden a las pantallas de edición y vista de ambos proyectos; se localizan por nombre. En proyectos team-managed no hay pantallas: cada campo se añade a **cada tipo de ticket** (tarea, error, historia…). Si no existen, el dato queda igualmente en la propiedad.
+
+Parámetros (variables de entorno; admiten coma decimal):
+
+| Variable | Por defecto |
+|---|---|
+| `DESPACHADOR_PRO_EUR_MES` | 18 |
+| `DESPACHADOR_IVA` | 21 |
+| `DESPACHADOR_CAPACIDAD_SEMANAL` | 120 ($eq) |
+
+El workflow de la nube (`despachador.yml`) no pasa estas tres variables, así que usa los valores por defecto; si se cambian en el Mac, hay que añadirlas también al workflow.
+
+Fórmulas: EUR/semana = mes × (1 + IVA/100) / (365,25 / 84) = 5,009; EUR por $eq = EUR/semana / capacidad = 0,04174; % de cuota = $eq / capacidad × 100 (0,833 por $eq).
+
+**Recuperar el histórico** desde los logs de ejecución (`CLAVE-N-FECHA-HORA.log`):
+
+```bash
+python3 scripts/recuperar_costes.py                              # simula: tabla por ticket, sin red
+python3 scripts/recuperar_costes.py --aplicar --ticket ARQ-1    # probar antes con un ticket
+python3 scripts/recuperar_costes.py --aplicar                    # escribe en Jira; se puede repetir sin duplicar
+```
+
+`--logs DIR` (repetible, incluye subcarpetas) añade, por ejemplo, artefactos de la nube descargados; si se usa, hay que indicar también la carpeta local. Los tickets antiguos quedan sin presupuesto.
+
+Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones interactivas; las ejecuciones en la nube anteriores a este cambio solo se recuperan mientras exista el artefacto (7 días); con ejecuciones `sin-dato` (log sin resultado) el coste real es un mínimo; los EUR son imputados (reparto de la cuota fija), no un gasto adicional; y la capacidad de 120 $eq (rango 110-130) no está contrastada, así que EUR y % pueden desviarse en torno a un 10 %.
+
+## Informe de consumo y alertas
+
+`./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con proyección, topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
+
+- `--json`, `--semana-pasada`, `--logs DIR`, `--html [RUTA]` (por defecto `logs/informe-semanal.html`: un solo fichero con CSS y SVG inline, sin JS ni URLs externas) y `--alertas`.
+- El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
+- `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `ARQ-30`, donde comentar las alertas; sin ella solo log).
+- Solo vale en local: la ejecución en Actions no conserva `logs/`.
+
+## Modelo, esfuerzo y contexto por talla (ARQ-27)
+
+`config/despachador.json`, clave `tallas` (`xs`, `s`, `m`, `l`): `turnos`, `contexto` (`max_skills`, `max_tokens`) y `roles` (`principal`, `planificador`, `programador`, `revisor`) con `modelo` (sonnet o haiku, nunca Opus) y `esfuerzo`. `null` deja el comportamiento de siempre. No afecta a opencode.
+
+**Skills por talla (ARQ-28)**: `skills` (siempre) y `skills_web` (solo si se tocan `web/` o `web-pyodide/`). El despachador las indica en el prompt y veta las demás con `--disallowedTools`. `[]` es «ninguna»; `null`, sin restricción.
+
+| Talla | `skills` | `skills_web` |
+|---|---|---|
+| XS | ninguna | ninguna |
+| S | `python-testing` | `modern-web-guidance`, `accessibility` |
+| M y L | `python-testing`, `search-first`, `security-review` | `modern-web-guidance`, `accessibility` |
+
+`verification-loop`, `tdd-workflow` y `code-reviewer` no están vendorizadas (ARQ-15): sus pautas ya van en los agentes. `python3 scripts/despachador.py --consumo` compara coste y rondas del revisor con y sin cada skill (las declaradas por el agente); con suficientes tickets, se quitan de la tabla las que no compensen. No es un experimento controlado: tickets distintos, tómese como indicio. Medición y límites de la CLI en `docs/innovacion/ARQ-27-medicion.md`.

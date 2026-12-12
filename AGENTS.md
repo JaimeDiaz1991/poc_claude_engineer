@@ -6,15 +6,17 @@ Proyecto para aprender desarrollo de software agéntico. Responde siempre en esp
 
 ## Jira: la fuente de las demandas
 
-Todo el trabajo sale de un ticket del proyecto Jira `ARQ` (https://jaime-is-a-dev.atlassian.net, tablero de ARQ, que aparece como "CONV board" en el buscador de Jira).
-Se usa `jira` (jira-cli), ya configurado con `ARQ` como proyecto por defecto.
+Todo el trabajo sale de un ticket de Jira. El sitio, el tablero y las claves de proyecto se configuran en
+`config/proyecto.json` (ver `docs/config-proyecto.md`). En este archivo, `CLAVE` es la clave del proyecto
+principal (`proyectos[0].clave`): úsala en los comandos y en los nombres de ramas y commits.
+Se usa `jira` (jira-cli), ya configurado con `CLAVE` como proyecto por defecto.
 
 - Si el usuario pide algo sin dar un ticket, crea antes uno y díselo:
   `jira issue create --no-input -tTask -s "<resumen>" -b "<descripción>"`
-- Leer un ticket: `jira issue view ARQ-N --plain --comments 5`
+- Leer un ticket: `jira issue view CLAVE-N --plain --comments 5`
 - Ver pendientes: `jira issue list --plain -s "To Do"` (el filtro `-s` usa los nombres en inglés: `To Do`, `In Progress`, `In Review`, `Done`)
-- Comentar: `jira issue comment add ARQ-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
-- Mover: `jira issue move ARQ-N "<transición>"`. Las transiciones se llaman distinto que los estados:
+- Comentar: `jira issue comment add CLAVE-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
+- Mover: `jira issue move CLAVE-N "<transición>"`. Las transiciones se llaman distinto que los estados:
 
   | Transición (para `move`) | Estado que se ve en el tablero |
   |---|---|
@@ -32,47 +34,47 @@ Se usa `jira` (jira-cli), ya configurado con `ARQ` como proyecto por defecto.
 
 Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
 ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`
-(y sin enlaces «is blocked by» a tickets sin terminar) de `ARQ` (este repo) o de `BOLO` (`~/bolometro`; tabla `PROYECTOS` del despachador), y en el repo de su proyecto:
+(y sin enlaces «is blocked by» a tickets sin terminar) de cualquiera de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
 verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
 `.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
-versión publicada en Jira como fixVersion → «Finalizada». En los repos sin `publicar.yml` (BOLO), el despachador etiqueta, crea la release y ejecuta `scripts/publicar.sh`.
+versión publicada en Jira como fixVersion → «Finalizada». En los repos sin `publicar.yml`, el despachador etiqueta, crea la release y ejecuta `scripts/publicar.sh`.
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
 Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
 
-- **Alternancia (ARQ-173)**: dentro de la misma prioridad el despachador alterna de proyecto (si el último despachado fue ARQ, prefiere el primer candidato de BOLO y viceversa); la prioridad manda, y con un solo proyecto o sin registros el orden es el de siempre. Se aplica también en `solo_opencode`. Se registra en el log.
-- **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver «Puesta en marcha de la publicación» en el README. No interpolar `${{ }}` dentro de `run:` (usar `env`).
+- **Alternancia**: dentro de la misma prioridad el despachador alterna de proyecto (si el último despachado fue de un proyecto, prefiere el primer candidato de otro); la prioridad manda, y con un solo proyecto o sin registros el orden es el de siempre. Se aplica también en `solo_opencode`. Se registra en el log.
+- **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver `docs/publicacion.md`. No interpolar `${{ }}` dentro de `run:` (usar `env`).
 
-- **Puerta de CI**: `main` tiene (o debe tener; ver «Puesta en marcha de la puerta» en el README) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, cierra el PR, borra la rama remota y bloquea el ticket con el enlace al check.
-- **Revisión del PR (ARQ-149)**: si el revisor (`revision-claude`) pide cambios sobre el commit actual del PR, el despachador NO lo cierra: relanza al programador en el mismo worktree con los hallazgos (cuerpo de la review y comentarios en línea), hace push a la misma rama (sin `--force`) y vuelve a esperar (máx. 2 vueltas, mismo tope por ticket). Si tras 2 vueltas sigue pidiendo cambios, o el programador rechaza todos los hallazgos (queda su justificación como comentario en el PR), bloquea el ticket con la URL de la revisión y **el PR sigue abierto y la rama remota existe**: hay que resolverlo o cerrarlo a mano antes de quitar `bloqueado`; al reintentar, el despachador bloquea con aviso si ya hay rama remota o PR abierto. El check `tests` en rojo sigue cerrando el PR como antes. Con límite de uso en una vuelta el PR queda abierto y el reintento bloquea con `ErrorRamaPrevia`.
-- **Login de Jira por entorno**: `JIRA_LOGIN` o la línea `login:` de `~/.config/.jira/.config.yml`. No escribas correos ni datos personales en el repo (es público; un test lo vigila en `scripts/`).
+- **Puerta de CI**: `main` tiene (o debe tener; ver `docs/seguridad.md`) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, cierra el PR, borra la rama remota y bloquea el ticket con el enlace al check.
+- **Revisión del PR**: si el revisor (`revision-claude`) pide cambios sobre el commit actual del PR, el despachador NO lo cierra: relanza al programador en el mismo worktree con los hallazgos (cuerpo de la review y comentarios en línea), hace push a la misma rama (sin `--force`) y vuelve a esperar (máx. 2 vueltas, mismo tope por ticket). Si tras 2 vueltas sigue pidiendo cambios, o el programador rechaza todos los hallazgos (queda su justificación como comentario en el PR), bloquea el ticket con la URL de la revisión y **el PR sigue abierto y la rama remota existe**: hay que resolverlo o cerrarlo a mano antes de quitar `bloqueado`; al reintentar, el despachador bloquea con aviso si ya hay rama remota o PR abierto. El check `tests` en rojo sigue cerrando el PR como antes. Con límite de uso en una vuelta el PR queda abierto y el reintento bloquea con `ErrorRamaPrevia`.
+- **Login de Jira por entorno**: `JIRA_LOGIN` o la línea `login:` de `~/.config/.jira/.config.yml`. No escribas correos ni datos personales en el repo (es público; un test lo vigila en el código y la documentación).
 
 - Si te lanza el despachador, sigue `scripts/prompt-agente.md`: no esperes aprobaciones y no hagas push, merge, despliegue ni cambies `VERSION`.
 - En una sesión interactiva, no toques tickets «En curso» que esté procesando el despachador. Para trabajar a mano un ticket pendiente, ponle antes la etiqueta `bloqueado` para que el despachador no lo coja.
 
 ## Flujo de trabajo interactivo (orquestación)
 
-Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `ARQ-N`:
+Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `CLAVE-N`:
 
 1. Lee el ticket. Muévelo a `En curso`.
 2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → genera `notas/plan.md`.
 3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno.
-4. Crea la rama `ARQ-N-descripcion-corta`.
+4. Crea la rama `CLAVE-N-descripcion-corta`.
 5. Delega en el subagente `programador` → implementa con tests.
 6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` → revisa sin haber visto la implementación.
 7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
 8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
-9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `ARQ-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
+9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CLAVE-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
 ## Skills en el flujo
 
-Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador: `search-first` y ADRs en `notas/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan (ARQ-15): sus pautas útiles están resumidas en los agentes.
+Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador: `search-first` y ADRs en `notas/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan: sus pautas útiles están resumidas en los agentes.
 
 ## Laboratorio de innovación
 
 Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se prueban con una PoC antes de incorporarlas. Guía completa: `docs/laboratorio-innovacion.md`.
 
-- Ticket `ARQ` con la etiqueta `innovacion`; ficha de PoC desde la plantilla `docs/innovacion/ficha-poc.md` (hipótesis, fuente, métrica, línea base, tope de gasto, resultado, valoración, decisión).
+- Ticket del proyecto `CLAVE` con la etiqueta `innovacion`; ficha de PoC desde la plantilla `docs/innovacion/ficha-poc.md` (hipótesis, fuente, métrica, línea base, tope de gasto, resultado, valoración, decisión).
 - La valoración puntúa de 1 a 5 mejora, coste, esfuerzo, riesgo y aprendizaje.
 - La decisión (`adoptar`, `ajustar` o `descartar`) se anota en `docs/innovacion/registro-decisiones.md`.
 - **Sin PoC y valoración no se incorpora nada.**
