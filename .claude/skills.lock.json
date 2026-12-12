@@ -3,5 +3,25 @@
     "fuente": "npm:modern-web-guidance",
     "version": "1.0.4",
     "sha256": "6c4688e8d8f2f9ff07e8a3343bc291674a0cfd48d403f932dbcadc15c9ab38f5"
+  },
+  "security-review": {
+    "fuente": "affaan-m/ECC",
+    "version": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+    "sha256": "dade88260f4723a2629340c3815ae791c51134987d188fbbb7c99a802069857a"
+  },
+  "accessibility": {
+    "fuente": "affaan-m/ECC",
+    "version": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+    "sha256": "fd53ee5ab91dddcba041d92e40facf86e3b24b27d97b67c17c3e35e080c58481"
+  },
+  "python-testing": {
+    "fuente": "affaan-m/ECC",
+    "version": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+    "sha256": "6acebd500bde4515fedef8750f392535f9ff9b60339bb5cd54dbad40154c097c"
+  },
+  "search-first": {
+    "fuente": "affaan-m/ECC",
+    "version": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+    "sha256": "7748b28ca7694b0a112412df280f42558dd6f9982031c91919fd7862e7a70ac6"
   }
 }

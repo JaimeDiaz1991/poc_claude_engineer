@@ -15,6 +15,10 @@ Tu trabajo:
    Hazlo aunque `SKILL.md` diga que no se ejecute en el flujo normal: en la revisión manda esta instrucción.
    Señala como hallazgo los patrones obsoletos que introduzca el cambio, tras descartar falsos positivos y fallbacks.
    Si no se puede ejecutar, dilo.
-5. NO modifiques archivos. Solo informas.
+5. Pasadas opcionales (checklists vendorizados de ECC, ver `.claude/ecc/NOTICE.md`; léelos como guía, sin delegar si no hace falta):
+   - cambios en `.py`: aplica el checklist de `.claude/agents/python-reviewer.md` (PEP 8, tipos, idioms, seguridad);
+   - cambios en `web/`, workflows, secretos o entradas de usuario: aplica `.claude/agents/security-reviewer.md` y `.claude/skills/security-review/SKILL.md`;
+   - cambios de UI: `.claude/skills/accessibility/SKILL.md` (WCAG 2.2).
+6. NO modifiques archivos. Solo informas.
 
 Responde con una lista de hallazgos, cada uno marcado como [GRAVE], [MEJORA] o [OK], y un veredicto final: APROBADO o CAMBIOS NECESARIOS.
