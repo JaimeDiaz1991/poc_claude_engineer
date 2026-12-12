@@ -37,6 +37,7 @@ class DatosProyecto:
     bloques: tuple = ()            # bloques opcionales del prompt-agente.md (ARQ-56)
     cloudflare: tuple = ()          # pares (opción, valor) de publicar.yml (ARQ-57)
     autonomia: int = AUTONOMIA_POR_DEFECTO
+    spec_xs_sin_aprobacion: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,8 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
 
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
-    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia"), ("clave", "repo"))
+    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia",
+                        "spec_xs_sin_aprobacion"), ("clave", "repo"))
     clave = _texto(d["clave"], f"{donde}.clave")
     if not CLAVE.fullmatch(clave):
         raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
@@ -121,10 +123,13 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
     autonomia = d.get("autonomia", AUTONOMIA_POR_DEFECTO)
     if type(autonomia) is not int or autonomia not in AUTONOMIAS:  # bool y 1.0 no valen
         raise ErrorProyecto(f"{donde}.autonomia: debe ser un entero de 0 a 3")
+    spec_xs = d.get("spec_xs_sin_aprobacion", False)
+    if type(spec_xs) is not bool:
+        raise ErrorProyecto(f"{donde}.spec_xs_sin_aprobacion: debe ser true o false")
     web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
                          _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
-                         autonomia)
+                         autonomia, spec_xs)
 
 
 def validar(datos) -> ConfigProyecto:

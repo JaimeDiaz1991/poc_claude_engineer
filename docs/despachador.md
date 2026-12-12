@@ -123,3 +123,13 @@ Los tickets se acotan a la ventana del informe (resueltos dentro de ella, más l
 Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecuciones fallidas registradas; el informe de consumo
 no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
 solo incluye el gasto.
+
+## Definición de «listo» y spec (ARQ-93)
+
+Un ticket con talla solo se construye si su descripción tiene criterios de aceptación (un apartado «Criterios de aceptación» con contenido, «HECHO CUANDO» o líneas Dado / Cuando / Entonces) o si lleva la etiqueta `spec-ok`.
+
+1. Sin criterios, el despachador hace un refinado (presupuesto XS, instrucciones de `scripts/refinar-spec.md`), comenta la spec con la marca `📝 Spec propuesta` y pone `spec-propuesta`. El ticket no se mueve.
+2. Para aprobarla, añade `spec-ok`. Puedes corregirla antes editando ese comentario (manda el más reciente que empiece por la marca).
+3. Para pedir otro refinado, quita `spec-propuesta`.
+
+Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).
