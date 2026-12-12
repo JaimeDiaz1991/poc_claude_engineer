@@ -30,7 +30,7 @@ PERFILES = {
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
-          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos")
+          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas")
 CLAVES_PRESUPUESTOS = ("dia", "5h", "semana")
 CLAVES_TAREA = ("horario", "tope")
 CLAVES_FRANJAS = ("permitidas", "prohibidas")
@@ -38,6 +38,12 @@ CLAVES_FRANJA = ("dias", "desde", "hasta")
 VARIABLES = {"dia": "DESPACHADOR_PRESUPUESTO_DIA", "5h": "DESPACHADOR_PRESUPUESTO_5H",
              "semana": "DESPACHADOR_PRESUPUESTO_SEMANA"}
 MODELOS = re.compile(r"sonnet|haiku|claude-(sonnet|haiku)-[a-z0-9-]+")  # nunca Opus en automático
+TALLAS_AJUSTES = ("xs", "s", "m", "l")
+CLAVES_TALLA = ("turnos", "contexto", "roles")
+CLAVES_CONTEXTO = ("max_skills", "max_tokens")
+ROLES = ("principal", "planificador", "programador", "revisor")  # principal = la sesión de `claude -p`
+CLAVES_ROL = ("modelo", "esfuerzo")
+ESFUERZOS = ("low", "medium", "high", "xhigh", "max")  # los que lista `claude --help` en --effort
 
 
 class ErrorConfig(ValueError):
@@ -65,6 +71,7 @@ class Config:
     reserva_sesion_pct: float = 15.0     # ARQ-165: % de la sesión de 5 h que se deja libre (cuota real)
     descanso_tras_fallo_minutos: float = 15.0
     dia_explicito: bool = False          # ARQ-165: el tope diario lo fijó el usuario (si no, es dinámico)
+    tallas: dict = field(default_factory=dict)  # ARQ-27: ajustes por talla y rol (vacío = como siempre)
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -139,6 +146,42 @@ def _franjas(valor, donde: str) -> dict:
     return franjas
 
 
+def _entero(valor, donde: str) -> int:
+    if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+        raise ErrorConfig(f"{donde}: tiene que ser un entero mayor que 0 (o null), no {valor!r}")
+    return valor
+
+
+def _tallas(valor, donde: str) -> dict:
+    """Valida la tabla por talla y rol y devuelve solo lo que tiene valor (null = como hoy)."""
+    salida = {}
+    for talla, datos in _objeto(valor, donde, TALLAS_AJUSTES).items():
+        aqui = f"{donde}.{talla}"
+        _objeto(datos, aqui, CLAVES_TALLA)
+        ajuste = {}
+        if datos.get("turnos") is not None:
+            ajuste["turnos"] = _entero(datos["turnos"], f"{aqui}.turnos")
+        contexto = _objeto(datos.get("contexto", {}), f"{aqui}.contexto", CLAVES_CONTEXTO)
+        contexto = {k: _entero(v, f"{aqui}.contexto.{k}") for k, v in contexto.items() if v is not None}
+        if contexto:
+            ajuste["contexto"] = contexto
+        roles = {}
+        for rol, r in _objeto(datos.get("roles", {}), f"{aqui}.roles", ROLES).items():
+            donde_rol = f"{aqui}.roles.{rol}"
+            r = {k: v for k, v in _objeto(r, donde_rol, CLAVES_ROL).items() if v is not None}
+            if "modelo" in r and (not isinstance(r["modelo"], str) or not MODELOS.fullmatch(r["modelo"])):
+                raise ErrorConfig(f"{donde_rol}.modelo: {r['modelo']!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
+            if "esfuerzo" in r and r["esfuerzo"] not in ESFUERZOS:
+                raise ErrorConfig(f"{donde_rol}.esfuerzo: {r['esfuerzo']!r} no admitido ({', '.join(ESFUERZOS)})")
+            if r:
+                roles[rol] = r
+        if roles:
+            ajuste["roles"] = roles
+        if ajuste:
+            salida[talla] = ajuste
+    return salida
+
+
 def _leer_fichero(ruta: Optional[Path]) -> dict:
     if ruta is None:
         return {}
@@ -198,6 +241,8 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     if tracker is not None and (not isinstance(tracker, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", tracker)):
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
+    tallas = _tallas(datos.get("tallas", {}), f"{ruta}: tallas")
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -211,4 +256,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
-                  reserva_sesion, tras_fallo, dia_explicito)
+                  reserva_sesion, tras_fallo, dia_explicito, tallas)

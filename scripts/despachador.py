@@ -819,7 +819,64 @@ def leer_pausa(ruta: Path) -> Optional[dt.datetime]:
 ETIQUETA_WEB = "web"
 
 
-def normas_de_consumo(talla: Talla, etiquetas=()) -> str:
+def ajuste_de(t: dict, talla: Talla) -> dict:
+    """Ajustes de config/despachador.json para la talla (vacío = comportamiento de siempre)."""
+    return (t.get("ajustes") or {}).get(talla.nombre.lower(), {})
+
+
+def opciones_cli() -> set:
+    """Opciones que lista `claude --help`. Solo se consulta si hay algo configurado."""
+    try:
+        r = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=60)
+        return set(re.findall(r"--[a-z][a-z-]*", r.stdout))
+    except Exception as e:
+        log(f"No pude consultar `claude --help`: {e}")
+        return set()
+
+
+def flags_de_ajuste(ajuste: dict, agentes: Optional[dict]) -> list[str]:
+    pedidas = {"--effort": ajuste.get("roles", {}).get("principal", {}).get("esfuerzo"),
+               "--max-turns": ajuste.get("turnos"),
+               "--agents": json.dumps(agentes, ensure_ascii=False) if agentes else None}
+    pedidas = {k: str(v) for k, v in pedidas.items() if v}
+    if not pedidas:
+        return []
+    admitidas = opciones_cli()
+    flags = []
+    for opcion, valor in pedidas.items():
+        if opcion in admitidas:
+            flags += [opcion, valor]
+        else:
+            log(f"Ajuste ignorado: esta versión de la CLI no lista {opcion}")
+    return flags
+
+
+def agentes_ajustados(ruta: Path, ajuste: dict) -> dict:
+    """JSON para --agents con los subagentes configurados, conservando descripción, tools y cuerpo."""
+    agentes = {}
+    for rol, cambios in ajuste.get("roles", {}).items():
+        if rol == "principal":
+            continue
+        try:
+            _, cabecera, cuerpo = (ruta / ".claude" / "agents" / f"{rol}.md").read_text(encoding="utf-8").split("---", 2)
+            meta = dict(re.findall(r"^(\w+):\s*(.+?)\s*$", cabecera, re.M))
+            agente = {"description": meta["description"], "prompt": cuerpo.strip()}
+        except (OSError, ValueError, KeyError) as e:
+            log(f"Ajuste de «{rol}» ignorado: no puedo leer su definición ({e})")
+            continue
+        if meta.get("tools"):
+            agente["tools"] = [x.strip() for x in meta["tools"].split(",")]
+        if config_despachador.MODELOS.fullmatch(meta.get("model", "")):
+            agente["model"] = meta["model"]
+        if "modelo" in cambios:
+            agente["model"] = cambios["modelo"]
+        if "esfuerzo" in cambios:
+            agente["effort"] = cambios["esfuerzo"]
+        agentes[rol] = agente
+    return agentes
+
+
+def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = None) -> str:
     web = (
         "- El ticket lleva la etiqueta `web`: puedes buscar en la web cuando el ticket lo necesite (con cualquier talla).\n"
         if ETIQUETA_WEB in (etiquetas or ()) else
@@ -837,7 +894,10 @@ def normas_de_consumo(talla: Talla, etiquetas=()) -> str:
         "expresamente. Si es la única salida, escribe resultado `bloqueado` con el motivo.\n"
         "- No dejes comandos ni subagentes en segundo plano: espera a que terminen.\n"
         "- Lee solo los archivos que necesites; no recorras el repo entero ni repitas lecturas.\n"
-        + web +
+        + web
+        + "".join(f"- Tope de contexto: como máximo {v} {nombre}.\n" for clave, nombre in
+                  (("max_skills", "skills leídas"), ("max_tokens", "tokens de instrucciones y lecturas (estimados)"))
+                  if (v := (contexto or {}).get(clave))) +
         "- Escribe el JSON de resultado en cuanto acabes y termina: no hagas comprobaciones extra.\n"
     )
 
@@ -2282,12 +2342,16 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             salida_json = lanzar_opencode(prompt, ruta, log_agente, fases=("programador",))
         r = subprocess.CompletedProcess([], 0)
     else:
+        ajuste = ajuste_de(t, talla)
+        principal = ajuste.get("roles", {}).get("principal", {})
+        modelo = principal.get("modelo") or t.get("modelo", MODELO_AGENTE)
+        extra = flags_de_ajuste(ajuste, t.get("agentes_ajustados"))
         with open(log_agente, "w") as salida:
             r = subprocess.run(
                 ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-                 "--model", t.get("modelo", MODELO_AGENTE), "--max-budget-usd", f"{tope:.2f}",
+                 "--model", modelo, "--max-budget-usd", f"{tope:.2f}",
                  "--add-dir", str(resultado.parent),
-                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, "--output-format", "json", "--strict-mcp-config"],
+                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, "--output-format", "json", "--strict-mcp-config", *extra],
                 cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
                 env=entorno_agente(os.environ))
         salida_json = leer_salida_claude(log_agente)
@@ -2304,6 +2368,13 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         "limite": limite, "subagentes": subagentes,
         "tope": tope, "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     }
+    if registro["motor"] == "claude":
+        registro.update({
+            "turnos": salida_json.get("num_turns"), "modelo": modelo,
+            "esfuerzo": principal.get("esfuerzo") if "--effort" in extra else None,
+            "coste_modelos": {m: round(float((u or {}).get("costUSD") or 0), 4)
+                              for m, u in (salida_json.get("modelUsage") or {}).items()},
+        })
     if fase == "completa":
         # Solo la ejecución completa fija t["inicio"] (anotar_resultado la busca por él)
         t["inicio"] = registro["inicio"]
@@ -2318,6 +2389,9 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         ahora_l = dt.datetime.now()
         raise ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora_l), clasificar_limite(texto),
                              reinicio_exacto(texto, ahora_l))
+    if salida_json.get("subtype") == "error_max_turns":  # como el tope de gasto: se corta y se bloquea
+        raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
+                           f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
     if r.returncode != 0:
         raise RuntimeError(f"El agente terminó con código {r.returncode}. Ver {log_agente}")
     return salida_json
@@ -2337,8 +2411,11 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     # Copia de confianza para las vueltas de corrección: el agente podría modificar el fichero del worktree
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]
-    prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas")})
-    prompt += normas_de_consumo(talla, t.get("etiquetas"))
+    prompt = plantilla.format(resultado=resultado, **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas", "ajustes")})
+    ajuste = ajuste_de(t, talla)
+    # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
+    t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
+    prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"))
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -2379,7 +2456,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
 
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
-    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(talla, t.get("etiquetas"))
+    prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + normas_de_consumo(talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"))
     if motor_de(os.environ) == "opencode":  # el contexto pasa por fichero: orden_opencode lo lee
         (ruta / "notas").mkdir(exist_ok=True)
         (ruta / "notas" / "hallazgos.md").write_text(acotar(hallazgos) + "\n")
@@ -3006,7 +3083,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = ruta_resultado(t["clave"])
     ruta, rama = None, ""
-    t["modelo"] = config.modelo
+    t["modelo"], t["ajustes"] = config.modelo, config.tallas
     if not reclamar_seguro(t):
         _marca("bloqueado", "No pude reclamar el ticket", t["clave"])
         return 1, False

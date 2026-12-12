@@ -330,3 +330,7 @@ Los tickets se acotan a la ventana del informe (resueltos dentro de ella, más l
 Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecuciones fallidas registradas; el informe de consumo
 no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
 solo incluye el gasto.
+
+## Modelo, esfuerzo y contexto por talla (ARQ-27)
+
+`config/despachador.json`, clave `tallas` (`xs`, `s`, `m`, `l`): `turnos`, `contexto` (`max_skills`, `max_tokens`) y `roles` (`principal`, `planificador`, `programador`, `revisor`) con `modelo` (sonnet o haiku, nunca Opus) y `esfuerzo`. `null` deja el comportamiento de siempre. No afecta a opencode. Medición y límites de la CLI en `docs/innovacion/ARQ-27-medicion.md`.
