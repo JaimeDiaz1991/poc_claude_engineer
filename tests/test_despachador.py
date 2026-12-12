@@ -1509,3 +1509,70 @@ class TestLatido(unittest.TestCase):
         self.assertEqual(len(saltos), 1)
         self.assertIn("Salto 3 tickets con dependencias pendientes: X-0←X-9", saltos[0])
         self.assertLessEqual(len(saltos[0]), 300)
+
+
+class TestAlternanciaProyectos(unittest.TestCase):
+    """ARQ-173: dentro de la misma prioridad se alterna de proyecto."""
+
+    @staticmethod
+    def c(clave, prio="High"):
+        return {"clave": clave, "etiquetas": ["talla-s"], "descripcion": "", "prioridad": prio}
+
+    @staticmethod
+    def reg(clave, inicio="2026-12-01T10:00:00"):
+        return {"clave": clave, "inicio": inicio, "coste": 0.1}
+
+    def claves(self, cands, regs):
+        with mock.patch.object(d, "log"):
+            return [x["clave"] for x in d.alternar_proyecto(cands, regs)]
+
+    def test_ultimo_arq_elige_bolo(self):
+        cands = [self.c("ARQ-1"), self.c("ARQ-2"), self.c("BOLO-1")]
+        self.assertEqual(self.claves(cands, [self.reg("ARQ-0")])[0], "BOLO-1")
+
+    def test_ultimo_bolo_elige_arq(self):
+        cands = [self.c("BOLO-1"), self.c("ARQ-1")]
+        self.assertEqual(self.claves(cands, [self.reg("BOLO-0")])[0], "ARQ-1")
+
+    def test_usa_el_registro_mas_reciente(self):
+        cands = [self.c("ARQ-1"), self.c("BOLO-1")]
+        regs = [self.reg("ARQ-0", "2026-12-02T10:00:00"), self.reg("BOLO-0", "2026-12-01T10:00:00")]
+        self.assertEqual(self.claves(cands, regs)[0], "BOLO-1")
+
+    def test_prioridad_mayor_gana_a_la_alternancia(self):
+        cands = [self.c("ARQ-1", "Highest"), self.c("BOLO-1", "High")]
+        self.assertEqual(self.claves(cands, [self.reg("ARQ-0")]), ["ARQ-1", "BOLO-1"])
+
+    def test_sin_registros_orden_actual(self):
+        cands = [self.c("ARQ-1"), self.c("BOLO-1")]
+        self.assertEqual(self.claves(cands, []), ["ARQ-1", "BOLO-1"])
+
+    def test_un_solo_proyecto_orden_actual(self):
+        cands = [self.c("ARQ-1"), self.c("ARQ-2")]
+        self.assertEqual(self.claves(cands, [self.reg("ARQ-0")]), ["ARQ-1", "ARQ-2"])
+
+    def test_elegir_ticket_respeta_hueco_de_presupuesto(self):
+        cands = [self.c("ARQ-1"), self.c("BOLO-1")]
+        ahora = d.dt.datetime(2026, 12, 2, 12, 0)
+        with mock.patch.object(d, "log"), \
+             mock.patch.object(d, "cabe", side_effect=[(False, "no cabe"), (True, "ok")]):
+            elegido, _ = d.elegir_ticket(cands, [self.reg("ARQ-0")], ahora, d.Presupuesto())
+        self.assertEqual(elegido["clave"], "ARQ-1")
+
+    def test_solo_opencode_alterna(self):
+        cands = [self.c("ARQ-1"), self.c("BOLO-1")]
+        with mock.patch.object(d, "log"), \
+             mock.patch.object(d, "api", return_value={"issues": []}), \
+             mock.patch.object(d, "bloqueantes_pendientes", return_value=[]), \
+             mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda x: x), \
+             mock.patch.object(d, "apto_opencode", return_value=True), \
+             mock.patch.object(d, "TALLAS_OPENCODE", ("talla-s",), create=True), \
+             mock.patch.object(d, "talla_de", return_value=mock.Mock(nombre="talla-s")), \
+             mock.patch.object(d, "_detalle_ticket", side_effect=lambda e, r: e):
+            with mock.patch.object(d, "api", return_value={"issues": [
+                    {"key": x["clave"], "fields": {"labels": ["talla-s"], "description": "",
+                                                   "priority": {"name": "High"}, "issuelinks": []}}
+                    for x in cands]}), \
+                 mock.patch.object(d, "dependencias_textuales_pendientes", return_value=[]):
+                r = d.siguiente_ticket([self.reg("ARQ-0")], solo_opencode=True)
+        self.assertEqual(r["clave"], "BOLO-1")

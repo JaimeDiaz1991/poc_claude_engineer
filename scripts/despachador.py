@@ -41,7 +41,10 @@ Uso:
 
 Ritmo: solo coge tickets con etiqueta de talla (talla-xs, talla-s, talla-m, talla-l; talla-xl
 no se despacha) y solo si su coste estimado (media móvil del real) cabe en los presupuestos de día, ventana de 5 h y
-semana (logs/consumo.jsonl). Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
+semana (logs/consumo.jsonl).
+Alternancia (ARQ-173): dentro de la misma prioridad, si el último ticket despachado era de un proyecto
+se prefiere el primer candidato del otro (ARQ↔BOLO); la prioridad manda y el hueco de presupuesto
+sigue igual. También en solo_opencode. Si Claude da «usage limit», suelta el ticket sin bloquearlo y se
 pausa hasta la hora de reinicio (logs/pausa-hasta).
 
 Modo Nitro (ARQ-113): si existe logs/nitro (lo crea y borra el botón de la oficina, o `touch`),
@@ -1747,12 +1750,38 @@ def dependencias_textuales_pendientes(clave: str, descripcion: str) -> list[str]
     return pendientes
 
 
+def alternar_proyecto(candidatos: list[dict], registros: list[dict]) -> list[dict]:
+    """ARQ-173: dentro de la misma prioridad, el primer candidato del proyecto distinto al del último
+    ticket despachado pasa al frente de su grupo. La prioridad sigue mandando; sin registros o con
+    un solo proyecto en el grupo, el orden no cambia."""
+    con_clave = [r for r in registros if r.get("clave") and r.get("inicio")]
+    if not con_clave:
+        return list(candidatos)
+    ultimo = max(con_clave, key=lambda r: r["inicio"])["clave"].rsplit("-", 1)[0]
+    salida: list[dict] = []
+    i = 0
+    while i < len(candidatos):
+        j = i
+        while j < len(candidatos) and candidatos[j].get("prioridad") == candidatos[i].get("prioridad"):
+            j += 1
+        grupo = candidatos[i:j]
+        if grupo[0]["clave"].rsplit("-", 1)[0] == ultimo:
+            otro = next((c for c in grupo if c["clave"].rsplit("-", 1)[0] != ultimo), None)
+            if otro is not None:
+                log(f"Alternancia: el último fue {ultimo}; elijo {otro['clave']} "
+                    f"(prioridad {otro.get('prioridad')}).")
+                grupo = [otro] + [c for c in grupo if c is not otro]
+        salida += grupo
+        i = j
+    return salida
+
+
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                   p: Presupuesto, nitro: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
-    for c in candidatos:
+    for c in alternar_proyecto(candidatos, registros):
         talla = talla_de(c["etiquetas"])
         if talla is None:
             continue
@@ -1841,8 +1870,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                       and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
         if not candidatos:
             return None
-        elegido = candidatos[0]
-        total = len(candidatos)
+        elegido = alternar_proyecto(candidatos, list(registros))[0]
         return _detalle_ticket(elegido, registros)
     total = len(candidatos)
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
