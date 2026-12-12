@@ -192,3 +192,13 @@ python3 scripts/despachador.py --simular       # qué cogería ahora
 | Final | «Finalizada» con la versión publicada |
 
 **Si ves `bloqueado`**: el despachador falló o hay un ticket del que depende sin terminar. El comentario explica el motivo (y el enlace al log o al check). Corrige la causa o aclara el ticket y quita la etiqueta para reintentar. Si el PR ya estaba fusionado, relanza la publicación y cierra a mano.
+
+## Definición de «listo» y spec (ARQ-93)
+
+Un ticket con talla solo se construye si su descripción tiene criterios de aceptación (un apartado «Criterios de aceptación» con contenido, «HECHO CUANDO» o líneas Dado / Cuando / Entonces) o si lleva la etiqueta `spec-ok`.
+
+1. Sin criterios, el despachador hace un refinado (presupuesto XS, instrucciones de `scripts/refinar-spec.md`), comenta la spec con la marca `📝 Spec propuesta` y pone `spec-propuesta`. El ticket no se mueve.
+2. Para aprobarla, añade `spec-ok`. Puedes corregirla antes editando ese comentario (manda el más reciente que empiece por la marca).
+3. Para pedir otro refinado, quita `spec-propuesta`.
+
+Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).

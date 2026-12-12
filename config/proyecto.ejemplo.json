@@ -7,6 +7,7 @@
     {
       "clave": "ABC",
       "autonomia": 1,
+      "spec_xs_sin_aprobacion": false,
       "repo": ".",
       "web": "https://mi-web.example.com",
       "tests": [
