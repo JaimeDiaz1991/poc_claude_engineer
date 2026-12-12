@@ -744,6 +744,32 @@ class TestEsperarPublicacion(unittest.TestCase):
                 self.assertIn(conclusion, str(ctx.exception))
                 self.assertEqual(ctx.exception.url_run, URL_RUN)
 
+    def test_transitorio_se_relanza_una_vez_y_acaba_bien(self):
+        for conclusion in ("cancelled", "startup_failure", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                ej = EjecutorRuns([runs_json(run_publicar(conclusion=conclusion)),
+                                   runs_json(run_publicar(conclusion=conclusion)),
+                                   runs_json(run_publicar(status="in_progress")),
+                                   runs_json(run_publicar())])
+                self.assertEqual(self.esperar(ej), URL_RUN)
+                relanzados = [a for a in ej.llamadas if a[:3] == ("gh", "run", "rerun")]
+                self.assertEqual(len(relanzados), 1)
+
+    def test_transitorio_que_vuelve_a_fallar_bloquea_sin_segundo_rerun(self):
+        ej = EjecutorRuns([runs_json(run_publicar(conclusion="cancelled")),
+                           runs_json(run_publicar(conclusion="cancelled")),
+                           runs_json(run_publicar(status="in_progress")),
+                           runs_json(run_publicar(conclusion="cancelled"))])
+        with self.assertRaises(d.ErrorPublicacion):
+            self.esperar(ej)
+        self.assertEqual(len([a for a in ej.llamadas if a[:3] == ("gh", "run", "rerun")]), 1)
+
+    def test_failure_real_no_se_relanza(self):
+        ej = EjecutorRuns([runs_json(run_publicar(conclusion="failure"))])
+        with self.assertRaises(d.ErrorPublicacion):
+            self.esperar(ej)
+        self.assertFalse([a for a in ej.llamadas if a[:3] == ("gh", "run", "rerun")])
+
     def test_gh_falla_siempre_lo_dice(self):
         with self.assertRaises(d.ErrorPublicacion) as ctx:
             self.esperar(EjecutorRuns([(1, "", "HTTP 502: Bad Gateway")]))

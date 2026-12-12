@@ -1569,6 +1569,11 @@ def elegir_run(runs: list[dict], sha: str) -> Optional[dict]:
     return max(propios, key=lambda r: r.get("createdAt") or "", default=None)
 
 
+# Conclusiones de un run que indican un fallo de la infraestructura, no del código (ARQ-154).
+# `failure` nunca se reintenta: relanzar un fallo real falla igual.
+CONCLUSIONES_TRANSITORIAS = ("cancelled", "startup_failure", "timed_out")
+
+
 def estado_run(run: dict) -> str:
     """"pendiente" | "ok" | "fallo". Cualquier conclusión distinta de success es fallo."""
     if run.get("status") != "completed":
@@ -1612,6 +1617,8 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
     reloj = reloj or time.monotonic
     inicio = reloj()
     error_gh = ""  # último error de `gh run list` (vacío si la última consulta fue legible)
+    relanzado = False  # ARQ-154: un solo `gh run rerun` por espera, solo con fallos transitorios
+    gracia = False     # tras relanzar, la siguiente consulta puede mostrar aún el run viejo
     while True:
         respuesta = ejecutar("gh", "run", "list", "--workflow", workflow, "--commit", sha,
                              "--json", CAMPOS_RUN, cwd=cwd)
@@ -1622,6 +1629,20 @@ def esperar_publicacion(sha: str, version: str, cwd: Path, *, ejecutar: Optional
         url_run = (run or {}).get("url", "")
         if run is not None:
             estado = estado_run(run)
+            if gracia:
+                gracia = False
+                if estado == "fallo" and run.get("conclusion") in CONCLUSIONES_TRANSITORIAS:
+                    estado = "pendiente"  # aún es el intento anterior
+            elif (estado == "fallo" and not relanzado and run.get("databaseId")
+                  and run.get("conclusion") in CONCLUSIONES_TRANSITORIAS):
+                relanzado = True
+                codigo, _, error = ejecutar("gh", "run", "rerun", str(run["databaseId"]), "--failed", cwd=cwd)
+                if codigo == 0:
+                    log(f"Run de {workflow} {run.get('conclusion')}: relanzado una vez ({url_run})")
+                    gracia = True
+                    estado = "pendiente"
+                else:
+                    log(f"No pude relanzar el run {url_run}: {error[-300:]}")
             if estado == "fallo":
                 raise ErrorPublicacion(f"Falló la publicación de v{version} en Actions "
                                        f"({run.get('conclusion') or 'sin conclusión'}): {url_run}", url_run)
