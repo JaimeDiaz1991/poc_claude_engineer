@@ -124,9 +124,11 @@ def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.envir
         else:
             ok, arreglo = False, "sin token o login no se puede comprobar"
         res.append((f"{p.clave}: transiciones de Jira", ok, arreglo))
-        repo = Path(os.path.normpath(raiz / Path(p.repo).expanduser()))
+        # Misma precedencia que el despachador (ARQ-164): la variable de entorno manda sobre la configuración
+        fija = env.get(f"DESPACHADOR_REPO_{p.clave}")
+        repo = Path(fija) if fija else Path(os.path.normpath(raiz / Path(p.repo).expanduser()))
         if not repo.is_dir():
-            res.append((f"{p.clave}: repo", False, f"no existe {p.repo}: clónalo o corrige config/proyecto.json"))
+            res.append((f"{p.clave}: repo", False, f"no existe {repo}: clónalo o corrige config/proyecto.json"))
             continue
         for fichero in ("VERSION", "scripts/prompt-agente.md"):
             res.append((f"{p.clave}: {fichero}", (repo / fichero).is_file(),
@@ -138,7 +140,8 @@ def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.envir
         except (ValueError, KeyError, TypeError):
             exigidos = []
         res.append((f"{p.clave}: ruleset con check «tests»", "tests" in exigidos,
-                    "Settings → Rules: ruleset de main que exija el check «tests»"))
+                    "Settings → Rules: ruleset de main que exija el check «tests»" if codigo == 0 else
+                    "no se pudo consultar con gh: revisa gh auth status y los permisos sobre el repo"))
         nombre, ok, arreglo = comprobar_publicacion(p, repo, run)
         res.append((f"{p.clave}: {nombre}", ok, arreglo))
 

@@ -29,6 +29,7 @@ Necesitas Python >= 3.11, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/
 
 `init-proyecto.py` añade el proyecto a `config/proyecto.json` (con `--reemplazar` descarta los ya configurados),
 copia las plantillas sin sobrescribir nada e imprime los pasos. `doctor.py` es de solo lectura.
+Para un proyecto que ya funciona, sigue [docs/adoptar-en-un-proyecto.md](docs/adoptar-en-un-proyecto.md).
 
 ## Referencia de `config/proyecto.json`
 

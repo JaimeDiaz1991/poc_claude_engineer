@@ -1,5 +1,5 @@
-# ARQ-60: limpieza del repo y documentación
-1. README corto de producto (qué es, flujo, inicio rápido, referencia de proyecto.json); detalle movido a docs/.
-2. CLAUDE.md genérico (clave según config/proyecto.json) y AGENTS.md regenerado.
-3. notas/ históricas a notas/archivo/.
-4. Quitar datos personales y ampliar el test que lo vigila a docs/, examples/ y USER_GUIDE.md.
+# ARQ-61 (talla S, sin planificador)
+
+1. Ensayar `init` sobre un clon de bolometro y `doctor` sobre el repo real.
+2. Corregir en el producto lo que falle, con tests.
+3. Escribir `docs/adoptar-en-un-proyecto.md`. No tocar el repo bolometro ni `config/proyecto.json`.
