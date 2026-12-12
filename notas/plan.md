@@ -1,6 +1,5 @@
-# ARQ-56: plan
+# ARQ-34: guía de usuario y contribución
 
-1. `bloques` en config/proyecto.json (ARQ declara `web`).
-2. Marcadores `BLOQUE:web` y `{verificacion}` en scripts/prompt-agente.md.
-3. El despachador filtra bloques y dicta los comandos `tests` en el prompt y las normas.
-4. Documentar la plantilla en docs/config-proyecto.md y añadir tests.
+1. `USER_GUIDE.md` en la raíz, en español: primeros pasos, agentes, flujo interactivo, despachador, tallas y costes, contribución. Fuente: `CLAUDE.md` y `README.md`; sin datos personales ni rutas locales.
+2. Enlace desde `README.md`.
+3. `tests/test_guia_usuario.py`: tabla de tallas igual a `despachador.TALLAS`, sin datos personales y enlaces válidos.
