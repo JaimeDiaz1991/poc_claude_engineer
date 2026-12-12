@@ -3,7 +3,7 @@
 #
 # - El cron solo corre desde main, con retrasos posibles (GitHub no garantiza los 10 min).
 # - Interruptor: la variable de repo DESPACHADOR_NUBE=true activa el cron. Sin ella solo corre
-#   el lanzamiento manual (workflow_dispatch). Ver «Despachador en la nube» en el README.
+#   el lanzamiento manual (workflow_dispatch). Ver «Despachador en la nube» en docs/despachador.md.
 # - Concurrencia 1: GitHub guarda a lo sumo un run pendiente; el cron lo repite.
 # - Git y gh usan el PAT DESPACHADOR_GH_TOKEN, no GITHUB_TOKEN: con GITHUB_TOKEN ni el PR ni la
 #   fusión dispararían tests ni publicar.yml. Ese token no se pasa al agente (lo quita el script).
@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Versiones exactas (mantenimiento manual, ver README)
+  # Versiones exactas (mantenimiento manual, ver docs/)
   CLAUDE_CODE_VERSION: "2.1.335"
   JIRA_CLI_VERSION: "1.7.0"
   JIRA_CLI_SHA256: b5e0ba4804f3f11f92c483d9a6ea9ebccec1c735cd2e12b0440cab9d7afd626a

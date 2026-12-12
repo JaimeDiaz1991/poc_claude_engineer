@@ -19,7 +19,7 @@ flowchart LR
 
 | Pieza | Qué es |
 |---|---|
-| Jira | Fuente de las demandas (tablero de ARQ, que aparece como «CONV board» en el buscador de Jira) |
+| Jira | Fuente de las demandas (tablero configurado en `jira.board` de `config/proyecto.json`) |
 | Despachador | `scripts/despachador.py`, lanzado por launchd cada 10 min |
 | Worktree | Copia aislada del repo para cada ticket |
 | Motor de IA | `claude -p` (por defecto) u `opencode` con Ollama local |

@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 env:
-  # Versión exacta (Dependabot no la actualiza: mantenimiento manual, ver README)
+  # Versión exacta (Dependabot no la actualiza: mantenimiento manual, ver docs/)
   WRANGLER_VERSION: "4.170.0"
 
 jobs:

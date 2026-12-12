@@ -2187,7 +2187,7 @@ def exigir_guardarrailes(ruta: Path) -> None:
     """Con el código del despachador, no el del worktree (que el agente puede cambiar)."""
     problemas = revisar_claude.revisar(ruta)
     if problemas:
-        raise ErrorGuardarrailes("Guardarraíles de .claude/ (README, «Skills de terceros»): " + "; ".join(problemas[:10]))
+        raise ErrorGuardarrailes("Guardarraíles de .claude/ (docs/skills.md): " + "; ".join(problemas[:10]))
 
 
 MOTORES = ("claude", "opencode")

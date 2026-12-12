@@ -1,6 +1,5 @@
-# ARQ-59: init y doctor
-1. `scripts/init-proyecto.py`: actualiza `config/proyecto.json`, copia plantillas (`plantillas/`) sin sobrescribir e imprime los pasos manuales.
-2. `scripts/doctor.py`: comprobaciones de solo lectura con arreglo sugerido.
-3. Tests en `tests/test_init_doctor.py` y sección en el README.
-
-Decisión: transiciones, secretos y ruleset no se crean automáticamente (jira-cli no crea transiciones; el resto cambia GitHub): se dan instrucciones y `doctor` los verifica.
+# ARQ-60: limpieza del repo y documentación
+1. README corto de producto (qué es, flujo, inicio rápido, referencia de proyecto.json); detalle movido a docs/.
+2. CLAUDE.md genérico (clave según config/proyecto.json) y AGENTS.md regenerado.
+3. notas/ históricas a notas/archivo/.
+4. Quitar datos personales y ampliar el test que lo vigila a docs/, examples/ y USER_GUIDE.md.
