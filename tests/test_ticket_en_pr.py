@@ -148,7 +148,7 @@ class TestChecklistPrompt(unittest.TestCase):
         texto = (RAIZ / "scripts" / "prompt-agente.md").read_text()
         plantilla = d.plantilla_de(texto, "completo")
         t = {"clave": "ARQ-9", "tipo": "Task", "resumen": "r", "descripcion": "d", "comentarios": "c"}
-        prompt = plantilla.format(resultado=Path("/tmp/r.json"), **t)
+        prompt = plantilla.format(resultado=Path("/tmp/r.json"), verificacion="`x`", **t)
         self.assertIn("Checklist antes de pasar a revisión", prompt)
 
 

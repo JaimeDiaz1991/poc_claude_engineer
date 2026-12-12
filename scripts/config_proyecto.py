@@ -31,6 +31,7 @@ class DatosProyecto:
     tests: tuple = TESTS_POR_DEFECTO
     publicacion: str = "auto"
     en_actions: bool = False
+    bloques: tuple = ()            # bloques opcionales del prompt-agente.md (ARQ-56)
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ def _url(valor, donde: str) -> str:
 
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
-    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions"), ("clave", "repo"))
+    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques"), ("clave", "repo"))
     clave = _texto(d["clave"], f"{donde}.clave")
     if not CLAVE.fullmatch(clave):
         raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
@@ -90,8 +91,11 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
     en_actions = d.get("en_actions", False)
     if not isinstance(en_actions, bool):
         raise ErrorProyecto(f"{donde}.en_actions: debe ser true o false")
+    bloques = d.get("bloques", [])
+    if not isinstance(bloques, list) or not all(isinstance(b, str) and re.fullmatch(r"[a-z0-9-]+", b) for b in bloques):
+        raise ErrorProyecto(f"{donde}.bloques: debe ser una lista de nombres (minúsculas, p. ej. «web»)")
     web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
-    return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions)
+    return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques))
 
 
 def validar(datos) -> ConfigProyecto:
