@@ -68,6 +68,8 @@ class EjecutorFalso:
 
     def __call__(self, *args, cwd=None, timeout=None):
         self.llamadas.append(args)
+        if args[:3] == ("gh", "pr", "view") and args[-1] == "headRefOid":  # ARQ-170: sondeo de cabeza
+            return 0, json.dumps({"headRefOid": SHA_HEAD}), ""
         if args[:3] == ("gh", "pr", "view"):
             estado = self._siguiente(self.estados_pr)
             datos = {"state": estado, "mergedAt": None, "mergeCommit": None,
@@ -401,7 +403,7 @@ class TestPublicar(BasePublicar, unittest.TestCase):
         self.assertEqual((version, url), ("1.2.0", URL_PR))
         i_create = self.indice(lambda a: a[:3] == ("gh", "pr", "create"))
         i_merge = self.indice(lambda a: a[:3] == ("gh", "pr", "merge"))
-        i_view = self.indice(lambda a: a[:3] == ("gh", "pr", "view"))
+        i_view = self.indice(lambda a: a[:3] == ("gh", "pr", "view") and a[-1] != "headRefOid")
         self.assertLess(i_create, i_merge)
         self.assertLess(i_merge, i_view)
         merge = self.orden[i_merge]

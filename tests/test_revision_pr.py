@@ -37,8 +37,12 @@ class EjecutorRevision(td.EjecutorFalso):
     def __init__(self, vistas, **kw):
         super().__init__(["OPEN"], kw.pop("respuestas_checks", [td.checks_json(td.check("pass"))]), **kw)
         self.vistas = list(vistas)
+        self.sha_cabeza = None  # None: el sondeo da por buena la cabeza
 
     def __call__(self, *args, cwd=None, timeout=None):
+        if args[:3] == ("gh", "pr", "view") and args[-1] == "headRefOid":  # ARQ-170: sondeo de cabeza
+            self.llamadas.append(args)
+            return 0, json.dumps({"headRefOid": self.sha_cabeza}), ""
         if args[:3] == ("gh", "pr", "view"):
             self.llamadas.append(args)
             return 0, json.dumps(self._siguiente(self.vistas)), ""
@@ -552,3 +556,53 @@ class TestVueltasFallosDuros(td.BasePublicar, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCabezaTrasPush(td.BasePublicar, unittest.TestCase):
+    """ARQ-170: el auto-merge se activa sobre el commit nuevo sin carrera."""
+
+    def lanzar(self, vistas, merges):
+        vistas, merges, llamadas = list(vistas), list(merges), []
+
+        def ejecutar(*args, cwd=None, timeout=None):
+            llamadas.append(args)
+            if args[:3] == ("gh", "api", f"repos/{d.repo_de_url_pr(URL_PR)}/rules/branches/main"):
+                return 0, json.dumps([{"type": "required_status_checks", "parameters": {
+                    "required_status_checks": [{"context": c} for c in d.CHECKS_REQUERIDOS]}}]), ""
+            if args[:3] == ("gh", "pr", "view") and "headRefOid" in args:
+                return 0, json.dumps({"headRefOid": vistas.pop(0) if len(vistas) > 1 else vistas[0]}), ""
+            if args[:3] == ("gh", "pr", "merge") and "--auto" in args:
+                return merges.pop(0)
+            return 1, "", "no esperado"
+        dormires = []
+        t = [0.0]
+
+        def dormir(s):
+            dormires.append(s)
+            t[0] += s
+        with mock.patch.object(d, "sh_resultado", ejecutar), \
+                mock.patch.object(d, "esperar_fusion", return_value="abc"):
+            try:
+                res = d.fusionar_con_puerta(URL_PR, self.ruta, SHA_HEAD, "ARQ-9-algo", dormir=dormir, reloj=lambda: t[0])
+            except Exception as e:  # noqa: BLE001
+                res = e
+        return res, llamadas, dormires
+
+    def test_cabeza_desfasada_espera_y_activa(self):
+        res, llamadas, dormires = self.lanzar(["vieja", "vieja", SHA_HEAD], [(0, "", "")])
+        self.assertEqual(res, "abc")
+        self.assertEqual(dormires, [3, 3])
+        self.assertEqual(sum(1 for a in llamadas if "--auto" in a), 1)
+
+    def test_expected_head_oid_una_vez_reintenta(self):
+        err = "GraphQL: expected head oid does not match the current head oid"
+        res, llamadas, dormires = self.lanzar([SHA_HEAD], [(1, "", err), (0, "", "")])
+        self.assertEqual(res, "abc")
+        self.assertEqual(dormires, [5])
+        self.assertEqual(sum(1 for a in llamadas if "--auto" in a), 2)
+
+    def test_cabeza_que_nunca_llega(self):
+        res, llamadas, _ = self.lanzar(["vieja"], [(0, "", "")])
+        self.assertIsInstance(res, d.ErrorFusion)
+        self.assertIn("la cabeza del PR no coincide con el push", str(res))
+        self.assertFalse(any("--auto" in a for a in llamadas))
