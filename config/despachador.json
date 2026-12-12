@@ -10,5 +10,11 @@
   "franjas": {},
   "reserva_pct": 40,
   "pausa_sesion_interactiva": false,
-  "aceptar_talla_auto": false
+  "aceptar_talla_auto": false,
+  "tallas": {
+    "xs": {"turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},
+    "s": {"turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},
+    "m": {"turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},
+    "l": {"turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}}
+  }
 }
