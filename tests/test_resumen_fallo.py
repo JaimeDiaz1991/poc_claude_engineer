@@ -36,6 +36,18 @@ class ResumenFallo(unittest.TestCase):
         self.assertEqual(len(r), 40)
         self.assertEqual(r[-1], "FAIL t99")
 
+    def test_limite_cero_y_no_str(self):
+        self.assertEqual(resumir_salida_tests("FAIL x", 0), "")
+        self.assertIsInstance(resumir_salida_tests(None), str)  # type: ignore[arg-type]
+
+    def test_sh_usa_el_resumen_y_mantiene_formato(self):
+        import despachador
+        with self.assertRaises(RuntimeError) as cm:
+            despachador.sh("sh", "-c", "echo 'FAIL tests/x > caso'; exit 3")
+        msg = str(cm.exception)
+        self.assertIn("(código 3):\n", msg)
+        self.assertIn("FAIL tests/x > caso", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
