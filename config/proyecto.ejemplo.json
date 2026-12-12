@@ -6,6 +6,7 @@
   "proyectos": [
     {
       "clave": "ABC",
+      "autonomia": 1,
       "repo": ".",
       "web": "https://mi-web.example.com",
       "tests": [
@@ -17,6 +18,7 @@
     },
     {
       "clave": "XYZ",
+      "autonomia": 1,
       "repo": "../otro-repo"
     }
   ]

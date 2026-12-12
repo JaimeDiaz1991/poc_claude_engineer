@@ -1,8 +1,7 @@
-# ARQ-62: prueba de humo de un repo y un proyecto de Jira nuevos
+# Plan ARQ-92
+1. `MISSION.md` (ARQ), `docs/misiones/BOLO.md` (en el motor: el repo de BOLO queda fuera de este PR) y `FACTORY_RULES.md`.
+2. `autonomia` 0-3 (por defecto 1) validada en `config_proyecto.py`; ARQ=2, BOLO=1.
+3. El despachador añade misión y reglas al prompt; planificador y revisor las leen.
+4. Documentación y tests.
 
-- `tests/test_humo_producto.py`: init → doctor en verde → `procesar_ticket` hasta publicar, en los modos
-  `ninguna`, `script` y `cloudflare`. git y tests reales; Jira, GitHub, CI y agente simulados.
-- Corregido en `init`: `.gitignore` de cachés, test inicial en repos sin tests (pytest sale con 5),
-  instrucciones para repo vacío, ticket previo a `doctor` y etiqueta de talla. README al día.
-- Pendiente: prueba con Jira y GitHub reales; decidir la versión 2.0.0 (el despachador no sube versión mayor).
-- Limitación: `init` no copia `.claude/agents/`, que el prompt del agente menciona para tallas grandes.
+Decisión: el nivel es declarativo; no cambia el comportamiento de fusión (no está en los criterios de aceptación).

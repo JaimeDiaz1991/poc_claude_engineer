@@ -119,6 +119,28 @@ flowchart TD
 
 En interactivo, antes de trabajar a mano un ticket pendiente, ponle la etiqueta `bloqueado` para que el despachador no lo coja.
 
+## Guía de la factoría y nivel de autonomía
+
+`CLAUDE.md`/`AGENTS.md` dan el contexto habitual; estas reglas existen solo porque los agentes trabajan solos:
+
+| Fichero | Contenido |
+|---|---|
+| `MISSION.md` (raíz de cada repo) o `docs/misiones/CLAVE.md` (motor, si el repo no tiene) | Qué se construye, para quién y qué queda fuera de alcance |
+| [`FACTORY_RULES.md`](../FACTORY_RULES.md) (motor, común) | Ficheros intocables, qué nunca se fusiona solo, máximo de vueltas y qué hacer ante dudas |
+
+El despachador añade ambas al prompt, también en las vueltas de corrección. El planificador y el revisor las leen; un ticket que contradiga la misión se rechaza y queda comentado y con `bloqueado`.
+
+El nivel `autonomia` de `config/proyecto.json` se valida al cargar (ARQ: 2, BOLO: 1; por defecto 1):
+
+| Nivel | Significado |
+|---|---|
+| 0 | Solo propone |
+| 1 | PR para que lo fusione una persona |
+| 2 | Auto-merge si el riesgo es bajo |
+| 3 | Auto-merge salvo riesgo alto |
+
+**Por ahora el nivel es declarativo**: el despachador lo comunica a los agentes, pero sigue fusionando como describe la sección 5. Aplicarlo (y clasificar el riesgo) queda para un ticket posterior.
+
 ## 7. Prerrequisitos y puesta en marcha
 
 | Necesitas | Detalle |
