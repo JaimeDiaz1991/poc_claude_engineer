@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config_proyecto  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 RAIZ = Path(__file__).resolve().parent.parent
 EPICA = "ARQ-66"
 ESTADOS_HECHO = {"finalizada", "done", "listo", "hecho"}
@@ -108,7 +111,7 @@ def parsear_issues(texto: str) -> list:
 def jql_sprint(inicio: str, fin: str) -> str:
     """Resueltos dentro de la ventana [inicio, fin) del informe, más los aún sin resolver."""
     i, f = _fecha(inicio).strftime("%Y-%m-%d %H:%M"), _fecha(fin).strftime("%Y-%m-%d %H:%M")
-    return (f'project in (ARQ, BOLO) AND ((resolved >= "{i}" AND resolved < "{f}") OR resolution = EMPTY) '
+    return (f'project in ({", ".join(config_proyecto.cargar().claves)}) AND ((resolved >= "{i}" AND resolved < "{f}") OR resolution = EMPTY) '
             "ORDER BY key")
 
 

@@ -36,10 +36,19 @@ jobs:
     outputs:
       version: ${{ steps.decidir.outputs.version }}
       publicar: ${{ steps.decidir.outputs.publicar }}
+      url: ${{ steps.proyecto.outputs.url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: URL publicada (config/proyecto.json)
+        id: proyecto
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="$(python3 scripts/config_proyecto.py web)"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: ¿Hay que publicar?
         id: decidir
@@ -96,7 +105,7 @@ jobs:
       contents: write # crear el tag y la release
     environment:
       name: produccion
-      url: https://poc-conversor.agentes-lab.workers.dev
+      url: ${{ needs.comprobar.outputs.url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +151,7 @@ jobs:
         env:
           V: ${{ needs.comprobar.outputs.version }}
           RELEASE: ${{ steps.release.outputs.release }}
-          URL: https://poc-conversor.agentes-lab.workers.dev
+          URL: ${{ needs.comprobar.outputs.url }}
         run: |
           {
             echo "## Publicación v$V"
