@@ -579,3 +579,74 @@ def test_pagina_panel_atencion_cola_y_titulo():
     assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
     for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):
         assert crudo not in h.replace("${esc(", ""), f"dato sin escapar: {crudo}"
+
+
+# --- ARQ-172: POST /despertar ---
+import fcntl  # noqa: E402
+import subprocess  # noqa: E402
+
+
+class _R:
+    def __init__(self, rc=0, err=""):
+        self.returncode, self.stderr, self.stdout = rc, err, ""
+
+
+def test_despertar_cerrojo_tomado_409_sin_launchctl(tmp_path):
+    lock = tmp_path / "despachador.lock"
+    with open(lock, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        llamadas = []
+        res = oficina.despertar(ejecutar=lambda *a, **k: llamadas.append(a), cerrojo=lock)
+    assert res == (409, {"estado": "en_curso"}) and llamadas == []
+
+
+def test_despertar_exito_argv_sin_k(tmp_path):
+    llamadas = []
+    st, cuerpo = oficina.despertar(ejecutar=lambda a, **k: llamadas.append(a) or _R(), cerrojo=tmp_path / "l",
+                                   uid=501, pausa=lambda: "")
+    assert st == 202 and cuerpo == {"estado": "lanzado"}
+    assert llamadas == [["launchctl", "kickstart", "gui/501/dev.agentes-lab.despachador"]]
+    assert "-k" not in llamadas[0]
+
+
+def test_despertar_fallo_launchctl_503_acotado(tmp_path):
+    st, cuerpo = oficina.despertar(ejecutar=lambda a, **k: _R(113, "x" * 500), cerrojo=tmp_path / "l", uid=1)
+    assert st == 503 and cuerpo["estado"] == "apagado" and len(cuerpo["detalle"]) == 200
+
+
+def test_despertar_launchctl_inexistente_503(tmp_path):
+    def falla(*a, **k):
+        raise FileNotFoundError("launchctl")
+    assert oficina.despertar(ejecutar=falla, cerrojo=tmp_path / "l", uid=1)[0] == 503
+
+
+def test_despertar_avisa_de_pausa(tmp_path):
+    st, cuerpo = oficina.despertar(ejecutar=lambda a, **k: _R(), cerrojo=tmp_path / "l", uid=1,
+                                   pausa=lambda: "pausa manual hasta 12:00")
+    assert st == 202
+    assert cuerpo["aviso"] == ("Despertado, pero está en pausa (pausa manual hasta 12:00): "
+                               "la pasada terminará sin coger ticket")
+
+
+def test_motivo_pausa_manual(tmp_path, monkeypatch):
+    import horarios
+    f = tmp_path / "pausa-manual"
+    ahora = dt.datetime.now()
+    horarios.escribir_pausa(f, ahora + dt.timedelta(hours=2))
+    monkeypatch.setattr(oficina, "PAUSA_MANUAL", f)
+    assert oficina.motivo_pausa(ahora).startswith("pausa manual hasta")
+
+
+def test_post_despertar_sin_cabecera_es_403(servidor):
+    assert _post(servidor, "/despertar", "", {"Content-Type": "application/json"})[0] == 403
+
+
+def test_post_despertar_http_usa_despertar(servidor, monkeypatch):
+    monkeypatch.setattr(oficina, "despertar", lambda: (409, {"estado": "en_curso"}))
+    st, cuerpo = _post(servidor, "/despertar", "")
+    assert st == 409 and _json.loads(cuerpo) == {"estado": "en_curso"}
+
+
+def test_pagina_tiene_boton_despertar():
+    h = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert 'id="despertar"' in h and "⏰ Despertar ya" in h and '"/despertar"' in h and "Despertando…" in h
