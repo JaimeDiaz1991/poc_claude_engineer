@@ -2323,6 +2323,13 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     return salida_json
 
 
+def texto_skills(skills) -> str:
+    """Campo «skills» del JSON del agente (dato no fiable) como texto para el comentario de Jira."""
+    if not isinstance(skills, list) or not skills:
+        return "ninguna declarada"
+    return texto_de_tercero_para_pr(", ".join(str(s) for s in skills), 300)
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
     exigir_guardarrailes(ruta)
     texto_plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
@@ -2343,7 +2350,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}")
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
                          f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
-                         f"Veredicto del revisor: {datos.get('veredicto', '-')}")
+                         f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
+                         f"Skills usadas: {texto_skills(datos.get('skills'))}")
     return datos
 
 
