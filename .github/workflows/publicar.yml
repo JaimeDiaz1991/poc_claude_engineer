@@ -42,6 +42,7 @@ jobs:
       modo: ${{ steps.proyecto.outputs.modo }}
       worker: ${{ steps.proyecto.outputs.worker }}
       directorio: ${{ steps.proyecto.outputs.directorio }}
+      carpeta: ${{ steps.proyecto.outputs.carpeta }}
       secreto_token: ${{ steps.proyecto.outputs.secreto_token }}
       secreto_cuenta: ${{ steps.proyecto.outputs.secreto_cuenta }}
     steps:
@@ -129,7 +130,11 @@ jobs:
       - name: Montar dist
         if: needs.comprobar.outputs.modo == 'cloudflare'
         shell: bash
+        env:
+          CARPETA: ${{ needs.comprobar.outputs.carpeta }}
         run: |
+          set -euo pipefail
+          cd "${CARPETA:-.}"
           if [ -f scripts/montar-dist.sh ]; then ./scripts/montar-dist.sh; fi
 
       - name: Desplegar en Cloudflare Workers
@@ -140,8 +145,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets[needs.comprobar.outputs.secreto_cuenta] }}
           WORKER: ${{ needs.comprobar.outputs.worker }}
           DIRECTORIO: ${{ needs.comprobar.outputs.directorio }}
+          CARPETA: ${{ needs.comprobar.outputs.carpeta }}
         run: |
           set -euo pipefail
+          cd "${CARPETA:-.}" # aquí está su wrangler.jsonc; «directorio» es relativo a ella
           args=()
           if [ -n "$WORKER" ]; then args+=(--name "$WORKER"); fi
           if [ -n "$DIRECTORIO" ]; then args+=(--assets "$DIRECTORIO"); fi

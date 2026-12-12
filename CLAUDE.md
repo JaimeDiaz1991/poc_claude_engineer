@@ -82,6 +82,7 @@ Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se p
 - Los ficheros `.github/workflows/ci.yml` y `publicar.yml` ya existen y son correctos: no los recrees ni los sobrescribas.
 
 ## Estructura
-- `src/` código Python
-- `tests/` tests
+- `scripts/` motor (despachador)
+- `tests/` tests del motor
+- `examples/` productos de ejemplo, cada uno con sus tests
 - `notas/` planes y registros de los agentes

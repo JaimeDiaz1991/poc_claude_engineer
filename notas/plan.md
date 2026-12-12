@@ -1,8 +1,8 @@
-# ARQ-57: publicación enchufable (talla XS, sin subagentes)
+# ARQ-58: mover el conversor a examples/conversor-temperaturas/
 
-1. `proyecto.json`: modos `ninguna`, `cloudflare`, `script` (se conservan `auto`, `actions`, `deploy-ci`) y objeto `cloudflare` (worker, directorio, nombres de secretos `CLOUDFLARE_*`).
-2. `publicar.yml`: lee el modo con `config_proyecto.py publicacion` y condiciona los pasos; sin `${{ }}` en `run`.
-3. Despachador: espera al run si hay `publicar.yml`; `ninguna` sin él solo crea tag y release.
-4. Tests y documentación.
+1. `git mv` de src/, web/, web-pyodide/, tests-js/, wrangler.jsonc, package.json, sus dos tests y sus scripts.
+2. Opción genérica `cloudflare.carpeta` en config/proyecto.json: publicar.yml monta y despliega desde ella.
+3. pytest.ini limita la raíz al motor; ci.yml prueba aparte cada examples/*/ dentro del mismo check `tests`.
+4. README propio, proyecto.json de ejemplo y documentación.
 
-Pendiente de comprobar: el run real de `publicar.yml` tras fusionar (no se puede probar en local).
+Despliegue: mismo worker y URL. La VERSION raíz sigue igual; la de web/sw.js no sube porque web/ no cambia.

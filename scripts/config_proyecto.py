@@ -73,8 +73,9 @@ def _url(valor, donde: str) -> str:
 
 
 def _cloudflare(valor, donde: str) -> tuple:
-    d = _objeto(valor, donde, ("worker", "directorio", *SECRETOS_CLOUDFLARE), ())
-    reglas = {"worker": r"[a-z0-9][a-z0-9-]*", "directorio": r"(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9._/-]*"}
+    d = _objeto(valor, donde, ("worker", "directorio", "carpeta", *SECRETOS_CLOUDFLARE), ())
+    ruta = r"(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9._/-]*"
+    reglas = {"worker": r"[a-z0-9][a-z0-9-]*", "directorio": ruta, "carpeta": ruta}
     for k, v in d.items():
         # Los secretos se limitan a CLOUDFLARE_*: la config no puede sacar otros secretos del repo
         patron = reglas.get(k, r"CLOUDFLARE_[A-Z0-9_]+")
@@ -87,7 +88,7 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
     """Valores para publicar.yml. auto y actions equivalen a cloudflare; con deploy-ci el
     despliegue es cosa de ci.yml, así que publicar.yml no despliega."""
     modo = {"auto": "cloudflare", "actions": "cloudflare", "deploy-ci": "ninguna"}.get(p.publicacion, p.publicacion)
-    return {"modo": modo, "worker": "", "directorio": "", **SECRETOS_CLOUDFLARE, **dict(p.cloudflare)}
+    return {"modo": modo, "worker": "", "directorio": "", "carpeta": "", **SECRETOS_CLOUDFLARE, **dict(p.cloudflare)}
 
 
 def _proyecto(valor, donde: str) -> DatosProyecto:

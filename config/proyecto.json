@@ -10,8 +10,8 @@
       "web": "https://poc-conversor.agentes-lab.workers.dev",
       "en_actions": true,
       "publicacion": "cloudflare",
-      "cloudflare": {"worker": "poc-conversor", "directorio": "dist"},
-      "tests": ["python3 -m pytest -q", "npm test"],
+      "cloudflare": {"worker": "poc-conversor", "directorio": "dist", "carpeta": "examples/conversor-temperaturas"},
+      "tests": ["python3 -m pytest -q", "python3 -m pytest -q examples/conversor-temperaturas", "node --test examples/conversor-temperaturas/tests-js/*.test.js"],
       "bloques": ["web"]
     },
     {
