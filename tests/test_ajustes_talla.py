@@ -203,6 +203,6 @@ def test_correccion_aplica_los_topes_de_contexto(tmp_path):
             mock.patch.object(d, "prompt_hallazgos", return_value="p"):
         d.corregir_con_programador(t, tmp_path, "h", 1, "revisor", lanzar=lanzar,
                                    verificar_fn=lambda _: None, correr=lambda *a, **k: next(shas))
-    esperado = d.normas_de_consumo(d.TALLAS["talla-m"], None, {"max_skills": 1})
+    esperado = d.normas_de_consumo(d.TALLAS["talla-m"], None, {"max_skills": 1}, clave=t["clave"])
     assert prompts == ["p" + esperado]
     assert esperado != d.normas_de_consumo(d.TALLAS["talla-m"])

@@ -61,12 +61,21 @@ jobs:
           mkdir -p reports
           python -m pytest -q --junitxml=reports/pytest.xml
 
-      - name: Tests JS (incluye paridad con Python y vigilancia de VERSION del SW)
+      # Cada ejemplo es un proyecto aparte: se prueba desde su carpeta
+      - name: Tests de los ejemplos (Python y JS)
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p reports
-          npm test 2>&1 | tee reports/npm.txt
+          informe="$PWD/reports/ejemplos.txt"
+          for dir in examples/*/; do
+            (
+              cd "$dir"
+              echo "== $dir"
+              if [ -d tests ]; then python -m pytest -q; fi
+              if [ -f package.json ]; then npm test; fi
+            ) 2>&1 | tee -a "$informe"
+          done
 
       - name: Resumen
         if: always()
@@ -81,9 +90,9 @@ jobs:
               echo "**pytest**: sin informe (no llegó a ejecutarse)"
             fi
             echo
-            echo "**npm test** (final de la salida):"
+            echo "**Ejemplos** (final de la salida):"
             echo
             echo '```'
-            if [ -f reports/npm.txt ]; then tail -n 15 reports/npm.txt; else echo "(no llegó a ejecutarse)"; fi
+            if [ -f reports/ejemplos.txt ]; then tail -n 15 reports/ejemplos.txt; else echo "(no llegó a ejecutarse)"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

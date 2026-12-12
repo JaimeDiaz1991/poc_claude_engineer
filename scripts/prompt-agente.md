@@ -15,7 +15,7 @@ Ya estás en un worktree con la rama del ticket creada a partir de main. El desp
    NO esperes aprobación: continúa.
 2. Delega en `programador`. Recuerda las reglas del README del repo.
 <!-- BLOQUE:web -->
-   Si cambias algo en `web/`, sube VERSION en `web/sw.js` y ejecuta `npm run sellar-sw`.
+   Si cambias algo en una carpeta `web/` con `sw.js`, sube su VERSION y ejecuta `npm run sellar-sw` donde esté su `package.json`.
    Si el ticket toca HTML, CSS o JS de cliente, aplica la skill `modern-web-guidance` (`search` y `retrieve`, siempre con `DISABLE_TELEMETRY=1` delante) antes de escribirlo, también si implementas tú.
 <!-- /BLOQUE:web -->
 3. Delega en `revisor`.

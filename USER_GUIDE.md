@@ -21,8 +21,8 @@ python3 -m http.server 8000 --directory web       # la web en http://localhost:8
 
 | Ruta | Contenido |
 |---|---|
-| `src/`, `tests/` | Código Python y sus tests |
-| `web/`, `tests-js/` | PWA y sus tests |
+| `scripts/`, `tests/` | Motor (despachador) y sus tests |
+| `examples/conversor-temperaturas/` | Ejemplo: conversor (Python, PWA y sus tests) |
 | `scripts/` | Despachador y utilidades |
 | `config/` | Configuración del despachador y del proyecto |
 | `.claude/` | Subagentes y skills |
@@ -114,7 +114,7 @@ Cada ticket necesita una etiqueta de talla. La talla fija el coste estimado, el 
 - Parte de un ticket y trabaja en una rama propia. Los commits empiezan por `ARQ-N: `. Sin acceso a Jira, explica el cambio en el PR.
 - Todo entra en `main` por PR con el check `tests` en verde; no hay push directo.
 - Acompaña los cambios de código con tests y ejecuta `pytest` y `npm test` antes de abrir el PR.
-- Si cambias algo en `web/`, sube la versión de `web/sw.js` y ejecuta `npm run sellar-sw`.
+- Si cambias algo en `web/`, sube la versión de `web/sw.js` y ejecuta `npm run sellar-sw` (desde `examples/conversor-temperaturas/`).
 - El archivo `VERSION` lo actualiza el despachador en sus tickets.
 - El repo es público: nada de correos, credenciales, datos personales ni rutas de tu equipo.
 - Las ideas nuevas (herramientas, skills, modelos) se prueban primero con una PoC: [docs/laboratorio-innovacion.md](docs/laboratorio-innovacion.md).
