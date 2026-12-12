@@ -7,6 +7,7 @@ Reutiliza las utilidades de tests/test_despachador.py (mismo módulo `d`, para q
 import datetime as dt
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -606,3 +607,58 @@ class TestCabezaTrasPush(td.BasePublicar, unittest.TestCase):
         self.assertIsInstance(res, d.ErrorFusion)
         self.assertIn("la cabeza del PR no coincide con el push", str(res))
         self.assertFalse(any("--auto" in a for a in llamadas))
+
+
+class TestTrabajoAjeno(unittest.TestCase):
+    """ARQ-152: el bloqueo no destruye PR ni rama con commits ajenos o ya revisados."""
+
+    def ejecutor(self, ajenos="0", reviews=None):
+        llamadas = []
+
+        def ejecutar(*args, cwd=None, timeout=None):
+            llamadas.append(args)
+            if args[:2] == ("git", "rev-list"):
+                return 0, ajenos + "\n", ""
+            if args[:3] == ("gh", "pr", "view"):
+                return 0, json.dumps({"reviews": reviews or []}), ""
+            return 0, "", ""
+        return ejecutar, llamadas
+
+    def limpiar_pr(self, ejecutar, **kw):
+        d._limpiar_pr("https://x/pr/1", Path("/wt"), "ARQ-9-algo", "timeout", ejecutar, **kw)
+
+    def test_commits_ajenos_conservan_pr_y_rama(self):
+        ej, llamadas = self.ejecutor(ajenos="1")
+        self.limpiar_pr(ej)
+        self.assertFalse([a for a in llamadas if a[:3] == ("gh", "pr", "close") or "--delete" in a])
+        self.assertTrue(any("--disable-auto" in a for a in llamadas))
+
+    def test_pr_revisado_se_conserva(self):
+        ej, llamadas = self.ejecutor(reviews=[{"state": "COMMENTED"}])
+        self.limpiar_pr(ej)
+        self.assertFalse([a for a in llamadas if a[:3] == ("gh", "pr", "close") or "--delete" in a])
+
+    def test_revisado_pero_ci_rojo_cierra(self):
+        ej, llamadas = self.ejecutor(reviews=[{"state": "APPROVED"}])
+        self.limpiar_pr(ej, mirar_revision=False)
+        self.assertTrue([a for a in llamadas if a[:3] == ("gh", "pr", "close")])
+
+    def test_sin_trabajo_ajeno_cierra_y_borra(self):
+        ej, llamadas = self.ejecutor()
+        self.limpiar_pr(ej)
+        self.assertTrue([a for a in llamadas if a[:3] == ("gh", "pr", "close")])
+        self.assertTrue([a for a in llamadas if "--delete" in a])
+
+    def test_preparar_worktree_reutiliza_rama_remota(self):
+        llamadas = []
+
+        def falso(*a, **k):
+            llamadas.append(a)
+            return "abc refs/heads/ARQ-9-algo" if a[:2] == ("git", "ls-remote") else ""
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(d.PROYECTOS, {"ARQ": d.Proyecto("ARQ", Path(tmp) / "r", "https://x")}), \
+                mock.patch.object(d, "sh", falso):
+            d.preparar_worktree({"clave": "ARQ-9", "resumen": "algo"})
+        add = [a for a in llamadas if a[:3] == ("git", "worktree", "add")][0]
+        self.assertIn("origin/ARQ-9-algo", add)
+        self.assertFalse([a for a in llamadas if a[:3] == ("git", "branch", "-D")])
