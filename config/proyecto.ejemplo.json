@@ -1,0 +1,23 @@
+{
+  "jira": {
+    "sitio": "https://tu-sitio.atlassian.net",
+    "board": "Tablero de ABC"
+  },
+  "proyectos": [
+    {
+      "clave": "ABC",
+      "repo": ".",
+      "web": "https://mi-web.example.com",
+      "tests": [
+        "python3 -m pytest -q",
+        "npm test"
+      ],
+      "publicacion": "auto",
+      "en_actions": true
+    },
+    {
+      "clave": "XYZ",
+      "repo": "../otro-repo"
+    }
+  ]
+}

@@ -89,6 +89,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import statistics
@@ -106,6 +107,7 @@ from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
+import config_proyecto  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
@@ -113,7 +115,8 @@ import revisar_claude  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
-JIRA = "https://jaime-is-a-dev.atlassian.net"
+CONFIG_PROYECTO = config_proyecto.cargar()  # ARQ-55: config/proyecto.json
+JIRA = CONFIG_PROYECTO.sitio
 RAIZ_DESPACHADOR = Path(__file__).resolve().parent.parent  # ~/agentes-lab
 
 
@@ -164,21 +167,36 @@ class Proyecto:
     clave: str
     repo: Path
     web: str
+    tests: tuple = config_proyecto.TESTS_POR_DEFECTO
+    publicacion: str = "auto"
+    en_actions: bool = False
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
         return ruta_worktrees(self, os.environ)
 
 
-TODOS_LOS_PROYECTOS = {p.clave: p for p in (
-    # ARQ-164: desde el runtime aislado, el repo de trabajo de ARQ lo fija DESPACHADOR_REPO_ARQ
-    Proyecto("ARQ", Path(os.environ.get("DESPACHADOR_REPO_ARQ") or RAIZ_DESPACHADOR), "https://poc-conversor.agentes-lab.workers.dev"),
-    Proyecto("BOLO", RAIZ_DESPACHADOR.parent / "bolometro", "https://bolometro.agentes-lab.workers.dev"),
-)}
+def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[str, str]) -> dict:
+    """ARQ-164: desde el runtime aislado, DESPACHADOR_REPO_<CLAVE> fija el repo de trabajo."""
+    def ruta(p) -> Path:
+        fija = env.get(f"DESPACHADOR_REPO_{p.clave}")
+        if fija:
+            return Path(fija)
+        # normpath: «../bolometro» debe quedar como ruta hermana, sin «..»
+        return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
+
+    return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions)
+            for p in config.proyectos}
+
+
+TODOS_LOS_PROYECTOS = construir_proyectos(CONFIG_PROYECTO, os.environ)
 
 
 def filtrar_proyectos(todos: dict, env: Mapping[str, str]) -> dict:
-    """DESPACHADOR_PROYECTOS (p. ej. «ARQ») limita los proyectos atendidos. Sin ella, todos."""
+    """DESPACHADOR_PROYECTOS (p. ej. «ARQ») limita los proyectos atendidos y DESPACHADOR_EN_ACTIONS
+    deja solo los marcados `en_actions`. Sin ellas, todos."""
+    if env.get("DESPACHADOR_EN_ACTIONS"):
+        todos = {c: p for c, p in todos.items() if p.en_actions}
     pedidos = [c.strip().upper() for c in (env.get("DESPACHADOR_PROYECTOS") or "").split(",") if c.strip()]
     if not pedidos:
         return dict(todos)
@@ -2614,18 +2632,29 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     return 0
 
 
+def ejecutar_tests(ruta: Path) -> None:
+    """Comandos `tests` del proyecto (ARQ-55); el worktree se llama CLAVE-N."""
+    proyecto = TODOS_LOS_PROYECTOS.get(ruta.name.split("-")[0])
+    instalado = False
+    for orden in proyecto.tests if proyecto else config_proyecto.TESTS_POR_DEFECTO:
+        args = shlex.split(orden)
+        if args[0] == "npm":
+            if not (ruta / "package.json").exists():
+                continue
+            # Instalación limpia y reproducible desde el lock; si falla, sh lanza y no se ejecuta npm test
+            if not instalado and (ruta / "package-lock.json").exists():
+                sh("npm", "ci", cwd=ruta, timeout=900)
+            instalado = True
+        sh(*args, cwd=ruta, timeout=900)
+
+
 def verificar(ruta: Path) -> None:
     exigir_guardarrailes(ruta)
     if sh("git", "status", "--porcelain", cwd=ruta):
         raise RuntimeError("El agente dejó cambios sin commit:\n" + sh("git", "status", "--short", cwd=ruta))
     if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta) == "0":
         raise RuntimeError("El agente no hizo ningún commit en la rama.")
-    sh("python3", "-m", "pytest", "-q", cwd=ruta, timeout=900)
-    if (ruta / "package.json").exists():
-        # Instalación limpia y reproducible desde el lock; si falla, sh lanza y no se ejecuta npm test
-        if (ruta / "package-lock.json").exists():
-            sh("npm", "ci", cwd=ruta, timeout=900)
-        sh("npm", "test", cwd=ruta, timeout=900)
+    ejecutar_tests(ruta)
 
 
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
@@ -2703,11 +2732,13 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     if not sha_merge:
         sha_merge = sh("git", "rev-parse", "origin/main", cwd=ruta)
         log(f"gh no dio el SHA del merge: uso origin/main ({sha_merge[:12]})")
-    if publica_en_actions(ruta):
+    proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
+    modo = proyecto.publicacion if proyecto else "auto"  # ARQ-55
+    if modo == "actions" or (modo == "auto" and publica_en_actions(ruta)):
         log(f"Publicación en GitHub Actions ({WORKFLOW_PUBLICAR}): espero al run de {sha_merge[:12]}")
         url_run = esperar_publicacion(sha_merge, nueva, ruta)
         log(f"Publicado v{nueva} por Actions: {url_run}")
-    elif tiene_job_deploy(ruta):
+    elif modo == "deploy-ci" or (modo == "auto" and tiene_job_deploy(ruta)):
         log(f"Job {JOB_DEPLOY} en {ARCHIVO_CI}: creo el tag y la release y espero al run de {sha_merge[:12]}")
         crear_tag_y_release(t, ruta, nueva, url_pr)
         url_run = esperar_publicacion(sha_merge, nueva, ruta, workflow=ARCHIVO_CI, job=JOB_DEPLOY)

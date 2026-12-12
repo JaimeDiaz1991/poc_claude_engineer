@@ -1,0 +1,19 @@
+{
+  "jira": {
+    "sitio": "https://jaime-is-a-dev.atlassian.net",
+    "board": "CONV board"
+  },
+  "proyectos": [
+    {
+      "clave": "ARQ",
+      "repo": ".",
+      "web": "https://poc-conversor.agentes-lab.workers.dev",
+      "en_actions": true
+    },
+    {
+      "clave": "BOLO",
+      "repo": "../bolometro",
+      "web": "https://bolometro.agentes-lab.workers.dev"
+    }
+  ]
+}

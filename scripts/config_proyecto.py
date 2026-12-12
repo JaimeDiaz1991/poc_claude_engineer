@@ -1,0 +1,129 @@
+"""Configuración del proyecto (ARQ-55): config/proyecto.json, esquema en docs/config-proyecto.md.
+
+Sin dependencias. Como CLI (para los workflows): `python3 scripts/config_proyecto.py sitio|board|clave|web`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+RUTA = RAIZ / "config" / "proyecto.json"
+CLAVE = re.compile(r"[A-Z][A-Z0-9]+")
+PUBLICACIONES = ("auto", "actions", "deploy-ci", "script")
+TESTS_POR_DEFECTO = ("python3 -m pytest -q", "npm test")
+
+
+class ErrorProyecto(ValueError):
+    """Fichero mal escrito; el mensaje dice dónde y cómo arreglarlo."""
+
+
+@dataclass(frozen=True)
+class DatosProyecto:
+    clave: str
+    repo: str                      # relativa a la raíz de este repo, absoluta o con ~
+    web: str = ""
+    tests: tuple = TESTS_POR_DEFECTO
+    publicacion: str = "auto"
+    en_actions: bool = False
+
+
+@dataclass(frozen=True)
+class ConfigProyecto:
+    sitio: str
+    board: str
+    proyectos: tuple               # el primero es el principal
+
+    @property
+    def claves(self) -> tuple:
+        return tuple(p.clave for p in self.proyectos)
+
+
+def _objeto(valor, donde: str, validas: tuple, obligatorias: tuple) -> dict:
+    if not isinstance(valor, dict):
+        raise ErrorProyecto(f"{donde}: debe ser un objeto {{...}}")
+    for k in valor:
+        if k not in validas:
+            raise ErrorProyecto(f"{donde}: clave desconocida «{k}» (válidas: {', '.join(validas)})")
+    for k in obligatorias:
+        if k not in valor:
+            raise ErrorProyecto(f"{donde}: falta «{k}»")
+    return valor
+
+
+def _texto(valor, donde: str) -> str:
+    if not isinstance(valor, str) or not valor.strip() or "\n" in valor:
+        raise ErrorProyecto(f"{donde}: debe ser un texto no vacío de una línea")
+    return valor.strip()
+
+
+def _url(valor, donde: str) -> str:
+    url = _texto(valor, donde).rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9._~:/-]+", url):
+        raise ErrorProyecto(f"{donde}: debe ser una URL https://…")
+    return url
+
+
+def _proyecto(valor, donde: str) -> DatosProyecto:
+    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions"), ("clave", "repo"))
+    clave = _texto(d["clave"], f"{donde}.clave")
+    if not CLAVE.fullmatch(clave):
+        raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
+    tests = d.get("tests", list(TESTS_POR_DEFECTO))
+    if not isinstance(tests, list) or not tests:
+        raise ErrorProyecto(f"{donde}.tests: debe ser una lista no vacía de comandos")
+    for i, orden in enumerate(tests):
+        try:
+            shlex.split(_texto(orden, f"{donde}.tests[{i}]"))
+        except ErrorProyecto:
+            raise
+        except ValueError as e:
+            raise ErrorProyecto(f"{donde}.tests[{i}]: comillas sin cerrar") from e
+    publicacion = d.get("publicacion", "auto")
+    if publicacion not in PUBLICACIONES:
+        raise ErrorProyecto(f"{donde}.publicacion: debe ser una de {', '.join(PUBLICACIONES)}")
+    en_actions = d.get("en_actions", False)
+    if not isinstance(en_actions, bool):
+        raise ErrorProyecto(f"{donde}.en_actions: debe ser true o false")
+    web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
+    return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions)
+
+
+def validar(datos) -> ConfigProyecto:
+    raiz = _objeto(datos, "proyecto.json", ("jira", "proyectos"), ("jira", "proyectos"))
+    jira = _objeto(raiz["jira"], "jira", ("sitio", "board"), ("sitio", "board"))
+    lista = raiz["proyectos"]
+    if not isinstance(lista, list) or not lista:
+        raise ErrorProyecto("proyectos: debe ser una lista con al menos un proyecto")
+    proyectos = tuple(_proyecto(p, f"proyectos[{i}]") for i, p in enumerate(lista))
+    claves = [p.clave for p in proyectos]
+    if len(set(claves)) != len(claves):
+        raise ErrorProyecto("proyectos: hay claves repetidas")
+    return ConfigProyecto(_url(jira["sitio"], "jira.sitio"), _texto(jira["board"], "jira.board"), proyectos)
+
+
+def cargar(ruta: Path = RUTA) -> ConfigProyecto:
+    try:
+        datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise ErrorProyecto(f"Falta {ruta}: copia config/proyecto.ejemplo.json y rellénalo") from e
+    except (OSError, ValueError) as e:
+        raise ErrorProyecto(f"{ruta}: no se puede leer como JSON ({e})") from e
+    return validar(datos)
+
+
+if __name__ == "__main__":
+    try:
+        cfg = cargar()
+        valores = {"sitio": cfg.sitio, "board": cfg.board,
+                   "clave": cfg.proyectos[0].clave, "web": cfg.proyectos[0].web}
+        if len(sys.argv) != 2 or sys.argv[1] not in valores:
+            sys.exit(f"Uso: config_proyecto.py {'|'.join(valores)}")
+        print(valores[sys.argv[1]])
+    except ErrorProyecto as e:
+        sys.exit(str(e))

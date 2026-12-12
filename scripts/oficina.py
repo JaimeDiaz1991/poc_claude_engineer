@@ -27,6 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config_proyecto  # noqa: E402
+
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
@@ -42,7 +45,7 @@ LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
-PROYECTOS = ("ARQ", "BOLO")
+PROYECTOS = config_proyecto.cargar().claves
 INTERVALO = 600  # segundos: StartInterval de despachador.plist
 MAX_FINALIZADAS = 4
 

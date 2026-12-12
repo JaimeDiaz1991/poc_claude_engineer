@@ -79,8 +79,8 @@ class TestDespachadorYml(unittest.TestCase):
             self.assertIn(f"secrets.{nombre}", SIN_COM)
 
     def test_solo_conv(self):
-        self.assertIn("DESPACHADOR_PROYECTOS: ARQ", JOBS["buscar"])
-        self.assertIn("DESPACHADOR_PROYECTOS: ARQ", JOBS["despachar"])
+        self.assertIn('DESPACHADOR_EN_ACTIONS: "1"', JOBS["buscar"])
+        self.assertIn('DESPACHADOR_EN_ACTIONS: "1"', JOBS["despachar"])
 
     def test_artefacto_de_logs(self):
         m = re.search(r"upload-artifact@.*?(?=\n      - |\Z)", JOBS["despachar"], re.S)

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Publica la web del conversor en Cloudflare Workers (https://poc-conversor.agentes-lab.workers.dev).
+# Publica la web del conversor en Cloudflare Workers (URL: config/proyecto.json).
 # Uso: ./scripts/publicar.sh   (requiere haber hecho antes: npx wrangler login)
 # Despliegue manual / repos sin publicar.yml; lo normal es .github/workflows/publicar.yml.
 set -euo pipefail

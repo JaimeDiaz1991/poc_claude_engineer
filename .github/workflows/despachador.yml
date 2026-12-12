@@ -53,7 +53,7 @@ jobs:
       - name: Proponer tallas
         if: ${{ !inputs.simular }}
         env:
-          DESPACHADOR_PROYECTOS: ARQ
+          DESPACHADOR_EN_ACTIONS: "1"
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
         run: python scripts/despachador.py --estimar
@@ -61,7 +61,7 @@ jobs:
       - name: Buscar ticket
         id: buscar
         env:
-          DESPACHADOR_PROYECTOS: ARQ
+          DESPACHADOR_EN_ACTIONS: "1"
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
         run: python scripts/despachador.py --simular
@@ -132,18 +132,20 @@ jobs:
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
         run: |
           set -euo pipefail
+          sitio="$(python3 scripts/config_proyecto.py sitio)"
+          clave="$(python3 scripts/config_proyecto.py clave)"
+          board="$(python3 scripts/config_proyecto.py board)"
           mkdir -p "$HOME/.config/.jira"
           cat > "$HOME/.config/.jira/.config.yml" <<YAML
           installation: Cloud
-          server: https://jaime-is-a-dev.atlassian.net
+          server: $sitio
           login: $JIRA_LOGIN
           auth_type: basic
           project:
-            key: ARQ
+            key: $clave
             type: classic
           board:
-            # El nombre que muestra Jira para el tablero de ARQ (no renombrado)
-            name: CONV board
+            name: $board
           YAML
 
       - name: Configurar git
@@ -160,7 +162,7 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          DESPACHADOR_PROYECTOS: ARQ
+          DESPACHADOR_EN_ACTIONS: "1"
           DESPACHADOR_LOGS: ${{ runner.temp }}/logs
           DESPACHADOR_WORKTREES: ${{ runner.temp }}/worktrees
         run: python scripts/despachador.py
