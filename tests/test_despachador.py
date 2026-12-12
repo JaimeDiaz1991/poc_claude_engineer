@@ -68,6 +68,8 @@ class EjecutorFalso:
 
     def __call__(self, *args, cwd=None, timeout=None):
         self.llamadas.append(args)
+        if args[:3] == ("gh", "pr", "view") and args[-1] == "headRefOid":  # ARQ-170: sondeo de cabeza
+            return 0, json.dumps({"headRefOid": SHA_HEAD}), ""
         if args[:3] == ("gh", "pr", "view"):
             estado = self._siguiente(self.estados_pr)
             datos = {"state": estado, "mergedAt": None, "mergeCommit": None,

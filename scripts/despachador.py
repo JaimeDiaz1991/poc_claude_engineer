@@ -1257,7 +1257,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
         dormir(INTERVALO_SONDEO)
 
 
-def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str:
+def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
+                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None) -> str:
     """Activa el auto-merge (GitHub fusiona cuando «tests» pasa) y espera. Devuelve el SHA del merge.
 
     - Solo usa --auto si la ruleset de main exige los checks: con gh >= 2.x, `--auto` sobre un PR
@@ -1273,6 +1274,28 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
     """
     def ejecutar(*args, **kw):
         return sh_resultado(*args, **kw)  # se resuelve en cada llamada (los tests lo parchean)
+
+    def esperar_cabeza() -> None:
+        """ARQ-170: GitHub tarda en reflejar el push; no se activa el auto-merge hasta ver el sha nuevo."""
+        _dormir, _reloj = dormir or time.sleep, reloj or time.monotonic
+        limite = _reloj() + 60
+        while True:
+            c, salida, error = ejecutar("gh", "pr", "view", url_pr, "--json", "headRefOid", cwd=cwd)
+            datos = _leer_json(c, salida, error, "la cabeza del PR")
+            if isinstance(datos, dict) and (datos.get("headRefOid") or sha_head) == sha_head:
+                return
+            if _reloj() >= limite:
+                raise ErrorFusion("la cabeza del PR no coincide con el push")
+            _dormir(3)
+
+    def activar_auto():
+        for intento in range(3):
+            res = ejecutar("gh", "pr", "merge", url_pr, "--auto", "--squash",
+                           "--match-head-commit", sha_head, cwd=cwd)
+            if res[0] == 0 or "expected head oid" not in (res[1] + res[2]).lower() or intento == 2:
+                return res
+            log(f"GitHub aún no refleja la cabeza nueva de {url_pr}: reintento la activación del auto-merge.")
+            (dormir or time.sleep)(5)
 
     def fusionar_yo(datos=None) -> bool:
         c, _, e = ejecutar("gh", "pr", "merge", url_pr, "--squash", "--match-head-commit", sha_head, cwd=cwd)
@@ -1304,8 +1327,8 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str) -> str
         requeridos = tuple(CHECKS_REQUERIDOS) + tuple(sorted(exigidos - set(CHECKS_REQUERIDOS)))
 
         if puerta:
-            codigo, salida, error = ejecutar("gh", "pr", "merge", url_pr, "--auto", "--squash",
-                                             "--match-head-commit", sha_head, cwd=cwd)
+            esperar_cabeza()
+            codigo, salida, error = activar_auto()
             if codigo == 0:
                 al_pasar = fusionar_si_no_hay_auto
             elif es_error_sin_automerge(error + salida):
