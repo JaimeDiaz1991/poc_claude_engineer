@@ -10,23 +10,28 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 import config_proyecto
 
 RAIZ = config_proyecto.RAIZ
-MODOS = ("ninguna", "cloudflare", "script")
+MODOS = config_proyecto.PUBLICACIONES
+# Ficheros que delatan un proyecto que ya funciona: no se le imponen tests (ARQ-61)
+SENALES_EXISTENTE = ("scripts/prompt-agente.md", "scripts/publicar.sh", "scripts/publish.sh",
+                     ".github/workflows/ci.yml", ".github/workflows/publicar.yml")
 PUBLISH_SH = '#!/bin/sh\nset -eu\necho "Edita scripts/publish.sh con tu despliegue" >&2\nexit 1\n'
 
 
-def configurar(sitio: str, clave: str, repo: Path, *, publicacion: str, tests: list, board: str = "",
+def configurar(sitio: str, clave: str, repo: Path, *, publicacion: str, tests: list | None, board: str = "",
                web: str = "", raiz: Path = RAIZ, reemplazar: bool = False) -> str:
     """Añade el proyecto a <raiz>/config/proyecto.json, validando antes de escribir."""
     ruta = raiz / "config" / "proyecto.json"
     sitio = sitio.rstrip("/")
     nuevo = {"clave": clave, "repo": os.path.relpath(repo.resolve(), raiz.resolve()),
-             "publicacion": publicacion, "tests": tests, **({"web": web} if web else {})}
+             **({"publicacion": publicacion} if publicacion != "auto" else {}),
+             **({"tests": tests} if tests else {}), **({"web": web} if web else {})}
     datos = {"jira": {"sitio": sitio, "board": board or f"Tablero de {clave}"}, "proyectos": []}
     if ruta.exists() and not reemplazar:
         config_proyecto.cargar(ruta)
@@ -41,6 +46,15 @@ def configurar(sitio: str, clave: str, repo: Path, *, publicacion: str, tests: l
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return f"escrito: config/proyecto.json ({clave})"
+
+
+def tiene_despliegue(repo: Path) -> bool:
+    """¿Hay algo que el modo auto pueda detectar? Sin ello intentaría ejecutar un script que no existe."""
+    if any((repo / f).exists() for f in (".github/workflows/publicar.yml", "scripts/publish.sh",
+                                         "scripts/publicar.sh")):
+        return True
+    ci = repo / ".github" / "workflows" / "ci.yml"
+    return ci.exists() and bool(re.search(r"^  deploy:", ci.read_text(encoding="utf-8"), re.M))
 
 
 def copiar_plantillas(repo: Path, *, sitio: str, clave: str, publicacion: str, tests: list,
@@ -100,25 +114,30 @@ def main(argv=None, *, raiz: Path = RAIZ) -> int:
     ap.add_argument("--repo", required=True, type=Path)
     ap.add_argument("--board", default="")
     ap.add_argument("--web", default="")
-    ap.add_argument("--publicacion", choices=MODOS, default="ninguna")
+    ap.add_argument("--publicacion", choices=MODOS,
+                    help="por defecto: auto (detectar) si el repo ya despliega; si no, ninguna")
     ap.add_argument("--test", action="append", dest="tests", help="comando de test (repetible)")
     ap.add_argument("--reemplazar", action="store_true", help="descarta los proyectos ya configurados")
     a = ap.parse_args(argv)
-    tests = a.tests or ["python3 -m pytest -q"]
     repo = a.repo.expanduser()
     if not repo.is_dir():
         print(f"No existe el directorio del repo: {repo}", file=sys.stderr)
         return 1
+    existente = any((repo / f).exists() for f in SENALES_EXISTENTE)
+    publicacion = a.publicacion or ("auto" if tiene_despliegue(repo) else "ninguna")
+    # En las plantillas siempre hay órdenes; en la configuración de un proyecto existente solo las explícitas
+    tests = a.tests or ["python3 -m pytest -q", *(["npm test"] if (repo / "package.json").exists() else [])]
     try:
-        print(configurar(a.sitio, a.clave, repo, publicacion=a.publicacion, tests=tests, board=a.board,
+        print(configurar(a.sitio, a.clave, repo, publicacion=publicacion,
+                         tests=a.tests if existente else tests, board=a.board,
                          web=a.web, raiz=raiz, reemplazar=a.reemplazar))
     except config_proyecto.ErrorProyecto as e:
         print(e, file=sys.stderr)
         return 1
     for linea in copiar_plantillas(repo, sitio=a.sitio.rstrip("/"), clave=a.clave,
-                                   publicacion=a.publicacion, tests=tests, raiz=raiz):
+                                   publicacion=publicacion, tests=tests, raiz=raiz):
         print(linea)
-    print("\nPasos pendientes:\n" + instrucciones(a.clave, a.publicacion))
+    print("\nPasos pendientes:\n" + instrucciones(a.clave, publicacion))
     return 0
 
 

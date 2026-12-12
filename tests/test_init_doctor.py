@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -68,3 +69,43 @@ def test_doctor(tmp_path, completo):
         assert {"jira-cli", "gh autenticado", "ABC: ruleset con check «tests»",
                 "ABC: publicación (cloudflare)"} <= set(fallos)
     assert "token-falso" not in str(res)
+
+
+@pytest.mark.parametrize("existente", [True, False])
+def test_init_no_cambia_el_comportamiento_de_un_proyecto_existente(tmp_path, existente):
+    repo, motor = tmp_path / "repo", tmp_path / "motor"
+    repo.mkdir()
+    (repo / "package.json").write_text("{}")
+    if existente:
+        (repo / "scripts").mkdir()
+        (repo / "scripts/prompt-agente.md").write_text("mío")
+    shutil.copytree(SCRIPTS.parent / "plantillas", motor / "plantillas")
+    (motor / "scripts").mkdir()
+    shutil.copy(SCRIPTS / "prompt-agente.md", motor / "scripts")
+    assert init.main(["--sitio", SITIO, "--clave", "ABC", "--repo", str(repo)], raiz=motor) == 0
+    p = config_proyecto.cargar(motor / "config/proyecto.json").proyectos[0]
+    if existente:
+        datos = json.loads((motor / "config/proyecto.json").read_text())["proyectos"][0]
+        assert "tests" not in datos and datos["publicacion"] == "ninguna"
+        assert (repo / "scripts/prompt-agente.md").read_text() == "mío"
+    else:
+        assert p.publicacion == "ninguna"
+        assert list(p.tests) == ["python3 -m pytest -q", "npm test"]
+
+
+def test_doctor_respeta_la_variable_de_repo(tmp_path):
+    repo, motor, cfg = preparar(tmp_path)
+    movido = repo.rename(tmp_path / "otro")
+    res = doctor.comprobar(cfg, cfg.proyectos, run=lambda orden, cwd=None: (1, ""), env={
+        "DESPACHADOR_REPO_ABC": str(movido)}, plataforma="linux", raiz=motor)
+    nombres = {n: ok for n, ok, _ in res}
+    assert "ABC: repo" not in nombres and nombres["ABC: VERSION"]
+
+
+@pytest.mark.parametrize("fichero, texto", [("scripts/publicar.sh", ""),
+                                            (".github/workflows/ci.yml", "jobs:\n  deploy:\n")])
+def test_init_deja_detectar_un_despliegue_existente(tmp_path, fichero, texto):
+    repo = tmp_path / "repo"
+    (repo / fichero).parent.mkdir(parents=True)
+    (repo / fichero).write_text(texto)
+    assert init.tiene_despliegue(repo)
