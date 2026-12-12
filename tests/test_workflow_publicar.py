@@ -95,12 +95,12 @@ class TestWorkflowPublicar(unittest.TestCase):
     def test_environment_y_secretos(self):
         publicar = self.jobs["publicar"]
         self.assertRegex(publicar, r"environment:\s*\n\s+name: produccion")
-        self.assertIn("secrets.CLOUDFLARE_API_TOKEN", publicar)
-        self.assertIn("secrets.CLOUDFLARE_ACCOUNT_ID", publicar)
+        self.assertIn("secrets[needs.comprobar.outputs.secreto_token]", publicar)
+        self.assertIn("secrets[needs.comprobar.outputs.secreto_cuenta]", publicar)
         self.assertNotIn("secrets: inherit", self.util)
         # Los secretos solo aparecen en el job que tiene el environment
         for job in ("comprobar", "tests"):
-            self.assertNotIn("secrets.", self.jobs[job])
+            self.assertNotRegex(self.jobs[job], r"secrets[.\[]")
 
     def test_tests_reutiliza_ci_y_publicar_depende_de_todo(self):
         self.assertIn("uses: ./.github/workflows/ci.yml", self.jobs["tests"])
@@ -164,6 +164,16 @@ class TestWorkflowPublicar(unittest.TestCase):
 
     def test_checkout_sin_credenciales(self):
         self.assertEqual(self.util.count("actions/checkout@"), self.util.count("persist-credentials: false"))
+
+
+class TestModosDePublicacion(unittest.TestCase):
+    """ARQ-57: cada paso de despliegue depende del modo de config/proyecto.json."""
+
+    def test_pasos_condicionados_al_modo(self):
+        texto = PUBLICAR.read_text()
+        for modo in ("!= 'ninguna'", "== 'cloudflare'", "== 'script'"):
+            self.assertIn(f"needs.comprobar.outputs.modo {modo}", texto)
+        self.assertIn("config_proyecto.py publicacion", texto)
 
 
 class TestCiConservaPush(unittest.TestCase):

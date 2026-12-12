@@ -1,6 +1,8 @@
 # Publicación (ARQ-6): en cada push a main con una VERSION que aún no tiene release, pasa los
-# tests, despliega en Cloudflare Workers con el environment «produccion» y DESPUÉS crea el tag y
-# la GitHub Release vX.Y.Z (el tag significa «desplegado»). El despachador espera a este run.
+# tests, despliega según `publicacion` de config/proyecto.json (ARQ-57) con el environment
+# «produccion» y DESPUÉS crea el tag y la GitHub Release vX.Y.Z (el tag significa «desplegado»).
+# El despachador espera a este run. Modos: ninguna (solo tag y release), cloudflare (wrangler)
+# o script (scripts/publicar.sh, con el secreto opcional PUBLICAR_SECRETO).
 #
 # - Sin pull_request: este workflow maneja secretos de producción y solo corre sobre main.
 # - Los secretos (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID) son del environment «produccion»,
@@ -37,18 +39,24 @@ jobs:
       version: ${{ steps.decidir.outputs.version }}
       publicar: ${{ steps.decidir.outputs.publicar }}
       url: ${{ steps.proyecto.outputs.url }}
+      modo: ${{ steps.proyecto.outputs.modo }}
+      worker: ${{ steps.proyecto.outputs.worker }}
+      directorio: ${{ steps.proyecto.outputs.directorio }}
+      secreto_token: ${{ steps.proyecto.outputs.secreto_token }}
+      secreto_cuenta: ${{ steps.proyecto.outputs.secreto_cuenta }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: URL publicada (config/proyecto.json)
+      - name: Datos de publicación (config/proyecto.json)
         id: proyecto
         shell: bash
         run: |
           set -euo pipefail
           url="$(python3 scripts/config_proyecto.py web)"
           echo "url=$url" >> "$GITHUB_OUTPUT"
+          python3 scripts/config_proyecto.py publicacion >> "$GITHUB_OUTPUT"
 
       - name: ¿Hay que publicar?
         id: decidir
@@ -112,20 +120,39 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - if: needs.comprobar.outputs.modo != 'ninguna'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
 
       - name: Montar dist
-        run: ./scripts/montar-dist.sh
+        if: needs.comprobar.outputs.modo == 'cloudflare'
+        shell: bash
+        run: |
+          if [ -f scripts/montar-dist.sh ]; then ./scripts/montar-dist.sh; fi
 
       - name: Desplegar en Cloudflare Workers
+        if: needs.comprobar.outputs.modo == 'cloudflare'
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes "wrangler@$WRANGLER_VERSION" deploy
+          CLOUDFLARE_API_TOKEN: ${{ secrets[needs.comprobar.outputs.secreto_token] }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets[needs.comprobar.outputs.secreto_cuenta] }}
+          WORKER: ${{ needs.comprobar.outputs.worker }}
+          DIRECTORIO: ${{ needs.comprobar.outputs.directorio }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$WORKER" ]; then args+=(--name "$WORKER"); fi
+          if [ -n "$DIRECTORIO" ]; then args+=(--assets "$DIRECTORIO"); fi
+          npx --yes "wrangler@$WRANGLER_VERSION" deploy ${args[@]+"${args[@]}"}
+
+      - name: Publicar con el script propio
+        if: needs.comprobar.outputs.modo == 'script'
+        shell: bash
+        env:
+          PUBLICAR_SECRETO: ${{ secrets.PUBLICAR_SECRETO }}
+        run: ./scripts/publicar.sh
 
       # Idempotente: un re-run o un `forzar` no falla si la release ya existe
       - name: Tag y release

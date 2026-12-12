@@ -15,7 +15,8 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 RUTA = RAIZ / "config" / "proyecto.json"
 CLAVE = re.compile(r"[A-Z][A-Z0-9]+")
-PUBLICACIONES = ("auto", "actions", "deploy-ci", "script")
+PUBLICACIONES = ("auto", "ninguna", "cloudflare", "script", "actions", "deploy-ci")
+SECRETOS_CLOUDFLARE = {"secreto_token": "CLOUDFLARE_API_TOKEN", "secreto_cuenta": "CLOUDFLARE_ACCOUNT_ID"}
 TESTS_POR_DEFECTO = ("python3 -m pytest -q", "npm test")
 
 
@@ -32,6 +33,7 @@ class DatosProyecto:
     publicacion: str = "auto"
     en_actions: bool = False
     bloques: tuple = ()            # bloques opcionales del prompt-agente.md (ARQ-56)
+    cloudflare: tuple = ()          # pares (opción, valor) de publicar.yml (ARQ-57)
 
 
 @dataclass(frozen=True)
@@ -70,8 +72,26 @@ def _url(valor, donde: str) -> str:
     return url
 
 
+def _cloudflare(valor, donde: str) -> tuple:
+    d = _objeto(valor, donde, ("worker", "directorio", *SECRETOS_CLOUDFLARE), ())
+    reglas = {"worker": r"[a-z0-9][a-z0-9-]*", "directorio": r"(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9._/-]*"}
+    for k, v in d.items():
+        # Los secretos se limitan a CLOUDFLARE_*: la config no puede sacar otros secretos del repo
+        patron = reglas.get(k, r"CLOUDFLARE_[A-Z0-9_]+")
+        if not isinstance(v, str) or not re.fullmatch(patron, v):
+            raise ErrorProyecto(f"{donde}.{k}: valor no válido (patrón {patron})")
+    return tuple(d.items())
+
+
+def salidas_publicacion(p: DatosProyecto) -> dict:
+    """Valores para publicar.yml. auto y actions equivalen a cloudflare; con deploy-ci el
+    despliegue es cosa de ci.yml, así que publicar.yml no despliega."""
+    modo = {"auto": "cloudflare", "actions": "cloudflare", "deploy-ci": "ninguna"}.get(p.publicacion, p.publicacion)
+    return {"modo": modo, "worker": "", "directorio": "", **SECRETOS_CLOUDFLARE, **dict(p.cloudflare)}
+
+
 def _proyecto(valor, donde: str) -> DatosProyecto:
-    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques"), ("clave", "repo"))
+    d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare"), ("clave", "repo"))
     clave = _texto(d["clave"], f"{donde}.clave")
     if not CLAVE.fullmatch(clave):
         raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
@@ -95,7 +115,8 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
     if not isinstance(bloques, list) or not all(isinstance(b, str) and re.fullmatch(r"[a-z0-9-]+", b) for b in bloques):
         raise ErrorProyecto(f"{donde}.bloques: debe ser una lista de nombres (minúsculas, p. ej. «web»)")
     web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
-    return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques))
+    return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
+                         _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"))
 
 
 def validar(datos) -> ConfigProyecto:
@@ -126,6 +147,7 @@ if __name__ == "__main__":
         cfg = cargar()
         valores = {"sitio": cfg.sitio, "board": cfg.board,
                    "clave": cfg.proyectos[0].clave, "web": cfg.proyectos[0].web}
+        valores["publicacion"] = "\n".join(f"{k}={v}" for k, v in salidas_publicacion(cfg.proyectos[0]).items())
         if len(sys.argv) != 2 or sys.argv[1] not in valores:
             sys.exit(f"Uso: config_proyecto.py {'|'.join(valores)}")
         print(valores[sys.argv[1]])

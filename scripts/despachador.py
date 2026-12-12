@@ -2810,11 +2810,14 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
         log(f"gh no dio el SHA del merge: uso origin/main ({sha_merge[:12]})")
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     modo = proyecto.publicacion if proyecto else "auto"  # ARQ-55
-    if modo == "actions" or (modo == "auto" and publica_en_actions(ruta)):
+    if modo == "actions" or (modo != "deploy-ci" and publica_en_actions(ruta)):
         log(f"Publicación en GitHub Actions ({WORKFLOW_PUBLICAR}): espero al run de {sha_merge[:12]}")
         url_run = esperar_publicacion(sha_merge, nueva, ruta)
         log(f"Publicado v{nueva} por Actions: {url_run}")
-    elif modo == "deploy-ci" or (modo == "auto" and tiene_job_deploy(ruta)):
+    elif modo == "ninguna":  # ARQ-57: solo merge, tag y release
+        crear_tag_y_release(t, ruta, nueva, url_pr)
+        log(f"v{nueva} sin despliegue (publicacion: ninguna)")
+    elif modo == "deploy-ci" or (modo in ("auto", "cloudflare") and tiene_job_deploy(ruta)):
         log(f"Job {JOB_DEPLOY} en {ARCHIVO_CI}: creo el tag y la release y espero al run de {sha_merge[:12]}")
         crear_tag_y_release(t, ruta, nueva, url_pr)
         url_run = esperar_publicacion(sha_merge, nueva, ruta, workflow=ARCHIVO_CI, job=JOB_DEPLOY)
@@ -2849,7 +2852,7 @@ def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
             "description": f"{t['clave']}: {t['resumen']}"})
     jira("issue", "edit", t["clave"], "--fix-version", nombre, "--no-input")
     jira("issue", "move", t["clave"], T_LISTO)
-    comentar_info(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}\nWeb: {p.web}")
+    comentar_info(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}" + (f"\nWeb: {p.web}" if p.web else ""))
 
 
 def debe_devolver(e: Exception) -> bool:
