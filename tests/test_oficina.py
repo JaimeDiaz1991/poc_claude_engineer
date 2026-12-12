@@ -137,6 +137,21 @@ def test_pagina_tiene_boton_reiniciar_con_confirmacion_y_recarga():
 # --- ARQ-113: Modo Nitro --------------------------------------------------------------------
 import http.client  # noqa: E402
 import threading  # noqa: E402
+def test_limite_desconocido_exige_ejecucion_real(tmp_path):  # ARQ-158
+    import json as j
+    f, c = tmp_path / "limite.json", tmp_path / "consumo.jsonl"
+    ahora = dt.datetime(2026, 12, 11, 17, 40)
+    f.write_text(j.dumps({"tipo": "desconocido", "detectado": "2026-12-11T17:30:00", "reinicio": None,
+                          "hasta": "2026-12-12T03:00:00", "ticket": "ARQ-1"}))
+    assert oficina.leer_limite(f, ahora, c) is None                       # sin consumo.jsonl
+    c.write_text(j.dumps({"inicio": "2026-12-10T08:00:00", "clave": "ARQ-1"}) + "\nbasura\n")
+    assert oficina.leer_limite(f, ahora, c) is None                       # ejecución lejana
+    c.write_text(j.dumps({"inicio": "2026-12-11T17:20:00", "clave": "ARQ-2"}) + "\n")
+    assert oficina.leer_limite(f, ahora, c) is None                       # otro ticket
+    c.write_text(j.dumps({"inicio": "2026-12-11T17:20:00", "clave": "ARQ-1"}) + "\n")
+    assert oficina.leer_limite(f, ahora, c)["tipo"] == "desconocido"      # respaldado
+
+
 from http.server import ThreadingHTTPServer  # noqa: E402
 
 import pytest  # noqa: E402
