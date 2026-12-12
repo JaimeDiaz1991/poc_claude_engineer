@@ -1379,14 +1379,39 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
             raise ErrorRevisionRechaza(f"{e}\nEl revisor tiene una petición de cambios vigente y no se ha pronunciado "
                                        f"sobre el último commit. PR: {url_pr}") from e
-        _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar)
+        _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar, mirar_revision=not isinstance(e, ErrorCI))
         raise
 
 
-def _limpiar_pr(url_pr: str, cwd: Path, rama: str, motivo: str, ejecutar: Callable) -> None:
+def trabajo_ajeno(url_pr: str, cwd: Path, rama: str, ejecutar: Callable, mirar_revision: bool = True) -> str:
+    """Motivo por el que NO hay que destruir el PR/la rama remota, o "" si se pueden cerrar:
+    la remota tiene commits que el agente no tiene (alguien empujó a mano, ARQ-152) o, si
+    `mirar_revision`, el PR ya recibió una revisión. Si no se puede comprobar, no conserva."""
+    ejecutar("git", "fetch", "origin", rama, cwd=cwd)
+    codigo, salida, _ = ejecutar("git", "rev-list", "--count", f"HEAD..origin/{rama}", cwd=cwd)
+    if codigo == 0 and salida.strip().isdigit() and int(salida.strip()) > 0:
+        return f"la rama remota tiene {int(salida.strip())} commit(s) que no son del agente"
+    if mirar_revision:
+        codigo, salida, error = ejecutar("gh", "pr", "view", url_pr, "--json", "reviews", cwd=cwd)
+        datos = _leer_json(codigo, salida, error, "las revisiones") if codigo == 0 else None
+        if isinstance(datos, dict) and datos.get("reviews"):
+            return "el PR ya recibió una revisión"
+    return ""
+
+
+def _limpiar_pr(url_pr: str, cwd: Path, rama: str, motivo: str, ejecutar: Callable,
+                mirar_revision: bool = True) -> None:
     """Desactiva el auto-merge, cierra el PR y borra la rama remota para que un reintento pueda
     volver a hacer push. No usa `gh pr close --delete-branch`: en un worktree intenta hacer
-    checkout de main (ocupado por la copia principal) y falla antes de borrar la rama remota."""
+    checkout de main (ocupado por la copia principal) y falla antes de borrar la rama remota.
+    Si hay trabajo ajeno (ver `trabajo_ajeno`) solo desactiva el auto-merge: PR y rama siguen."""
+    ajeno = trabajo_ajeno(url_pr, cwd, rama, ejecutar, mirar_revision)
+    if ajeno:
+        log(f"No cierro el PR {url_pr} ni borro la rama {rama}: {ajeno}. Motivo del bloqueo: {motivo}")
+        codigo, _, error = ejecutar("gh", "pr", "merge", url_pr, "--disable-auto", cwd=cwd)
+        if codigo != 0:
+            log(f"Limpieza: no pude desactivar el auto-merge: {error[-300:]}")
+        return
     log(f"Cierro el PR {url_pr}: {motivo}")
     pasos = [
         ("gh", "pr", "merge", url_pr, "--disable-auto"),
@@ -1965,6 +1990,13 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     if ruta.exists():
         sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
         shutil.rmtree(ruta, ignore_errors=True)
+    # Si la rama ya existe en origin (intento anterior con trabajo conservado, ARQ-152), se reutiliza
+    # para no perder commits ajenos; si no, se parte de main.
+    existe_remota = sh("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=p.repo, check=False)
+    if existe_remota.strip():
+        sh("git", "fetch", "origin", rama, cwd=p.repo)
+        sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
+        return ruta, rama
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
     sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=p.repo)
     return ruta, rama
