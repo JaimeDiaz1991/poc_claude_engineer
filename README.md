@@ -310,6 +310,16 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 
 Limitaciones: los artefactos de un repo público los puede ver cualquiera con sesión de GitHub (no pongas datos privados en los tickets de ARQ); la sesión del agente consume cuota del plan de Claude, compartida con la revisión de PRs; si un run se cancela a mitad, el ticket queda «En curso» sin `bloqueado` y hay que moverlo a mano; no hay bloqueo cruzado entre Mac y nube. El agente `claude` conserva `JIRA_API_TOKEN` a propósito: `scripts/prompt-agente.md` le manda comentar y mover el ticket con `jira`; es el riesgo de inyección de prompt asumido (usa un token de Jira de alcance mínimo y revócalo si sospechas). El enlace al run que se comenta en Jira deja de servir cuando caducan los logs (7 días). GitHub desactiva los workflows con cron de un repo público tras 60 días sin actividad: si pasa, reactívalo en Actions. Un lanzamiento manual con `simular=true` espera en la cola si hay un `despachar` en curso (concurrencia 1).
 
+## Repo y proyecto nuevos: `init-proyecto` y `doctor`
+
+```sh
+python3 scripts/init-proyecto.py --sitio https://tu-sitio.atlassian.net --clave ABC --repo ../mi-repo \
+  --publicacion ninguna --test "python3 -m pytest -q"   # o cloudflare | script
+python3 scripts/doctor.py --clave ABC                    # qué falta y cómo arreglarlo
+```
+
+`init-proyecto.py` añade el proyecto a `config/proyecto.json` (con `--reemplazar` descarta los ya configurados), copia las plantillas sin sobrescribir nada e imprime los pasos manuales (transiciones, secretos, ruleset). `doctor.py` es de solo lectura.
+
 ## Informe de consumo y alertas
 
 `./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con proyección, topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
