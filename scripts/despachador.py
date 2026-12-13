@@ -98,6 +98,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -111,6 +112,7 @@ from typing import Callable, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
 import config_proyecto  # noqa: E402
+import retrospectiva  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
@@ -462,7 +464,7 @@ def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
     por_clave = {}
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
         if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0 \
-                and r.get("fase") not in ("correccion", "refinado") \
+                and r.get("fase") not in ("correccion", "refinado", "retrospectiva") \
                 and r.get("motor") != "opencode":  # coste 0 de opencode no calibra
             por_clave[r.get("clave")] = r
     return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
@@ -488,7 +490,7 @@ def aviso_talla(registros: list[dict], talla: Talla) -> None:
     # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
     veces = Counter(str(r.get("clave")) for r in registros
                     if r.get("talla") == talla.nombre and not r.get("limite")
-                    and r.get("fase") not in ("correccion", "refinado") and (r.get("coste") or 0) >= talla.tope)
+                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva") and (r.get("coste") or 0) >= talla.tope)
     for clave, n in veces.items():
         if n >= 2:
             log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
@@ -589,6 +591,8 @@ def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
+        if r.get("fase") == "retrospectiva":
+            continue
         n = n + 1 if r.get("resultado") == "fallo" else 0
     return n
 
@@ -3017,13 +3021,58 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
     try:
         propio = [r for r in leer_consumo(CONSUMO)
                   if r.get("clave") == t["clave"] and r.get("inicio") == t["inicio"]]
-        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") and r.get("fase") != "refinado"
+        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") and r.get("fase") not in ("refinado", "retrospectiva")
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"], {"resultado": resultado, "verde_primera": verde})
     except Exception as e:
         log(f"No pude anotar el resultado de {t['clave']}: {e}")
+
+
+# --- Retrospectiva de fallos (ARQ-98) --------------------------------------------------------
+def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agente: Path) -> None:
+    """Analiza un ticket fallido y lo deja en Jira. Nunca cambia el resultado del ticket."""
+    if t.get("motor") == "opencode" or motor_de(os.environ) == "opencode":
+        return
+    try:
+        clave = t["clave"]
+        try:
+            diff = sh("git", "diff", "origin/main", cwd=ruta) if ruta is not None else ""
+            log_texto = str(leer_salida_claude(log_agente).get("result") or "")
+            with tempfile.TemporaryDirectory() as vacio:  # sin herramientas ni contexto del repo
+                r = subprocess.run(
+                    ["claude", "-p", retrospectiva.prompt(t, motivo, log_texto, diff), "--model", MODELO_AGENTE,
+                     "--max-budget-usd", f"{retrospectiva.TOPE:.2f}", "--permission-prompts", "none",
+                     "--disallowedTools", *retrospectiva.SIN_HERRAMIENTAS, "--output-format", "json",
+                     "--strict-mcp-config"],
+                    cwd=vacio, capture_output=True, text=True, timeout=600, env=entorno_agente(os.environ))
+            salida = json.loads(r.stdout)
+            anotar_consumo(CONSUMO, {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": clave,
+                                     "fase": "retrospectiva", "talla": (t.get("talla") or TALLAS["talla-s"]).nombre,
+                                     "coste": round(float(salida.get("total_cost_usd") or 0), 4), "limite": False})
+            analisis = retrospectiva.interpretar(str(salida.get("result") or ""))
+        except Exception as e:
+            log(f"La retrospectiva de {clave} no se pudo generar: {e}")
+            comentar_info(clave, "🔁 Retrospectiva\n\nNo se pudo generar el análisis automático; revisar a mano.")
+            return
+        # docs/lecciones.md está en un repo público: solo el proyecto principal
+        principal = clave.startswith(f"{next(iter(TODOS_LOS_PROYECTOS))}-")
+        if principal:
+            retrospectiva.encolar(LOGS / "lecciones.jsonl", t, analisis, f"{JIRA}/browse/{clave}", dt.datetime.now())
+        comentar_info(clave, retrospectiva.comentario(analisis, principal))
+    except Exception as e:
+        log(f"Falló la retrospectiva de {t.get('clave')}: {e}")
+
+
+def publicar_lecciones(momento: dt.datetime) -> None:
+    try:
+        url = retrospectiva.publicar_semanal(RAIZ_DESPACHADOR, LOGS / "lecciones.jsonl",
+                                             LOGS / "lecciones-pr", momento, sh)
+        if url:
+            log(f"PR semanal de lecciones (revisión humana): {url}")
+    except Exception as e:
+        log(f"No pude abrir el PR de lecciones: {e}")
 
 
 # --- Principal -----------------------------------------------------------------------------
@@ -3227,6 +3276,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     cargar_token()
     if "--simular" not in sys.argv:
         recoger_huerfanos()
+        publicar_lecciones(ahora)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
         _marca("pausa", f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
         return intentar_con_opencode(config, registros, ahora)
@@ -3294,7 +3344,7 @@ def prompt_refinado(t: dict, resultado: Path) -> str:
 def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, bool]:
     """ARQ-93: propone la spec de un ticket vago. No reclama ni mueve el ticket."""
     clave = t["clave"]
-    ruta, rama, final = None, "", "fallo"
+    ruta, rama, final, fallo = None, "", "fallo", ""
     try:
         ruta, rama = preparar_worktree(t)
         exigir_guardarrailes(ruta)
@@ -3322,6 +3372,7 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         soltar_por_limite(t, e, mover=False)
         return 0, False
     except Exception as e:
+        fallo = f"Falló el refinado de la spec: {e}"
         _marca("bloqueado", str(e), clave)
         bloquear(t, f"Falló el refinado de la spec: {e}", log_agente, mover=False)
         return 1, True
@@ -3332,6 +3383,8 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
             except Exception as e:
                 log(f"No pude anotar el resultado de {clave}: {e}")
         anotar_coste_real(t, log_agente)
+        if final == "fallo":
+            retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
     # No se encadena: la búsqueda de Jira puede tardar en ver la etiqueta y repetir el refinado.
@@ -3351,7 +3404,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         return 1, False
     anotar_presupuesto(t)
     _marca("bloqueado", "", t["clave"])
-    final, verificado = "fallo", False
+    final, verificado, fallo = "fallo", False, ""
     try:
         if t.get("sin_spec"):
             raise RuntimeError(f"Tiene «{ETIQUETA_SPEC_OK}» pero no hay criterios de aceptación ni en la "
@@ -3372,12 +3425,15 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         soltar_por_limite(t, e)
         return 0, False
     except Exception as e:
+        fallo = str(e)
         _marca("bloqueado", str(e), t["clave"])
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:
         anotar_resultado(t, final, verificado, registros)
         anotar_coste_real(t, log_agente)
+        if final == "fallo":
+            retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
     return 0, True

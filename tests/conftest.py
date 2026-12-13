@@ -25,3 +25,13 @@ def sin_ajustes_manuales(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(despachador, "HOY_DESDE", base / "hoy-desde")
     monkeypatch.setattr(despachador, "SIN_TOPE_DIA", base / "sin-tope-diario")
     monkeypatch.setattr(despachador, "LIMITE_USO", base / "limite.json")
+
+
+@pytest.fixture(autouse=True)
+def sin_retrospectiva(request, monkeypatch):
+    """ARQ-98: ningún test lanza la retrospectiva real (claude) al simular un fallo."""
+    import despachador
+    if request.module.__name__.split(".")[-1] != "test_retrospectiva":
+        for modulo in (despachador, getattr(request.module, "d", None)):  # algún test recarga el módulo
+            if hasattr(modulo, "retrospectiva_de_fallo"):
+                monkeypatch.setattr(modulo, "retrospectiva_de_fallo", lambda *a: None)
