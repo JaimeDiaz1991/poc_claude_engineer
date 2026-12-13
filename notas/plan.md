@@ -1,9 +1,8 @@
-# ARQ-98: retrospectiva de tickets fallidos
+# ARQ-177: guía de buenas prácticas agénticas
 
-1. `scripts/retrospectiva.md` (skill, como `refinar-spec.md`: `.claude/skills/` ya está en su máximo de 5) y `scripts/retrospectiva.py`.
-2. El despachador, al bloquear un ticket (ejecución o refinado), lanza `claude -p` sin herramientas y comenta en Jira.
-3. Cola en `logs/lecciones.jsonl`; como mucho un PR por semana a `docs/lecciones.md` y al arnés, sin auto-merge.
-4. Tests en `tests/test_retrospectiva.py`.
+1. `docs/buenas-practicas.md`: una sección por práctica (regla, por qué, fuente, aplicación en ARQ y ticket) y antipatrones.
+2. Enlazarla desde `README.md` y `docs/flujo-de-trabajo.md`.
+3. Añadir Anthropic Engineering y el blog de claude.com al radar (agente de claude y opencode, y guía del laboratorio).
+4. `tests/test_buenas_practicas.py`.
 
-Límites: no hay rollback en el motor (se cubre el fallo de publicación); no cubre huérfanos ni el motor opencode;
-al repo público solo van las lecciones del proyecto principal; `prompt-agente.md` no es destino (usa `.format`).
+Decisiones: las fuentes se resumen a partir de la descripción del ticket, sin releer los artículos; las URL que faltaban se comprobaron solo por código HTTP. «Pendiente» = sin cambios en `main`.

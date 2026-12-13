@@ -54,6 +54,7 @@ Detalle completo y plantilla del prompt: [docs/config-proyecto.md](docs/config-p
 |---|---|
 | [Guía de usuario y contribución](USER_GUIDE.md) | Primeros pasos, agentes, flujos y cómo contribuir |
 | [Flujo de trabajo](docs/flujo-de-trabajo.md) | Diagramas del recorrido completo |
+| [Buenas prácticas agénticas](docs/buenas-practicas.md) | Reglas, fuentes y estado en ARQ |
 | [Despachador](docs/despachador.md) | Modo autónomo, oficina, runtime, nube y sprint |
 | [Ritmo y presupuesto](docs/ritmo-y-presupuesto.md) | Tallas, horarios, costes, consumo y modelos |
 | [Publicación](docs/publicacion.md) | Despliegue y releases |
