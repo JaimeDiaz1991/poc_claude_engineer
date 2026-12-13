@@ -133,3 +133,7 @@ Un ticket con talla solo se construye si su descripción tiene criterios de acep
 3. Para pedir otro refinado, quita `spec-propuesta`.
 
 Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).
+
+## Retrospectiva de fallos (ARQ-98)
+
+Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
