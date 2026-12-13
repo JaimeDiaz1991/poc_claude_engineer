@@ -3334,6 +3334,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 def prompt_refinado(t: dict, resultado: Path) -> str:
     # Las instrucciones y la plantilla son las del despachador: los otros repos no las tienen
     skill = (RAIZ_DESPACHADOR / "scripts" / "refinar-spec.md").read_text()
+    # Sin la cabecera YAML: un prompt que empieza por «---» lo toma `claude -p` como opción (ARQ-179)
+    skill = re.sub(r"\A---\n.*?\n---\n", "", skill, flags=re.S).lstrip()
     plantilla = (RAIZ_DESPACHADOR / "docs" / "plantilla-spec.md").read_text()
     datos = json.dumps({k: t.get(k) for k in ("clave", "resumen", "tipo", "descripcion", "comentarios")},
                        ensure_ascii=False)
