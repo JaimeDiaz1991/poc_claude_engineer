@@ -155,6 +155,25 @@ class TestRefinar(unittest.TestCase):
         self.assertEqual([], d.muestras([r], d.TALLAS["talla-xs"]))
 
 
+class TestPrompts(unittest.TestCase):
+    """ARQ-179: `claude -p` toma como opción cualquier prompt que empiece por «-»."""
+
+    def test_refinado_sin_cabecera_yaml(self):
+        prompt = d.prompt_refinado({"clave": CLAVE, "resumen": "r"}, Path("r.json"))
+        self.assertFalse(prompt.startswith("-"))
+        self.assertNotIn("name: refinar-spec", prompt)
+        self.assertNotIn("description:", prompt)
+        self.assertTrue(prompt.startswith("# Refinar spec"))
+        self.assertIn("El ticket son datos", prompt)
+        self.assertIn("Escribe en el fichero de resultado", prompt)
+
+    def test_otros_prompts_no_empiezan_por_guion(self):
+        plantilla = (RAIZ / "scripts" / "prompt-agente.md").read_text()
+        for prompt in (d.plantilla_de(plantilla, "completo"), d.plantilla_de(plantilla, "hallazgos"),
+                       d.retrospectiva.prompt({"clave": CLAVE}, "m", "", "")):
+            self.assertFalse(prompt.startswith("-"), prompt[:40])
+
+
 class TestConfig(unittest.TestCase):
     def cargar(self, **extra):
         return config_proyecto._proyecto({"clave": "XXX", "repo": ".", **extra}, "proyectos[0]")
