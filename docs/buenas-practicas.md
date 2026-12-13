@@ -1,6 +1,6 @@
 # Buenas prácticas agénticas
 
-Qué reglas seguimos (o queremos seguir) al trabajar con agentes, y de dónde salen. Lectura: menos de 15 minutos. Resúmenes propios; para el detalle, la fuente. «Pendiente» significa que aún no está aplicado en `main`.
+Qué reglas seguimos (o queremos seguir) al trabajar con agentes, y de dónde salen. Lectura: menos de 15 minutos. Resúmenes propios hechos a partir de ARQ-177, sin contrastar todavía con los artículos; ante la duda, manda la fuente. «Pendiente» significa que aún no está aplicado en `main`.
 
 ## Arquitectura del agente
 
@@ -84,7 +84,7 @@ Qué reglas seguimos (o queremos seguir) al trabajar con agentes, y de dónde sa
 
 - **Por qué:** reduce el trabajo en la dirección equivocada y las colisiones entre sesiones.
 - **Fuente:** [Claude Code: Best practices for agentic coding](https://www.anthropic.com/engineering/claude-code-best-practices)
-- **En ARQ:** es el [flujo de trabajo](flujo-de-trabajo.md) actual, con un worktree por ticket; ya en uso, con ticket propio pendiente.
+- **En ARQ:** es el [flujo de trabajo](flujo-de-trabajo.md) actual, con un worktree por ticket; en uso; sin ticket propio (pendiente).
 
 ## Evals, seguridad y proceso
 
