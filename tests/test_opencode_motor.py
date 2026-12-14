@@ -415,6 +415,111 @@ class TestColaRealSinCuota(unittest.TestCase):
         self.assertIsNone(self.elegir("opencode", fallos))
 
 
+class TestResolverMotor(unittest.TestCase):
+    """ARQ-182: precedencia DESPACHADOR_MOTOR > logs/motor > claude."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ruta = Path(self._tmp.name) / "motor"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_sin_fichero_ni_variable_es_claude(self):
+        self.assertEqual(d.resolver_motor({}, self.ruta), "claude")
+
+    def test_fichero_opencode(self):
+        self.ruta.write_text("opencode\n")
+        self.assertEqual(d.resolver_motor({}, self.ruta), "opencode")
+        self.assertEqual(d.resolver_motor({"DESPACHADOR_MOTOR": ""}, self.ruta), "opencode")
+
+    def test_fichero_vacio_es_claude(self):
+        self.ruta.write_text("  \n")
+        self.assertEqual(d.resolver_motor({}, self.ruta), "claude")
+
+    def test_la_variable_manda(self):
+        self.ruta.write_text("opencode")
+        self.assertEqual(d.resolver_motor({"DESPACHADOR_MOTOR": "claude"}, self.ruta), "claude")
+        self.ruta.write_text("claude")
+        self.assertEqual(d.resolver_motor({"DESPACHADOR_MOTOR": "opencode"}, self.ruta), "opencode")
+
+    def test_fichero_desconocido_falla(self):
+        self.ruta.write_text("gpt")
+        with self.assertRaises(ValueError) as e:
+            d.resolver_motor({}, self.ruta)
+        self.assertIn("logs/motor", str(e.exception))
+
+    def test_motor_efectivo_para_estado(self):
+        with mock.patch.object(d, "MOTOR", self.ruta):
+            self.assertEqual(d.motor_efectivo({}), "claude")
+            self.ruta.write_text("gpt")
+            self.assertIn("no válido", d.motor_efectivo({}))
+            self.assertEqual(d.motor_efectivo({"DESPACHADOR_MOTOR": "opencode"}), "opencode")
+
+    def test_variable_desconocida_sigue_fallando(self):
+        with self.assertRaises(ValueError):
+            d.resolver_motor({"DESPACHADOR_MOTOR": "gpt"}, self.ruta)
+
+
+class TestMainConLogsMotor(unittest.TestCase):
+    """ARQ-182: main() resuelve el motor una vez al principio de la pasada."""
+
+    def correr(self, contenido, extra=None):
+        nombres = ("cargar_token", "log", "proponer_tallas", "recoger_huerfanos", "publicar_lecciones",
+                   "intentar_con_opencode", "escribir_salida", "estado_presupuesto", "_marca")
+        cfg = mock.MagicMock()
+        cfg.pausa_sesion_interactiva = False
+        visto = {}
+
+        def siguiente(*a, **k):
+            visto["motor"] = d.os.environ.get("DESPACHADOR_MOTOR")
+            return None
+
+        entorno = {k: v for k, v in d.os.environ.items() if k != "DESPACHADOR_MOTOR"}
+        entorno.update(extra or {})
+        with tempfile.TemporaryDirectory() as tmp:
+            motor = Path(tmp) / "motor"
+            motor.write_text(contenido)
+            with mock.patch.multiple(d, LOGS=Path(tmp), PAUSA=Path(tmp) / "pausa", MOTOR=motor,
+                                     CONSUMO=Path(tmp) / "c.jsonl", **{n: mock.DEFAULT for n in nombres}) as m, \
+                    mock.patch.object(d.config_despachador, "cargar", return_value=cfg), \
+                    mock.patch.object(d, "presupuesto_de_config"), \
+                    mock.patch.object(d, "con_ventanas_reales"), \
+                    mock.patch.object(d, "con_ajustes_manuales"), \
+                    mock.patch.object(d.horarios, "en_franja", return_value=True), \
+                    mock.patch.object(d.horarios, "pausa_manual", return_value=None), \
+                    mock.patch.object(d, "ollama_responde", return_value=True), \
+                    mock.patch.object(d, "nitro_activo", return_value=False), \
+                    mock.patch.object(d, "siguiente_ticket", side_effect=siguiente) as sig, \
+                    mock.patch.object(d.sys, "argv", ["despachador.py", "--simular"]), \
+                    mock.patch.dict("os.environ", entorno, clear=True):
+                codigo = d.main()
+        return codigo, m, sig, visto
+
+    def test_fichero_invalido_no_arranca(self):
+        codigo, m, sig, _ = self.correr("gpt")
+        self.assertEqual(codigo, 1)
+        sig.assert_not_called()
+        self.assertIn("logs/motor", " ".join(str(c) for c in m["log"].call_args_list))
+        self.assertEqual(m["_marca"].call_args.args[0], "error")
+
+    def test_variable_en_blanco_cuenta_como_no_definida(self):
+        codigo, _, _, visto = self.correr("opencode", {"DESPACHADOR_MOTOR": "  "})
+        self.assertEqual(codigo, 0)
+        self.assertEqual(visto["motor"], "opencode")
+
+    def test_fichero_opencode_se_exporta_al_entorno(self):
+        codigo, m, sig, visto = self.correr("opencode\n")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(visto["motor"], "opencode")
+        self.assertIn("Motor: opencode", " ".join(str(c) for c in m["log"].call_args_list))
+
+    def test_sin_fichero_sigue_con_claude(self):
+        codigo, _, _, visto = self.correr("")
+        self.assertEqual(codigo, 0)
+        self.assertIn(visto["motor"], (None, "claude"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

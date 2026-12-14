@@ -141,6 +141,7 @@ LOGS = ruta_logs(os.environ)
 CONSUMO = LOGS / "consumo.jsonl"
 PAUSA = LOGS / "pausa-hasta"
 NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo (lo crea la oficina)
+MOTOR = LOGS / "motor"  # ARQ-182: «opencode» o «claude»; lo escribe la oficina (DESPACHADOR_MOTOR manda)
 
 
 NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: Nitro caduca solo a las 2 h de activarlo (mtime de logs/nitro)
@@ -2324,6 +2325,22 @@ def motor_de(env: Mapping[str, str]) -> str:
     return motor
 
 
+def resolver_motor(env: Mapping[str, str], ruta: Optional[Path] = None) -> str:
+    """ARQ-182: DESPACHADOR_MOTOR > logs/motor > claude. ValueError si el valor no está en MOTORES."""
+    if (env.get("DESPACHADOR_MOTOR") or "").strip():
+        return motor_de(env)
+    ruta = MOTOR if ruta is None else ruta
+    try:
+        motor = ruta.read_text().strip().lower()
+    except OSError:  # no existe (lo normal): motor por defecto
+        return "claude"
+    if not motor:
+        return "claude"
+    if motor not in MOTORES:
+        raise ValueError(f"logs/motor desconocido: {motor[:40]!r} (usa {' o '.join(MOTORES)})")
+    return motor
+
+
 def sin_limites_claude(env: Mapping[str, str]) -> bool:
     """ARQ-181: con opencode (coste 0) no se aplican presupuesto, cuota ni límite de uso de Claude."""
     return motor_de(env) == "opencode"
@@ -3269,7 +3286,16 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
         f"Pausa por sesión interactiva: {sesion}",
         "Modo Nitro: " + ("NITRO (ignora el presupuesto de ritmo)" if nitro_activo() else "no"),
+        "Motor: " + motor_efectivo(os.environ),
     ))
+
+
+def motor_efectivo(env: Mapping[str, str]) -> str:
+    """Texto del motor para --estado (ARQ-182); nunca falla."""
+    try:
+        return resolver_motor(env)
+    except ValueError as e:
+        return f"no válido ({e}): la pasada no arrancará"
 
 
 LATIDO = LOGS / "latido.json"
@@ -3394,6 +3420,16 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     except BlockingIOError:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
+
+    try:  # ARQ-182: el motor se fija una vez por pasada; los motor_de(os.environ) posteriores lo ven
+        motor = resolver_motor(os.environ)
+    except ValueError as e:
+        log(f"Motor no válido: {e}; no arranco.")
+        _marca("error", f"Motor no válido: {e}")
+        return 1
+    if (os.environ.get("DESPACHADOR_MOTOR") or "").strip().lower() != motor:  # lo decide el fichero
+        os.environ["DESPACHADOR_MOTOR"] = motor
+        log(f"Motor: {motor} (logs/motor)")
 
     manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)

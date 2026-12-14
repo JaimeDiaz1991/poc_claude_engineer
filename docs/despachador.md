@@ -28,6 +28,16 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 - **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos y las dependencias.
 - **Aviso**: no caduca y no hay tope diario, así que el gasto puede dispararse. Desactívalo al terminar. El despachador y la oficina deben usar el mismo `logs/` (se lanzan desde el mismo clon; `DESPACHADOR_LOGS` solo lo cambia en el despachador).
 
+### Motor: Claude u opencode (oficina, ARQ-182)
+
+El botón «Motor» de la oficina alterna entre Claude (por defecto) y opencode con Ollama local (ver «Motor alternativo» más abajo). Escribe `opencode` en `logs/motor` o borra el fichero para volver a Claude; a mano: `echo opencode > logs/motor` y `rm logs/motor`.
+
+- **Precedencia**: `DESPACHADOR_MOTOR` (si no está vacía) > `logs/motor` > `claude`. El despachador lo resuelve una vez al principio de cada pasada, así que el cambio vale desde la siguiente; `--estado` muestra el motor efectivo.
+- **Valor no válido** en `logs/motor`: la pasada no arranca y queda «Motor no válido: …» en el log (y error en el latido). La oficina avisa; el botón vuelve a Claude.
+- **Ollama**: si eliges opencode y Ollama no responde en `127.0.0.1:11434`, la oficina pide confirmación y muestra un aviso; el despachador no coge tickets hasta que responda.
+- **Solo local**: `POST /motor` acepta únicamente `{"motor": "claude"|"opencode"}` desde esta máquina (como `/nitro`).
+- **Runtime**: launchd ejecuta el runtime publicado (`~/agentes-lab-runtime`); la señal solo surte efecto cuando el runtime se actualiza a una versión que la incluya. Igual que Nitro, la oficina y el despachador deben compartir `logs/`: una oficina lanzada desde otra copia (worktree) escribe en otro `logs/` y la señal no llega.
+
 ### Configuración y perfil de plan
 
 `config/despachador.json` se lee en cada arranque. El repo es público: no pongas datos personales. Si está mal (JSON roto, clave desconocida, número negativo, reinicio mal escrito), el despachador no arranca y dice qué corregir. Para comprobarlo: `python3 scripts/despachador.py --estado` (sin una pausa activa ni otro despachador en marcha, que salen antes de leer la configuración).
