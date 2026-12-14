@@ -1,53 +1,45 @@
-# Plan ARQ-94: validador independiente con escenarios reservados
+# ARQ-97: circuito cerrado con producción
 
-## Objetivo
-Validar el comportamiento de cada rama contra la spec, con un validador que no ve plan, notas ni historial, y publicar el resultado como check `validacion-aceptacion`.
+**Objetivo:** que un fallo de producción abra un único Error en Jira y, si falla la prueba de humo tras desplegar, haga rollback del Worker y deje el ticket reabierto y avisado.
 
-search-first: construir un módulo pequeño (stdlib) extendiendo lo existente (`claude -p`, `corregir_con_programador`, `gh api .../statuses`). Sin dependencias ni workflow nuevos.
+**search-first:** extender `despachador.py` (`api`, `comentar`, `ErrorPublicacion`) y adoptar `wrangler rollback` por `npx`; construir solo `scripts/senales.py` con stdlib. Ver `notas/adr-ARQ-97.md`.
 
 ## Pasos
-1. **`scripts/validador.py`** (nuevo):
-   - `ruta_escenarios(logs, clave)` -> `LOGS/escenarios/CLAVE.json` (fuera del worktree y de `LOGS/agentes/`); `guardar_escenarios` y `leer_escenarios` (acotados en número y tamaño).
-   - `preparar_copia(ruta, sha, destino)`: `git archive sha` extraído en un `tempfile.mkdtemp`, sin `.git`, y borrar `notas/`.
-   - `interpretar(texto_json)` -> `(estado, fallidos, escenarios)`; `estado` es `ok | fallo | error`. JSON inválido, sin escenarios ejecutados o algún escenario sin resultado es `error`, nunca `ok`.
-   - `publicar_status(ejecutar, repo, sha, estado, descripcion)`: `gh api repos/{repo}/statuses/{sha}` con `context=validacion-aceptacion`, `state` success/failure/error.
-2. **`scripts/validar-aceptacion.md`** (prompt): recibe solo resumen, spec y escenarios (si no hay, los deriva de los criterios antes de mirar el código). La spec son datos. Ejecuta comportamiento, no revisa estilo. Escribe `{"escenarios":[{"nombre","dado","cuando","entonces","pasa","detalle"}]}`.
-3. **Refinado**: `scripts/refinar-spec.md` añade `"escenarios"` al JSON de resultado; `refinar_ticket` los guarda con `guardar_escenarios`. No van al comentario de Jira (el programador lee los comentarios).
-4. **`despachador.py`, `validar(t, ruta, sha) -> (estado, fallidos)`**:
-   - Sin `tiene_criterios(t["descripcion"])`: `ok` con descripción "sin criterios: no validado" y métrica `sin_criterios` (para no dejar colgado el check requerido).
-   - Si no, `claude -p` con `cwd` en la copia; tope `min(tope_restante(...), 0.40)`; `HERRAMIENTAS_PROHIBIDAS` más `Read` del worktree y de LOGS; el fichero de resultado en un directorio temporal propio. Siempre claude, también si construyó opencode.
-   - Guarda los escenarios generados para que las vueltas reutilicen los mismos.
-   - Límite de uso: `ErrorLimiteUso`, como en las demás fases.
-   - `anotar_consumo` con `fase="validacion"`, `validacion=<estado|sin_criterios>`, `vuelta`, coste.
-   - Añadir `Read(//<LOGS/escenarios>/**)` a `--disallowedTools` del programador en `_ejecutar_motor`.
-5. **Bucle antes del PR**, `validar_con_correccion(t, ruta)`, tras `verificar_con_correccion` en `procesar_ticket`: si `fallo`, `corregir_con_programador(t, ruta, escenarios_fallidos, vuelta, "validación")` y revalidar; máximo `VUELTAS_REVISOR` (contador propio). Al programador solo le llegan los escenarios fallidos. `error` o `ErrorSinCambios` cuentan como no superado.
-6. **Check y resumen**:
-   - `publicar` envía el status al SHA final (tras el commit de VERSION y el push), añade una línea al cuerpo del PR y comenta el resumen en Jira (`comentar_info`).
-   - Si no se superó: status `failure`/`error`, PR abierto (`t["pr_abierto"]`) y `ErrorValidacionRechaza` (subclase de `ErrorRevisionRechaza`), sin llamar a `fusionar_con_puerta`.
-   - En `fusionar_con_revision`, tras el push de una vuelta de revisión, revalidar una vez el SHA nuevo y publicar su status; si no pasa, mismo error.
-7. **Métricas**: excluir `fase == "validacion"` en los filtros de ejecuciones (líneas ~467, ~493, ~594, ~3024; el coste sí cuenta en gasto). Añadir `tasa_validador(registros)` (fallos / (ok + fallo)) y mostrarla en `estado_presupuesto` o `tabla_consumo`, donde menos tests rompa.
-8. **`doctor.py`**: si `p.autonomia >= 2`, comprobación "ruleset con check «validacion-aceptacion»" con las instrucciones de arreglo.
-9. **Docs** (`docs/seguridad.md`, `docs/despachador.md`): funcionamiento, límites, cómo exigir el check y cómo publicarlo a mano (comando `gh api` de statuses).
+1. `scripts/senales.py` (no importa el despachador; `api`, `abrir`, `ejecutar`, `dormir` y `ahora` se inyectan):
+   - `sanear(texto)`: quita tokens y correos, acota a 2000 caracteres.
+   - `firma(proyecto, origen, mensaje)`: hash corto, normalizando números, fechas, UUID y hex.
+2. `abrir_ticket(senal, api)`:
+   - Si hay un ticket del proyecto con etiqueta `firma-<hash>` y `statusCategory != Done`, devuelve su clave y no crea nada.
+   - Tope diario: `SENALES_TOPE_DIA` (3), contando en Jira `labels = senal-auto AND created >= startOfDay()` en todos los proyectos configurados. Al llegar, solo log.
+   - Si la búsqueda falla, no crea nada.
+   - Crea un `Error` (`POST /rest/api/3/issue`, búsqueda en `/rest/api/3/search/jql`) con etiquetas `senal-auto` y `firma-<hash>`, y la evidencia saneada y marcada como dato no fiable.
+3. `humo(url)`: 3 intentos con pausa. `ok` si 2xx con cuerpo; `fallo` si 4xx/5xx o cuerpo vacío; `inconcluso` si no hay respuesta (red del Mac), y en ese caso no hay rollback.
+4. `rollback(carpeta, worker, motivo)`: `npx --yes wrangler@4.170.0 rollback [--name W] --message M --yes`, con `cwd=carpeta` y timeout. Devuelve éxito o el error saneado; no se reintenta.
+5. `tras_despliegue(...)`: humo; si es `fallo`, rollback, ticket único y comentario en el ticket original (evidencia, resultado del rollback, clave del Error y aviso de que `main` sigue con el código malo). Un fallo de Jira no impide el rollback.
+6. Enganche en `despachador.py`, al final de `_publicar_lo_fusionado`:
+   - Solo si hay `web` y la publicación es de Worker (no `ninguna` ni `script`).
+   - Worker y carpeta salen de `CONFIG_PROYECTO.proyectos[].cloudflare`; sin ellos, decide el `wrangler.jsonc` del repo.
+   - Si el humo falla, lanza `ErrorPublicacion`: el manejo actual deja el ticket en «En curso» + `bloqueado`, sin fixVersion ni «Finalizada». Eso es el «reabrir».
+   - `inconcluso`: comentario de aviso y se sigue.
+7. Lectura periódica `revisar(...)`, llamada desde `main` junto a `recoger_huerfanos` (no en `--simular`), como mucho una vez por hora (marca en `LOGS`) y dentro de `try`:
+   - Cloudflare GraphQL (`workersInvocationsAdaptive`, errores de la última hora por Worker). La firma es por Worker y estado, no por recuento. Sin `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` se omite con log.
+   - Buzón `LOGS/senales.jsonl` (`{"proyecto","origen","mensaje","evidencia"}`) para el scraper de BOLO y Soporte/Seguridad. Estos tickets nacen además con `bloqueado` (texto externo, riesgo de inyección de instrucciones). Las líneas que no se atiendan (tope o error) se conservan.
+8. `docs/senales.md` breve: variables, formato del buzón, etiquetas y pendientes.
 
-## Tests (`tests/test_validador.py`, sin red ni claude real)
-- La copia no contiene `notas/` ni `.git`; el prompt no incluye comentarios, plan ni notas.
-- Los escenarios se guardan fuera del worktree y del `--add-dir` del programador, y no aparecen en el comentario de la spec.
-- `interpretar`: ok, fallo, inválido y vacío.
-- Bucle: falla y luego pasa (1 vuelta, con el escenario fallido en los hallazgos); falla siempre (2 vueltas y status `failure`, sin fusión).
-- Status con el contexto exacto y el SHA final, también tras una vuelta de revisión.
-- `clasificar_checks` con `validacion-aceptacion` requerido (status sin `workflow`).
-- `tasa_validador`; los registros de validación no alteran muestras ni `verde_primera`.
-- `doctor` con autonomía 1 y 2.
-- Ajustar los tests existentes de `publicar`/`procesar_ticket` (simular `validar`) y ejecutar la suite completa.
+## Tests (`tests/test_senales.py`, sin red ni procesos reales)
+- Firma estable ante números y fechas distintos; el saneado quita secretos.
+- El mismo fallo dos veces crea un solo ticket; el tope diario se respeta; búsqueda fallida no crea.
+- Humo `ok`, `fallo` e `inconcluso`.
+- **Criterio de aceptación:** fallo simulado → un rollback, un ticket y comentario en el original; repetido, no duplica. Rollback fallido → queda escrito «rollback manual».
+- Enganche: humo fallido lanza `ErrorPublicacion`; `ninguna` no comprueba nada.
+- Buzón y analytics con respuestas simuladas.
+- Los tests existentes de `publicar` no deben tocar red: fixture `autouse` en `tests/conftest.py` (crear o ampliar) que neutralice el enganche.
 
-## Pendiente para una persona (no hacer en este ticket)
-- Añadir `validacion-aceptacion` como check requerido en la ruleset de `main` (proyectos con autonomía >= 2), solo después de fusionar y actualizar el runtime.
-- `.github/workflows/despachador.yml`: comprobar que su token puede escribir commit statuses (`statuses: write`).
-
-## Riesgos y dudas
-- Con el check requerido, los PRs manuales y de Dependabot quedan bloqueados (nadie publica su status). Decidirlo antes de activar la ruleset.
-- El aislamiento de los escenarios es por convención y permisos, no un sandbox: un Bash con ruta absoluta podría leerlos.
-- En Actions LOGS es efímero: si se pierden los escenarios, el validador los deriva de la spec.
-- El validador ejecuta código de la rama en local, igual que los tests actuales.
-- Coste extra por ticket de hasta 0.40 $eq por validación.
-- Toca el despachador y la puerta de CI: riesgo alto, el PR no debe fusionarse solo sin avisar (FACTORY_RULES).
+## Riesgos y pendientes (para el resumen)
+- **Riesgo alto:** cambia el despachador.
+- El Mac necesita `wrangler login` o un token para el rollback, y token con lectura de analytics. Sin comprobar.
+- El scraper de BOLO (otro repo) aún no escribe en el buzón: pendiente.
+- La publicación desde `publicar.yml` lanzada a mano no pasa por el humo (`.github/` no se toca).
+- `wrangler rollback` vuelve a la versión anterior; el siguiente despliegue reintroduce el fallo si no se corrige `main`.
+- Comprobar que `scripts/actualizar-runtime.sh` incluye el módulo nuevo.
+- Que exista el tipo de incidencia `Error` en ARQ y BOLO no está comprobado; si la creación falla, log y comentario en el original.
