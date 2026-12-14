@@ -118,3 +118,9 @@ def test_humo_de_repo_vacio_a_ticket_publicado(tmp_path, monkeypatch, modo):
     assert (tmp_path / "publicado").exists() == (modo == "script")
     assert ("issue", "move", "HUM-1", despachador.T_LISTO) in jira
     assert any("Plan del equipo" in c for c in comentarios)
+
+
+@pytest.fixture(autouse=True)
+def _riesgo_fusionable(monkeypatch):
+    """ARQ-96: estos tests no van de la puerta de riesgo (ver test_riesgo.py)."""
+    monkeypatch.setattr(despachador.riesgo, "decidir", lambda *a: (True, "test"))

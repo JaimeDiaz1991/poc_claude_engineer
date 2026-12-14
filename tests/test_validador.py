@@ -190,3 +190,9 @@ def test_refinado_sin_escenarios_borra_los_anteriores(tmp_path):
     validador.guardar_escenarios(tmp_path, "X-1", [{"nombre": "a"}])
     validador.guardar_escenarios(tmp_path, "X-1", [])
     assert validador.leer_escenarios(tmp_path, "X-1") == []
+
+
+@pytest.fixture(autouse=True)
+def _riesgo_fusionable(monkeypatch):
+    """ARQ-96: estos tests no van de la puerta de riesgo (ver test_riesgo.py)."""
+    monkeypatch.setattr(d.riesgo, "decidir", lambda *a: (True, "test"))

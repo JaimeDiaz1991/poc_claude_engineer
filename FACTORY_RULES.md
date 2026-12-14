@@ -30,4 +30,18 @@ La fusión la decide el despachador, no el agente. Que un ticket pida un cambio 
 | 2 | Auto-merge solo si el riesgo es bajo |
 | 3 | Auto-merge salvo riesgo alto |
 
-El nivel es por ahora declarativo: no cambia el flujo (con nivel 0 también se implementa).
+El nivel decide quién fusiona (ver «Puerta de revisión por riesgo»); con nivel 0 también se implementa y se abre el PR.
+
+## Puerta de revisión por riesgo
+El despachador clasifica cada PR antes de fusionar (`scripts/riesgo.py`) y lo etiqueta `riesgo-bajo|medio|alto` en el PR y en Jira.
+
+| Riesgo | Cuándo | Quién fusiona |
+|---|---|---|
+| Alto | Toca `.github/`, `scripts/`, guía o configuración de la factoría, secretos, datos de usuario, dependencias o puerta de CI; más de 600 líneas; validación fallida; el revisor no aprueba; diff ilegible | Siempre una persona |
+| Medio | Más de 150 líneas, binarios, talla distinta de XS/S o sin aprobación explícita del revisor | Solo autónomo con autonomía 3 y validación de aceptación superada |
+| Bajo | El resto | Autónomo con autonomía 2 o 3 |
+
+- Los E2E forman parte del check requerido `tests`, que la fusión exige siempre. `notas/` no cuenta.
+- `proyectos[].rutas_riesgo_alto` en `config/proyecto.json` añade patrones; no puede quitar los fijos.
+- Si espera a una persona: etiqueta `revision-humana`, PR abierto, ticket en «En revisión» con aviso. Se fusiona (o cierra) y se cierra el ticket a mano; puede haber que resolver el conflicto de `VERSION`.
+- Con esto la autonomía deja de ser declarativa para la fusión: con nivel 0 o 1 nunca se fusiona solo.

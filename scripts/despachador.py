@@ -112,6 +112,7 @@ from typing import Callable, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
 import validador  # noqa: E402
+import riesgo  # noqa: E402
 import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
 import estimar_talla  # noqa: E402
@@ -179,6 +180,7 @@ class Proyecto:
     bloques: tuple = ()
     autonomia: int = config_proyecto.AUTONOMIA_POR_DEFECTO
     spec_xs_sin_aprobacion: bool = False
+    rutas_riesgo_alto: tuple = ()
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
@@ -195,7 +197,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
-                               p.spec_xs_sin_aprobacion)
+                               p.spec_xs_sin_aprobacion, p.rutas_riesgo_alto)
             for p in config.proyectos}
 
 
@@ -2948,6 +2950,57 @@ def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -
             f"La validación se superó, pero no pude publicar el check ({str(error)[:300]}). PR abierto: {url_pr}")
 
 
+class ErrorRevisionHumana(RuntimeError):
+    """ARQ-96: por riesgo o autonomía, el PR espera a una persona. No es un fallo."""
+
+
+def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
+    """ARQ-96: etiqueta PR y Jira según el diff; si no puede fusionarse solo, lanza. Ante la duda, humano."""
+    proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
+    try:
+        salida = sh("git", "diff", "--numstat", "--no-renames", "-z", "origin/main...HEAD", cwd=ruta)
+        # VERSION la sube el propio despachador: no es un cambio del agente
+        ficheros = [f for f in riesgo.parsear_numstat(salida) if f[0] != "VERSION"]
+    except Exception as e:
+        log(f"No pude leer el diff de {t['clave']}: {e}")
+        ficheros = []
+    talla = t.get("talla")
+    nivel, motivos = riesgo.clasificar(ficheros, talla.nombre if talla else "", t.get("validacion"),
+                                       t.get("veredicto", ""),
+                                       {"rutas_altas": proyecto.rutas_riesgo_alto if proyecto else ()})
+    validado = t.get("validacion") == "ok" and not str(t.get("validacion_nota", "")).startswith("sin criterios")
+    auto, por_que = riesgo.decidir(nivel, proyecto.autonomia if proyecto else 0, validado)
+    log(f"Riesgo de {t['clave']}: {nivel} ({'; '.join(motivos)}) → {por_que}")
+
+    poner = [f"riesgo-{nivel}"] + ([] if auto else [riesgo.ETIQUETA_HUMANO])
+    quitar = [f"riesgo-{n}" for n in riesgo.NIVELES if n != nivel]
+    try:  # las etiquetas son informativas: un fallo aquí no cambia la decisión
+        for etiqueta in poner:
+            sh("gh", "label", "create", etiqueta, "--force", cwd=ruta, check=False)
+            sh("gh", "pr", "edit", url_pr, "--add-label", etiqueta, cwd=ruta, check=False)
+        for etiqueta in quitar:
+            sh("gh", "pr", "edit", url_pr, "--remove-label", etiqueta, cwd=ruta, check=False)
+        jira("issue", "edit", t["clave"], *[x for e in poner for x in ("--label", e)],
+             *[x for e in quitar for x in ("--label", f"-{e}")], "--no-input")
+    except Exception as e:
+        log(f"No pude etiquetar el riesgo de {t['clave']}: {e}")
+    if not auto:
+        t["pr_abierto"] = (url_pr, rama)
+        raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\n{por_que}.\n"
+                                  f"Riesgo {nivel}: {'; '.join(motivos)}\n"
+                                  "Fusiona (o cierra) el PR y mueve el ticket a mano.")
+
+
+def esperar_humano(t: dict, aviso: str) -> None:
+    """Deja el ticket en revisión con el aviso; el PR sigue abierto."""
+    log(f"{t['clave']}: {aviso}")
+    try:
+        jira("issue", "move", t["clave"], "In Review")
+        comentar(t["clave"], aviso)
+    except Exception as e:
+        log(f"El PR espera a una persona, pero Jira no se actualizó: {e}")
+
+
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
@@ -2968,6 +3021,8 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
     if "validacion" in t:
         publicar_validacion(t, ruta, rama, url_pr, sh("git", "rev-parse", "HEAD", cwd=ruta))
+    t["veredicto"] = str(datos.get("veredicto", ""))
+    puerta_de_riesgo(t, ruta, rama, url_pr)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
     sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
@@ -3009,11 +3064,23 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                 except Exception as err:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
+            # ARQ-96: la corrección puede subir el riesgo y el auto-merge sigue armado tras un push
+            try:
+                puerta_de_riesgo(t, ruta, rama, url_pr)
+            except ErrorRevisionHumana as h:
+                desarmado = sh_resultado("gh", "pr", "merge", url_pr, "--disable-auto", cwd=ruta)[0] == 0
+                if not desarmado:  # sin desarmar no se empuja: GitHub podría fusionarlo
+                    raise ErrorRevisionHumana(f"{h}\nLa corrección NO se ha subido: "
+                                              "no pude desactivar el auto-merge.") from h
+                sh("git", "push", "origin", rama, cwd=ruta, timeout=300)
+                raise
             sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
             if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
                 t["pr_abierto"], t["vuelta_validacion"] = (url_pr, rama), vuelta + 1
                 t["validacion"] = validar(t, ruta, sha)[0]
                 publicar_validacion(t, ruta, rama, url_pr, sha)
+        except ErrorRevisionHumana:
+            raise
         except ErrorRevisionRechaza:
             t["pr_abierto"] = (url_pr, rama)  # petición de cambios vigente sin veredicto: el PR sigue abierto
             raise
@@ -3551,6 +3618,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         final = "ok"
         _marca("hecho", f"v{version} {url_pr}", t["clave"])
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
+    except ErrorRevisionHumana as e:
+        final = "ok"
+        _marca("hecho", "PR a la espera de revisión humana", t["clave"])
+        esperar_humano(t, str(e))
     except ErrorLimiteUso as e:
         final = "limite"
         _marca("pausa", f"Límite de uso con {t['clave']}", t["clave"])

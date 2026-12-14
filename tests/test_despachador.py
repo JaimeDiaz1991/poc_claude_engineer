@@ -370,7 +370,11 @@ class BasePublicar:
             return URL_PR
         if args[:2] == ("git", "rev-parse"):
             return SHA_HEAD
+        if args[:2] == ("git", "diff"):
+            return self.diff
         return ""
+
+    diff = "1\t0\tapp.py\0"  # cambio de riesgo bajo
 
     def publicar(self, ejecutor):
         def ejecutar(*args, cwd=None, timeout=None):
@@ -381,8 +385,10 @@ class BasePublicar:
         with mock.patch.object(d, "sh", self.sh_falso), \
                 mock.patch.object(d, "sh_resultado", ejecutar), \
                 mock.patch.object(d.time, "sleep", reloj.dormir), \
-                mock.patch.object(d.time, "monotonic", reloj):
-            return d.publicar(self.ticket, self.ruta, "ARQ-9-algo", {"resumen": "r"})
+                mock.patch.object(d.time, "monotonic", reloj), \
+                mock.patch.object(d, "jira"):
+            self.ticket.setdefault("talla", d.TALLAS["talla-s"])
+            return d.publicar(self.ticket, self.ruta, "ARQ-9-algo", {"resumen": "r", "veredicto": "APROBADO"})
 
     def indice(self, predicado):
         return next(i for i, a in enumerate(self.orden) if predicado(a))
