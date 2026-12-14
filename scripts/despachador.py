@@ -672,13 +672,20 @@ def con_liberacion(motivo: str, talla: Talla, registros: list[dict], ahora: dt.d
 
 
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
-         nitro: bool = False) -> tuple[bool, str]:
+         nitro: bool = False, sin_cuota_claude: bool = False) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
 
     Con nitro=True (logs/nitro) se ignoran descanso, día, ventana de 5 h, semana y reserva.
+    Con sin_cuota_claude=True (motor opencode, ARQ-181) se ignoran cuota real, presupuestos y el
+    descanso normal, pero se mantienen el descanso tras fallo y el corte por fallos seguidos.
     """
     if nitro:
         return True, "nitro"
+    if sin_cuota_claude:
+        motivo, hasta = espera_por_fallos(registros, p)
+        if hasta and ahora < hasta:
+            return False, f"{motivo}; se libera {texto_momento(hasta, ahora)}"
+        return True, "ok"
     freno = freno_cuota(p, ahora)
     if freno:
         return False, con_liberacion(freno[0], talla, registros, ahora, p)
@@ -1968,7 +1975,8 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
 
 
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
-                  p: Presupuesto, nitro: bool = False) -> tuple[Optional[dict], str]:
+                  p: Presupuesto, nitro: bool = False,
+                  sin_cuota_claude: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
@@ -1978,7 +1986,7 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
             continue
         if c.get("refinar"):  # el refinado se presupuesta como XS
             talla = TALLAS["talla-xs"]
-        ok, motivo = cabe(talla, registros, ahora, p, nitro)
+        ok, motivo = cabe(talla, registros, ahora, p, nitro, sin_cuota_claude)
         if ok:
             return c, "ok"
         if motivo.startswith(MOTIVO_DESCANSO):
@@ -2039,8 +2047,9 @@ def filtrar_main_en_rojo(candidatos: list[dict], ejecutar: Optional[Callable] = 
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
-                     exigir_spec: bool = False) -> dict | None:
+                     exigir_spec: bool = False, sin_cuota_claude: bool = False) -> dict | None:
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
+    Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
     `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
     r = api("GET", "/rest/api/3/search/jql", params={
         "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority", "maxResults": "100"})
@@ -2073,7 +2082,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
-    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro)
+    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro,
+                                    sin_cuota_claude)
     if salida is not None:
         salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
     if elegido is None:
@@ -2312,6 +2322,11 @@ def motor_de(env: Mapping[str, str]) -> str:
     if motor not in MOTORES:
         raise ValueError(f"DESPACHADOR_MOTOR desconocido: {motor!r} (usa {' o '.join(MOTORES)})")
     return motor
+
+
+def sin_limites_claude(env: Mapping[str, str]) -> bool:
+    """ARQ-181: con opencode (coste 0) no se aplican presupuesto, cuota ni límite de uso de Claude."""
+    return motor_de(env) == "opencode"
 
 
 def ollama_responde(abrir=urllib.request.urlopen) -> bool:
@@ -3383,8 +3398,6 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)
     en_pausa = bool(not manual and pausa and ahora < pausa and "--simular" not in sys.argv)
-    if en_pausa:
-        log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
     try:
         config = config_despachador.cargar(RUTA_CONFIG, os.environ)
     except config_despachador.ErrorConfig as e:
@@ -3400,6 +3413,12 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
+    local = sin_limites_claude(os.environ)
+    if en_pausa and local:
+        log(f"Motor opencode: ignoro la pausa por límite de uso de Claude (hasta {pausa:%H:%M}).")
+        en_pausa = False
+    elif en_pausa:
+        log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
 
     cargar_token()
     if "--simular" not in sys.argv:
@@ -3410,15 +3429,18 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
-    if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
+    if "--simular" not in sys.argv and local and not ollama_responde():
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
         _marca("espera", "Ollama no responde")
         return 0
     nitro = nitro_activo()
     if nitro:
         log("Modo Nitro: ignoro presupuesto")
+    elif local:
+        log("Motor opencode: ignoro presupuesto y cuota de Claude")
     espera: dict = {}
-    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True)
+    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
+                         sin_cuota_claude=local)
     if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
             and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
         _marca("espera", espera.get("motivo") or "presupuesto")
@@ -3447,13 +3469,14 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if hechos >= TICKETS_POR_PASADA or dt.datetime.now() - inicio_pasada >= PASADA_MAX:
             return rc
         ahora = dt.datetime.now()
-        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=True)
+        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=not local)
         if motivo:
             log(f"Pasada terminada sin encadenar: {motivo}")
             return rc
         registros = leer_consumo(CONSUMO)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
-        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={}, exigir_spec=True)
+        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
+                             exigir_spec=True, sin_cuota_claude=local)
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")

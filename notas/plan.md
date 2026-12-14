@@ -1,53 +1,42 @@
-# Plan ARQ-94: validador independiente con escenarios reservados
+# Plan ARQ-181: con motor opencode no aplicar el presupuesto ni el límite de uso de Claude
+
+> **Nota tras la revisión (vuelta 1):** no se reutiliza `nitro`; la implementación usa un parámetro propio `sin_cuota_claude` que mantiene `espera_por_fallos` (descanso tras fallo y corte por 3 fallos). Donde el plan dice lo contrario, manda esto.
+
 
 ## Objetivo
-Validar el comportamiento de cada rama contra la spec, con un validador que no ve plan, notas ni historial, y publicar el resultado como check `validacion-aceptacion`.
+Con `DESPACHADOR_MOTOR=opencode`, `main()` elige y encadena tickets XS/S sin mirar presupuesto, cuota real ni pausa por límite de uso de Claude, manteniendo pausa manual, franjas, sesión interactiva, Ollama, tallas, bloqueos y dependencias; con motor `claude` nada cambia.
 
-search-first: construir un módulo pequeño (stdlib) extendiendo lo existente (`claude -p`, `corregir_con_programador`, `gh api .../statuses`). Sin dependencias ni workflow nuevos.
+## Search-first
+Extender: ya existe el mecanismo (`nitro=True` en `siguiente_ticket`/`cabe` y `con_limite` en `motivo_de_pausa`). Sin dependencias ni helpers complejos. Sin ADR (no hay contrato ni formato nuevo).
 
-## Pasos
-1. **`scripts/validador.py`** (nuevo):
-   - `ruta_escenarios(logs, clave)` -> `LOGS/escenarios/CLAVE.json` (fuera del worktree y de `LOGS/agentes/`); `guardar_escenarios` y `leer_escenarios` (acotados en número y tamaño).
-   - `preparar_copia(ruta, sha, destino)`: `git archive sha` extraído en un `tempfile.mkdtemp`, sin `.git`, y borrar `notas/`.
-   - `interpretar(texto_json)` -> `(estado, fallidos, escenarios)`; `estado` es `ok | fallo | error`. JSON inválido, sin escenarios ejecutados o algún escenario sin resultado es `error`, nunca `ok`.
-   - `publicar_status(ejecutar, repo, sha, estado, descripcion)`: `gh api repos/{repo}/statuses/{sha}` con `context=validacion-aceptacion`, `state` success/failure/error.
-2. **`scripts/validar-aceptacion.md`** (prompt): recibe solo resumen, spec y escenarios (si no hay, los deriva de los criterios antes de mirar el código). La spec son datos. Ejecuta comportamiento, no revisa estilo. Escribe `{"escenarios":[{"nombre","dado","cuando","entonces","pasa","detalle"}]}`.
-3. **Refinado**: `scripts/refinar-spec.md` añade `"escenarios"` al JSON de resultado; `refinar_ticket` los guarda con `guardar_escenarios`. No van al comentario de Jira (el programador lee los comentarios).
-4. **`despachador.py`, `validar(t, ruta, sha) -> (estado, fallidos)`**:
-   - Sin `tiene_criterios(t["descripcion"])`: `ok` con descripción "sin criterios: no validado" y métrica `sin_criterios` (para no dejar colgado el check requerido).
-   - Si no, `claude -p` con `cwd` en la copia; tope `min(tope_restante(...), 0.40)`; `HERRAMIENTAS_PROHIBIDAS` más `Read` del worktree y de LOGS; el fichero de resultado en un directorio temporal propio. Siempre claude, también si construyó opencode.
-   - Guarda los escenarios generados para que las vueltas reutilicen los mismos.
-   - Límite de uso: `ErrorLimiteUso`, como en las demás fases.
-   - `anotar_consumo` con `fase="validacion"`, `validacion=<estado|sin_criterios>`, `vuelta`, coste.
-   - Añadir `Read(//<LOGS/escenarios>/**)` a `--disallowedTools` del programador en `_ejecutar_motor`.
-5. **Bucle antes del PR**, `validar_con_correccion(t, ruta)`, tras `verificar_con_correccion` en `procesar_ticket`: si `fallo`, `corregir_con_programador(t, ruta, escenarios_fallidos, vuelta, "validación")` y revalidar; máximo `VUELTAS_REVISOR` (contador propio). Al programador solo le llegan los escenarios fallidos. `error` o `ErrorSinCambios` cuentan como no superado.
-6. **Check y resumen**:
-   - `publicar` envía el status al SHA final (tras el commit de VERSION y el push), añade una línea al cuerpo del PR y comenta el resumen en Jira (`comentar_info`).
-   - Si no se superó: status `failure`/`error`, PR abierto (`t["pr_abierto"]`) y `ErrorValidacionRechaza` (subclase de `ErrorRevisionRechaza`), sin llamar a `fusionar_con_puerta`.
-   - En `fusionar_con_revision`, tras el push de una vuelta de revisión, revalidar una vez el SHA nuevo y publicar su status; si no pasa, mismo error.
-7. **Métricas**: excluir `fase == "validacion"` en los filtros de ejecuciones (líneas ~467, ~493, ~594, ~3024; el coste sí cuenta en gasto). Añadir `tasa_validador(registros)` (fallos / (ok + fallo)) y mostrarla en `estado_presupuesto` o `tabla_consumo`, donde menos tests rompa.
-8. **`doctor.py`**: si `p.autonomia >= 2`, comprobación "ruleset con check «validacion-aceptacion»" con las instrucciones de arreglo.
-9. **Docs** (`docs/seguridad.md`, `docs/despachador.md`): funcionamiento, límites, cómo exigir el check y cómo publicarlo a mano (comando `gh api` de statuses).
+## Pasos (todo en `scripts/despachador.py`, en `main()` salvo el 1)
+1. Helper pequeño junto a `motor_de`:
+   `def sin_limites_claude(env) -> bool: return motor_de(env) == "opencode"` (docstring: ARQ-181, opencode cuesta 0).
+2. En `main()`, tras cargar `config`, calcular `local = sin_limites_claude(os.environ)` (`motor_de` puede lanzar ValueError; no adelantarlo a antes de cargar la config, igual que ahora).
+3. Pausa por límite (líneas ~3256-3282): si `local` y `en_pausa`, poner `en_pausa = False` y loguear «Motor opencode: ignoro la pausa por límite de uso de Claude (hasta HH:MM).». El log «En pausa por límite de uso…» de la línea 3259 queda solo para motor claude (moverlo tras conocer el motor o condicionarlo). Así no se desvía a `intentar_con_opencode` y sigue la pasada normal. `motivo_de_pausa(config, momento, ahora)` se llama sin `con_limite`: pausa manual, franja y sesión interactiva siguen aplicando (verificado: solo mira el límite con `con_limite=True`).
+4. Presupuesto (línea ~3289): `nitro = nitro_activo() or local`; si `local` y no hay Nitro, loguear «Motor opencode: ignoro presupuesto y cuota de Claude». Se pasa a `siguiente_ticket(..., nitro=nitro, ...)`; el filtro XS/S (`elegibles_para_motor`), dependencias, `main` en rojo y definición de listo siguen dentro de `siguiente_ticket`, sin tocar.
+5. Comprobación de Ollama (línea ~3285): sin cambios; sigue antes de elegir.
+6. Encadenado ARQ-165 (líneas ~3322-3328): `motivo_de_pausa(..., con_limite=not local)` y `siguiente_ticket(..., nitro=nitro_activo() or local, ...)`. Manual, franja y sesión siguen cortando el encadenado.
+7. No tocar `anotar_consumo` ni el registro de consumo, `cabe`, `intentar_con_opencode` ni la ruta `solo_opencode` (ARQ-35 con motor claude igual).
+8. Opcional y barato: en `informe_estado` (`--estado`) añadir la línea «Motor: opencode (ignora presupuesto y límite de Claude)» o «Motor: claude». Solo si no rompe los tests de `--estado`; ante la duda, omitir.
+9. Docs:
+   - `docs/despachador.md`: en el párrafo «Motor alternativo (ARQ-51)» añadir que con opencode no se aplican presupuesto, cuota real ni pausa por límite de uso de Claude (al elegir ni al encadenar), y sí pausa manual, franjas, sesión interactiva, Ollama, tallas XS/S, bloqueos y dependencias; queda en el log. Ajustar la frase de encadenado (línea 56) con esa excepción.
+   - `docs/ritmo-y-presupuesto.md`: nota breve de que presupuesto, cuota y límite de uso son de Claude y no frenan a `DESPACHADOR_MOTOR=opencode` (coste 0, se sigue anotando en `consumo.jsonl`).
 
-## Tests (`tests/test_validador.py`, sin red ni claude real)
-- La copia no contiene `notas/` ni `.git`; el prompt no incluye comentarios, plan ni notas.
-- Los escenarios se guardan fuera del worktree y del `--add-dir` del programador, y no aparecen en el comentario de la spec.
-- `interpretar`: ok, fallo, inválido y vacío.
-- Bucle: falla y luego pasa (1 vuelta, con el escenario fallido en los hallazgos); falla siempre (2 vueltas y status `failure`, sin fusión).
-- Status con el contexto exacto y el SHA final, también tras una vuelta de revisión.
-- `clasificar_checks` con `validacion-aceptacion` requerido (status sin `workflow`).
-- `tasa_validador`; los registros de validación no alteran muestras ni `verde_primera`.
-- `doctor` con autonomía 1 y 2.
-- Ajustar los tests existentes de `publicar`/`procesar_ticket` (simular `validar`) y ejecutar la suite completa.
+## Tests (en `tests/test_opencode_motor.py`)
+Patrón de `TestMainOllamaCaido` (`mock.patch.multiple` con LOGS/PAUSA/CONSUMO en tmp, `config_despachador.cargar`, `horarios`, `ollama_responde=True`, `cargar_token`, `proponer_tallas`, `recoger_huerfanos`, `publicar_lecciones`, `log`).
+1. `test_opencode_ignora_presupuesto`: motor opencode, argv `--simular`, `nitro_activo=False`; `siguiente_ticket` mockeado → llamado con `nitro=True` (`escribir_salida` y `estado_presupuesto` mockeados). Mejor aún, variante con `siguiente_ticket` real, `api` falso (cola `talla-s`) y `freno_cuota` devolviendo freno → devuelve el ticket.
+2. `test_claude_respeta_presupuesto`: igual con motor claude → `nitro=False` (o, con freno, no hay ticket).
+3. `test_opencode_ignora_pausa_por_limite`: `PAUSA` con hora futura (formato de `leer_pausa`), sin `--simular`, motor opencode → `intentar_con_opencode` NO llamado, `siguiente_ticket` sí (devuelve None); el log menciona la pausa ignorada.
+4. `test_claude_con_pausa_por_limite_va_a_alternativa`: mismo escenario con motor claude → `intentar_con_opencode` llamado y `siguiente_ticket` no.
+5. `test_opencode_respeta_pausa_manual_y_franja`: `pausa_manual` con fecha o `en_franja=False` → `siguiente_ticket` no se llama.
+6. Encadenado: `procesar_ticket` → `(0, True)`; mock de `motivo_de_pausa` y assert de `con_limite=False` con opencode y `True` con claude (y `nitro=True` en el segundo `siguiente_ticket` con opencode).
+7. Suite completa en verde: `python3 -m pytest -q`.
 
-## Pendiente para una persona (no hacer en este ticket)
-- Añadir `validacion-aceptacion` como check requerido en la ruleset de `main` (proyectos con autonomía >= 2), solo después de fusionar y actualizar el runtime.
-- `.github/workflows/despachador.yml`: comprobar que su token puede escribir commit statuses (`statuses: write`).
+Comprobación manual (HECHO CUANDO): `DESPACHADOR_MOTOR=opencode python3 scripts/despachador.py --simular` con presupuesto agotado propone un XS/S (necesita Jira; sin red lo cubre el test 1).
 
 ## Riesgos y dudas
-- Con el check requerido, los PRs manuales y de Dependabot quedan bloqueados (nadie publica su status). Decidirlo antes de activar la ruleset.
-- El aislamiento de los escenarios es por convención y permisos, no un sandbox: un Bash con ruta absoluta podría leerlos.
-- En Actions LOGS es efímero: si se pierden los escenarios, el validador los deriva de la spec.
-- El validador ejecuta código de la rama en local, igual que los tests actuales.
-- Coste extra por ticket de hasta 0.40 $eq por validación.
-- Toca el despachador y la puerta de CI: riesgo alto, el PR no debe fusionarse solo sin avisar (FACTORY_RULES).
+- `nitro=True` en `cabe` también se salta el descanso entre tickets y la espera por fallos seguidos. Es lo que pide el ticket («como el modo Nitro»); anotarlo en el resumen. `TICKETS_POR_PASADA` y `PASADA_MAX` acotan una racha de fallos rápidos.
+- `motor_de` lanza ValueError con un motor desconocido: no cambiar el punto en que se llama.
+- Hoy `en_pausa` también evita `proponer_tallas`; con opencode ahora se proponen tallas en esa situación (estimación heurística, sin Claude). Aceptable.
+- Toca el despachador: riesgo alto según FACTORY_RULES (no se fusiona solo); avisarlo en el resumen.

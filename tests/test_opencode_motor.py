@@ -1,4 +1,5 @@
 """Tests del motor opencode del despachador (ARQ-51). Sin red ni opencode real."""
+import contextlib
 import subprocess
 import sys
 import tempfile
@@ -243,6 +244,175 @@ class TestLanzarAgenteElige(unittest.TestCase):
             reg = anot.call_args[0][1]
             self.assertEqual(reg["motor"], "opencode")
             self.assertEqual(reg["coste"], 0)
+
+
+class TestMotorOpencodeSinLimitesClaude(unittest.TestCase):
+    """ARQ-181: con motor opencode no se aplican presupuesto, cuota ni pausa por límite de uso de Claude."""
+
+    def correr_main(self, motor, argv=("despachador.py",), pausa_futura=False, manual=None, franja=True,
+                    nitro=False, siguiente=None, procesar=None, motivos=None):
+        nombres = ("cargar_token", "log", "proponer_tallas", "recoger_huerfanos", "publicar_lecciones",
+                   "intentar_con_opencode", "escribir_salida", "estado_presupuesto", "_marca")
+        cfg = mock.MagicMock()
+        cfg.pausa_sesion_interactiva = False
+        with tempfile.TemporaryDirectory() as tmp:
+            pausa = Path(tmp) / "pausa"
+            if pausa_futura:
+                pausa.write_text((d.dt.datetime.now() + d.dt.timedelta(hours=2)).isoformat())
+            parches = [
+                mock.patch.multiple(d, LOGS=Path(tmp), PAUSA=pausa, CONSUMO=Path(tmp) / "c.jsonl",
+                                    **{n: mock.DEFAULT for n in nombres}),
+                mock.patch.object(d.config_despachador, "cargar", return_value=cfg),
+                mock.patch.object(d, "presupuesto_de_config"),
+                mock.patch.object(d, "con_ventanas_reales"),
+                mock.patch.object(d, "con_ajustes_manuales"),
+                mock.patch.object(d.horarios, "en_franja", return_value=franja),
+                mock.patch.object(d.horarios, "pausa_manual", return_value=manual),
+                mock.patch.object(d, "ollama_responde", return_value=True),
+                mock.patch.object(d, "nitro_activo", return_value=nitro),
+                mock.patch.object(d, "siguiente_ticket", side_effect=siguiente or (lambda *a, **k: None)),
+                mock.patch.object(d.sys, "argv", list(argv)),
+                mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": motor}),
+            ]
+            if procesar is not None:
+                parches.append(mock.patch.object(d, "procesar_ticket", side_effect=procesar))
+            if motivos is not None:
+                parches.append(mock.patch.object(d, "motivo_de_pausa", side_effect=motivos))
+            with contextlib.ExitStack() as pila:
+                m = pila.enter_context(parches[0])
+                for p in parches[1:]:
+                    valor = pila.enter_context(p)
+                    if getattr(p, "attribute", None):
+                        m[p.attribute] = valor
+                codigo = d.main()
+        return codigo, m
+
+    def logs(self, m):
+        return " ".join(str(c) for c in m["log"].call_args_list)
+
+    def test_helper(self):
+        self.assertTrue(d.sin_limites_claude({"DESPACHADOR_MOTOR": "opencode"}))
+        self.assertFalse(d.sin_limites_claude({}))
+        self.assertRaises(ValueError, d.sin_limites_claude, {"DESPACHADOR_MOTOR": "gpt"})
+
+    def test_opencode_ignora_presupuesto(self):
+        codigo, m = self.correr_main("opencode", argv=("despachador.py", "--simular"))
+        self.assertEqual(codigo, 0)
+        kw = m["siguiente_ticket"].call_args.kwargs
+        self.assertTrue(kw["sin_cuota_claude"])
+        self.assertFalse(kw["nitro"])  # no es Nitro: el corte por fallos sigue
+        self.assertIn("ignoro presupuesto y cuota de Claude", self.logs(m))
+
+    def test_claude_respeta_presupuesto(self):
+        codigo, m = self.correr_main("claude", argv=("despachador.py", "--simular"))
+        self.assertFalse(m["siguiente_ticket"].call_args.kwargs["nitro"])
+        self.assertFalse(m["siguiente_ticket"].call_args.kwargs["sin_cuota_claude"])
+        self.assertNotIn("cuota de Claude", self.logs(m))
+
+    def test_opencode_ignora_pausa_por_limite(self):
+        codigo, m = self.correr_main("opencode", pausa_futura=True)
+        self.assertEqual(codigo, 0)
+        m["intentar_con_opencode"].assert_not_called()
+        m["siguiente_ticket"].assert_called_once()
+        self.assertIn("ignoro la pausa por límite de uso de Claude", self.logs(m))
+        self.assertNotIn("En pausa por límite de uso", self.logs(m))
+
+    def test_claude_con_pausa_por_limite_va_a_alternativa(self):
+        codigo, m = self.correr_main("claude", pausa_futura=True)
+        m["intentar_con_opencode"].assert_called_once()
+        m["siguiente_ticket"].assert_not_called()
+        self.assertIn("En pausa por límite de uso", self.logs(m))
+
+    def test_opencode_respeta_pausa_manual(self):
+        _, m = self.correr_main("opencode", manual=d.dt.datetime(2030, 1, 1))
+        m["siguiente_ticket"].assert_not_called()
+
+    def test_opencode_respeta_franja(self):
+        _, m = self.correr_main("opencode", franja=False, pausa_futura=True)
+        m["siguiente_ticket"].assert_not_called()
+        m["intentar_con_opencode"].assert_not_called()
+
+    def _encadenado(self, motor):
+        t = {"clave": "ARQ-9", "tipo": "Tarea", "talla": d.TALLAS["talla-s"], "resumen": "x"}
+        siguientes = iter([t, None])
+        motivos = mock.MagicMock(side_effect=lambda *a, **k: "")
+        _, m = self.correr_main(motor, siguiente=lambda *a, **k: next(siguientes),
+                                procesar=lambda *a, **k: (0, True), motivos=motivos)
+        return m
+
+    def test_encadenado_opencode_sin_limite_ni_presupuesto(self):
+        m = self._encadenado("opencode")
+        self.assertFalse(m["motivo_de_pausa"].call_args_list[-1].kwargs["con_limite"])
+        self.assertTrue(m["siguiente_ticket"].call_args_list[-1].kwargs["sin_cuota_claude"])
+        self.assertFalse(m["siguiente_ticket"].call_args_list[-1].kwargs["nitro"])
+
+    def test_encadenado_claude_con_limite(self):
+        m = self._encadenado("claude")
+        self.assertTrue(m["motivo_de_pausa"].call_args_list[-1].kwargs["con_limite"])
+        self.assertFalse(m["siguiente_ticket"].call_args_list[-1].kwargs["sin_cuota_claude"])
+
+
+def registro(ahora, minutos, resultado="ok"):
+    """Registro de consumo de hace «minutos» con coste alto (agota cualquier presupuesto)."""
+    return {"inicio": (ahora - d.dt.timedelta(minutes=minutos)).isoformat(), "talla": "S",
+            "coste": 5.0, "resultado": resultado, "clave": "ARQ-1"}
+
+
+class TestCabeSinCuotaClaude(unittest.TestCase):
+    """ARQ-181: sin_cuota_claude se salta cuota y presupuesto, pero no el corte por fallos."""
+    AHORA = d.dt.datetime(2026, 12, 14, 12, 0)
+    AGOTADO = d.Presupuesto(dia=0.01, semana=0.01, ventana_5h=0.01, cuota_sesion_pct=99, cuota_semana_pct=99)
+
+    def reg(self, minutos, resultado="ok"):
+        return registro(self.AHORA, minutos, resultado)
+
+    def test_salta_cuota_presupuesto_y_descanso_normal(self):
+        talla = d.TALLAS["talla-s"]
+        registros = [self.reg(1)]  # dentro del descanso normal y con todo gastado
+        self.assertFalse(d.cabe(talla, registros, self.AHORA, self.AGOTADO)[0])
+        self.assertEqual(d.cabe(talla, registros, self.AHORA, self.AGOTADO, sin_cuota_claude=True), (True, "ok"))
+
+    def test_mantiene_corte_por_fallos(self):
+        registros = [self.reg(m, "fallo") for m in (30, 20, 10)]
+        ok, motivo = d.cabe(d.TALLAS["talla-s"], registros, self.AHORA, d.Presupuesto(), sin_cuota_claude=True)
+        self.assertFalse(ok)
+        self.assertIn("corte por fallos", motivo)
+        self.assertTrue(motivo.startswith(d.MOTIVO_DESCANSO))
+
+    def test_mantiene_descanso_tras_fallo(self):
+        ok, motivo = d.cabe(d.TALLAS["talla-s"], [self.reg(1, "fallo")], self.AHORA, d.Presupuesto(),
+                            sin_cuota_claude=True)
+        self.assertFalse(ok)
+        self.assertIn("tras fallo", motivo)
+
+
+class TestColaRealSinCuota(unittest.TestCase):
+    """ARQ-181: siguiente_ticket, elegibles_para_motor y cabe reales; solo se simula Jira."""
+    AHORA = TestCabeSinCuotaClaude.AHORA
+    AGOTADO = TestCabeSinCuotaClaude.AGOTADO
+    COLA = {"ARQ-1": ["talla-m", d.ETIQUETA_SPEC_OK], "ARQ-2": ["talla-s", d.ETIQUETA_SPEC_OK]}
+
+    def elegir(self, motor, registros=()):
+        jira = TestColaConOpencode._api(None, self.COLA)
+
+        def api(metodo, ruta, cuerpo=None, params=None):
+            return {"accountId": "bot"} if ruta.endswith("/myself") else jira(metodo, ruta, cuerpo, params)
+        with mock.patch.object(d, "api", api), mock.patch.object(d, "log"), \
+                mock.patch.object(d, "filtrar_main_en_rojo", lambda c: c), \
+                mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": motor}):
+            t = d.siguiente_ticket(list(registros), self.AGOTADO, self.AHORA, exigir_spec=True,
+                                   sin_cuota_claude=d.sin_limites_claude({"DESPACHADOR_MOTOR": motor}))
+        return t and t["clave"]
+
+    def test_opencode_elige_la_talla_s(self):
+        self.assertEqual(self.elegir("opencode"), "ARQ-2")
+
+    def test_claude_no_elige_ninguno(self):
+        self.assertIsNone(self.elegir("claude"))
+
+    def test_opencode_con_tres_fallos_seguidos_no_elige(self):
+        fallos = [registro(self.AHORA, m, "fallo") for m in (30, 20, 10)]
+        self.assertIsNone(self.elegir("opencode", fallos))
 
 
 if __name__ == "__main__":
