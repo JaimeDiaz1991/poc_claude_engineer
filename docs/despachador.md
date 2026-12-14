@@ -136,6 +136,18 @@ Un ticket con talla solo se construye si su descripción tiene criterios de acep
 
 Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).
 
+## Validación de aceptación (ARQ-94)
+
+Antes de abrir el PR, un `claude -p` independiente comprueba la spec sobre una copia `git archive` de la rama, sin `.git` ni `notas/`. No recibe plan, comentarios ni historial.
+
+- Los escenarios los propone el refinado (campo `escenarios`) o, si no hay, el propio validador; se guardan en `logs/escenarios/CLAVE.json`, fuera del worktree y vetados al programador.
+- Si algún escenario falla, el programador recibe solo los fallidos (máx. 2 vueltas). Un `error` (sin veredicto) no se corrige.
+- El resultado se publica como commit status `validacion-aceptacion` en el SHA final; si no se supera, el PR queda abierto sin fusionar. Tras una vuelta de revisión se valida de nuevo. Si esa nueva validación falla, no vuelve al programador: se bloquea con el PR abierto. Si el check no se puede publicar (3 intentos), el PR también queda abierto.
+- Sin criterios de aceptación el check sale `success` con «sin criterios: no validado».
+- Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope: 0,40 $eq por validación.
+- Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
+- Límites: el aislamiento es por permisos, no un sandbox (un Bash con ruta absoluta podría leer los escenarios); en Actions `logs/` es efímero; los PRs de opencode sin presupuesto no se validan.
+
 ## Retrospectiva de fallos (ARQ-98)
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
