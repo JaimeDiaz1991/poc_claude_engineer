@@ -30,6 +30,11 @@ def test_clasificacion(kwargs, esperado):
     assert nivel(**kwargs) == esperado
 
 
+@pytest.mark.parametrize("veredicto", ["NO APROBADO", "DESAPROBADO"])
+def test_solo_aprueba_un_veredicto_que_empieza_por_aprobado(veredicto):
+    assert nivel(veredicto=veredicto) != "bajo"
+
+
 def test_sin_diff_es_alto():
     assert riesgo.clasificar([])[0] == "alto"
 

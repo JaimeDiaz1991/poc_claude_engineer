@@ -57,7 +57,7 @@ def clasificar(ficheros, talla="", validacion=None, veredicto="", politica=None)
     texto = (veredicto or "").upper()
     if "CAMBIOS NECESARIOS" in texto or "RECHAZ" in texto:
         altos.append("el revisor no aprueba")
-    elif "APROB" not in texto:
+    elif not texto.lstrip(" *#_").startswith("APROBADO"):
         medios.append("sin veredicto de aprobación del revisor")
     if altos:
         return "alto", altos + medios

@@ -3065,6 +3065,9 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
             # ARQ-96: la corrección puede subir el riesgo y el auto-merge sigue armado tras un push
+            if "validacion" in t:  # el SHA corregido aún no está validado: sin auto-merge armado al empujar
+                t["validacion"] = None
+                sh("gh", "pr", "merge", url_pr, "--disable-auto", cwd=ruta, check=False)
             try:
                 puerta_de_riesgo(t, ruta, rama, url_pr)
             except ErrorRevisionHumana as h:
