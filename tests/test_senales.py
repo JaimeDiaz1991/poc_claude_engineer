@@ -2,6 +2,7 @@
 import datetime as dt
 import io
 import json
+import subprocess
 import urllib.error
 from types import SimpleNamespace
 
@@ -164,3 +165,29 @@ def test_humo_429_es_inconcluso_y_firma_admite_surrogates():
 
     assert senales.humo("https://x", abrir=limitado, dormir=lambda _: None)[0] == "inconcluso"
     assert senales.firma("ARQ", "scraper", "\ud800")
+
+
+def gh_falso(conclusion, ordenes):
+    def ejecutar(orden, **kw):
+        ordenes.append(orden)
+        salida = json.dumps([{"databaseId": 7, "conclusion": conclusion, "url": "u",
+                              "updatedAt": "2026-12-14T10:00:00Z"}])
+        return subprocess.CompletedProcess(orden, 0, salida, "")
+    return ejecutar
+
+
+def test_fallo_del_scraper_genera_senal(tmp_path):
+    repos = {"BOLO": tmp_path}
+    [senal_] = s.fallos_scraper(repos, ejecutar=gh_falso("failure", []))
+    assert (senal_["proyecto"], senal_["origen"]) == ("BOLO", "scraper")
+    assert s.fallos_scraper(repos, ejecutar=gh_falso("success", [])) == []
+
+
+def test_humo_tras_publicar_a_mano_una_sola_vez(tmp_path):
+    ordenes, jira = [], JiraFalso()
+    for _ in range(2):
+        s.humo_manual("ARQ", "https://x", tmp_path, tmp_path, "w", tmp_path, api=jira,
+                            proyectos=["ARQ"], ahora=dt.datetime(2026, 12, 14, 11, tzinfo=dt.timezone.utc),
+                            abrir=abrir_con(ERROR_500), ejecutar=gh_falso("success", ordenes),
+                            dormir=lambda _: None)
+    assert sum("rollback" in o for o in ordenes) == 1

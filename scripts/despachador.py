@@ -3056,6 +3056,11 @@ def cloudflare_de(clave_proyecto: str) -> dict:
     return next((dict(p.cloudflare) for p in CONFIG_PROYECTO.proyectos if p.clave == clave_proyecto), {})
 
 
+def es_worker(cf: dict, ruta: Path) -> bool:
+    return bool(cf.get("worker") or cf.get("carpeta") or any(
+        (ruta / f"wrangler.{ext}").is_file() for ext in ("jsonc", "json", "toml")))
+
+
 def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
     """ARQ-97: prueba de humo del Worker recién publicado; si falla, senales hace el rollback."""
     prefijo = t["clave"].split("-")[0]
@@ -3063,9 +3068,7 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
     if not proyecto or not proyecto.web or modo in ("ninguna", "script"):
         return
     cf = cloudflare_de(prefijo)
-    es_worker = cf.get("worker") or cf.get("carpeta") or any(
-        (ruta / f"wrangler.{ext}").is_file() for ext in ("jsonc", "json", "toml"))
-    if not es_worker:
+    if not es_worker(cf, ruta):
         return
     estado, detalle = senales.tras_despliegue(
         t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
@@ -3081,7 +3084,7 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
 
 
 def revisar_senales() -> None:
-    """ARQ-97: errores de producción y buzón -> tickets. Nunca interrumpe la pasada."""
+    """ARQ-97: errores de producción, scrapers, buzón y despliegues manuales. Nunca interrumpe la pasada."""
     try:
         workers = {}
         for clave, p in TODOS_LOS_PROYECTOS.items():
@@ -3091,7 +3094,15 @@ def revisar_senales() -> None:
             if worker:
                 workers[worker] = clave
         senales.revisar(list(TODOS_LOS_PROYECTOS), workers, LOGS, api=api, env=os.environ,
-                        ahora=dt.datetime.now(dt.timezone.utc))
+                        ahora=dt.datetime.now(dt.timezone.utc),
+                        repos={clave: p.repo for clave, p in TODOS_LOS_PROYECTOS.items()})
+        # En cada pasada (no cada hora): un publicar.yml a mano no pasa por comprobar_produccion
+        for clave, p in TODOS_LOS_PROYECTOS.items():
+            cf = cloudflare_de(clave)
+            if p.web and p.en_actions and es_worker(cf, p.repo):
+                senales.humo_manual(clave, p.web, p.repo, p.repo / cf.get("carpeta", ""), cf.get("worker", ""),
+                                    LOGS, api=api, proyectos=list(TODOS_LOS_PROYECTOS),
+                                    ahora=dt.datetime.now(dt.timezone.utc))
     except Exception as e:
         log(f"No pude revisar las señales de producción: {senales.sanear(e)}")
 

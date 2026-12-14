@@ -22,6 +22,9 @@ MAX_TEXTO = 2000
 INTENTOS_HUMO = 3
 PAUSA_HUMO = 10
 TIEMPO_ROLLBACK = 300
+# Workflows de GitHub Actions que hacen de scraper: si su última ejecución falla, es una señal
+SCRAPERS = {"BOLO": "recomprobar-entradas.yml"}
+VIGENCIA_MANUAL = dt.timedelta(hours=24)
 GRAPHQL = "https://api.cloudflare.com/client/v4/graphql"
 CONSULTA = """query($cuenta: string!, $desde: Time!, $hasta: Time!) {
   viewer { accounts(filter: {accountTag: $cuenta}) {
@@ -196,6 +199,53 @@ def _errores_cloudflare(workers: dict, env, ahora: dt.datetime, abrir) -> list[d
         return []
 
 
+def _ultima_ejecucion(repo: Path, workflow: str, ejecutar, *filtros) -> dict | None:
+    """Última ejecución terminada del workflow, o None (sin ejecuciones o sin acceso)."""
+    orden = ["gh", "run", "list", "--workflow", workflow, *filtros, "--status", "completed",
+             "--limit", "1", "--json", "databaseId,conclusion,url,updatedAt"]
+    try:
+        r = ejecutar(orden, cwd=repo, capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            log(f"No pude leer las ejecuciones de {workflow}: {sanear(r.stderr)}")
+            return None
+        return next(iter(json.loads(r.stdout)), None)
+    except Exception as e:
+        log(f"No pude leer las ejecuciones de {workflow}: {sanear(e)}")
+        return None
+
+
+def fallos_scraper(repos: dict, *, ejecutar=subprocess.run) -> list[dict]:
+    senales = []
+    for proyecto, workflow in SCRAPERS.items():
+        run = _ultima_ejecucion(repos[proyecto], workflow, ejecutar) if proyecto in repos else None
+        if run and run.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+            senales.append({"proyecto": proyecto, "origen": "scraper",
+                            "mensaje": f"Falla el scraper de conciertos ({workflow})",
+                            "evidencia": f"Ejecución: {run.get('url', '')}"})
+    return senales
+
+
+def humo_manual(proyecto: str, url: str, repo: Path, carpeta: Path, worker: str, logs: Path, *,
+                api, proyectos, ahora: dt.datetime, abrir=urllib.request.urlopen,
+                ejecutar=subprocess.run, dormir=time.sleep) -> None:
+    """Humo (y rollback) tras un publicar.yml lanzado a mano: una sola vez por ejecución."""
+    run = _ultima_ejecucion(repo, "publicar.yml", ejecutar, "--event", "workflow_dispatch")
+    if not run or run.get("conclusion") != "success":
+        return
+    marca = logs / f"senales-manual-{proyecto}"
+    identificador = str(run["databaseId"])
+    if marca.exists() and marca.read_text().strip() == identificador:
+        return
+    if ahora - dt.datetime.fromisoformat(run["updatedAt"].replace("Z", "+00:00")) > VIGENCIA_MANUAL:
+        return
+    logs.mkdir(parents=True, exist_ok=True)
+    marca.write_text(identificador)  # antes de actuar: nunca dos rollbacks por la misma ejecución
+    # Sin ticket de origen: el aviso va al log y la traza en Jira es el Error
+    tras_despliegue(proyecto, url, carpeta, worker, f"manual {identificador}", api=api,
+                    comentar=lambda _, aviso: log(aviso), proyectos=proyectos,
+                    abrir=abrir, ejecutar=ejecutar, dormir=dormir)
+
+
 def _atender_buzon(logs: Path, proyectos, api, recientes: dict) -> None:
     buzon, en_curso = logs / "senales.jsonl", logs / "senales.procesando"
     # Se aparta antes de leer para no perder lo que se escriba mientras tanto
@@ -222,8 +272,8 @@ def _atender_buzon(logs: Path, proyectos, api, recientes: dict) -> None:
 
 
 def revisar(proyectos, workers: dict, logs: Path, *, api, env, ahora: dt.datetime,
-            abrir=urllib.request.urlopen) -> None:
-    """Lectura periódica (como mucho una por hora): analítica de Cloudflare y buzón."""
+            abrir=urllib.request.urlopen, repos: dict | None = None, ejecutar=subprocess.run) -> None:
+    """Lectura periódica (como mucho una por hora): Cloudflare, scrapers y buzón."""
     marca = logs / "senales-revision"
     try:
         if ahora - dt.datetime.fromisoformat(marca.read_text().strip()) < dt.timedelta(hours=1):
@@ -234,5 +284,7 @@ def revisar(proyectos, workers: dict, logs: Path, *, api, env, ahora: dt.datetim
     marca.write_text(ahora.isoformat())
     recientes: dict = {}
     for senal in _errores_cloudflare(workers, env, ahora, abrir):
+        abrir_ticket(senal, api, proyectos, recientes=recientes)
+    for senal in fallos_scraper(repos or {}, ejecutar=ejecutar):
         abrir_ticket(senal, api, proyectos, recientes=recientes)
     _atender_buzon(logs, proyectos, api, recientes)
