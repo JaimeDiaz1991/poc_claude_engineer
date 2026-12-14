@@ -179,6 +179,7 @@ class Proyecto:
     bloques: tuple = ()
     autonomia: int = config_proyecto.AUTONOMIA_POR_DEFECTO
     spec_xs_sin_aprobacion: bool = False
+    preview: bool = False
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
@@ -195,7 +196,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
-                               p.spec_xs_sin_aprobacion)
+                               p.spec_xs_sin_aprobacion, p.preview)
             for p in config.proyectos}
 
 
@@ -235,6 +236,7 @@ WORKFLOW_CI = "Tests"                                    # `name:` de ci.yml (fi
 # Un check que no esté aquí no se filtra por workflow.
 WORKFLOW_DE_CHECK = {"tests": WORKFLOW_CI, "revision-claude": "Revisión Claude", "a11y": "Tests"}
 CHECK_REVISION = "revision-claude"                       # el revisor externo (ver revision-claude.yml)
+CHECK_PREVIEW = "preview"                                # job de docs/plantillas/preview/preview.yml
 TIEMPO_MAX_FUSION = 25 * 60                              # segundos esperando a que se fusione
 ESPERA_APARICION_CHECKS = 3 * 60                         # si el check no aparece: el CI no arrancó
 INTERVALO_SONDEO = 15
@@ -1372,7 +1374,8 @@ def id_de_run(link: str) -> str:
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
                    dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                    requeridos=CHECKS_REQUERIDOS,
-                   al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None) -> str:
+                   al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None,
+                   al_ver_checks: Optional[Callable[[list], None]] = None) -> str:
     """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
 
     - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
@@ -1412,6 +1415,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
         transcurrido = reloj() - inicio
         if isinstance(checks, list):
+            if al_ver_checks:
+                al_ver_checks(checks)
             resultado, problemas = clasificar_checks(checks, requeridos)
             if resultado == "fallo":
                 enlaces = ", ".join(f"{c.get('name')}: {c.get('link') or '(sin enlace)'}" for c in problemas)
@@ -1445,7 +1450,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
 
 
 def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
-                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None) -> str:
+                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
+                        avisar_preview: Optional[Callable] = None) -> str:
     """Activa el auto-merge (GitHub fusiona cuando «tests» pasa) y espera. Devuelve el SHA del merge.
 
     - Solo usa --auto si la ruleset de main exige los checks: con gh >= 2.x, `--auto` sobre un PR
@@ -1526,14 +1532,19 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
         else:
             log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
-        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar)
+        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar,
+                              al_ver_checks=avisar_preview)
     except ErrorCambiosPedidos:
+        if avisar_preview:
+            avisar_preview()
         raise  # el PR sigue abierto: lo corrige el bucle de publicar() (ni cierre ni borrado de rama)
     except Exception as e:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
         if isinstance(datos, dict) and estado_pr(datos) == "fusionado":
             log(f"{e} — pero el PR {url_pr} ya está fusionado: sigo.")
             return (datos.get("mergeCommit") or {}).get("oid", "")
+        if avisar_preview:
+            avisar_preview()  # antes de cerrar el PR (borra la preview) o bloquear el ticket
         if (isinstance(datos, dict) and estado_pr(datos) == "abierto" and not isinstance(e, ErrorCI)
                 and datos.get("reviewDecision") == "CHANGES_REQUESTED"):
             # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
@@ -2982,14 +2993,45 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     return nueva, url_pr
 
 
+def avisador_preview(clave: str, url_pr: str, cwd: Path) -> Optional[Callable]:
+    """ARQ-95: función que comenta en Jira la URL de la preview (una vez) cuando el check «preview»
+    del PR está en verde; None si el proyecto no tiene preview. Nunca interrumpe la fusión."""
+    try:
+        url = config_proyecto.url_preview(proyecto_de(clave), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
+    except Exception as e:
+        log(f"Sin preview para {clave}: {e}")
+        return None
+    if not url:
+        return None
+    avisado = False
+
+    def avisar(checks: Optional[list] = None) -> None:
+        nonlocal avisado
+        if avisado:
+            return
+        try:
+            if checks is None:  # salidas en las que no se han leído los checks
+                checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=cwd),
+                                    "la preview")
+            if any(c.get("name") == CHECK_PREVIEW and c.get("bucket") == "pass" for c in checks or []):
+                avisado = True
+                comentar_info(clave, f"Preview del PR {url_pr}: {url}")
+        except Exception as e:
+            log(f"No pude avisar de la preview de {url_pr} (se sigue): {e}")
+
+    return avisar
+
+
 def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     """fusionar_con_puerta con hasta VUELTAS_REVISOR vueltas del programador si el revisor pide cambios.
     Cada vuelta: hallazgos de la review → programador (mismo worktree) → push SIN --force a la misma
     rama → de nuevo la puerta con el SHA nuevo. Tras agotarlas, ErrorRevisionRechaza: el PR sigue abierto."""
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    aviso = avisador_preview(t["clave"], url_pr, ruta) if "clave" in t else None
+    extra = {"avisar_preview": aviso} if aviso else {}
     for vuelta in range(VUELTAS_REVISOR + 1):
         try:
-            sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama)
+            sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama, **extra)
             t.pop("pr_abierto", None)
             return sha_merge
         except ErrorCambiosPedidos as e:

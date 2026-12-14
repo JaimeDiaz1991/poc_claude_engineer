@@ -109,3 +109,34 @@ def test_modo_ninguna_sin_publicar_yml_solo_etiqueta_y_publica_release(tmp_path,
     d._publicar_lo_fusionado({"clave": "ARQ-1", "resumen": "r"}, tmp_path, "rama", "1.0.0", "url", "a" * 40)
     assert any(a[:3] == ("gh", "release", "create") for a in llamadas)
     assert not any(str(a[0]).endswith(".sh") for a in llamadas)
+
+
+class TestPreview:
+    """ARQ-95: preview por PR."""
+
+    def proyecto(self, **extra):
+        return cp.validar({
+            "jira": {"sitio": "https://x.atlassian.net", "board": "B"},
+            "proyectos": [{"clave": "AB", "repo": ".", **extra}]}).proyectos[0]
+
+    def test_desactivada_por_defecto(self):
+        p = self.proyecto(web="https://w.sub.workers.dev")
+        assert p.preview is False
+        assert cp.url_preview(p, 3) == ""
+
+    def test_url_del_pr(self):
+        p = self.proyecto(web="https://w.sub.workers.dev/", preview=True)
+        assert cp.url_preview(p, 12) == "https://w-pr-12.sub.workers.dev"
+
+    @pytest.mark.parametrize("extra", [
+        {"preview": "si", "web": "https://w.sub.workers.dev"},
+        {"preview": True},
+        {"preview": True, "web": "https://ejemplo.com"},
+        {"preview": True, "web": "https://w.sub.workers.dev/ruta"},
+    ])
+    def test_rechaza(self, extra):
+        with pytest.raises(cp.ErrorProyecto):
+            self.proyecto(**extra)
+
+    def test_config_real(self):
+        assert {p.clave: p.preview for p in cp.cargar().proyectos} == {"ARQ": False, "BOLO": True}

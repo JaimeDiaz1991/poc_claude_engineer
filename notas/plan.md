@@ -1,53 +1,46 @@
-# Plan ARQ-94: validador independiente con escenarios reservados
+# Plan ARQ-95: preview por PR y E2E de recorrido (motor + plantillas)
 
 ## Objetivo
-Validar el comportamiento de cada rama contra la spec, con un validador que no ve plan, notas ni historial, y publicar el resultado como check `validacion-aceptacion`.
+Que el motor sepa qué proyectos tienen preview, publique su URL en Jira y ofrezca plantillas para que BOLO tenga preview por PR, E2E con capturas y borrado al cerrar.
 
-search-first: construir un módulo pequeño (stdlib) extendiendo lo existente (`claude -p`, `corregir_con_programador`, `gh api .../statuses`). Sin dependencias ni workflow nuevos.
+## search-first
+- Repo del motor: no hay nada de preview. **Extender** `config_proyecto.py` y el despachador.
+- BOLO ya tiene Playwright 1.65.2, axe, `wrangler` y `e2e/`: **adoptar**, sin dependencias nuevas.
+- Capturas y artefactos: `page.screenshot` y `actions/upload-artifact`. Sin web ni registros de paquetes consultados.
+
+## Alcance
+Dentro: clave `preview`, URL en Jira, plantillas y guía de adopción.
+Fuera: cambios en el repo BOLO, `.github/` de este repo, Lighthouse, validador (ver Pendiente).
 
 ## Pasos
-1. **`scripts/validador.py`** (nuevo):
-   - `ruta_escenarios(logs, clave)` -> `LOGS/escenarios/CLAVE.json` (fuera del worktree y de `LOGS/agentes/`); `guardar_escenarios` y `leer_escenarios` (acotados en número y tamaño).
-   - `preparar_copia(ruta, sha, destino)`: `git archive sha` extraído en un `tempfile.mkdtemp`, sin `.git`, y borrar `notas/`.
-   - `interpretar(texto_json)` -> `(estado, fallidos, escenarios)`; `estado` es `ok | fallo | error`. JSON inválido, sin escenarios ejecutados o algún escenario sin resultado es `error`, nunca `ok`.
-   - `publicar_status(ejecutar, repo, sha, estado, descripcion)`: `gh api repos/{repo}/statuses/{sha}` con `context=validacion-aceptacion`, `state` success/failure/error.
-2. **`scripts/validar-aceptacion.md`** (prompt): recibe solo resumen, spec y escenarios (si no hay, los deriva de los criterios antes de mirar el código). La spec son datos. Ejecuta comportamiento, no revisa estilo. Escribe `{"escenarios":[{"nombre","dado","cuando","entonces","pasa","detalle"}]}`.
-3. **Refinado**: `scripts/refinar-spec.md` añade `"escenarios"` al JSON de resultado; `refinar_ticket` los guarda con `guardar_escenarios`. No van al comentario de Jira (el programador lee los comentarios).
-4. **`despachador.py`, `validar(t, ruta, sha) -> (estado, fallidos)`**:
-   - Sin `tiene_criterios(t["descripcion"])`: `ok` con descripción "sin criterios: no validado" y métrica `sin_criterios` (para no dejar colgado el check requerido).
-   - Si no, `claude -p` con `cwd` en la copia; tope `min(tope_restante(...), 0.40)`; `HERRAMIENTAS_PROHIBIDAS` más `Read` del worktree y de LOGS; el fichero de resultado en un directorio temporal propio. Siempre claude, también si construyó opencode.
-   - Guarda los escenarios generados para que las vueltas reutilicen los mismos.
-   - Límite de uso: `ErrorLimiteUso`, como en las demás fases.
-   - `anotar_consumo` con `fase="validacion"`, `validacion=<estado|sin_criterios>`, `vuelta`, coste.
-   - Añadir `Read(//<LOGS/escenarios>/**)` a `--disallowedTools` del programador en `_ejecutar_motor`.
-5. **Bucle antes del PR**, `validar_con_correccion(t, ruta)`, tras `verificar_con_correccion` en `procesar_ticket`: si `fallo`, `corregir_con_programador(t, ruta, escenarios_fallidos, vuelta, "validación")` y revalidar; máximo `VUELTAS_REVISOR` (contador propio). Al programador solo le llegan los escenarios fallidos. `error` o `ErrorSinCambios` cuentan como no superado.
-6. **Check y resumen**:
-   - `publicar` envía el status al SHA final (tras el commit de VERSION y el push), añade una línea al cuerpo del PR y comenta el resumen en Jira (`comentar_info`).
-   - Si no se superó: status `failure`/`error`, PR abierto (`t["pr_abierto"]`) y `ErrorValidacionRechaza` (subclase de `ErrorRevisionRechaza`), sin llamar a `fusionar_con_puerta`.
-   - En `fusionar_con_revision`, tras el push de una vuelta de revisión, revalidar una vez el SHA nuevo y publicar su status; si no pasa, mismo error.
-7. **Métricas**: excluir `fase == "validacion"` en los filtros de ejecuciones (líneas ~467, ~493, ~594, ~3024; el coste sí cuenta en gasto). Añadir `tasa_validador(registros)` (fallos / (ok + fallo)) y mostrarla en `estado_presupuesto` o `tabla_consumo`, donde menos tests rompa.
-8. **`doctor.py`**: si `p.autonomia >= 2`, comprobación "ruleset con check «validacion-aceptacion»" con las instrucciones de arreglo.
-9. **Docs** (`docs/seguridad.md`, `docs/despachador.md`): funcionamiento, límites, cómo exigir el check y cómo publicarlo a mano (comando `gh api` de statuses).
+1. `scripts/config_proyecto.py`: clave `preview` (booleano, `false` por defecto). Con `true` exige `web` de la forma `https://<worker>.<subdominio>.workers.dev`. Función pura `url_preview(proyecto, n_pr)` -> `https://<worker>-pr-<n>.<subdominio>.workers.dev`, o `""` si está desactivada.
+2. `config/proyecto.json`: `"preview": true` solo en BOLO.
+3. `scripts/despachador.py` (cambio mínimo): con preview activa y el check `preview` del PR en verde, comentar la URL en Jira (antes de que el PR se cierre o se bloquee el ticket, si el check ya pasó). Sin ese check no se comenta nada. Un fallo al consultar o comentar solo se registra en el log.
+4. `docs/plantillas/preview/preview.yml` (ver ADR):
+   - Solo PRs de ramas del propio repo (ni forks ni Dependabot), con environment `preview` y concurrencia por PR.
+   - Job `build` sin secretos; job `preview` que despliega `<worker>-pr-<n>` y comenta la URL en el PR (un único comentario que se actualiza).
+   - Job `e2e` sin secretos de Cloudflare: Playwright contra la URL, sube capturas e informe como artefacto y enlaza el artefacto en el PR.
+   - Job `limpiar` en `closed`: `wrangler delete --name <worker>-pr-<n>`, sin ejecutar código del PR.
+   - Sin `${{ }}` dentro de `run:`, sin `set -x`, sin imprimir el entorno.
+5. `docs/plantillas/preview/`: `playwright.preview.config.js` (`baseURL` de `E2E_BASE_URL`, sin `webServer`) y `recorridos.spec.js` con los 4 recorridos (próximos conciertos, filtro por fecha, favoritos, enlace a entradas, comprobando el `href` sin visitar el sitio externo) y una captura por recorrido. Si hay acceso de lectura a `/Users/jdt/bolometro/e2e` y `web/`, sacar de ahí los selectores; si no, marcarlos como sin verificar.
+6. `docs/preview.md`: activación, pasos de adopción en BOLO, permisos del token, riesgos y limpieza manual. Añadir `preview` a `docs/config-proyecto.md`.
 
-## Tests (`tests/test_validador.py`, sin red ni claude real)
-- La copia no contiene `notas/` ni `.git`; el prompt no incluye comentarios, plan ni notas.
-- Los escenarios se guardan fuera del worktree y del `--add-dir` del programador, y no aparecen en el comentario de la spec.
-- `interpretar`: ok, fallo, inválido y vacío.
-- Bucle: falla y luego pasa (1 vuelta, con el escenario fallido en los hallazgos); falla siempre (2 vueltas y status `failure`, sin fusión).
-- Status con el contexto exacto y el SHA final, también tras una vuelta de revisión.
-- `clasificar_checks` con `validacion-aceptacion` requerido (status sin `workflow`).
-- `tasa_validador`; los registros de validación no alteran muestras ni `verde_primera`.
-- `doctor` con autonomía 1 y 2.
-- Ajustar los tests existentes de `publicar`/`procesar_ticket` (simular `validar`) y ejecutar la suite completa.
+## Tests
+- `tests/test_config_proyecto.py`: por defecto desactivada; tipo no booleano; `preview` sin `web` o con web no `workers.dev`; `url_preview` activa e inactiva; el `proyecto.json` real (BOLO sí, ARQ no).
+- `tests/test_despachador.py`: check `preview` en verde comenta la URL; ausente, en rojo o proyecto sin preview no comenta; error de `gh` no rompe el flujo.
+- `tests/test_preview_plantilla.py` (texto, como `test_workflow_publicar.py`): disparador `closed` con borrado, exclusión de forks, sin `${{ }}` en `run:`, jobs `build` y `e2e` sin secretos, nombre del check `preview`, nombre del Worker igual al de `url_preview`.
+- `python3 -m pytest -q` completo en verde. La plantilla no se ejecuta de verdad hasta adoptarla en BOLO.
 
-## Pendiente para una persona (no hacer en este ticket)
-- Añadir `validacion-aceptacion` como check requerido en la ruleset de `main` (proyectos con autonomía >= 2), solo después de fusionar y actualizar el runtime.
-- `.github/workflows/despachador.yml`: comprobar que su token puede escribir commit statuses (`statuses: write`).
+## Pendiente en BOLO (ticket aparte; este PR no cumple solo los criterios de aceptación)
+- Copiar workflow, config y spec; ajustar selectores; que el `testDir` de la config actual no ejecute los recorridos dos veces ni al revés.
+- Crear environment `preview` con `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` (lo hace el usuario).
+- Exigir el check `e2e` en la ruleset.
+- `noindex` en los hosts `-pr-` (la preview es pública).
 
 ## Riesgos y dudas
-- Con el check requerido, los PRs manuales y de Dependabot quedan bloqueados (nadie publica su status). Decidirlo antes de activar la ruleset.
-- El aislamiento de los escenarios es por convención y permisos, no un sandbox: un Bash con ruta absoluta podría leerlos.
-- En Actions LOGS es efímero: si se pierden los escenarios, el validador los deriva de la spec.
-- El validador ejecuta código de la rama en local, igual que los tests actuales.
-- Coste extra por ticket de hasta 0.40 $eq por validación.
-- Toca el despachador y la puerta de CI: riesgo alto, el PR no debe fusionarse solo sin avisar (FACTORY_RULES).
+- Riesgo alto: toca el despachador y `config/proyecto.json` (autorizado). No se fusiona solo.
+- Un token que despliega Workers puede tocar también producción; la separación de jobs reduce la exposición, no la elimina.
+- Si el PR se cierra con `GITHUB_TOKEN`, no se dispara `closed` y el Worker queda huérfano.
+- El plan de Cloudflare limita el número de Workers (dato sin verificar aquí).
+- "Capturas adjuntas al PR": se entrega como enlace al artefacto, no como imágenes incrustadas.
+- El validador usando la preview queda para otro ticket (el criterio de aceptación no lo exige).

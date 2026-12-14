@@ -1577,3 +1577,53 @@ class TestAlternanciaProyectos(unittest.TestCase):
                  mock.patch.object(d, "dependencias_textuales_pendientes", return_value=[]):
                 r = d.siguiente_ticket([self.reg("ARQ-0")], solo_opencode=True)
         self.assertEqual(r["clave"], "BOLO-1")
+
+
+# --- ARQ-95: preview por PR ----------------------------------------------------------------
+class TestAvisoPreview(unittest.TestCase):
+    def setUp(self):
+        proyecto = d.Proyecto("BOLO", Path("."), "https://w.sub.workers.dev", preview=True)
+        self.comentarios = []
+        for parche in (mock.patch.object(d, "proyecto_de", lambda clave: proyecto),
+                       mock.patch.object(d, "comentar", lambda c, t: self.comentarios.append((c, t))),
+                       mock.patch.object(d, "log", lambda m: None)):
+            parche.start()
+            self.addCleanup(parche.stop)
+
+    def aviso(self):
+        return d.avisador_preview("BOLO-1", URL_PR, Path("."))
+
+    def test_check_en_verde_comenta_la_url_una_vez(self):
+        avisar = self.aviso()
+        avisar([check("pass", "preview")])
+        avisar([check("pass", "preview")])
+        self.assertEqual(self.comentarios, [("BOLO-1", f"Preview del PR {URL_PR}: https://w-pr-7.sub.workers.dev")])
+
+    def test_ausente_en_rojo_o_pendiente_no_comenta(self):
+        avisar = self.aviso()
+        for checks in ([], [check("pass")], [check("fail", "preview")], [check("pending", "preview")]):
+            avisar(checks)
+        self.assertEqual(self.comentarios, [])
+
+    def test_sin_checks_leidos_los_consulta(self):
+        with mock.patch.object(d, "sh_resultado", lambda *a, **k: checks_json(check("pass", "preview"))):
+            self.aviso()()
+        self.assertEqual(len(self.comentarios), 1)
+
+    def test_error_al_consultar_no_rompe(self):
+        def falla(*a, **k):
+            raise RuntimeError("sin red")
+        with mock.patch.object(d, "sh_resultado", falla):
+            self.aviso()()
+        self.assertEqual(self.comentarios, [])
+
+    def test_proyecto_sin_preview(self):
+        with mock.patch.object(d, "proyecto_de", lambda c: d.Proyecto("ARQ", Path("."), "https://w.sub.workers.dev")):
+            self.assertIsNone(self.aviso())
+
+    def test_esperar_fusion_entrega_los_checks(self):
+        vistos, reloj = [], Reloj()
+        ej = EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass", "preview"), check("pass"))])
+        d.esperar_fusion(URL_PR, Path("."), ejecutar=ej, dormir=reloj.dormir, reloj=reloj,
+                         al_ver_checks=vistos.append)
+        self.assertEqual([c["name"] for c in vistos[0]], ["preview", "tests"])
