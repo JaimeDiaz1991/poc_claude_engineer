@@ -1,42 +1,47 @@
-# Plan ARQ-181: con motor opencode no aplicar el presupuesto ni el límite de uso de Claude
+# Plan ARQ-182: elegir el motor del despachador desde la Oficina
 
-> **Nota tras la revisión (vuelta 1):** no se reutiliza `nitro`; la implementación usa un parámetro propio `sin_cuota_claude` que mantiene `espera_por_fallos` (descanso tras fallo y corte por 3 fallos). Donde el plan dice lo contrario, manda esto.
+**Objetivo:** que la Oficina cambie con un clic el motor del despachador (claude u opencode) mediante la señal `logs/motor`, que el despachador lee al arrancar cada pasada si no hay `DESPACHADOR_MOTOR`.
 
+Talla S. Search-first: no hace falta nada externo. Se **extiende** lo que ya hay: `motor_de`/`MOTORES`/`OLLAMA_URL` en el despachador, el patrón `/nitro` (`peticion_local_valida`, `MAX_CUERPO`, 400 si el cuerpo no es válido) y el botón Nitro (`aria-pressed`) en la web. ADR: `notas/adr-ARQ-182.md`.
 
-## Objetivo
-Con `DESPACHADOR_MOTOR=opencode`, `main()` elige y encadena tickets XS/S sin mirar presupuesto, cuota real ni pausa por límite de uso de Claude, manteniendo pausa manual, franjas, sesión interactiva, Ollama, tallas, bloqueos y dependencias; con motor `claude` nada cambia.
+## Comprobaciones previas (hechas)
+- launchd ejecuta `~/agentes-lab-runtime/scripts/despachador.py` (tag publicado) con `DESPACHADOR_LOGS=~/agentes-lab/logs` (`scripts/despachador.plist`). La oficina usa `RAIZ/logs` (= `~/agentes-lab/logs` si se lanza desde el repo principal). **Comparten logs/**, así que `logs/motor` funciona para ambos. El plist no define `DESPACHADOR_MOTOR`, así que el fichero manda en las pasadas de launchd y en «Despertar» (`launchctl kickstart`).
+- En los tests `DESPACHADOR_LOGS` apunta a un tmp (`tests/conftest.py`), así que ningún test ve un `logs/motor` real.
 
-## Search-first
-Extender: ya existe el mecanismo (`nitro=True` en `siguiente_ticket`/`cabe` y `con_limite` en `motivo_de_pausa`). Sin dependencias ni helpers complejos. Sin ADR (no hay contrato ni formato nuevo).
+## Decisión de diseño (fuente única)
+`motor_de(env)` se queda **puro** (solo lee `env`; los ~26 usos en tests siguen igual). Se añade `resolver_motor(env, ruta=None) -> str` que aplica la precedencia variable > fichero > `claude` y lanza `ValueError` si el valor del fichero no está en `MOTORES`. `main()` lo llama **una vez** al principio de la pasada y exporta el resultado a `os.environ["DESPACHADOR_MOTOR"]`; así todos los `motor_de(os.environ)` existentes (siguiente_ticket, sin_limites_claude, lanzar agente, registro de consumo) ven el mismo valor sin tocar cada llamada, y los hijos (`claude -p`/opencode) lo heredan. Cada pasada de launchd es un proceso nuevo, así que el cambio vale desde la siguiente pasada. Descartado que `motor_de` lea el fichero: obligaría a aislar el fichero en todos los tests y el motor podría cambiar a mitad de pasada.
 
-## Pasos (todo en `scripts/despachador.py`, en `main()` salvo el 1)
-1. Helper pequeño junto a `motor_de`:
-   `def sin_limites_claude(env) -> bool: return motor_de(env) == "opencode"` (docstring: ARQ-181, opencode cuesta 0).
-2. En `main()`, tras cargar `config`, calcular `local = sin_limites_claude(os.environ)` (`motor_de` puede lanzar ValueError; no adelantarlo a antes de cargar la config, igual que ahora).
-3. Pausa por límite (líneas ~3256-3282): si `local` y `en_pausa`, poner `en_pausa = False` y loguear «Motor opencode: ignoro la pausa por límite de uso de Claude (hasta HH:MM).». El log «En pausa por límite de uso…» de la línea 3259 queda solo para motor claude (moverlo tras conocer el motor o condicionarlo). Así no se desvía a `intentar_con_opencode` y sigue la pasada normal. `motivo_de_pausa(config, momento, ahora)` se llama sin `con_limite`: pausa manual, franja y sesión interactiva siguen aplicando (verificado: solo mira el límite con `con_limite=True`).
-4. Presupuesto (línea ~3289): `nitro = nitro_activo() or local`; si `local` y no hay Nitro, loguear «Motor opencode: ignoro presupuesto y cuota de Claude». Se pasa a `siguiente_ticket(..., nitro=nitro, ...)`; el filtro XS/S (`elegibles_para_motor`), dependencias, `main` en rojo y definición de listo siguen dentro de `siguiente_ticket`, sin tocar.
-5. Comprobación de Ollama (línea ~3285): sin cambios; sigue antes de elegir.
-6. Encadenado ARQ-165 (líneas ~3322-3328): `motivo_de_pausa(..., con_limite=not local)` y `siguiente_ticket(..., nitro=nitro_activo() or local, ...)`. Manual, franja y sesión siguen cortando el encadenado.
-7. No tocar `anotar_consumo` ni el registro de consumo, `cabe`, `intentar_con_opencode` ni la ruta `solo_opencode` (ARQ-35 con motor claude igual).
-8. Opcional y barato: en `informe_estado` (`--estado`) añadir la línea «Motor: opencode (ignora presupuesto y límite de Claude)» o «Motor: claude». Solo si no rompe los tests de `--estado`; ante la duda, omitir.
-9. Docs:
-   - `docs/despachador.md`: en el párrafo «Motor alternativo (ARQ-51)» añadir que con opencode no se aplican presupuesto, cuota real ni pausa por límite de uso de Claude (al elegir ni al encadenar), y sí pausa manual, franjas, sesión interactiva, Ollama, tallas XS/S, bloqueos y dependencias; queda en el log. Ajustar la frase de encadenado (línea 56) con esa excepción.
-   - `docs/ritmo-y-presupuesto.md`: nota breve de que presupuesto, cuota y límite de uso son de Claude y no frenan a `DESPACHADOR_MOTOR=opencode` (coste 0, se sigue anotando en `consumo.jsonl`).
+## Pasos
+1. **despachador.py**: `MOTOR = LOGS / "motor"` junto a `NITRO`. Función `resolver_motor(env, ruta=None)`: si `env["DESPACHADOR_MOTOR"]` no está vacía → `motor_de(env)` (un valor inválido en la variable sigue fallando como hoy); si no, lee el fichero (`strip().lower()`); vacío o inexistente → `claude`; desconocido → `ValueError("logs/motor desconocido: …")`. Verificable con tests unitarios.
+2. **despachador.py `main()`**: tras tomar el cerrojo (antes de la lógica de pausa, línea ~3270; aplica también a `--simular`) llamar a `resolver_motor(os.environ)`; si `ValueError` → `log("Motor no válido en logs/motor: …; no arranco.")`, marcar la pasada como error con el mecanismo existente (`_marca`/`_PASADA`) y `return 1`. Si va bien → `os.environ["DESPACHADOR_MOTOR"] = motor` y, solo si no es el defecto, `log(f"Motor: {motor} (logs/motor)")`. Opcional y barato: lo mismo en `--estado` para que muestre el motor efectivo.
+3. **oficina.py**: `MOTOR = RAIZ / "logs" / "motor"`, `MOTORES = ("claude", "opencode")`, `OLLAMA_URL = "http://127.0.0.1:11434/api/version"` (comentario «igual que scripts/despachador.py»; la oficina no importa el despachador).
+   - `leer_motor(ruta=None) -> str`: el `DESPACHADOR_MOTOR` del entorno de la oficina NO se usa (no es el del despachador); fichero válido → su valor; inexistente o vacío → `claude`; inválido → `"invalido"` (la web lo muestra como aviso).
+   - `cambiar_motor(motor, ruta=None)`: `ValueError` si no está en `MOTORES`; `claude` → `unlink(missing_ok=True)`; `opencode` → escritura atómica (`ruta.with_name(ruta.name + ".tmp")` + `os.replace`), creando `logs/` si falta.
+   - `ollama_responde(abrir=urllib.request.urlopen) -> bool` con timeout 1 s, cacheado 30 s en `_cache` como Jira (que el sondeo de la web no se bloquee en cada petición).
+   - `estado()`: añadir en `despachador` las claves `"motor": leer_motor()` y `"ollama": bool`.
+4. **oficina.py `Manejador`**: añadir `/motor` a la lista de rutas POST (pasa por `peticion_local_valida` → 403 si no es local). `_motor()` copia `_nitro`: cuerpo ≤ `MAX_CUERPO`, JSON dict con `motor` str en `MOTORES`, si no 400; llama `cambiar_motor` y responde `{"motor": m, "ollama": bool}`. Actualizar el docstring del módulo (ya no solo crea o borra `logs/nitro`).
+5. **oficina/index.html**: botón `#motor` junto a Nitro, `type="button"`, `aria-pressed="true"` cuando el motor es opencode, texto «Motor: Claude» / «Motor: opencode (local)», `title` explicativo y mismos estilos de foco (`:focus-visible`) que `#nitro`. Al pulsar: POST `/motor` con `X-Oficina: 1`; si se va a opencode y `ds.ollama` es false, `confirm("Ollama no responde…")` antes. Div `#avisomotor` (patrón `#avisonitro`) visible si `motor==="opencode" && !ollama` o `motor==="invalido"`. Anunciar el cambio en `#estado` (región viva existente) como hace Nitro. El texto accesible no debe depender de emojis.
+6. **docs/despachador.md**: sección corta «Motor (Claude u opencode)»: precedencia variable > `logs/motor` > claude, botón de la oficina, `echo opencode > logs/motor` / `rm logs/motor`, valor inválido = no arranca y queda en el log, aviso de Ollama, y que launchd solo lo aplica cuando el runtime se actualiza a una versión publicada que lo incluya.
 
-## Tests (en `tests/test_opencode_motor.py`)
-Patrón de `TestMainOllamaCaido` (`mock.patch.multiple` con LOGS/PAUSA/CONSUMO en tmp, `config_despachador.cargar`, `horarios`, `ollama_responde=True`, `cargar_token`, `proponer_tallas`, `recoger_huerfanos`, `publicar_lecciones`, `log`).
-1. `test_opencode_ignora_presupuesto`: motor opencode, argv `--simular`, `nitro_activo=False`; `siguiente_ticket` mockeado → llamado con `nitro=True` (`escribir_salida` y `estado_presupuesto` mockeados). Mejor aún, variante con `siguiente_ticket` real, `api` falso (cola `talla-s`) y `freno_cuota` devolviendo freno → devuelve el ticket.
-2. `test_claude_respeta_presupuesto`: igual con motor claude → `nitro=False` (o, con freno, no hay ticket).
-3. `test_opencode_ignora_pausa_por_limite`: `PAUSA` con hora futura (formato de `leer_pausa`), sin `--simular`, motor opencode → `intentar_con_opencode` NO llamado, `siguiente_ticket` sí (devuelve None); el log menciona la pausa ignorada.
-4. `test_claude_con_pausa_por_limite_va_a_alternativa`: mismo escenario con motor claude → `intentar_con_opencode` llamado y `siguiente_ticket` no.
-5. `test_opencode_respeta_pausa_manual_y_franja`: `pausa_manual` con fecha o `en_franja=False` → `siguiente_ticket` no se llama.
-6. Encadenado: `procesar_ticket` → `(0, True)`; mock de `motivo_de_pausa` y assert de `con_limite=False` con opencode y `True` con claude (y `nitro=True` en el segundo `siguiente_ticket` con opencode).
-7. Suite completa en verde: `python3 -m pytest -q`.
-
-Comprobación manual (HECHO CUANDO): `DESPACHADOR_MOTOR=opencode python3 scripts/despachador.py --simular` con presupuesto agotado propone un XS/S (necesita Jira; sin red lo cubre el test 1).
+## Tests
+- `tests/test_opencode_motor.py`:
+  - `resolver_motor({}, ruta_inexistente) == "claude"`; fichero `opencode\n` → `opencode`; fichero vacío → `claude`.
+  - La variable manda: `{"DESPACHADOR_MOTOR": "claude"}` con fichero `opencode` → `claude` (y al revés).
+  - Fichero `gpt` → `ValueError`.
+  - `main()` con fichero inválido (monkeypatch de `despachador.MOTOR`, `delenv DESPACHADOR_MOTOR`, `sys.argv` con `--simular`): devuelve 1, el log contiene «logs/motor» y no se busca ticket (stub de `siguiente_ticket` que falla si se llama).
+  - `main()` con fichero `opencode` y sin variable deja `os.environ["DESPACHADOR_MOTOR"] == "opencode"` (usar `monkeypatch.delenv/setenv` para no contaminar otros tests).
+- `tests/test_oficina.py`:
+  - `cambiar_motor("opencode", tmp)` escribe `opencode`; `cambiar_motor("claude", tmp)` borra; valor inválido → `ValueError` sin tocar el fichero; no queda `.tmp`.
+  - `leer_motor`: inexistente → claude; inválido → `invalido`.
+  - `ollama_responde` con opener falso que lanza `URLError` → False; que responde → True.
+  - HTTP (patrón de los tests de `/nitro`): POST `/motor` válido → 200 y fichero; `{"motor":"x"}`, sin cuerpo o JSON roto → 400; sin `X-Oficina` o Host no local → 403; `/estado.json` incluye `despachador.motor` y `despachador.ollama` (Ollama stubbeado).
+  - HTML: `index.html` contiene `id="motor"`, `type="button"`, `aria-pressed` y `fetch("/motor"` (como los tests existentes del botón Nitro, si los hay).
+- Suite completa: `python3 -m pytest -q`.
 
 ## Riesgos y dudas
-- `nitro=True` en `cabe` también se salta el descanso entre tickets y la espera por fallos seguidos. Es lo que pide el ticket («como el modo Nitro»); anotarlo en el resumen. `TICKETS_POR_PASADA` y `PASADA_MAX` acotan una racha de fallos rápidos.
-- `motor_de` lanza ValueError con un motor desconocido: no cambiar el punto en que se llama.
-- Hoy `en_pausa` también evita `proponer_tallas`; con opencode ahora se proponen tallas en esa situación (estimación heurística, sin Claude). Aceptable.
-- Toca el despachador: riesgo alto según FACTORY_RULES (no se fusiona solo); avisarlo en el resumen.
+- **Runtime**: el cambio solo surte efecto en launchd cuando el runtime se mueva al tag publicado; hasta entonces el botón escribe el fichero pero el despachador viejo lo ignora. Documentarlo.
+- **Oficina lanzada desde otra copia** (worktree o runtime): su `RAIZ/logs` no sería el del despachador. Hoy pasa igual con `nitro`; no se cambia aquí (conservador), se anota en la doc.
+- Exportar a `os.environ` dentro de `main()` contamina el proceso de tests: los tests de `main` deben usar `monkeypatch` para el entorno.
+- `ollama_responde` en `/estado.json`: timeout corto + caché para no ralentizar la web; si Ollama tarda más de 1 s se verá como «no responde» (es un aviso, no un bloqueo).
+- Riesgo de fusión: toca el despachador → riesgo alto según `FACTORY_RULES.md` (no se fusiona solo); avisarlo en el resumen.
+- Seguridad: `/motor` hereda la defensa de `/nitro` (loopback + Host + cabecera propia que fuerza preflight CORS); el valor escrito sale de una lista blanca, nunca del cuerpo tal cual.
