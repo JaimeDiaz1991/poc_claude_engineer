@@ -2879,6 +2879,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                             "escenarios": escenarios}, ensure_ascii=False)
         prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
                   + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")
+        if t.get("preview_url"):
+            prompt += f"\n## Preview\n\n{t['preview_url']}\n"
         log_agente = LOGS / f"{t['clave']}-validacion-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
         t.setdefault("logs_extra", []).append(log_agente)
         # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
@@ -2937,6 +2939,42 @@ def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable
             return
 
 
+INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
+
+
+def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
+                           dormir: Callable = time.sleep) -> None:
+    """ARQ-95: con la preview desplegada, repite la validación ya superada pasándole su URL (escenarios de
+    interfaz). Solo puede endurecer el veredicto: sin preview o sin respuesta se mantiene el anterior."""
+    if t.get("validacion") != "ok" or not tiene_criterios(t.get("descripcion")):
+        return
+    nota = t.get("validacion_nota", "")
+    try:
+        url = config_proyecto.url_preview(proyecto_de(t["clave"]), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
+        if not url:
+            return
+        for _ in range(INTENTOS_PREVIEW):
+            checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=ruta),
+                                "la preview")
+            estado = next((c.get("bucket") for c in checks or [] if c.get("name") == CHECK_PREVIEW), None)
+            if estado in ("pass", "fail", "cancel", "skipping"):
+                break
+            dormir(PAUSA_PREVIEW)
+        if estado != "pass":
+            log(f"Sin preview en verde para {url_pr}: se mantiene la validación sin ella")
+            return
+        t["preview_url"] = url
+        estado = validar(t, ruta, sha)[0]
+        if estado == "fallo":
+            t["validacion"] = estado
+            return
+    except Exception as e:
+        log(f"No pude validar contra la preview de {url_pr} (se mantiene el veredicto): {e}")
+    finally:
+        t.pop("preview_url", None)
+    t["validacion_nota"] = nota
+
+
 def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -> None:
     """Publica el check en `sha` y lo resume en Jira. Si no se superó, deja el PR abierto y lanza."""
     estado, nota = t["validacion"], t.get("validacion_nota", "")
@@ -2978,7 +3016,9 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
     if "validacion" in t:
-        publicar_validacion(t, ruta, rama, url_pr, sh("git", "rev-parse", "HEAD", cwd=ruta))
+        sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+        validar_contra_preview(t, ruta, url_pr, sha)
+        publicar_validacion(t, ruta, rama, url_pr, sha)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
     sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
@@ -3055,6 +3095,7 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
             if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
                 t["pr_abierto"], t["vuelta_validacion"] = (url_pr, rama), vuelta + 1
                 t["validacion"] = validar(t, ruta, sha)[0]
+                validar_contra_preview(t, ruta, url_pr, sha)
                 publicar_validacion(t, ruta, rama, url_pr, sha)
         except ErrorRevisionRechaza:
             t["pr_abierto"] = (url_pr, rama)  # petición de cambios vigente sin veredicto: el PR sigue abierto

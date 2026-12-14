@@ -4,6 +4,10 @@ Con `"preview": true` en `config/proyecto.json` (exige `web` = `https://<worker>
 despachador comenta en Jira la URL `https://<worker>-pr-<n>.<subdominio>.workers.dev` cuando el check `preview`
 del PR está en verde. El motor no despliega nada: lo hace el workflow del repo del producto.
 
+El validador de aceptación recibe esa URL: tras abrir el PR, si la validación previa pasó, el despachador espera
+(hasta 10 min) al check `preview` y la repite contra la preview. Un fallo deja el PR abierto y bloquea el ticket; sin
+preview o sin veredicto se mantiene el resultado anterior. La repetición consume presupuesto del ticket.
+
 ## Adopción (BOLO)
 
 1. Copiar `docs/plantillas/preview/preview.yml` a `.github/workflows/preview.yml` y ajustar `WORKER` y `URL`.
