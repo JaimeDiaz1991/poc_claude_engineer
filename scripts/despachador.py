@@ -118,6 +118,7 @@ import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
+import senales  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -3163,6 +3164,62 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     else:
         log("Sin publicar.yml ni job deploy: etiqueto y despliego desde el Mac (scripts/publish.sh o publicar.sh)")
         publicar_desde_el_mac(t, ruta, nueva, url_pr)
+    comprobar_produccion(t, ruta, nueva, modo)
+
+
+def cloudflare_de(clave_proyecto: str) -> dict:
+    return next((dict(p.cloudflare) for p in CONFIG_PROYECTO.proyectos if p.clave == clave_proyecto), {})
+
+
+def es_worker(cf: dict, ruta: Path) -> bool:
+    return bool(cf.get("worker") or cf.get("carpeta") or any(
+        (ruta / f"wrangler.{ext}").is_file() for ext in ("jsonc", "json", "toml")))
+
+
+def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
+    """ARQ-97: prueba de humo del Worker recién publicado; si falla, senales hace el rollback."""
+    prefijo = t["clave"].split("-")[0]
+    proyecto = TODOS_LOS_PROYECTOS.get(prefijo)
+    if not proyecto or not proyecto.web or modo in ("ninguna", "script"):
+        return
+    cf = cloudflare_de(prefijo)
+    if not es_worker(cf, ruta):
+        return
+    estado, detalle = senales.tras_despliegue(
+        t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
+        api=api, comentar=comentar, proyectos=list(TODOS_LOS_PROYECTOS))
+    if estado == "fallo":
+        raise ErrorPublicacion(detalle)
+    if estado == "inconcluso":
+        try:
+            comentar_info(t["clave"], f"Aviso: no pude comprobar {proyecto.web} tras publicar v{nueva} "
+                                      f"(sin respuesta: {detalle}). No se hace rollback; compruébalo a mano.")
+        except Exception as e:  # la publicación fue bien: el aviso no la convierte en fallo
+            log(f"No pude avisar en {t['clave']}: {senales.sanear(e)}")
+
+
+def revisar_senales() -> None:
+    """ARQ-97: errores de producción, scrapers, buzón y despliegues manuales. Nunca interrumpe la pasada."""
+    try:
+        workers = {}
+        for clave, p in TODOS_LOS_PROYECTOS.items():
+            # Sin worker configurado se toma el primer nombre del host (<worker>.<cuenta>.workers.dev)
+            host = urllib.parse.urlparse(p.web or "").hostname or ""
+            worker = cloudflare_de(clave).get("worker") or host.split(".")[0]
+            if worker:
+                workers[worker] = clave
+        senales.revisar(list(TODOS_LOS_PROYECTOS), workers, LOGS, api=api, env=os.environ,
+                        ahora=dt.datetime.now(dt.timezone.utc),
+                        repos={clave: p.repo for clave, p in TODOS_LOS_PROYECTOS.items()})
+        # En cada pasada (no cada hora): un publicar.yml a mano no pasa por comprobar_produccion
+        for clave, p in TODOS_LOS_PROYECTOS.items():
+            cf = cloudflare_de(clave)
+            if p.web and p.en_actions and es_worker(cf, p.repo):
+                senales.humo_manual(clave, p.web, p.repo, p.repo / cf.get("carpeta", ""), cf.get("worker", ""),
+                                    LOGS, api=api, proyectos=list(TODOS_LOS_PROYECTOS),
+                                    ahora=dt.datetime.now(dt.timezone.utc))
+    except Exception as e:
+        log(f"No pude revisar las señales de producción: {senales.sanear(e)}")
 
 
 def crear_tag_y_release(t: dict, ruta: Path, nueva: str, url_pr: str) -> None:
@@ -3542,6 +3599,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     cargar_token()
     if "--simular" not in sys.argv:
         recoger_huerfanos()
+        revisar_senales()
         publicar_lecciones(ahora)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
         _marca("pausa", f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
