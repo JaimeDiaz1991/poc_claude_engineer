@@ -19,7 +19,8 @@
       "clave": "BOLO",
       "autonomia": 1,
       "repo": "../bolometro",
-      "web": "https://bolometro.agentes-lab.workers.dev"
+      "web": "https://bolometro.agentes-lab.workers.dev",
+      "preview": true
     }
   ]
 }

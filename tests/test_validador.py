@@ -190,3 +190,24 @@ def test_refinado_sin_escenarios_borra_los_anteriores(tmp_path):
     validador.guardar_escenarios(tmp_path, "X-1", [{"nombre": "a"}])
     validador.guardar_escenarios(tmp_path, "X-1", [])
     assert validador.leer_escenarios(tmp_path, "X-1") == []
+
+
+@pytest.mark.parametrize("bucket,segundo,final", [("pass", "fallo", "fallo"), ("pass", "error", "ok"),
+                                                  ("fail", "fallo", "ok"), (None, "fallo", "ok")])
+def test_validar_contra_preview(monkeypatch, bucket, segundo, final):
+    t, urls = {**ticket(), "validacion": "ok", "validacion_nota": "previa"}, []
+    monkeypatch.setattr(d, "proyecto_de", lambda clave: {})
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda p, n: f"https://bolo-pr-{n}.x.workers.dev")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: ())
+    monkeypatch.setattr(d, "_leer_json", lambda *a: [{"name": "preview", "bucket": bucket}] if bucket else [])
+
+    def validar(t_, ruta, sha):
+        urls.append(t_["preview_url"])
+        t_["validacion_nota"] = "nueva"
+        return segundo, []
+
+    monkeypatch.setattr(d, "validar", validar)
+    d.validar_contra_preview(t, Path("/x"), "https://github.com/o/r/pull/7", "abc", dormir=lambda s: None)
+    assert t["validacion"] == final and "preview_url" not in t
+    assert urls == (["https://bolo-pr-7.x.workers.dev"] if bucket == "pass" else [])
+    assert t["validacion_nota"] == ("nueva" if final == "fallo" else "previa")
