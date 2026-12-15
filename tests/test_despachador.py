@@ -1197,14 +1197,27 @@ class TestEntornoAgente(unittest.TestCase):
             (ruta / "scripts").mkdir()
             (ruta / "scripts" / "prompt-agente.md").write_text("{clave} {resultado}")
             resultado = ruta / "res.json"
-            t = {"clave": "ARQ-1"}
+            t = {"clave": "ARQ-1", "rama": "test-branch"}
 
             def falso(*a, **kw):
-                resultado.write_text('{"resultado": "ok"}')
+                resultado.write_text('{"resultado": "ok", "plan": "plan de prueba"}')
+                almacen = d.traspasos.AlmacenEjecuciones(ruta / "logs")
+                puntero = almacen.raiz / "ARQ-1" / "incompleta.json"
+                estado = json.loads(puntero.read_text())
+                estado_path = puntero.parent / estado["execution_id"] / "estado.json"
+                plan = estado_path.parent / "plan.md"
+                plan.write_text("plan de prueba")
+                d.traspasos.checkpoint(estado_path, "planificada", plan)
+                d.traspasos.checkpoint(estado_path, "implementada")
+                hallazgos = estado_path.parent / "hallazgos.md"
+                hallazgos.write_text("APROBADO")
+                d.traspasos.checkpoint(estado_path, "revisada", findings_path=hallazgos)
+                d.traspasos.checkpoint(estado_path, "completada")
                 return mock.Mock(returncode=0)
 
             with mock.patch.dict(d.os.environ, self.ENV, clear=True), \
                     mock.patch.object(d, "CONSUMO", ruta / "consumo.jsonl"), \
+                    mock.patch.object(d, "LOGS", ruta / "logs"), \
                     mock.patch.object(d, "comentar"), \
                     mock.patch.object(d.subprocess, "run", side_effect=falso) as run:
                 d.lanzar_agente(t, ruta, resultado, ruta / "a.log")

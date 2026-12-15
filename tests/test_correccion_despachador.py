@@ -287,23 +287,26 @@ class TestCorregirConProgramador(BaseMotor):
             lo.side_effect = escribe
             d.corregir_con_programador(self.t, self.ruta, "falla test_x", 1, "tests", verificar_fn=lambda r: None)
         self.assertEqual(lo.call_args.kwargs["fases"], ("programador",))
-        self.assertIn("falla test_x", (self.ruta / "notas" / "hallazgos.md").read_text())
+        self.assertIn("falla test_x", lo.call_args.kwargs["contexto_hallazgos"])
 
 
 class TestLanzarOpencodeFases(unittest.TestCase):
-    def test_solo_programador_no_borra_hallazgos_ni_lanza_revisor(self):
+    def test_solo_programador_recibe_contexto_explicito_y_no_lanza_revisor(self):
         with tempfile.TemporaryDirectory() as tmp:
             ruta = Path(tmp)
-            (ruta / "notas").mkdir()
-            (ruta / "notas" / "hallazgos.md").write_text("hallazgo")
+            logs = ruta / "logs"
+            plan = "plan aprobado"
+            hallazgo = "hallazgo de esta ejecución"
             agentes = []
 
             def correr(argv, **kw):
                 agentes.append(argv[argv.index("--agent") + 1])
-                self.assertTrue((ruta / "notas" / "hallazgos.md").exists())
+                self.assertIn(plan, argv[-1])
+                self.assertIn(hallazgo, argv[-1])
                 return mock.Mock(returncode=0)
-            with mock.patch.object(d, "entorno_agente", return_value={}):
-                s = d.lanzar_opencode("P", ruta, ruta / "l.log", correr=correr, fases=("programador",))
+            with mock.patch.object(d, "entorno_agente", return_value={}), mock.patch.object(d, "LOGS", logs):
+                s = d.lanzar_opencode("P", ruta, ruta / "l.log", correr=correr, fases=("programador",),
+                                      contexto_plan=plan, contexto_hallazgos=hallazgo)
         self.assertEqual(agentes, ["programador"])
         self.assertEqual(s["subagent_stats"]["by_type"], {"programador": 1})
 

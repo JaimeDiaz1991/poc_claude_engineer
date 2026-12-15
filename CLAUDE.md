@@ -13,7 +13,7 @@ Se usa `jira` (jira-cli), ya configurado con `CLAVE` como proyecto por defecto.
   `jira issue create --no-input -tTask -s "<resumen>" -b "<descripción>"`
 - Leer un ticket: `jira issue view CLAVE-N --plain --comments 5`
 - Ver pendientes: `jira issue list --plain -s "To Do"` (el filtro `-s` usa los nombres en inglés: `To Do`, `In Progress`, `In Review`, `Done`)
-- Comentar: `jira issue comment add CLAVE-N "<texto>" --no-input` (para un archivo: `--template notas/plan.md`)
+- Comentar: `jira issue comment add CLAVE-N "<texto>" --no-input` (el plan se pasa como contenido del orquestador)
 - Mover: `jira issue move CLAVE-N "<transición>"`. Las transiciones se llaman distinto que los estados:
 
   | Transición (para `move`) | Estado que se ve en el tablero |
@@ -55,13 +55,13 @@ Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac
 Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `CLAVE-N`:
 
 1. Lee el ticket. Muévelo a `En curso`.
-2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → genera `notas/plan.md`.
-3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno.
+2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → captura el plan devuelto como contenido estructurado del orquestador; no lo guardes en `notas/`.
+3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno. Conserva exactamente ese contenido para las fases siguientes.
 4. Crea la rama `CLAVE-N-descripcion-corta`.
-5. Delega en el subagente `programador` → implementa con tests.
-6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` → revisa sin haber visto la implementación.
+5. Delega en el subagente `programador` pasando explícitamente el plan aprobado y los hallazgos de esta ejecución → implementa con tests.
+6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` pasando el mismo plan y los hallazgos → revisa sin haber visto la implementación.
 7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
-8. Comenta en el ticket el veredicto del revisor y el resultado de los tests.
+8. Comenta en el ticket el plan, el veredicto del revisor y el resultado de los tests.
 9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CLAVE-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
 
 ## Guía de la factoría
@@ -70,7 +70,7 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 
 ## Skills en el flujo
 
-Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador: `search-first` y ADRs en `notas/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan: sus pautas útiles están resumidas en los agentes.
+Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador: `search-first` y ADRs en `docs/adr/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan: sus pautas útiles están resumidas en los agentes.
 
 ## Laboratorio de innovación
 
@@ -91,4 +91,4 @@ Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se p
 - `scripts/` motor (despachador)
 - `tests/` tests del motor
 - `examples/` productos de ejemplo, cada uno con sus tests
-- `notas/` planes y registros de los agentes
+- `notas/` notas de trabajo no compartidas entre fases

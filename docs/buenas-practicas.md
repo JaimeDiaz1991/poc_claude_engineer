@@ -44,7 +44,7 @@ Qué reglas seguimos (o queremos seguir) al trabajar con agentes, y de dónde sa
 
 - **Por qué:** una sesión nueva no recuerda nada de la anterior.
 - **Fuente:** [Effective harnesses for long-running agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)
-- **En ARQ:** hoy quedan `notas/plan.md` y los commits. División en sesiones: ARQ-100, pendiente.
+- **En ARQ:** el plan se conserva en el registro aislado de ejecución y en Jira. División en sesiones: ARQ-100, pendiente.
 
 ### Quien genera no evalúa
 
