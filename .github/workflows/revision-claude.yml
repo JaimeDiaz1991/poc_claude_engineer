@@ -79,6 +79,49 @@ jobs:
             --allowedTools "Read,Glob,Grep,Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_inline_comment__create_inline_comment"
             --json-schema '{"type":"object","properties":{"veredicto":{"type":"string","enum":["APROBADO","CAMBIOS_NECESARIOS"]},"resumen":{"type":"string"}},"required":["veredicto","resumen"]}'
 
+      - name: Diagnóstico seguro de Claude
+        if: always() && env.TIENE_TOKEN == 'true' && steps.claude.outcome == 'failure'
+        env:
+          ARCHIVO_EJECUCION: ${{ steps.claude.outputs.execution_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$ARCHIVO_EJECUCION" || ! -f "$ARCHIVO_EJECUCION" ]]; then
+            echo "::warning::Claude no dejó un archivo de ejecución para diagnosticar."
+            exit 0
+          fi
+          python3 - "$ARCHIVO_EJECUCION" <<'PY'
+          import json
+          import re
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as archivo:
+              mensajes = json.load(archivo)
+          resultados = [
+              mensaje for mensaje in mensajes
+              if isinstance(mensaje, dict)
+              and mensaje.get("type") == "result"
+              and mensaje.get("is_error") is True
+          ]
+          if not resultados:
+              print("Claude error diagnostics: result=missing")
+              raise SystemExit(0)
+
+          resultado = resultados[-1]
+          detalle = " ".join(str(resultado.get(campo, "")) for campo in ("result", "errors"))
+          if re.search(r"authentication_failed|not logged in|unauthori[sz]ed|\b401\b", detalle, re.I):
+              categoria = "authentication"
+          elif re.search(r"credit|billing|balance|\b402\b", detalle, re.I):
+              categoria = "billing_or_credits"
+          elif re.search(r"rate.?limit|overload|\b429\b|\b529\b", detalle, re.I):
+              categoria = "rate_limit_or_overload"
+          else:
+              categoria = "other_or_unreported"
+
+          estado = resultado.get("api_error_status", "unknown")
+          print(f"Claude error diagnostics: category={categoria}, http_status={estado}")
+          PY
+
       - name: Publicar veredicto
         if: env.TIENE_TOKEN == 'true'
         env:
