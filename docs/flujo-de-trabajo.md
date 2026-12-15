@@ -2,6 +2,8 @@
 
 De un ticket de Jira a una versión publicada, sin intervención humana. Lectura: ~8 min.
 
+El porqué de estas decisiones, con sus fuentes: [buenas prácticas agénticas](buenas-practicas.md).
+
 ## 1. Visión general
 
 ```mermaid

@@ -28,6 +28,16 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 - **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos y las dependencias.
 - **Aviso**: no caduca y no hay tope diario, así que el gasto puede dispararse. Desactívalo al terminar. El despachador y la oficina deben usar el mismo `logs/` (se lanzan desde el mismo clon; `DESPACHADOR_LOGS` solo lo cambia en el despachador).
 
+### Motor: Claude u opencode (oficina, ARQ-182)
+
+El botón «Motor» de la oficina alterna entre Claude (por defecto) y opencode con Ollama local (ver «Motor alternativo» más abajo). Escribe `opencode` en `logs/motor` o borra el fichero para volver a Claude; a mano: `echo opencode > logs/motor` y `rm logs/motor`.
+
+- **Precedencia**: `DESPACHADOR_MOTOR` (si no está vacía) > `logs/motor` > `claude`. El despachador lo resuelve una vez al principio de cada pasada, así que el cambio vale desde la siguiente; `--estado` muestra el motor efectivo.
+- **Valor no válido** en `logs/motor`: la pasada no arranca y queda «Motor no válido: …» en el log (y error en el latido). La oficina avisa; el botón vuelve a Claude.
+- **Ollama**: si eliges opencode y Ollama no responde en `127.0.0.1:11434`, la oficina pide confirmación y muestra un aviso; el despachador no coge tickets hasta que responda.
+- **Solo local**: `POST /motor` acepta únicamente `{"motor": "claude"|"opencode"}` desde esta máquina (como `/nitro`).
+- **Runtime**: launchd ejecuta el runtime publicado (`~/agentes-lab-runtime`); la señal solo surte efecto cuando el runtime se actualiza a una versión que la incluya. Igual que Nitro, la oficina y el despachador deben compartir `logs/`: una oficina lanzada desde otra copia (worktree) escribe en otro `logs/` y la señal no llega.
+
 ### Configuración y perfil de plan
 
 `config/despachador.json` se lee en cada arranque. El repo es público: no pongas datos personales. Si está mal (JSON roto, clave desconocida, número negativo, reinicio mal escrito), el despachador no arranca y dice qué corregir. Para comprobarlo: `python3 scripts/despachador.py --estado` (sin una pausa activa ni otro despachador en marcha, que salen antes de leer la configuración).
@@ -53,7 +63,7 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 | Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |
 | 5 h y semana | Presupuestos en $eq (y su reserva); solo frenan si no hay cuota real fresca que los sustituya | ver perfil |
 
-Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log).
+Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log). Con `DESPACHADOR_MOTOR=opencode` no se miran presupuesto, cuota real ni pausa por límite de uso de Claude, pero el corte por fallos sí corta (ARQ-181).
 
 | Perfil | Día | 5 h | Semana | Reinicio |
 |---|---|---|---|---|
@@ -83,7 +93,9 @@ El despachador de launchd no corre desde esta copia de trabajo, sino desde un wo
 
 Cómo funciona: el job `buscar` (solo Python) ejecuta `--simular` y publica `hay_ticket`; el job `despachar` solo se monta si hay ticket (instala `claude` y `jira-cli` con versión fijada; el sha256 de jira-cli se verifica), ejecuta el despachador y sube los logs como artefacto (7 días). Concurrencia 1. Git y `gh` usan un PAT propio (`DESPACHADOR_GH_TOKEN`), no `GITHUB_TOKEN`, porque con este último ni el PR ni la fusión dispararían los tests ni `publicar.yml`. El script quita los tokens de GitHub del entorno del agente `claude`, que lee texto de tickets y no debe poder hacer push.
 
-**Motor alternativo (opencode + Ollama, ARQ-51)**: con `DESPACHADOR_MOTOR=opencode` (por defecto `claude`) el despachador lanza tres `opencode run` seguidos (planificador → programador → revisor, máx. 2 vueltas de corrección) con el modelo `ollama/nemotron-bolt-64k:latest`; el contexto pasa por `notas/plan.md` y `notas/hallazgos.md`. Solo coge tickets talla XS/S, exige que Ollama responda en `127.0.0.1:11434` (si no, no coge ni bloquea el ticket), registra `motor` en `logs/consumo.jsonl` con coste 0 y no entra en la calibración de costes. Conmutación manual; la automática ante `usage_limit_reached` queda para otra fase. Pendiente: sincronizar `.claude/agents` con `.opencode/agent` y la configuración de permisos de opencode.
+**Motor alternativo (opencode + Ollama, ARQ-51)**: con `DESPACHADOR_MOTOR=opencode` (por defecto `claude`) el despachador lanza tres `opencode run` seguidos (planificador → programador → revisor, máx. 2 vueltas de corrección) con el modelo `ollama/nemotron-bolt-64k:latest`; el contexto pasa por `notas/plan.md` y `notas/hallazgos.md`. Solo coge tickets talla XS/S, exige que Ollama responda en `127.0.0.1:11434` (si no, no coge ni bloquea el ticket), registra `motor` en `logs/consumo.jsonl` con coste 0 y no entra en la calibración de costes. Con opencode (ARQ-181), al elegir y al encadenar, **se ignoran** presupuesto ($eq de día, 5 h y semana, y reservas), cuota real de Claude, pausa por límite de uso de Claude y el descanso normal entre tickets (queda en el log «Motor opencode: ignoro…»); **se mantienen** el descanso tras fallo y el corte por fallos seguidos (3 fallos, 60 min), pausa manual, franjas, sesión interactiva, Ollama, tallas XS/S, bloqueos y dependencias. No es el modo Nitro: el parámetro `sin_cuota_claude` de `cabe` no se salta los fallos. Conmutación manual; la automática ante `usage_limit_reached` queda para otra fase.
+
+Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real, que puede encadenar varios tickets). Abre opencode en `~/agentes-lab` y con `main` limpio: así comparte cerrojo y `logs/despachador.log` con launchd y no ejecuta código sin revisar. Ambos comprueban antes que Ollama responda (`curl -s -m 3 http://127.0.0.1:11434/api/version`) y solo invocan `DESPACHADOR_MOTOR=opencode python3 scripts/despachador.py [--simular]`; nunca hacen a mano los pasos del ciclo (Jira, worktree, `VERSION`, PR, publicación). Con opencode no se aplica el presupuesto de Claude (ARQ-181): si la simulación dice «espero», es por fallos seguidos recientes, no por cuota; la skill `dispatcher-launch` lo explica al informar. La etiqueta `motor-opencode` (ARQ-35, abajo) solo hace falta para la alternativa automática con motor claude.
 
 **Opencode como alternativa automática (ARQ-35)**: cuando el presupuesto o la pausa por límite de uso no dejan lanzar Claude, el despachador coge UN ticket con la etiqueta `motor-opencode` (la pone una persona), talla XS/S y descripción con OBJETIVO, FICHEROS y HECHO CUANDO, y lo hace con opencode en su worktree. Si toca ficheros fuera de FICHEROS (salvo `tests/` y `notas/`) o fallan los tests, se descarta: se quita la etiqueta y el ticket vuelve a la cola normal de Claude (sin `bloqueado`). Si sale bien, el despachador sube `VERSION`, abre el PR **sin auto-merge** y pasa el ticket a «In Review» hasta que lo revise una persona o Claude.
 
@@ -133,6 +145,18 @@ Un ticket con talla solo se construye si su descripción tiene criterios de acep
 3. Para pedir otro refinado, quita `spec-propuesta`.
 
 Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).
+
+## Validación de aceptación (ARQ-94)
+
+Antes de abrir el PR, un `claude -p` independiente comprueba la spec sobre una copia `git archive` de la rama, sin `.git` ni `notas/`. No recibe plan, comentarios ni historial.
+
+- Los escenarios los propone el refinado (campo `escenarios`) o, si no hay, el propio validador; se guardan en `logs/escenarios/CLAVE.json`, fuera del worktree y vetados al programador.
+- Si algún escenario falla, el programador recibe solo los fallidos (máx. 2 vueltas). Un `error` (sin veredicto) no se corrige.
+- El resultado se publica como commit status `validacion-aceptacion` en el SHA final; si no se supera, el PR queda abierto sin fusionar. Tras una vuelta de revisión se valida de nuevo. Si esa nueva validación falla, no vuelve al programador: se bloquea con el PR abierto. Si el check no se puede publicar (3 intentos), el PR también queda abierto.
+- Sin criterios de aceptación el check sale `success` con «sin criterios: no validado».
+- Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope: 0,40 $eq por validación.
+- Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
+- Límites: el aislamiento es por permisos, no un sandbox (un Bash con ruta absoluta podría leer los escenarios); en Actions `logs/` es efímero; los PRs de opencode sin presupuesto no se validan.
 
 ## Retrospectiva de fallos (ARQ-98)
 

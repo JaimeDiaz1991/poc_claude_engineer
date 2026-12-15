@@ -23,6 +23,7 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 - **Main en rojo (ARQ-167)**: antes de elegir, `siguiente_ticket` consulta con `gh run list --branch main --event push --limit 1` el último run de `publicar.yml` (o `ci.yml`) de cada proyecto. Si concluyó en `failure`, descarta sus candidatos salvo los que tengan la etiqueta `arregla-main` (ponla en el ticket que arregla main), escribe «BOLO en pausa: main en rojo (url)» y no bloquea ningún ticket. Si `gh` falla, no filtra y lo anota en el log.
 - Si Claude responde `usage_limit_reached`, el ticket vuelve a «Tareas por hacer» sin `bloqueado` ni comentario y el despachador no lanza nada hasta la hora de reinicio (`logs/pausa-hasta`; para reanudar antes, pon ahí una fecha pasada).
 - En el despachador de la nube (Actions) `logs/` no persiste entre runs, así que allí solo cuenta el tope por ticket.
+- **Motor opencode (ARQ-181)**: presupuesto, cuota real y pausa por límite de uso son de Claude, así que no frenan a `DESPACHADOR_MOTOR=opencode` (coste 0). Ignora: presupuestos en $eq (día, 5 h, semana y reservas), cuota real, pausa por límite de uso de Claude y descanso normal entre tickets. Mantiene: descanso tras fallo y corte por fallos seguidos (3 fallos, 60 min), pausa manual, franjas, sesión interactiva, Ollama, tallas XS/S y dependencias. A diferencia del modo Nitro, un modelo local que falle en serie no vacía la cola. Sus ejecuciones se siguen anotando en `logs/consumo.jsonl` con `motor: opencode` y coste 0.
 
 ### Horarios y reserva de cuota
 

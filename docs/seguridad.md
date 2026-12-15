@@ -17,3 +17,13 @@
 2. Subir la rama que trae esta puerta y abrir su PR, para que el check `tests` se ejecute al menos una vez.
 3. Crear la ruleset de `main` exigiendo todo lo que necesite el deploy (los checks de los que depende `publicar.yml`, p. ej. `tests` y `a11y`) más `revision-claude` (se hace a mano, en *Settings → Rules* o con `gh api`), y comprobarla con `gh api repos/<repo>/rules/branches/main`. El despachador espera exactamente a esos checks (`tests` más los que lea de la ruleset): un check en rojo cierra el PR, salvo `revision-claude`, que si falla sin haber revisado se relanza una vez y, si vuelve a fallar, bloquea el ticket («la revisión externa falló sin revisar») con el enlace al run.
 4. **Solo después**, fusionar esa rama. Hasta que existan los ajustes y la ruleset, ni el despachador ni el workflow de Dependabot usan `--auto`: el despachador espera a los checks él mismo y Dependabot no fusiona nada.
+
+## Check de validación de aceptación (ARQ-94)
+
+En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio:
+
+```
+gh api repos/OWNER/REPO/statuses/SHA -f context=validacion-aceptacion -f state=success -f description="revisado a mano"
+```
+
+El token que publique el status necesita permiso `statuses: write`.

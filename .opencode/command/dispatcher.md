@@ -1,4 +1,4 @@
 ---
-description: Inicia el flujo de despachador, seleccionando automáticamente el próximo ticket 'Por hacer' de ARQ. Este proceso corre en MODO AUTÓNOMO (sin intervención).
+description: Ejecuta el despachador real con el motor opencode (simula por defecto; `ejecutar` hace una pasada)
 ---
-Usa la skill dispatcher-launch sobre $ARGUMENTS.
+Usa la skill dispatcher-launch con el argumento: $ARGUMENTS

@@ -111,6 +111,7 @@ from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
+import validador  # noqa: E402
 import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
 import estimar_talla  # noqa: E402
@@ -140,6 +141,7 @@ LOGS = ruta_logs(os.environ)
 CONSUMO = LOGS / "consumo.jsonl"
 PAUSA = LOGS / "pausa-hasta"
 NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo (lo crea la oficina)
+MOTOR = LOGS / "motor"  # ARQ-182: «opencode» o «claude»; lo escribe la oficina (DESPACHADOR_MOTOR manda)
 
 
 NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: Nitro caduca solo a las 2 h de activarlo (mtime de logs/nitro)
@@ -464,7 +466,7 @@ def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
     por_clave = {}
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
         if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0 \
-                and r.get("fase") not in ("correccion", "refinado", "retrospectiva") \
+                and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") \
                 and r.get("motor") != "opencode":  # coste 0 de opencode no calibra
             por_clave[r.get("clave")] = r
     return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
@@ -490,7 +492,7 @@ def aviso_talla(registros: list[dict], talla: Talla) -> None:
     # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
     veces = Counter(str(r.get("clave")) for r in registros
                     if r.get("talla") == talla.nombre and not r.get("limite")
-                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva") and (r.get("coste") or 0) >= talla.tope)
+                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") and (r.get("coste") or 0) >= talla.tope)
     for clave, n in veces.items():
         if n >= 2:
             log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
@@ -508,7 +510,17 @@ def tabla_consumo(registros: list[dict]) -> str:
             f"{statistics.stdev(c):.2f}" if len(c) >= 2 else "-",
             f"{coste_estimado(talla, registros):.2f} ({origen})", f"{talla.tope:.2f}",
             "-" if media is None else f"{media / talla.tope:.0%}"))
+    tasa = tasa_validador(registros)
+    if tasa is not None:
+        filas.append(f"Validador de aceptación: {tasa:.0%} de validaciones con fallos")
     return "\n".join(filas)
+
+
+def tasa_validador(registros: list[dict]) -> Optional[float]:
+    """ARQ-94: fallos / validaciones con veredicto (sin errores ni tickets sin criterios)."""
+    vistos = [r.get("validacion") for r in registros if r.get("fase") == "validacion"]
+    con_veredicto = [v for v in vistos if v in ("ok", "fallo")]
+    return con_veredicto.count("fallo") / len(con_veredicto) if con_veredicto else None
 
 
 def tabla_skills(registros: list[dict]) -> str:
@@ -591,7 +603,7 @@ def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if r.get("fase") == "retrospectiva":
+        if r.get("fase") in ("retrospectiva", "validacion"):
             continue
         n = n + 1 if r.get("resultado") == "fallo" else 0
     return n
@@ -661,13 +673,20 @@ def con_liberacion(motivo: str, talla: Talla, registros: list[dict], ahora: dt.d
 
 
 def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto,
-         nitro: bool = False) -> tuple[bool, str]:
+         nitro: bool = False, sin_cuota_claude: bool = False) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
 
     Con nitro=True (logs/nitro) se ignoran descanso, día, ventana de 5 h, semana y reserva.
+    Con sin_cuota_claude=True (motor opencode, ARQ-181) se ignoran cuota real, presupuestos y el
+    descanso normal, pero se mantienen el descanso tras fallo y el corte por fallos seguidos.
     """
     if nitro:
         return True, "nitro"
+    if sin_cuota_claude:
+        motivo, hasta = espera_por_fallos(registros, p)
+        if hasta and ahora < hasta:
+            return False, f"{motivo}; se libera {texto_momento(hasta, ahora)}"
+        return True, "ok"
     freno = freno_cuota(p, ahora)
     if freno:
         return False, con_liberacion(freno[0], talla, registros, ahora, p)
@@ -1220,6 +1239,10 @@ class ErrorCambiosPedidos(ErrorFusion):
 class ErrorRevisionRechaza(RuntimeError):
     """El revisor sigue pidiendo cambios tras agotar las vueltas. No hereda de ErrorFusion: el PR
     queda abierto y la rama remota existe (lo decide una persona)."""
+
+
+class ErrorValidacionRechaza(ErrorRevisionRechaza):
+    """ARQ-94: el validador de aceptación no da el visto bueno; el PR queda abierto."""
 
 
 class ErrorRamaPrevia(RuntimeError):
@@ -1953,7 +1976,8 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
 
 
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
-                  p: Presupuesto, nitro: bool = False) -> tuple[Optional[dict], str]:
+                  p: Presupuesto, nitro: bool = False,
+                  sin_cuota_claude: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
@@ -1963,7 +1987,7 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
             continue
         if c.get("refinar"):  # el refinado se presupuesta como XS
             talla = TALLAS["talla-xs"]
-        ok, motivo = cabe(talla, registros, ahora, p, nitro)
+        ok, motivo = cabe(talla, registros, ahora, p, nitro, sin_cuota_claude)
         if ok:
             return c, "ok"
         if motivo.startswith(MOTIVO_DESCANSO):
@@ -2024,8 +2048,9 @@ def filtrar_main_en_rojo(candidatos: list[dict], ejecutar: Optional[Callable] = 
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
-                     exigir_spec: bool = False) -> dict | None:
+                     exigir_spec: bool = False, sin_cuota_claude: bool = False) -> dict | None:
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
+    Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
     `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
     r = api("GET", "/rest/api/3/search/jql", params={
         "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority", "maxResults": "100"})
@@ -2058,7 +2083,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
-    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro)
+    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro,
+                                    sin_cuota_claude)
     if salida is not None:
         salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
     if elegido is None:
@@ -2299,6 +2325,27 @@ def motor_de(env: Mapping[str, str]) -> str:
     return motor
 
 
+def resolver_motor(env: Mapping[str, str], ruta: Optional[Path] = None) -> str:
+    """ARQ-182: DESPACHADOR_MOTOR > logs/motor > claude. ValueError si el valor no está en MOTORES."""
+    if (env.get("DESPACHADOR_MOTOR") or "").strip():
+        return motor_de(env)
+    ruta = MOTOR if ruta is None else ruta
+    try:
+        motor = ruta.read_text().strip().lower()
+    except OSError:  # no existe (lo normal): motor por defecto
+        return "claude"
+    if not motor:
+        return "claude"
+    if motor not in MOTORES:
+        raise ValueError(f"logs/motor desconocido: {motor[:40]!r} (usa {' o '.join(MOTORES)})")
+    return motor
+
+
+def sin_limites_claude(env: Mapping[str, str]) -> bool:
+    """ARQ-181: con opencode (coste 0) no se aplican presupuesto, cuota ni límite de uso de Claude."""
+    return motor_de(env) == "opencode"
+
+
 def ollama_responde(abrir=urllib.request.urlopen) -> bool:
     try:
         with abrir(OLLAMA_URL, timeout=3) as r:
@@ -2528,7 +2575,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                 ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
                  "--model", modelo, "--max-budget-usd", f"{tope:.2f}",
                  "--add-dir", str(resultado.parent),
-                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste), "--output-format", "json", "--strict-mcp-config", *extra],
+                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste),
+                 f"Read(/{validador.dir_escenarios(LOGS)}/**)", "--output-format", "json", "--strict-mcp-config", *extra],
                 cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
                 env=entorno_agente(os.environ))
         salida_json = leer_salida_claude(log_agente)
@@ -2828,6 +2876,110 @@ def verificar(ruta: Path) -> None:
     ejecutar_tests(ruta)
 
 
+TOPE_VALIDACION = 0.40  # $eq por validación
+
+
+def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
+    """ARQ-94: un claude aparte comprueba la spec sobre una copia limpia de `sha`."""
+    registro = {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": t["clave"],
+                "fase": "validacion", "vuelta": t.get("vuelta_validacion", 0), "coste": 0, "motor": "claude"}
+    if not tiene_criterios(t.get("descripcion")):
+        anotar_consumo(CONSUMO, {**registro, "validacion": "sin_criterios"})
+        t["validacion_nota"] = "sin criterios: no validado"
+        return "ok", []
+    talla = t.get("talla") or TALLAS["talla-m"]
+    temporales, salida_json = [], {}
+    estado, fallidos, motivo = "error", [], ""
+    try:
+        tope = min(tope_restante(t, talla, leer_consumo(CONSUMO)), TOPE_VALIDACION)
+        temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
+        copia = validador.preparar_copia(ruta, sha, temporales[0])
+        resultado = temporales[1] / "resultado.json"
+        escenarios = validador.leer_escenarios(LOGS, t["clave"])
+        datos = json.dumps({"resumen": t.get("resumen"), "spec": texto_de_descripcion(t.get("descripcion")),
+                            "escenarios": escenarios}, ensure_ascii=False)
+        prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
+                  + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")
+        log_agente = LOGS / f"{t['clave']}-validacion-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
+        t.setdefault("logs_extra", []).append(log_agente)
+        # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
+        aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
+        log(f"Validando {t['clave']} [tope {tope:.2f} $eq] (log: {log_agente})")
+        with open(log_agente, "w") as salida:
+            r = subprocess.run(
+                ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
+                 "--model", MODELO_AGENTE, "--max-budget-usd", f"{tope:.2f}", "--add-dir", str(temporales[1]),
+                 "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, f"Read(/{ruta}/**)", f"Read(/{LOGS}/**)",
+                 "--output-format", "json", "--strict-mcp-config", *aislar],
+                cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
+                env=entorno_agente(os.environ))
+        salida_json = leer_salida_claude(log_agente)
+        if salida_json.get("api_error") != "usage_limit_reached":
+            if r.returncode != 0:
+                raise RuntimeError(f"el validador terminó con código {r.returncode}")
+            estado, fallidos, nuevos = validador.interpretar(
+                resultado.read_text(), [e["nombre"] for e in escenarios])
+            if nuevos and not escenarios:  # las vueltas reutilizan los mismos
+                validador.guardar_escenarios(LOGS, t["clave"], nuevos)
+    except Exception as e:
+        motivo = str(e)
+        log(f"La validación de {t['clave']} no se completó: {motivo}")
+    finally:
+        for d in temporales:
+            shutil.rmtree(d, ignore_errors=True)
+    limite = salida_json.get("api_error") == "usage_limit_reached"
+    anotar_consumo(CONSUMO, {**registro, "validacion": estado, "limite": limite,
+                             "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
+    if limite:
+        texto, ahora_l = salida_json.get("result", ""), dt.datetime.now()
+        raise ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora_l), clasificar_limite(texto),
+                             reinicio_exacto(texto, ahora_l))
+    t["validacion_nota"] = {"ok": "todos los escenarios pasan", "fallo": f"{len(fallidos)} escenario(s) fallan",
+                            "error": f"el validador no dio un veredicto: {motivo[:200]}".rstrip(": ")}[estado]
+    return estado, fallidos
+
+
+def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable] = None,
+                           corregir_fn: Optional[Callable] = None) -> None:
+    """Antes del PR: hasta VUELTAS_REVISOR vueltas del programador. Deja el veredicto en t["validacion"]."""
+    validar_fn = validar_fn or validar
+    corregir_fn = corregir_fn or corregir_con_programador
+    for vuelta in range(VUELTAS_REVISOR + 1):
+        t["vuelta_validacion"] = vuelta
+        sha = sh("git", "rev-parse", "HEAD", cwd=ruta) if tiene_criterios(t.get("descripcion")) else ""
+        estado, fallidos = validar_fn(t, ruta, sha)
+        t["validacion"] = estado
+        if estado != "fallo" or vuelta == VUELTAS_REVISOR:
+            return
+        try:
+            corregir_fn(t, ruta, validador.texto_fallidos(fallidos), vuelta + 1, "validación")
+        except ErrorSinCambios as e:
+            log(f"El programador no cambió nada tras la validación: {e}")
+            return
+
+
+def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -> None:
+    """Publica el check en `sha` y lo resume en Jira. Si no se superó, deja el PR abierto y lanza."""
+    estado, nota = t["validacion"], t.get("validacion_nota", "")
+    error = None
+    for _ in range(3):
+        try:
+            validador.publicar_status(lambda *a: sh(*a, cwd=ruta), repo_de_url_pr(url_pr), sha, estado, nota)
+            error = None
+            break
+        except Exception as e:
+            error = e
+            log(f"No pude publicar el check {validador.CONTEXTO}: {e}")
+    comentar_info(t["clave"], f"🧪 Validación de aceptación: {estado} ({nota})")
+    if estado != "ok":
+        t["pr_abierto"] = (url_pr, rama)
+        raise ErrorValidacionRechaza(f"La validación de aceptación no se superó ({nota}). PR abierto: {url_pr}")
+    if error:  # sin check, la puerta daría el PR por fallido y lo cerraría
+        t["pr_abierto"] = (url_pr, rama)
+        raise ErrorValidacionRechaza(
+            f"La validación se superó, pero no pude publicar el check ({str(error)[:300]}). PR abierto: {url_pr}")
+
+
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
@@ -2841,9 +2993,13 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{resumen}\n\n"
               f"## Lo que pide el ticket\n{DELIMITADOR_TICKET}\n{pide}\n{DELIMITADOR_TICKET}\n\n"
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
+              + (f"Validación de aceptación: {t['validacion']} ({t.get('validacion_nota', '')})\n\n"
+                 if "validacion" in t else "") +
               "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+    if "validacion" in t:
+        publicar_validacion(t, ruta, rama, url_pr, sh("git", "rev-parse", "HEAD", cwd=ruta))
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
     sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
@@ -2886,6 +3042,10 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
             sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
+            if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
+                t["pr_abierto"], t["vuelta_validacion"] = (url_pr, rama), vuelta + 1
+                t["validacion"] = validar(t, ruta, sha)[0]
+                publicar_validacion(t, ruta, rama, url_pr, sha)
         except ErrorRevisionRechaza:
             t["pr_abierto"] = (url_pr, rama)  # petición de cambios vigente sin veredicto: el PR sigue abierto
             raise
@@ -3021,7 +3181,7 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
     try:
         propio = [r for r in leer_consumo(CONSUMO)
                   if r.get("clave") == t["clave"] and r.get("inicio") == t["inicio"]]
-        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") and r.get("fase") not in ("refinado", "retrospectiva")
+        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") and r.get("fase") not in ("refinado", "retrospectiva", "validacion")
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
@@ -3126,7 +3286,16 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
         f"Pausa por sesión interactiva: {sesion}",
         "Modo Nitro: " + ("NITRO (ignora el presupuesto de ritmo)" if nitro_activo() else "no"),
+        "Motor: " + motor_efectivo(os.environ),
     ))
+
+
+def motor_efectivo(env: Mapping[str, str]) -> str:
+    """Texto del motor para --estado (ARQ-182); nunca falla."""
+    try:
+        return resolver_motor(env)
+    except ValueError as e:
+        return f"no válido ({e}): la pasada no arrancará"
 
 
 LATIDO = LOGS / "latido.json"
@@ -3252,11 +3421,19 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
 
+    try:  # ARQ-182: el motor se fija una vez por pasada; los motor_de(os.environ) posteriores lo ven
+        motor = resolver_motor(os.environ)
+    except ValueError as e:
+        log(f"Motor no válido: {e}; no arranco.")
+        _marca("error", f"Motor no válido: {e}")
+        return 1
+    if (os.environ.get("DESPACHADOR_MOTOR") or "").strip().lower() != motor:  # lo decide el fichero
+        os.environ["DESPACHADOR_MOTOR"] = motor
+        log(f"Motor: {motor} (logs/motor)")
+
     manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)
     en_pausa = bool(not manual and pausa and ahora < pausa and "--simular" not in sys.argv)
-    if en_pausa:
-        log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
     try:
         config = config_despachador.cargar(RUTA_CONFIG, os.environ)
     except config_despachador.ErrorConfig as e:
@@ -3272,6 +3449,12 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
+    local = sin_limites_claude(os.environ)
+    if en_pausa and local:
+        log(f"Motor opencode: ignoro la pausa por límite de uso de Claude (hasta {pausa:%H:%M}).")
+        en_pausa = False
+    elif en_pausa:
+        log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
 
     cargar_token()
     if "--simular" not in sys.argv:
@@ -3282,15 +3465,18 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
-    if "--simular" not in sys.argv and motor_de(os.environ) == "opencode" and not ollama_responde():
+    if "--simular" not in sys.argv and local and not ollama_responde():
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
         _marca("espera", "Ollama no responde")
         return 0
     nitro = nitro_activo()
     if nitro:
         log("Modo Nitro: ignoro presupuesto")
+    elif local:
+        log("Motor opencode: ignoro presupuesto y cuota de Claude")
     espera: dict = {}
-    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True)
+    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
+                         sin_cuota_claude=local)
     if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
             and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
         _marca("espera", espera.get("motivo") or "presupuesto")
@@ -3319,13 +3505,14 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if hechos >= TICKETS_POR_PASADA or dt.datetime.now() - inicio_pasada >= PASADA_MAX:
             return rc
         ahora = dt.datetime.now()
-        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=True)
+        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=not local)
         if motivo:
             log(f"Pasada terminada sin encadenar: {motivo}")
             return rc
         registros = leer_consumo(CONSUMO)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
-        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={}, exigir_spec=True)
+        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
+                             exigir_spec=True, sin_cuota_claude=local)
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
@@ -3364,6 +3551,7 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         etiqueta = ETIQUETA_SPEC_OK if auto else ETIQUETA_SPEC_PROPUESTA
         aviso = ("Aprobada automáticamente (talla XS)." if auto else
                  f"Para aprobarla añade la etiqueta «{ETIQUETA_SPEC_OK}»; puedes corregirla editando este comentario.")
+        validador.guardar_escenarios(LOGS, clave, datos.get("escenarios"))  # reservados: no van a Jira
         comentar(clave, f"{MARCA_SPEC}\n\n{spec}\n\n{aviso}")
         jira("issue", "edit", clave, "--label", etiqueta, "--no-input")
         final = "ok"
@@ -3416,6 +3604,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         verificar_con_correccion(t, ruta)
         verificado = True
+        validar_con_correccion(t, ruta)
         version, url_pr = publicar(t, ruta, rama, datos)
         cerrar_en_jira(t, version, url_pr)
         final = "ok"

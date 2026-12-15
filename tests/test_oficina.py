@@ -650,3 +650,113 @@ def test_post_despertar_http_usa_despertar(servidor, monkeypatch):
 def test_pagina_tiene_boton_despertar():
     h = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
     assert 'id="despertar"' in h and "⏰ Despertar ya" in h and '"/despertar"' in h and "Despertando…" in h
+
+
+# --- ARQ-182: motor del despachador (logs/motor) ---
+import urllib.error  # noqa: E402
+from unittest import mock  # noqa: E402
+
+_ollama_cacheado_real = oficina.ollama_cacheado
+
+
+@pytest.fixture(autouse=True)
+def motor_aislado(tmp_path_factory, monkeypatch):
+    """Ningún test lee el logs/motor real ni consulta Ollama de verdad."""
+    monkeypatch.setattr(oficina, "MOTOR", tmp_path_factory.mktemp("motor") / "logs" / "motor")
+    monkeypatch.setattr(oficina, "ollama_cacheado", lambda: False)
+
+
+def test_cambiar_motor_escribe_y_borra(tmp_path):
+    f = tmp_path / "logs" / "motor"
+    oficina.cambiar_motor("opencode", f)
+    assert f.read_text().strip() == "opencode"
+    assert not (tmp_path / "logs" / "motor.tmp").exists()
+    oficina.cambiar_motor("claude", f)
+    assert not f.exists()
+    oficina.cambiar_motor("claude", f)  # borrar lo inexistente no falla
+
+
+@pytest.mark.parametrize("valor", ["gpt", "", "../x", None, 1, "OpenCode "])
+def test_cambiar_motor_rechaza_lo_que_no_esta_en_la_lista(tmp_path, valor):
+    f = tmp_path / "motor"
+    f.write_text("opencode")
+    with pytest.raises(ValueError):
+        oficina.cambiar_motor(valor, f)
+    assert f.read_text() == "opencode"
+
+
+def test_leer_motor(tmp_path, monkeypatch):
+    f = tmp_path / "motor"
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "opencode")  # el entorno de la oficina no cuenta
+    assert oficina.leer_motor(f) == "claude"
+    f.write_text("")
+    assert oficina.leer_motor(f) == "claude"
+    f.write_text("opencode\n")
+    assert oficina.leer_motor(f) == "opencode"
+    f.write_text("gpt")
+    assert oficina.leer_motor(f) == "invalido"
+
+
+def test_ollama_responde():
+    def caido(*a, **k):
+        raise urllib.error.URLError("conexión rechazada")
+    assert oficina.ollama_responde(caido) is False
+    resp = mock.MagicMock(status=200)
+    resp.__enter__.return_value = resp
+    assert oficina.ollama_responde(lambda *a, **k: resp) is True
+
+
+def test_ollama_cacheado_no_consulta_en_cada_peticion(monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(oficina, "ollama_responde", lambda: llamadas.append(1) or True)
+    monkeypatch.setitem(oficina._cache_ollama, "t", 0.0)
+    assert _ollama_cacheado_real() is True and _ollama_cacheado_real() is True
+    assert len(llamadas) == 1
+
+
+def test_post_motor_cambia_el_fichero(servidor):
+    import json as j
+    status, cuerpo = _post(servidor, "/motor", j.dumps({"motor": "opencode"}))
+    assert status == 200 and j.loads(cuerpo) == {"motor": "opencode", "ollama": False}
+    assert oficina.MOTOR.read_text().strip() == "opencode"
+    status, cuerpo = _post(servidor, "/motor", j.dumps({"motor": "claude"}))
+    assert status == 200 and j.loads(cuerpo)["motor"] == "claude" and not oficina.MOTOR.exists()
+
+
+@pytest.mark.parametrize("cuerpo", ["{roto", "{}", '{"motor": "x"}', '{"motor": 1}', "", "[]", "null",
+                                    '{"motor": "../../etc/passwd"}', '{"motor": "OPENCODE"}'])
+def test_post_motor_cuerpo_invalido_es_400(servidor, cuerpo):
+    assert _post(servidor, "/motor", cuerpo)[0] == 400
+    assert not oficina.MOTOR.exists()
+
+
+def test_post_motor_cuerpo_demasiado_grande_es_400(servidor):
+    assert _post(servidor, "/motor", '{"motor": "opencode", "x": "' + "a" * 2000 + '"}')[0] == 400
+
+
+def test_post_motor_sin_cabecera_o_host_ajeno_es_403(servidor):
+    cuerpo = '{"motor": "opencode"}'
+    assert _post(servidor, "/motor", cuerpo, {"Content-Type": "application/json"})[0] == 403
+    assert _post(servidor, "/motor", cuerpo, {"X-Oficina": "1", "Host": "malo.example:80"})[0] == 403
+    assert not oficina.MOTOR.exists()
+
+
+def test_estado_incluye_motor_y_ollama(tmp_path, monkeypatch):
+    monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
+    monkeypatch.setattr(oficina, "PAUSA", tmp_path / "no-pausa")
+    monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
+    ds = oficina.estado()["despachador"]
+    assert ds["motor"] == "claude" and ds["ollama"] is False
+    oficina.cambiar_motor("opencode")
+    monkeypatch.setattr(oficina, "ollama_cacheado", lambda: True)
+    ds = oficina.estado()["despachador"]
+    assert ds["motor"] == "opencode" and ds["ollama"] is True
+
+
+def test_pagina_tiene_boton_motor_accesible():
+    h = _html()
+    assert 'id="motor"' in h and 'id="motor" type="button"' in h and 'id="avisomotor"' in h
+    assert '"/motor"' in h and "ds.motor" in h and "ds.ollama" in h
+    assert "#motor:focus-visible" in h
+    i = h.index('id="motor"')
+    assert "aria-pressed" in h[i:i + 200]

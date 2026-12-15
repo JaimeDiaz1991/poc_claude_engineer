@@ -37,7 +37,7 @@ El radar es un agente que revisa fuentes y propone ideas para el laboratorio. **
 
 | Aspecto | Diseño |
 |---|---|
-| **Fuentes** | Lista corta y oficial: notas de versión de Claude Code y del Agent SDK, anuncios de modelos y precios, repos de skills y publicaciones |
+| **Fuentes** | Lista corta y oficial: notas de versión de Claude Code y del Agent SDK, anuncios de modelos y precios, repos de skills, [Anthropic Engineering](https://www.anthropic.com/engineering) y el [blog de claude.com](https://claude.com/blog); las guías nuevas se proponen para [buenas prácticas](buenas-practicas.md) |
 | **Salida** | Informe breve con **máximo 5 propuestas**; cada una con fuente, fecha, qué mejoraría y coste estimado de probarla |
 | **Ejecución** | Manual por ahora, a petición. Una ejecución periódica con tope de gasto es un ticket posterior (ARQ-39) y requiere antes decidir sobre esta PoC |
 | **Apagado** | Al ser manual, no hay nada que apagar. Si se programa, debe poder desactivarse con un único comando y respetar la pausa del despachador |
