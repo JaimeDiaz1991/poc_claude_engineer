@@ -25,11 +25,11 @@ Si falla o no responde, informa de que Ollama no responde y para aquí.
   Informa del código de salida y de la salida, y muestra el final del log con `tail -n 40 logs/despachador.log`.
 - **Cualquier otro argumento**: trátalo como `simular` y avisa de que solo se admiten `simular` y `ejecutar`.
 
-## 3. Aviso sobre el presupuesto de Claude
+## 3. Aviso si la simulación espera
 
-Aunque el motor sea opencode, el despachador sigue aplicando el presupuesto de Claude al elegir ticket. Si la simulación dice «espero» (por ejemplo, «Hay N tickets, pero espero: …»), añade este aviso al informar:
+Con el motor opencode el despachador no aplica el presupuesto ni la cuota de Claude (ARQ-181). Si la simulación dice «espero» (por ejemplo, «Hay N tickets, pero espero: …»), añade este aviso al informar:
 
-> El presupuesto de Claude no deja coger tickets ahora. La pasada real (`ejecutar`) solo cogería un ticket con la etiqueta `motor-opencode`, talla XS o S y descripción con OBJETIVO, FICHEROS y HECHO CUANDO. La simulación no muestra esa alternativa.
+> El despachador espera por fallos seguidos recientes (descanso tras fallo o corte de 60 min tras 3 fallos). Revisa los tickets bloqueados en Jira. La etiqueta `motor-opencode` no hace falta con este comando: solo la usa la alternativa automática cuando el motor es claude.
 
 ## Prohibido
 
