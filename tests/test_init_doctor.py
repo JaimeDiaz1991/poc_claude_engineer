@@ -1,4 +1,5 @@
 import importlib.util
+import dataclasses
 import json
 import shutil
 import sys
@@ -109,3 +110,12 @@ def test_init_deja_detectar_un_despliegue_existente(tmp_path, fichero, texto):
     (repo / fichero).parent.mkdir(parents=True)
     (repo / fichero).write_text(texto)
     assert init.tiene_despliegue(repo)
+
+
+@pytest.mark.parametrize("autonomia,esperado", [(1, False), (2, True)])
+def test_doctor_check_de_validacion_segun_autonomia(tmp_path, autonomia, esperado):
+    _, motor, cfg = preparar(tmp_path)
+    proyectos = [dataclasses.replace(p, autonomia=autonomia) for p in cfg.proyectos]
+    res = doctor.comprobar(cfg, proyectos, run=lambda orden, cwd=None: (1, ""), pedir=lambda *a: {},
+                           env={}, plataforma="linux", raiz=motor)
+    assert any("validacion-aceptacion" in n for n, _, _ in res) is esperado

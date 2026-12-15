@@ -142,6 +142,10 @@ def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.envir
         res.append((f"{p.clave}: ruleset con check «tests»", "tests" in exigidos,
                     "Settings → Rules: ruleset de main que exija el check «tests»" if codigo == 0 else
                     "no se pudo consultar con gh: revisa gh auth status y los permisos sobre el repo"))
+        if p.autonomia >= 2:  # ARQ-94
+            res.append((f"{p.clave}: ruleset con check «validacion-aceptacion»", "validacion-aceptacion" in exigidos,
+                        "Settings → Rules: añade el check «validacion-aceptacion» a la ruleset de main"
+                        if codigo == 0 else "no se pudo consultar con gh: revisa gh auth status"))
         nombre, ok, arreglo = comprobar_publicacion(p, repo, run)
         res.append((f"{p.clave}: {nombre}", ok, arreglo))
 

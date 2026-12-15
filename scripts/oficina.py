@@ -5,11 +5,13 @@
     python3 scripts/oficina.py --puerto 9000
 
 Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
-y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. No escribe en Jira; en logs solo
-crea o borra `logs/nitro`.
+y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. En logs solo escribe ficheros
+señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`).
 `POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
 `POST /nitro` con `{"activo": true|false}` (solo desde esta máquina) activa o desactiva el Modo Nitro
 (ARQ-113): con `logs/nitro` el despachador ignora el presupuesto de ritmo.
+`POST /motor` con `{"motor": "claude"|"opencode"}` (solo desde esta máquina) elige el motor de la
+siguiente pasada (ARQ-182): escribe o borra `logs/motor`.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
@@ -34,6 +37,9 @@ RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
+MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
+MOTORES = ("claude", "opencode")  # igual que scripts/despachador.py (la oficina no lo importa)
+OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
 HOY_DESDE = RAIZ / "logs" / "hoy-desde"          # ARQ-143: mismas señales que scripts/despachador.py
 SIN_TOPE_DIA = RAIZ / "logs" / "sin-tope-diario"
@@ -328,7 +334,8 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
                         "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante(),
-                        "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists()},
+                        "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
+                        "motor": leer_motor(), "ollama": ollama_cacheado()},
         "consumo": consumo,
         "freno": freno,
         "cola": cola_despachador(tickets),
@@ -434,6 +441,53 @@ def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
         ruta.touch()
     else:
         ruta.unlink(missing_ok=True)
+
+
+def leer_motor(ruta: Optional[Path] = None) -> str:
+    """Motor que usará el despachador según logs/motor: claude, opencode o «invalido».
+
+    El DESPACHADOR_MOTOR del entorno de la oficina no se mira: no es el del despachador.
+    """
+    ruta = MOTOR if ruta is None else ruta
+    try:
+        motor = ruta.read_text().strip().lower()
+    except OSError:
+        return "claude"
+    if not motor:
+        return "claude"
+    return motor if motor in MOTORES else "invalido"
+
+
+def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
+    """Escribe (opencode) o borra (claude) logs/motor. Solo valores de la lista blanca."""
+    if not isinstance(motor, str) or motor not in MOTORES:
+        raise ValueError(f"motor desconocido: {motor!r}")
+    ruta = MOTOR if ruta is None else ruta
+    if motor == "claude":  # es el defecto: sin fichero
+        ruta.unlink(missing_ok=True)
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_name(ruta.name + ".tmp")
+    tmp.write_text(motor + "\n")
+    os.replace(tmp, ruta)  # atómico: el despachador nunca lee un fichero a medias
+
+
+def ollama_responde(abrir=urllib.request.urlopen) -> bool:
+    try:
+        with abrir(OLLAMA_URL, timeout=1) as r:
+            return 200 <= r.status < 300
+    except Exception:  # noqa: BLE001 - cualquier fallo es «no responde»
+        return False
+
+
+_cache_ollama: dict = {"t": 0.0, "ok": False}
+
+
+def ollama_cacheado() -> bool:
+    """ollama_responde() como mucho cada 30 s, para que el sondeo de la web no espere en cada petición."""
+    if time.time() - _cache_ollama["t"] > 30:
+        _cache_ollama.update(t=time.time(), ok=ollama_responde())
+    return _cache_ollama["ok"]
 
 
 def _porcentaje(v) -> Optional[float]:
@@ -588,7 +642,7 @@ def reiniciar() -> None:
 class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/cuota", "/hoy", "/talla", "/despertar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/cuota", "/hoy", "/talla", "/despertar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -597,6 +651,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/nitro":
             self._nitro()
+            return
+        if ruta == "/motor":
+            self._motor()
             return
         if ruta == "/cuota":
             self._cuota()
@@ -696,6 +753,26 @@ class Manejador(BaseHTTPRequestHandler):
             return
         cambiar_nitro(datos["activo"])
         cuerpo = json.dumps({"nitro": datos["activo"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _motor(self) -> None:
+        """Cuerpo JSON {"motor": "claude"|"opencode"}; cualquier otra cosa es 400. La ruta es fija."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict) or datos.get("motor") not in MOTORES:
+                raise ValueError
+        except (ValueError, TypeError):  # incluye JSON roto, UnicodeDecodeError y valores no hashables
+            self.send_error(400)
+            return
+        cambiar_motor(datos["motor"])
+        cuerpo = json.dumps({"motor": datos["motor"], "ollama": ollama_cacheado()}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
