@@ -1,45 +1,57 @@
-# ARQ-97: circuito cerrado con producción
+# ARQ-185: Optimizar selectores de idioma
 
-**Objetivo:** que un fallo de producción abra un único Error en Jira y, si falla la prueba de humo tras desplegar, haga rollback del Worker y deje el ticket reabierto y avisado.
+1. **Test (tests/test_conversor_temperaturas.py):** Escribir un test unitario para verificar el comportamiento actual de los selectores de idioma en `examples/conversor-temperaturas/index.js`. (Usar skill `python-testing`).
+2. **Code (src/examples/conversor-temperaturas/index.js):** Implementar la optimización de los selectores de idioma, haciendo que sean más pequeños sin alterar la funcionalidad.
+3. **Verification:** Ejecutar `python3 -m pytest -q` y `npm test` (si aplica) para verificar la cobertura y el funcionamiento.
+4. **Correction Loop:** Si los tests fallan, corregir el código en `examples/conversor-temperaturas/index.js` y re-ejecutar (máx. 3 intentos).
+5. **Review:** Mover el ticket a `In Review` y solicitar revisión.
 
-**search-first:** extender `despachador.py` (`api`, `comentar`, `ErrorPublicacion`) y adoptar `wrangler rollback` por `npx`; construir solo `scripts/senales.py` con stdlib. Ver `notas/adr-ARQ-97.md`.
+Límites: El foco es la optimización del tamaño, no la funcionalidad lingüística. Se debe mantener la paridad funcional.
+=======
+# Plan ARQ-182: elegir el motor del despachador desde la Oficina
+
+**Objetivo:** que la Oficina cambie con un clic el motor del despachador (claude u opencode) mediante la señal `logs/motor`, que el despachador lee al arrancar cada pasada si no hay `DESPACHADOR_MOTOR`.
+
+Talla S. Search-first: no hace falta nada externo. Se **extiende** lo que ya hay: `motor_de`/`MOTORES`/`OLLAMA_URL` en el despachador, el patrón `/nitro` (`peticion_local_valida`, `MAX_CUERPO`, 400 si el cuerpo no es válido) y el botón Nitro (`aria-pressed`) en la web. ADR: `notas/adr-ARQ-182.md`.
+
+## Comprobaciones previas (hechas)
+- launchd ejecuta `~/agentes-lab-runtime/scripts/despachador.py` (tag publicado) con `DESPACHADOR_LOGS=~/agentes-lab/logs` (`scripts/despachador.plist`). La oficina usa `RAIZ/logs` (= `~/agentes-lab/logs` si se lanza desde el repo principal). **Comparten logs/**, así que `logs/motor` funciona para ambos. El plist no define `DESPACHADOR_MOTOR`, así que el fichero manda en las pasadas de launchd y en «Despertar» (`launchctl kickstart`).
+- En los tests `DESPACHADOR_LOGS` apunta a un tmp (`tests/conftest.py`), así que ningún test ve un `logs/motor` real.
+
+## Decisión de diseño (fuente única)
+`motor_de(env)` se queda **puro** (solo lee `env`; los ~26 usos en tests siguen igual). Se añade `resolver_motor(env, ruta=None) -> str` que aplica la precedencia variable > fichero > `claude` y lanza `ValueError` si el valor del fichero no está en `MOTORES`. `main()` lo llama **una vez** al principio de la pasada y exporta el resultado a `os.environ["DESPACHADOR_MOTOR"]`; así todos los `motor_de(os.environ)` existentes (siguiente_ticket, sin_limites_claude, lanzar agente, registro de consumo) ven el mismo valor sin tocar cada llamada, y los hijos (`claude -p`/opencode) lo heredan. Cada pasada de launchd es un proceso nuevo, así que el cambio vale desde la siguiente pasada. Descartado que `motor_de` lea el fichero: obligaría a aislar el fichero en todos los tests y el motor podría cambiar a mitad de pasada.
 
 ## Pasos
-1. `scripts/senales.py` (no importa el despachador; `api`, `abrir`, `ejecutar`, `dormir` y `ahora` se inyectan):
-   - `sanear(texto)`: quita tokens y correos, acota a 2000 caracteres.
-   - `firma(proyecto, origen, mensaje)`: hash corto, normalizando números, fechas, UUID y hex.
-2. `abrir_ticket(senal, api)`:
-   - Si hay un ticket del proyecto con etiqueta `firma-<hash>` y `statusCategory != Done`, devuelve su clave y no crea nada.
-   - Tope diario: `SENALES_TOPE_DIA` (3), contando en Jira `labels = senal-auto AND created >= startOfDay()` en todos los proyectos configurados. Al llegar, solo log.
-   - Si la búsqueda falla, no crea nada.
-   - Crea un `Error` (`POST /rest/api/3/issue`, búsqueda en `/rest/api/3/search/jql`) con etiquetas `senal-auto` y `firma-<hash>`, y la evidencia saneada y marcada como dato no fiable.
-3. `humo(url)`: 3 intentos con pausa. `ok` si 2xx con cuerpo; `fallo` si 4xx/5xx o cuerpo vacío; `inconcluso` si no hay respuesta (red del Mac), y en ese caso no hay rollback.
-4. `rollback(carpeta, worker, motivo)`: `npx --yes wrangler@4.170.0 rollback [--name W] --message M --yes`, con `cwd=carpeta` y timeout. Devuelve éxito o el error saneado; no se reintenta.
-5. `tras_despliegue(...)`: humo; si es `fallo`, rollback, ticket único y comentario en el ticket original (evidencia, resultado del rollback, clave del Error y aviso de que `main` sigue con el código malo). Un fallo de Jira no impide el rollback.
-6. Enganche en `despachador.py`, al final de `_publicar_lo_fusionado`:
-   - Solo si hay `web` y la publicación es de Worker (no `ninguna` ni `script`).
-   - Worker y carpeta salen de `CONFIG_PROYECTO.proyectos[].cloudflare`; sin ellos, decide el `wrangler.jsonc` del repo.
-   - Si el humo falla, lanza `ErrorPublicacion`: el manejo actual deja el ticket en «En curso» + `bloqueado`, sin fixVersion ni «Finalizada». Eso es el «reabrir».
-   - `inconcluso`: comentario de aviso y se sigue.
-7. Lectura periódica `revisar(...)`, llamada desde `main` junto a `recoger_huerfanos` (no en `--simular`), como mucho una vez por hora (marca en `LOGS`) y dentro de `try`:
-   - Cloudflare GraphQL (`workersInvocationsAdaptive`, errores de la última hora por Worker). La firma es por Worker y estado, no por recuento. Sin `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` se omite con log.
-   - Buzón `LOGS/senales.jsonl` (`{"proyecto","origen","mensaje","evidencia"}`) para el scraper de BOLO y Soporte/Seguridad. Estos tickets nacen además con `bloqueado` (texto externo, riesgo de inyección de instrucciones). Las líneas que no se atiendan (tope o error) se conservan.
-8. `docs/senales.md` breve: variables, formato del buzón, etiquetas y pendientes.
+1. **despachador.py**: `MOTOR = LOGS / "motor"` junto a `NITRO`. Función `resolver_motor(env, ruta=None)`: si `env["DESPACHADOR_MOTOR"]` no está vacía → `motor_de(env)` (un valor inválido en la variable sigue fallando como hoy); si no, lee el fichero (`strip().lower()`); vacío o inexistente → `claude`; desconocido → `ValueError("logs/motor desconocido: …")`. Verificable con tests unitarios.
+2. **despachador.py `main()`**: tras tomar el cerrojo (antes de la lógica de pausa, línea ~3270; aplica también a `--simular`) llamar a `resolver_motor(os.environ)`; si `ValueError` → `log("Motor no válido en logs/motor: …; no arranco.")`, marcar la pasada como error con el mecanismo existente (`_marca`/`_PASADA`) y `return 1`. Si va bien → `os.environ["DESPACHADOR_MOTOR"] = motor` y, solo si no es el defecto, `log(f"Motor: {motor} (logs/motor)")`. Opcional y barato: lo mismo en `--estado` para que muestre el motor efectivo.
+3. **oficina.py**: `MOTOR = RAIZ / "logs" / "motor"`, `MOTORES = ("claude", "opencode")`, `OLLAMA_URL = "http://127.0.0.1:11434/api/version"` (comentario «igual que scripts/despachador.py»; la oficina no importa el despachador).
+   - `leer_motor(ruta=None) -> str`: el `DESPACHADOR_MOTOR` del entorno de la oficina NO se usa (no es el del despachador); fichero válido → su valor; inexistente o vacío → `claude`; inválido → `"invalido"` (la web lo muestra como aviso).
+   - `cambiar_motor(motor, ruta=None)`: `ValueError` si no está en `MOTORES`; `claude` → `unlink(missing_ok=True)`; `opencode` → escritura atómica (`ruta.with_name(ruta.name + ".tmp")` + `os.replace`), creando `logs/` si falta.
+   - `ollama_responde(abrir=urllib.request.urlopen) -> bool` con timeout 1 s, cacheado 30 s en `_cache` como Jira (que el sondeo de la web no se bloquee en cada petición).
+   - `estado()`: añadir en `despachador` las claves `"motor": leer_motor()` y `"ollama": bool`.
+4. **oficina.py `Manejador`**: añadir `/motor` a la lista de rutas POST (pasa por `peticion_local_valida` → 403 si no es local). `_motor()` copia `_nitro`: cuerpo ≤ `MAX_CUERPO`, JSON dict con `motor` str en `MOTORES`, si no 400; llama `cambiar_motor` y responde `{"motor": m, "ollama": bool}`. Actualizar el docstring del módulo (ya no solo crea o borra `logs/nitro`).
+5. **oficina/index.html**: botón `#motor` junto a Nitro, `type="button"`, `aria-pressed="true"` cuando el motor es opencode, texto «Motor: Claude» / «Motor: opencode (local)», `title` explicativo y mismos estilos de foco (`:focus-visible`) que `#nitro`. Al pulsar: POST `/motor` con `X-Oficina: 1`; si se va a opencode y `ds.ollama` es false, `confirm("Ollama no responde…")` antes. Div `#avisomotor` (patrón `#avisonitro`) visible si `motor==="opencode" && !ollama` o `motor==="invalido"`. Anunciar el cambio en `#estado` (región viva existente) como hace Nitro. El texto accesible no debe depender de emojis.
+6. **docs/despachador.md**: sección corta «Motor (Claude u opencode)»: precedencia variable > `logs/motor` > claude, botón de la oficina, `echo opencode > logs/motor` / `rm logs/motor`, valor inválido = no arranca y queda en el log, aviso de Ollama, y que launchd solo lo aplica cuando el runtime se actualiza a una versión publicada que lo incluya.
 
-## Tests (`tests/test_senales.py`, sin red ni procesos reales)
-- Firma estable ante números y fechas distintos; el saneado quita secretos.
-- El mismo fallo dos veces crea un solo ticket; el tope diario se respeta; búsqueda fallida no crea.
-- Humo `ok`, `fallo` e `inconcluso`.
-- **Criterio de aceptación:** fallo simulado → un rollback, un ticket y comentario en el original; repetido, no duplica. Rollback fallido → queda escrito «rollback manual».
-- Enganche: humo fallido lanza `ErrorPublicacion`; `ninguna` no comprueba nada.
-- Buzón y analytics con respuestas simuladas.
-- Los tests existentes de `publicar` no deben tocar red: fixture `autouse` en `tests/conftest.py` (crear o ampliar) que neutralice el enganche.
+## Tests
+- `tests/test_opencode_motor.py`:
+  - `resolver_motor({}, ruta_inexistente) == "claude"`; fichero `opencode\n` → `opencode`; fichero vacío → `claude`.
+  - La variable manda: `{"DESPACHADOR_MOTOR": "claude"}` con fichero `opencode` → `claude` (y al revés).
+  - Fichero `gpt` → `ValueError`.
+  - `main()` con fichero inválido (monkeypatch de `despachador.MOTOR`, `delenv DESPACHADOR_MOTOR`, `sys.argv` con `--simular`): devuelve 1, el log contiene «logs/motor» y no se busca ticket (stub de `siguiente_ticket` que falla si se llama).
+  - `main()` con fichero `opencode` y sin variable deja `os.environ["DESPACHADOR_MOTOR"] == "opencode"` (usar `monkeypatch.delenv/setenv` para no contaminar otros tests).
+- `tests/test_oficina.py`:
+  - `cambiar_motor("opencode", tmp)` escribe `opencode`; `cambiar_motor("claude", tmp)` borra; valor inválido → `ValueError` sin tocar el fichero; no queda `.tmp`.
+  - `leer_motor`: inexistente → claude; inválido → `invalido`.
+  - `ollama_responde` con opener falso que lanza `URLError` → False; que responde → True.
+  - HTTP (patrón de los tests de `/nitro`): POST `/motor` válido → 200 y fichero; `{"motor":"x"}`, sin cuerpo o JSON roto → 400; sin `X-Oficina` o Host no local → 403; `/estado.json` incluye `despachador.motor` y `despachador.ollama` (Ollama stubbeado).
+  - HTML: `index.html` contiene `id="motor"`, `type="button"`, `aria-pressed` y `fetch("/motor"` (como los tests existentes del botón Nitro, si los hay).
+- Suite completa: `python3 -m pytest -q`.
 
-## Riesgos y pendientes (para el resumen)
-- **Riesgo alto:** cambia el despachador.
-- El Mac necesita `wrangler login` o un token para el rollback, y token con lectura de analytics. Sin comprobar.
-- El scraper de BOLO (otro repo) aún no escribe en el buzón: pendiente.
-- La publicación desde `publicar.yml` lanzada a mano no pasa por el humo (`.github/` no se toca).
-- `wrangler rollback` vuelve a la versión anterior; el siguiente despliegue reintroduce el fallo si no se corrige `main`.
-- Comprobar que `scripts/actualizar-runtime.sh` incluye el módulo nuevo.
-- Que exista el tipo de incidencia `Error` en ARQ y BOLO no está comprobado; si la creación falla, log y comentario en el original.
+## Riesgos y dudas
+- **Runtime**: el cambio solo surte efecto en launchd cuando el runtime se mueva al tag publicado; hasta entonces el botón escribe el fichero pero el despachador viejo lo ignora. Documentarlo.
+- **Oficina lanzada desde otra copia** (worktree o runtime): su `RAIZ/logs` no sería el del despachador. Hoy pasa igual con `nitro`; no se cambia aquí (conservador), se anota en la doc.
+- Exportar a `os.environ` dentro de `main()` contamina el proceso de tests: los tests de `main` deben usar `monkeypatch` para el entorno.
+- `ollama_responde` en `/estado.json`: timeout corto + caché para no ralentizar la web; si Ollama tarda más de 1 s se verá como «no responde» (es un aviso, no un bloqueo).
+- Riesgo de fusión: toca el despachador → riesgo alto según `FACTORY_RULES.md` (no se fusiona solo); avisarlo en el resumen.
+- Seguridad: `/motor` hereda la defensa de `/nitro` (loopback + Host + cabecera propia que fuerza preflight CORS); el valor escrito sale de una lista blanca, nunca del cuerpo tal cual.
