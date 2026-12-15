@@ -188,7 +188,7 @@ function paneles(){
  $("atencion").innerHTML=`<h2 id="h-atencion">Necesita tu atención</h2>`+
   lista("Bloqueados",a.bloqueados.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.motivo||x.resumen)} <span class="mut">${esc(antig(x.desde))}</span></li>`))+
   lista("Tallas por confirmar",a.tallas.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button></li>`))+
-  lista("XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`));
+  lista("XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`))+
   lista("PR a la espera de una persona",(a.humanos||[]).map(x=>`<li><b>${esc(x.clave)}</b> ${x.riesgo?`[riesgo ${esc(x.riesgo)}] `:""}${esc(x.resumen)}</li>`));
  $("cola").innerHTML=`<h2 id="h-cola">Cola del despachador</h2>`+(S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
   `<p>Siguiente: <b>${esc(c.siguiente||"ninguno elegible")}</b></p>`+
