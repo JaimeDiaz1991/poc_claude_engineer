@@ -1,0 +1,19 @@
+{
+  "nombre": "Supersubmarina",
+  "slug": "supersubmarina",
+  "ticket_note": "not_on_sale_yet",
+  "concierto": {
+    "titulo": "El despertar de los bichos",
+    "fecha": "2027-03-02",
+    "recinto": "Movistar Arena, Madrid"
+  },
+  "venta": {
+    "on_sale_at": "2026-12-16 10:00 Europe/Madrid",
+    "channels": ["Baila.fm", "movistararena.es"],
+    "precio_desde": "55.00"
+  },
+  "estilo": {
+    "principal": "a_definir",
+    "secundarios": ["indie", "pop-rock"]
+  }
+}
