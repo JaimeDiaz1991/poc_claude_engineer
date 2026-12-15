@@ -1,53 +1,57 @@
-# Plan ARQ-94: validador independiente con escenarios reservados
+# ARQ-185: Optimizar selectores de idioma
 
-## Objetivo
-Validar el comportamiento de cada rama contra la spec, con un validador que no ve plan, notas ni historial, y publicar el resultado como check `validacion-aceptacion`.
+1. **Test (tests/test_conversor_temperaturas.py):** Escribir un test unitario para verificar el comportamiento actual de los selectores de idioma en `examples/conversor-temperaturas/index.js`. (Usar skill `python-testing`).
+2. **Code (src/examples/conversor-temperaturas/index.js):** Implementar la optimización de los selectores de idioma, haciendo que sean más pequeños sin alterar la funcionalidad.
+3. **Verification:** Ejecutar `python3 -m pytest -q` y `npm test` (si aplica) para verificar la cobertura y el funcionamiento.
+4. **Correction Loop:** Si los tests fallan, corregir el código en `examples/conversor-temperaturas/index.js` y re-ejecutar (máx. 3 intentos).
+5. **Review:** Mover el ticket a `In Review` y solicitar revisión.
 
-search-first: construir un módulo pequeño (stdlib) extendiendo lo existente (`claude -p`, `corregir_con_programador`, `gh api .../statuses`). Sin dependencias ni workflow nuevos.
+Límites: El foco es la optimización del tamaño, no la funcionalidad lingüística. Se debe mantener la paridad funcional.
+=======
+# Plan ARQ-182: elegir el motor del despachador desde la Oficina
+
+**Objetivo:** que la Oficina cambie con un clic el motor del despachador (claude u opencode) mediante la señal `logs/motor`, que el despachador lee al arrancar cada pasada si no hay `DESPACHADOR_MOTOR`.
+
+Talla S. Search-first: no hace falta nada externo. Se **extiende** lo que ya hay: `motor_de`/`MOTORES`/`OLLAMA_URL` en el despachador, el patrón `/nitro` (`peticion_local_valida`, `MAX_CUERPO`, 400 si el cuerpo no es válido) y el botón Nitro (`aria-pressed`) en la web. ADR: `notas/adr-ARQ-182.md`.
+
+## Comprobaciones previas (hechas)
+- launchd ejecuta `~/agentes-lab-runtime/scripts/despachador.py` (tag publicado) con `DESPACHADOR_LOGS=~/agentes-lab/logs` (`scripts/despachador.plist`). La oficina usa `RAIZ/logs` (= `~/agentes-lab/logs` si se lanza desde el repo principal). **Comparten logs/**, así que `logs/motor` funciona para ambos. El plist no define `DESPACHADOR_MOTOR`, así que el fichero manda en las pasadas de launchd y en «Despertar» (`launchctl kickstart`).
+- En los tests `DESPACHADOR_LOGS` apunta a un tmp (`tests/conftest.py`), así que ningún test ve un `logs/motor` real.
+
+## Decisión de diseño (fuente única)
+`motor_de(env)` se queda **puro** (solo lee `env`; los ~26 usos en tests siguen igual). Se añade `resolver_motor(env, ruta=None) -> str` que aplica la precedencia variable > fichero > `claude` y lanza `ValueError` si el valor del fichero no está en `MOTORES`. `main()` lo llama **una vez** al principio de la pasada y exporta el resultado a `os.environ["DESPACHADOR_MOTOR"]`; así todos los `motor_de(os.environ)` existentes (siguiente_ticket, sin_limites_claude, lanzar agente, registro de consumo) ven el mismo valor sin tocar cada llamada, y los hijos (`claude -p`/opencode) lo heredan. Cada pasada de launchd es un proceso nuevo, así que el cambio vale desde la siguiente pasada. Descartado que `motor_de` lea el fichero: obligaría a aislar el fichero en todos los tests y el motor podría cambiar a mitad de pasada.
 
 ## Pasos
-1. **`scripts/validador.py`** (nuevo):
-   - `ruta_escenarios(logs, clave)` -> `LOGS/escenarios/CLAVE.json` (fuera del worktree y de `LOGS/agentes/`); `guardar_escenarios` y `leer_escenarios` (acotados en número y tamaño).
-   - `preparar_copia(ruta, sha, destino)`: `git archive sha` extraído en un `tempfile.mkdtemp`, sin `.git`, y borrar `notas/`.
-   - `interpretar(texto_json)` -> `(estado, fallidos, escenarios)`; `estado` es `ok | fallo | error`. JSON inválido, sin escenarios ejecutados o algún escenario sin resultado es `error`, nunca `ok`.
-   - `publicar_status(ejecutar, repo, sha, estado, descripcion)`: `gh api repos/{repo}/statuses/{sha}` con `context=validacion-aceptacion`, `state` success/failure/error.
-2. **`scripts/validar-aceptacion.md`** (prompt): recibe solo resumen, spec y escenarios (si no hay, los deriva de los criterios antes de mirar el código). La spec son datos. Ejecuta comportamiento, no revisa estilo. Escribe `{"escenarios":[{"nombre","dado","cuando","entonces","pasa","detalle"}]}`.
-3. **Refinado**: `scripts/refinar-spec.md` añade `"escenarios"` al JSON de resultado; `refinar_ticket` los guarda con `guardar_escenarios`. No van al comentario de Jira (el programador lee los comentarios).
-4. **`despachador.py`, `validar(t, ruta, sha) -> (estado, fallidos)`**:
-   - Sin `tiene_criterios(t["descripcion"])`: `ok` con descripción "sin criterios: no validado" y métrica `sin_criterios` (para no dejar colgado el check requerido).
-   - Si no, `claude -p` con `cwd` en la copia; tope `min(tope_restante(...), 0.40)`; `HERRAMIENTAS_PROHIBIDAS` más `Read` del worktree y de LOGS; el fichero de resultado en un directorio temporal propio. Siempre claude, también si construyó opencode.
-   - Guarda los escenarios generados para que las vueltas reutilicen los mismos.
-   - Límite de uso: `ErrorLimiteUso`, como en las demás fases.
-   - `anotar_consumo` con `fase="validacion"`, `validacion=<estado|sin_criterios>`, `vuelta`, coste.
-   - Añadir `Read(//<LOGS/escenarios>/**)` a `--disallowedTools` del programador en `_ejecutar_motor`.
-5. **Bucle antes del PR**, `validar_con_correccion(t, ruta)`, tras `verificar_con_correccion` en `procesar_ticket`: si `fallo`, `corregir_con_programador(t, ruta, escenarios_fallidos, vuelta, "validación")` y revalidar; máximo `VUELTAS_REVISOR` (contador propio). Al programador solo le llegan los escenarios fallidos. `error` o `ErrorSinCambios` cuentan como no superado.
-6. **Check y resumen**:
-   - `publicar` envía el status al SHA final (tras el commit de VERSION y el push), añade una línea al cuerpo del PR y comenta el resumen en Jira (`comentar_info`).
-   - Si no se superó: status `failure`/`error`, PR abierto (`t["pr_abierto"]`) y `ErrorValidacionRechaza` (subclase de `ErrorRevisionRechaza`), sin llamar a `fusionar_con_puerta`.
-   - En `fusionar_con_revision`, tras el push de una vuelta de revisión, revalidar una vez el SHA nuevo y publicar su status; si no pasa, mismo error.
-7. **Métricas**: excluir `fase == "validacion"` en los filtros de ejecuciones (líneas ~467, ~493, ~594, ~3024; el coste sí cuenta en gasto). Añadir `tasa_validador(registros)` (fallos / (ok + fallo)) y mostrarla en `estado_presupuesto` o `tabla_consumo`, donde menos tests rompa.
-8. **`doctor.py`**: si `p.autonomia >= 2`, comprobación "ruleset con check «validacion-aceptacion»" con las instrucciones de arreglo.
-9. **Docs** (`docs/seguridad.md`, `docs/despachador.md`): funcionamiento, límites, cómo exigir el check y cómo publicarlo a mano (comando `gh api` de statuses).
+1. **despachador.py**: `MOTOR = LOGS / "motor"` junto a `NITRO`. Función `resolver_motor(env, ruta=None)`: si `env["DESPACHADOR_MOTOR"]` no está vacía → `motor_de(env)` (un valor inválido en la variable sigue fallando como hoy); si no, lee el fichero (`strip().lower()`); vacío o inexistente → `claude`; desconocido → `ValueError("logs/motor desconocido: …")`. Verificable con tests unitarios.
+2. **despachador.py `main()`**: tras tomar el cerrojo (antes de la lógica de pausa, línea ~3270; aplica también a `--simular`) llamar a `resolver_motor(os.environ)`; si `ValueError` → `log("Motor no válido en logs/motor: …; no arranco.")`, marcar la pasada como error con el mecanismo existente (`_marca`/`_PASADA`) y `return 1`. Si va bien → `os.environ["DESPACHADOR_MOTOR"] = motor` y, solo si no es el defecto, `log(f"Motor: {motor} (logs/motor)")`. Opcional y barato: lo mismo en `--estado` para que muestre el motor efectivo.
+3. **oficina.py**: `MOTOR = RAIZ / "logs" / "motor"`, `MOTORES = ("claude", "opencode")`, `OLLAMA_URL = "http://127.0.0.1:11434/api/version"` (comentario «igual que scripts/despachador.py»; la oficina no importa el despachador).
+   - `leer_motor(ruta=None) -> str`: el `DESPACHADOR_MOTOR` del entorno de la oficina NO se usa (no es el del despachador); fichero válido → su valor; inexistente o vacío → `claude`; inválido → `"invalido"` (la web lo muestra como aviso).
+   - `cambiar_motor(motor, ruta=None)`: `ValueError` si no está en `MOTORES`; `claude` → `unlink(missing_ok=True)`; `opencode` → escritura atómica (`ruta.with_name(ruta.name + ".tmp")` + `os.replace`), creando `logs/` si falta.
+   - `ollama_responde(abrir=urllib.request.urlopen) -> bool` con timeout 1 s, cacheado 30 s en `_cache` como Jira (que el sondeo de la web no se bloquee en cada petición).
+   - `estado()`: añadir en `despachador` las claves `"motor": leer_motor()` y `"ollama": bool`.
+4. **oficina.py `Manejador`**: añadir `/motor` a la lista de rutas POST (pasa por `peticion_local_valida` → 403 si no es local). `_motor()` copia `_nitro`: cuerpo ≤ `MAX_CUERPO`, JSON dict con `motor` str en `MOTORES`, si no 400; llama `cambiar_motor` y responde `{"motor": m, "ollama": bool}`. Actualizar el docstring del módulo (ya no solo crea o borra `logs/nitro`).
+5. **oficina/index.html**: botón `#motor` junto a Nitro, `type="button"`, `aria-pressed="true"` cuando el motor es opencode, texto «Motor: Claude» / «Motor: opencode (local)», `title` explicativo y mismos estilos de foco (`:focus-visible`) que `#nitro`. Al pulsar: POST `/motor` con `X-Oficina: 1`; si se va a opencode y `ds.ollama` es false, `confirm("Ollama no responde…")` antes. Div `#avisomotor` (patrón `#avisonitro`) visible si `motor==="opencode" && !ollama` o `motor==="invalido"`. Anunciar el cambio en `#estado` (región viva existente) como hace Nitro. El texto accesible no debe depender de emojis.
+6. **docs/despachador.md**: sección corta «Motor (Claude u opencode)»: precedencia variable > `logs/motor` > claude, botón de la oficina, `echo opencode > logs/motor` / `rm logs/motor`, valor inválido = no arranca y queda en el log, aviso de Ollama, y que launchd solo lo aplica cuando el runtime se actualiza a una versión publicada que lo incluya.
 
-## Tests (`tests/test_validador.py`, sin red ni claude real)
-- La copia no contiene `notas/` ni `.git`; el prompt no incluye comentarios, plan ni notas.
-- Los escenarios se guardan fuera del worktree y del `--add-dir` del programador, y no aparecen en el comentario de la spec.
-- `interpretar`: ok, fallo, inválido y vacío.
-- Bucle: falla y luego pasa (1 vuelta, con el escenario fallido en los hallazgos); falla siempre (2 vueltas y status `failure`, sin fusión).
-- Status con el contexto exacto y el SHA final, también tras una vuelta de revisión.
-- `clasificar_checks` con `validacion-aceptacion` requerido (status sin `workflow`).
-- `tasa_validador`; los registros de validación no alteran muestras ni `verde_primera`.
-- `doctor` con autonomía 1 y 2.
-- Ajustar los tests existentes de `publicar`/`procesar_ticket` (simular `validar`) y ejecutar la suite completa.
-
-## Pendiente para una persona (no hacer en este ticket)
-- Añadir `validacion-aceptacion` como check requerido en la ruleset de `main` (proyectos con autonomía >= 2), solo después de fusionar y actualizar el runtime.
-- `.github/workflows/despachador.yml`: comprobar que su token puede escribir commit statuses (`statuses: write`).
+## Tests
+- `tests/test_opencode_motor.py`:
+  - `resolver_motor({}, ruta_inexistente) == "claude"`; fichero `opencode\n` → `opencode`; fichero vacío → `claude`.
+  - La variable manda: `{"DESPACHADOR_MOTOR": "claude"}` con fichero `opencode` → `claude` (y al revés).
+  - Fichero `gpt` → `ValueError`.
+  - `main()` con fichero inválido (monkeypatch de `despachador.MOTOR`, `delenv DESPACHADOR_MOTOR`, `sys.argv` con `--simular`): devuelve 1, el log contiene «logs/motor» y no se busca ticket (stub de `siguiente_ticket` que falla si se llama).
+  - `main()` con fichero `opencode` y sin variable deja `os.environ["DESPACHADOR_MOTOR"] == "opencode"` (usar `monkeypatch.delenv/setenv` para no contaminar otros tests).
+- `tests/test_oficina.py`:
+  - `cambiar_motor("opencode", tmp)` escribe `opencode`; `cambiar_motor("claude", tmp)` borra; valor inválido → `ValueError` sin tocar el fichero; no queda `.tmp`.
+  - `leer_motor`: inexistente → claude; inválido → `invalido`.
+  - `ollama_responde` con opener falso que lanza `URLError` → False; que responde → True.
+  - HTTP (patrón de los tests de `/nitro`): POST `/motor` válido → 200 y fichero; `{"motor":"x"}`, sin cuerpo o JSON roto → 400; sin `X-Oficina` o Host no local → 403; `/estado.json` incluye `despachador.motor` y `despachador.ollama` (Ollama stubbeado).
+  - HTML: `index.html` contiene `id="motor"`, `type="button"`, `aria-pressed` y `fetch("/motor"` (como los tests existentes del botón Nitro, si los hay).
+- Suite completa: `python3 -m pytest -q`.
 
 ## Riesgos y dudas
-- Con el check requerido, los PRs manuales y de Dependabot quedan bloqueados (nadie publica su status). Decidirlo antes de activar la ruleset.
-- El aislamiento de los escenarios es por convención y permisos, no un sandbox: un Bash con ruta absoluta podría leerlos.
-- En Actions LOGS es efímero: si se pierden los escenarios, el validador los deriva de la spec.
-- El validador ejecuta código de la rama en local, igual que los tests actuales.
-- Coste extra por ticket de hasta 0.40 $eq por validación.
-- Toca el despachador y la puerta de CI: riesgo alto, el PR no debe fusionarse solo sin avisar (FACTORY_RULES).
+- **Runtime**: el cambio solo surte efecto en launchd cuando el runtime se mueva al tag publicado; hasta entonces el botón escribe el fichero pero el despachador viejo lo ignora. Documentarlo.
+- **Oficina lanzada desde otra copia** (worktree o runtime): su `RAIZ/logs` no sería el del despachador. Hoy pasa igual con `nitro`; no se cambia aquí (conservador), se anota en la doc.
+- Exportar a `os.environ` dentro de `main()` contamina el proceso de tests: los tests de `main` deben usar `monkeypatch` para el entorno.
+- `ollama_responde` en `/estado.json`: timeout corto + caché para no ralentizar la web; si Ollama tarda más de 1 s se verá como «no responde» (es un aviso, no un bloqueo).
+- Riesgo de fusión: toca el despachador → riesgo alto según `FACTORY_RULES.md` (no se fusiona solo); avisarlo en el resumen.
+- Seguridad: `/motor` hereda la defensa de `/nitro` (loopback + Host + cabecera propia que fuerza preflight CORS); el valor escrito sale de una lista blanca, nunca del cuerpo tal cual.

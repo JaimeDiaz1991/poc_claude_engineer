@@ -17,6 +17,11 @@ body{margin:0;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(
 #nitro:hover,#nitro:focus-visible{border-color:#f97316}
 #nitro[aria-pressed="true"]{border:2px solid #f97316;background:#9a3412;color:#fff;font-weight:600}
 #nitro:disabled{opacity:.6;cursor:progress}
+#motor{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+#motor:hover{border-color:#0ea5e9}
+#motor:focus-visible{border-color:#0ea5e9;outline:3px solid #0ea5e9;outline-offset:2px}
+#motor[aria-pressed="true"]{border:2px solid #0ea5e9;background:#075985;color:#fff;font-weight:600}
+#motor:disabled{opacity:.6;cursor:progress}
 header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wrap}
 .panel{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px 14px}
 #boss{flex:1;min-width:340px;display:flex;gap:14px;align-items:center;position:relative}
@@ -68,7 +73,9 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
 <button id="despertar" type="button" title="Lanza ya una pasada del despachador sin esperar a la próxima (launchctl kickstart, sin interrumpir una pasada en curso)">⏰ Despertar ya</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
+<button id="motor" type="button" aria-pressed="false" title="Motor del despachador desde la próxima pasada: Claude (por defecto) u opencode con Ollama en esta máquina (logs/motor)">Motor: Claude</button>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
+<div id="avisomotor" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #0ea5e9;border-radius:8px;font-size:13px"></div>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -111,7 +118,8 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
 }
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null;
+let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null,motorPrev=null;
+const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",invalido:"no válido"};
 function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
 function traducir(d){
  const m=d.motivo||"";
@@ -202,6 +210,9 @@ function pintar(){
   if(despertando){const m=ds.ultima_pasada+"|"+((S.latido||{}).fin||"");
    if(marca===null)marca=m;if(m===marca)$("bubble").textContent="Despertando…";else despertando=false}}
  const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro";
+ const mb=$("motor"),mo=ds.motor||"claude";mb.setAttribute("aria-pressed",mo==="opencode"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
+ const am=$("avisomotor");am.hidden=!(mo==="invalido"||(mo==="opencode"&&!ds.ollama));
+ if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
@@ -218,7 +229,9 @@ function pintar(){
 }
 function anunciar(){const ds=S.despachador;
  if(nitroPrev!==null&&ds.nitro!==nitroPrev)$("estado").textContent=ds.nitro?"Modo Nitro activado":"Modo Nitro desactivado";
- nitroPrev=ds.nitro;if(ds.modo===modoPrev)return;
+ nitroPrev=ds.nitro;
+ const mo=ds.motor||"claude";if(motorPrev!==null&&mo!==motorPrev)$("estado").textContent="Motor del despachador: "+(NOMBRE_MOTOR[mo]||mo)+", desde la próxima pasada";
+ motorPrev=mo;if(ds.modo===modoPrev)return;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
  try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
@@ -246,6 +259,14 @@ $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed"
   if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
  catch(e){$("estado").textContent="No se pudo cambiar el Modo Nitro"}
  b.disabled=false};
+$("motor").onclick=async()=>{const ds=S?S.despachador:{},actual=ds.motor||"claude";
+ const motor=actual==="claude"?"opencode":"claude"; // desde «invalido» se vuelve a Claude
+ if(motor==="opencode"&&!ds.ollama&&!confirm("Ollama no responde en esta máquina: con opencode el despachador no cogerá tickets hasta que arranque. ¿Cambiar a opencode igualmente?"))return;
+ const b=$("motor");b.disabled=true;
+ try{const r=await fetch("/motor",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({motor})});
+  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el motor"}
+ catch(e){$("estado").textContent="No se pudo cambiar el motor"}
+ b.disabled=false;b.focus()};
 async function ajustarHoy(cuerpo){try{const r=await fetch("/hoy",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify(cuerpo)});
  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el contador de hoy"}
  catch(e){$("estado").textContent="No se pudo cambiar el contador de hoy"}}
