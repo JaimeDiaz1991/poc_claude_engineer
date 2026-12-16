@@ -171,14 +171,26 @@ def test_lanzar_agente_prepara_los_subagentes(tmp_path):
     agentes = tmp_path / ".claude" / "agents"
     agentes.mkdir(parents=True)
     (agentes / "revisor.md").write_text("---\nname: revisor\ndescription: Revisa\n---\ncuerpo")
-    t = {"clave": "ARQ-1", "ajustes": {"m": {"roles": {"revisor": {"esfuerzo": "high"}}}}}
+    t = {"clave": "ARQ-1", "rama": "test-branch", "ajustes": {"m": {"roles": {"revisor": {"esfuerzo": "high"}}}}}
     resultado = tmp_path / "r.json"
 
     def motor(t, *a, **kw):
-        resultado.write_text('{"resultado": "ok"}')
+        resultado.write_text('{"resultado": "ok", "plan": "plan de prueba"}')
+        almacen = d.traspasos.AlmacenEjecuciones(d.LOGS)
+        puntero = almacen.raiz / "ARQ-1" / "incompleta.json"
+        estado = json.loads(puntero.read_text())
+        estado_path = puntero.parent / estado["execution_id"] / "estado.json"
+        plan = estado_path.parent / "plan.md"
+        plan.write_text("plan de prueba")
+        estado = d.traspasos.checkpoint(estado_path, "planificada", plan)
+        estado = d.traspasos.checkpoint(estado_path, "implementada")
+        hallazgos = estado_path.parent / "hallazgos.md"
+        hallazgos.write_text("APROBADO")
+        estado = d.traspasos.checkpoint(estado_path, "revisada", findings_path=hallazgos)
+        d.traspasos.checkpoint(estado_path, "completada")
         return {}
 
-    with mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "plantilla_de", return_value="x"), \
+    with mock.patch.object(d, "LOGS", tmp_path / "logs"), mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "plantilla_de", return_value="x"), \
             mock.patch.object(d, "comentar_info"), mock.patch.object(d, "_ejecutar_motor", side_effect=motor):
         d.lanzar_agente(t, tmp_path, resultado, tmp_path / "a.log")
     with mock.patch.object(d, "opciones_cli", return_value={"--agents"}):

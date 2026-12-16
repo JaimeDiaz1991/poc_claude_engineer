@@ -11,20 +11,22 @@ Comentarios recientes:
 
 Ya estás en un worktree con la rama del ticket creada a partir de main. El despachador ya movió el ticket a «En curso». Sigue el flujo de CLAUDE.md, con estas diferencias:
 
-1. Delega en `planificador` (pásale el ticket completo). Guarda el plan en `notas/plan.md` e inclúyelo en el campo `plan` del JSON de resultado (el despachador lo comenta en el ticket).
+El prompt puede incluir un registro de ejecución y una fase ya confirmada. Si aparece, reanuda desde la fase siguiente sin repetir fases confirmadas; conserva el plan y los hallazgos de ese registro. Confirma los checkpoints indicados antes de avanzar. Si falta contexto requerido o el registro no coincide, detente con un diagnóstico claro.
+
+1. Delega en `planificador` (pásale el ticket completo). Conserva el plan devuelto como contexto de esta ejecución; inclúyelo en el campo `plan` del JSON de resultado (el despachador lo comenta en Jira). No uses `notas/` para coordinar fases.
    NO esperes aprobación: continúa.
-2. Delega en `programador`. Recuerda las reglas del README del repo.
+2. Delega en `programador` pasando explícitamente el plan de esta ejecución; en las correcciones pasa también estos hallazgos. Recuerda las reglas del README del repo.
 <!-- BLOQUE:web -->
    Si cambias algo en una carpeta `web/` con `sw.js`, sube su VERSION y ejecuta `npm run sellar-sw` donde esté su `package.json`.
    Si el ticket toca HTML, CSS o JS de cliente, aplica la skill `modern-web-guidance` (`search` y `retrieve`, siempre con `DISABLE_TELEMETRY=1` delante) antes de escribirlo, también si implementas tú.
 <!-- /BLOQUE:web -->
-3. Delega en `revisor`.
+3. Delega en `revisor` pasando el mismo plan y los hallazgos de esta ejecución.
 <!-- BLOQUE:web -->
    Con cambios web, el revisor debe ejecutar `legacy-scan .`.
 <!-- /BLOQUE:web -->
 4. Si el revisor pide cambios, vuelve al paso 2 con sus hallazgos (máximo 2 vueltas).
 5. Comprueba que pasan {verificacion}. Ejecútalos SIEMPRE, también si el ticket dice «sin tests» (eso solo significa no escribir tests nuevos). El veredicto del revisor va en el campo `veredicto` del JSON.
-6. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado: eso lo hace el despachador.
+6. Haz commit de código y tests solicitados en la rama actual, con mensajes que empiecen por `{clave}: `. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado: eso lo hace el despachador.
 
 Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.claude/skills/<nombre>/SKILL.md` cuando apliquen (planificador: `search-first`; programador: `python-testing`; revisor: `security-review`, `accessibility`). Si implementas tú, léelas tú. Anota en el campo `skills` del JSON solo las realmente leídas o aplicadas, por ti o por los subagentes.
 
@@ -57,7 +59,7 @@ Reglas:
 1. NO replanifiques ni delegues en `planificador` ni en `revisor`. Corrige solo lo que señalan los hallazgos.
 2. Los tests deben seguir en verde: ejecuta {verificacion}.
 3. Si un hallazgo contradice la descripción del ticket, puedes RECHAZARLO con una justificación escrita. Los rechazos van en el JSON de resultado, no en el ticket.
-4. Haz commit de TODO (código, tests y `notas/`) en la rama actual, con mensajes que empiecen por `{clave}: `. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
+4. Haz commit de los cambios de código y tests en la rama actual, con mensajes que empiecen por `{clave}: `. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
 5. No uses la CLI `jira`: el despachador publicará el resumen en el ticket a partir del JSON.
 
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}

@@ -33,8 +33,8 @@ flowchart LR
 | Agente | Entra | Sale | NO hace |
 |---|---|---|---|
 | Orquestador (sesión principal) | Ticket | Coordina, comenta en Jira, commit | No programa a ciegas; no salta la revisión |
-| `planificador` | Resumen y descripción del ticket | `notas/plan.md` | No escribe código |
-| `programador` | `notas/plan.md` | Código y tests | No toca Jira ni hace push |
+| `planificador` | Resumen y descripción del ticket | Plan estructurado devuelto al orquestador | No escribe código |
+| `programador` | El mismo plan aprobado, pasado explícitamente | Código y tests | No toca Jira ni hace push |
 | `revisor` | Rama con cambios (sin ver el razonamiento del programador) | Veredicto: APROBADO / CAMBIOS NECESARIOS | No edita |
 | Despachador | Cola de Jira | PR, versión publicada, estado del ticket | No programa; nunca fusiona a ciegas |
 
@@ -49,7 +49,7 @@ sequenceDiagram
     participant G as programador
     participant R as revisor
     O->>P: ticket (resumen + descripción)
-    P-->>O: notas/plan.md
+    P-->>O: plan de esta ejecución
     O->>G: plan
     G-->>O: código + tests
     O->>R: rama a revisar
@@ -64,7 +64,7 @@ sequenceDiagram
     O->>O: commit «ARQ-N: …»
 ```
 
-En modo interactivo el humano da el visto bueno al plan. En autónomo no se espera aprobación, y según la talla del ticket las vueltas pueden limitarse a una.
+En modo interactivo el humano da el visto bueno al plan. El orquestador conserva ese contenido y lo entrega al programador y al revisor; no usa el checkout como canal compartido. En autónomo no se espera aprobación, y según la talla del ticket las vueltas pueden limitarse a una.
 
 ## 4. Ciclo del ticket en Jira
 
@@ -163,10 +163,10 @@ Con `DESPACHADOR_MOTOR=opencode` el despachador usa opencode con un modelo local
 | Se comparte | Cambia |
 |---|---|
 | Jira, worktree, tests, PR, CI y publicación | Tres ejecuciones seguidas (planificador, programador, revisor) en vez de subagentes |
-| Contexto vía `notas/plan.md` | Hallazgos vía `notas/hallazgos.md` |
+| Plan y hallazgos explícitos guardados por ejecución en `LOGS/ejecuciones/` | Roles y reglas de los agentes |
 | Roles y reglas de los agentes | Solo tallas XS/S; exige Ollama en `127.0.0.1:11434`; coste 0 |
 
-Pendiente: sincronizar `.claude/agents` con `.opencode/agent` (sincronizar-agentes) y los permisos de opencode.
+Los agentes de opencode se generan desde `.claude/agents` con `scripts/sincronizar-agentes.py`.
 
 ## 9. Cómo usarlo: ejemplo paso a paso
 
