@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+from tests.agente_simulado import completar_fases
 import os
 import subprocess
 import sys
@@ -319,7 +320,10 @@ class TestMain(ConTmp):
 
         def falso_run(args, **kw):
             self.orden.append(("agente", dict(jira.valores.get("ARQ-1", {}))))
-            return mock.Mock(returncode=agente(kw["stdout"], d.ruta_resultado("ARQ-1")))
+            codigo = agente(kw["stdout"], d.ruta_resultado("ARQ-1"))
+            if codigo == 0:
+                completar_fases(d, "ARQ-1")
+            return mock.Mock(returncode=codigo)
 
         parches = {
             "LOGS": logs, "CONSUMO": logs / "consumo.jsonl", "PAUSA": logs / "pausa", "api": jira,
@@ -342,7 +346,7 @@ class TestMain(ConTmp):
     @staticmethod
     def agente_ok(stdout, resultado):
         stdout.write(salida_claude(0.5))
-        resultado.write_text('{"resultado": "ok", "resumen": "hecho"}')
+        resultado.write_text('{"resultado": "ok", "plan": "Plan de prueba", "resumen": "hecho"}')
         return 0
 
     def estados(self, jira):
@@ -355,8 +359,8 @@ class TestMain(ConTmp):
         self.assertEqual(self.estados(jira), ["ok"])
         self.assertEqual(jira.valores["ARQ-1"][REAL], 0.020871)
         self.assertEqual(jira.valores["ARQ-1"][TOKENS], 100)
-        self.assertIn("0.0209 EUR", self.comentarios[0])
-        self.assertIn("0.42 %", self.comentarios[0])
+        self.assertIn("0.0209 EUR", self.comentarios[1])
+        self.assertIn("0.42 %", self.comentarios[1])
 
     def test_error_del_agente(self):
         def agente(stdout, resultado):

@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # ARQ-185: Optimizar selectores de idioma
 
 1. **Test (tests/test_conversor_temperaturas.py):** Escribir un test unitario para verificar el comportamiento actual de los selectores de idioma en `examples/conversor-temperaturas/index.js`. (Usar skill `python-testing`).
@@ -8,7 +7,7 @@
 5. **Review:** Mover el ticket a `In Review` y solicitar revisión.
 
 Límites: El foco es la optimización del tamaño, no la funcionalidad lingüística. Se debe mantener la paridad funcional.
-=======
+
 # Plan ARQ-182: elegir el motor del despachador desde la Oficina
 
 **Objetivo:** que la Oficina cambie con un clic el motor del despachador (claude u opencode) mediante la señal `logs/motor`, que el despachador lee al arrancar cada pasada si no hay `DESPACHADOR_MOTOR`.
@@ -56,4 +55,3 @@ Talla S. Search-first: no hace falta nada externo. Se **extiende** lo que ya hay
 - `ollama_responde` en `/estado.json`: timeout corto + caché para no ralentizar la web; si Ollama tarda más de 1 s se verá como «no responde» (es un aviso, no un bloqueo).
 - Riesgo de fusión: toca el despachador → riesgo alto según `FACTORY_RULES.md` (no se fusiona solo); avisarlo en el resumen.
 - Seguridad: `/motor` hereda la defensa de `/nitro` (loopback + Host + cabecera propia que fuerza preflight CORS); el valor escrito sale de una lista blanca, nunca del cuerpo tal cual.
->>>>>>> f4f851ecd2b22d45a3816dc118dd39b64e544e0a

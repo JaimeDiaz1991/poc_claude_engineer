@@ -38,6 +38,7 @@ class DatosProyecto:
     cloudflare: tuple = ()          # pares (opción, valor) de publicar.yml (ARQ-57)
     autonomia: int = AUTONOMIA_POR_DEFECTO
     spec_xs_sin_aprobacion: bool = False
+    preview: bool = False          # ARQ-95: preview por PR (docs/preview.md)
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,15 @@ def _cloudflare(valor, donde: str) -> tuple:
     return tuple(d.items())
 
 
+WEB_WORKERS = re.compile(r"https://([a-z0-9][a-z0-9-]*)\.([a-z0-9][a-z0-9-]*)\.workers\.dev")
+
+
+def url_preview(proyecto, n_pr: int) -> str:
+    """URL del Worker efímero del PR (<worker>-pr-<n>), o «» si el proyecto no tiene preview."""
+    m = WEB_WORKERS.fullmatch(proyecto.web) if proyecto.preview else None
+    return f"https://{m[1]}-pr-{int(n_pr)}.{m[2]}.workers.dev" if m else ""
+
+
 def salidas_publicacion(p: DatosProyecto) -> dict:
     """Valores para publicar.yml. auto y actions equivalen a cloudflare; con deploy-ci el
     despliegue es cosa de ci.yml, así que publicar.yml no despliega."""
@@ -97,7 +107,7 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
     d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia",
-                        "spec_xs_sin_aprobacion"), ("clave", "repo"))
+                        "spec_xs_sin_aprobacion", "preview"), ("clave", "repo"))
     clave = _texto(d["clave"], f"{donde}.clave")
     if not CLAVE.fullmatch(clave):
         raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
@@ -127,9 +137,14 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
     if type(spec_xs) is not bool:
         raise ErrorProyecto(f"{donde}.spec_xs_sin_aprobacion: debe ser true o false")
     web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
+    preview = d.get("preview", False)
+    if type(preview) is not bool:
+        raise ErrorProyecto(f"{donde}.preview: debe ser true o false")
+    if preview and not WEB_WORKERS.fullmatch(web):
+        raise ErrorProyecto(f"{donde}.preview: exige «web» de la forma https://<worker>.<subdominio>.workers.dev")
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
                          _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
-                         autonomia, spec_xs)
+                         autonomia, spec_xs, preview)
 
 
 def validar(datos) -> ConfigProyecto:

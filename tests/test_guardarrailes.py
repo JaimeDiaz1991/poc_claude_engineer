@@ -102,9 +102,9 @@ class Guardarrailes(unittest.TestCase):
     def lanzar(self):
         self.escribir("scripts/prompt-agente.md", "hola")
         with mock.patch.object(d.subprocess, "run", side_effect=RuntimeError("parar")) as run, \
-                mock.patch.object(d, "log"):
+                mock.patch.object(d, "LOGS", self.repo / "logs"), mock.patch.object(d, "log"):
             with self.assertRaises(RuntimeError) as e:
-                d.lanzar_agente({"clave": "ARQ-1"}, self.repo, self.repo / "r.json", self.repo / "a.log")
+                d.lanzar_agente({"clave": "ARQ-1", "rama": "prueba"}, self.repo, self.repo / "r.json", self.repo / "a.log")
         return run, str(e.exception)
 
     def test_despachador_no_concede_permisos_extra(self):

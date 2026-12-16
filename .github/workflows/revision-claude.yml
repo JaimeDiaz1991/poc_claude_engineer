@@ -6,7 +6,8 @@
 # Qué hace: Claude lee el diff, deja comentarios en línea y devuelve un veredicto estructurado.
 # - APROBADO           → el bot aprueba el PR (requiere permitir a Actions aprobar PRs en el repo).
 # - CAMBIOS NECESARIOS → pide cambios y el check «revision-claude» falla.
-# Es INFORMATIVO: no es check requerido de la ruleset, así que no frena el auto-merge del despachador.
+# - Límite HTTP 429 antes de generar tokens → avisa y omite la revisión; el check no bloquea.
+# La ruleset actual exige «revision-claude», por eso los demás fallos de la acción siguen bloqueando.
 #
 # Seguridad: evento `pull_request` (nunca `pull_request_target`). No corre en PRs de forks ni de
 # Dependabot (no tendrían el secreto). Claude solo puede leer: sin ejecutar código del PR.
@@ -49,6 +50,7 @@ jobs:
 
       - name: Revisión
         id: claude
+        continue-on-error: true
         if: env.TIENE_TOKEN == 'true'
         uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
         with:
@@ -79,8 +81,71 @@ jobs:
             --allowedTools "Read,Glob,Grep,Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_inline_comment__create_inline_comment"
             --json-schema '{"type":"object","properties":{"veredicto":{"type":"string","enum":["APROBADO","CAMBIOS_NECESARIOS"]},"resumen":{"type":"string"}},"required":["veredicto","resumen"]}'
 
+      - name: Diagnóstico seguro de Claude
+        id: diagnostico
+        if: always() && env.TIENE_TOKEN == 'true' && steps.claude.outcome == 'failure'
+        env:
+          ARCHIVO_EJECUCION: ${{ steps.claude.outputs.execution_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$ARCHIVO_EJECUCION" || ! -f "$ARCHIVO_EJECUCION" ]]; then
+            echo "::warning::Claude no dejó un archivo de ejecución para diagnosticar."
+            echo "rate_limit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - "$ARCHIVO_EJECUCION" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as archivo:
+              mensajes = json.load(archivo)
+          resultados = [
+              mensaje for mensaje in mensajes
+              if isinstance(mensaje, dict)
+              and mensaje.get("type") == "result"
+              and mensaje.get("is_error") is True
+          ]
+          if not resultados:
+              print("Claude error diagnostics: result=missing")
+              raise SystemExit(0)
+
+          resultado = resultados[-1]
+          detalle = " ".join(str(resultado.get(campo, "")) for campo in ("result", "errors"))
+          estado = resultado.get("api_error_status", "unknown")
+          sin_uso = (
+              resultado.get("num_turns", 0) <= 1
+              and (resultado.get("total_cost_usd") or 0) == 0
+              and not resultado.get("modelUsage")
+          )
+          limite_temprano = estado == 429 and sin_uso
+
+          if limite_temprano:
+              categoria = "rate_limit_or_quota"
+          elif estado == 401 or re.search(r"authentication_failed|not logged in|unauthori[sz]ed|\b401\b", detalle, re.I):
+              categoria = "authentication"
+          elif estado == 402 or re.search(r"credit|billing|balance|\b402\b", detalle, re.I):
+              categoria = "billing_or_credits"
+          elif estado in (429, 529) or re.search(r"rate.?limit|overload|\b429\b|\b529\b", detalle, re.I):
+              categoria = "rate_limit_or_overload"
+          else:
+              categoria = "other_or_unreported"
+
+          print(f"Claude error diagnostics: category={categoria}, http_status={estado}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as salida:
+              salida.write(f"rate_limit={'true' if limite_temprano else 'false'}\n")
+
+          if limite_temprano:
+              aviso = "Claude devolvió HTTP 429 antes de generar tokens; se omite la revisión automática para no bloquear el merge."
+              print(f"::warning::{aviso}")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as resumen:
+                  resumen.write(f"## Revisión Claude omitida por límite\n\n{aviso} Los checks de tests siguen siendo obligatorios.\n")
+          PY
+
       - name: Publicar veredicto
-        if: env.TIENE_TOKEN == 'true'
+        if: env.TIENE_TOKEN == 'true' && steps.diagnostico.outputs.rate_limit != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}

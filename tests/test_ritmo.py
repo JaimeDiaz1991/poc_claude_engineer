@@ -1,6 +1,7 @@
 """Tests del ritmo y presupuesto del despachador."""
 import datetime as dt
 import json
+from tests.agente_simulado import completar_fases
 import tempfile
 import unittest
 from pathlib import Path
@@ -183,14 +184,16 @@ class TestLimiteDeUso(unittest.TestCase):
         def falso(args, **kw):
             kw["stdout"].write(json.dumps(salida_claude))
             if escribe_resultado:
-                resultado.write_text('{"resultado": "ok", "resumen": "hecho"}')
+                completar_fases(d, "BOLO-9")
+                resultado.write_text('{"resultado": "ok", "plan": "Plan de prueba", "resumen": "hecho"}')
             return mock.Mock(returncode=0 if escribe_resultado else 1)
 
         consumo = ruta / "consumo.jsonl"
         with mock.patch.object(d.subprocess, "run", side_effect=falso) as run, \
+                mock.patch.object(d, "LOGS", ruta / "logs"), \
                 mock.patch.object(d, "CONSUMO", consumo), mock.patch.object(d, "comentar") as com:
             try:
-                d.lanzar_agente({"clave": "BOLO-9", "talla": d.TALLAS["talla-s"]}, ruta, resultado, log_agente)
+                d.lanzar_agente({"clave": "BOLO-9", "rama": "prueba", "talla": d.TALLAS["talla-s"]}, ruta, resultado, log_agente)
                 err = None
             except Exception as e:  # noqa: BLE001
                 err = e
@@ -205,7 +208,9 @@ class TestLimiteDeUso(unittest.TestCase):
         self.assertIn("NORMAS DE CONSUMO", args[2])
         self.assertEqual(regs[0]["coste"], 0.5)
         self.assertEqual(regs[0]["talla"], "S")
-        com.assert_called_once()  # el resumen lo publica el despachador
+        self.assertEqual(com.call_count, 2)
+        self.assertIn("Plan de prueba", com.call_args_list[0].args[1])
+        self.assertIn("hecho", com.call_args_list[1].args[1])
 
     def test_limite_de_uso(self):
         err, _, com, regs = self._lanzar({"api_error": "usage_limit_reached", "total_cost_usd": 0,

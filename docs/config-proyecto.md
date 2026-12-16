@@ -11,6 +11,7 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].clave` | sí | Clave del proyecto en Jira |
 | `proyectos[].repo` | sí | Ruta del repo: relativa a la raíz de este, absoluta o con `~`. `DESPACHADOR_REPO_<CLAVE>` la sustituye |
 | `proyectos[].web` | no | URL `https://…` publicada |
+| `proyectos[].preview` | no | `true` publica en Jira la URL de la preview por PR (ver [preview.md](preview.md)); exige `web` en `workers.dev`. Por defecto `false` |
 | `proyectos[].tests` | no | Comandos que verifica el despachador, en orden y sin shell. Por defecto `python3 -m pytest -q` y `npm test`. Los `npm` se omiten sin `package.json` (con lock, antes va `npm ci`) |
 | `proyectos[].bloques` | no | Bloques opcionales del `scripts/prompt-agente.md` de ese repo que se incluyen (p. ej. `["web"]`). Por defecto ninguno |
 | `proyectos[].publicacion` | no | `auto` (por defecto: detecta), `ninguna` (solo merge y tag/release), `cloudflare`, `script` (`scripts/publicar.sh`: en Actions si hay `publicar.yml`, si no desde el Mac), `actions` (`publicar.yml`) o `deploy-ci` (job `deploy` de `ci.yml`). `publicar.yml` usa el valor del primer proyecto; en modo `script` el script recibe el secreto opcional `PUBLICAR_SECRETO` del environment `produccion` |

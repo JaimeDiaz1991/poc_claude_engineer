@@ -177,6 +177,22 @@ class TestLanzarOpencode(unittest.TestCase):
         self.assertIn("Hallazgos de esta ejecución", progs[1])
         self.assertEqual(s["subagent_stats"]["by_type"]["revisor"], 2)
 
+    def test_reanuda_correccion_interrumpida_antes_de_revisar(self):
+        llamadas = []
+        correr = self.correr_con(["CAMBIOS NECESARIOS"], llamadas)
+
+        def interrumpir(argv, **kwargs):
+            if "Hallazgos de esta ejecución" in argv[-1]:
+                raise InterruptedError()
+            return correr(argv, **kwargs)
+
+        with self.assertRaises(InterruptedError):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=interrumpir)
+        llamadas.clear()
+        d.lanzar_opencode("P", self.ruta, self.log, correr=self.correr_con(["APROBADO"], llamadas))
+        self.assertEqual([a[a.index("--agent") + 1] for a in llamadas], ["programador", "revisor"])
+        self.assertIn("CAMBIOS NECESARIOS", llamadas[0][-1])
+
     def test_agotar_vueltas_con_cambios_pendientes_falla(self):
         ll = []
         with self.assertRaisesRegex(RuntimeError, "sigue pidiendo cambios"):
