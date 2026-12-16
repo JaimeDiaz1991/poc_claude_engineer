@@ -776,3 +776,60 @@ def test_ticket_activo_con_texto_y_estados_distintos():
     h = _html()
     assert "Sin ticket activo" in h and "Trabajando sin clave conocida" in h
     assert ">Activo<" in h
+
+
+@pytest.mark.parametrize("motivo", [
+    "Falló el CI del PR #42 → tests",
+    "El revisor sigue pidiendo cambios tras 2 vueltas de corrección.",
+    "No se pudo crear la rama",
+])
+@pytest.mark.parametrize("adf", [False, True])
+def test_motivo_real_del_despachador(motivo, adf):
+    lineas = ["⛔ El equipo de agentes no pudo completar este ticket.", motivo, "Ver log"]
+    cuerpo = "\n\n".join(lineas)
+    if adf:
+        cuerpo = {"type": "doc", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": linea}]}
+            for linea in lineas
+        ]}
+    ts = oficina.parsear_tickets([_it("A-1", labels=["bloqueado"], comentarios=[(cuerpo, "fecha")])])
+    incidencia, = oficina.atencion(ts)["bloqueados"]
+    assert incidencia["motivo"] == motivo
+    assert incidencia["desde"] == "fecha"
+
+
+def test_dependencia_y_finalizada_no_generan_incidencias():
+    ts = oficina.parsear_tickets([
+        _it("AB-8", "En curso"), _it("AB-9", desc="depende de AB-8"),
+        _it("AB-7", "Finalizada", labels=["bloqueado"]),
+    ])
+    assert oficina.atencion(ts)["total"] == 0
+    assert oficina.cola_despachador(ts)["esperando"] == [{"clave": "AB-9", "motivo": "depende de AB-8"}]
+
+
+def test_panel_distingue_gravedad_y_espera():
+    h = _html()
+    for texto in ("Fallo de CI", "Cambios solicitados", "Gravedad alta", "Gravedad media",
+                  "Motivo no disponible", "Antigüedad desconocida", "Espera por dependencia"):
+        assert texto in h
+    assert "x.motivo||x.resumen" not in h
+
+
+def test_revision_sin_comentarios_legibles():
+    import re
+
+    motivo = "El revisor pidió cambios pero la review llegó sin texto ni comentarios legibles"
+    patron = re.search(r"/(\^El revisor [^/]+)/i", _html())
+    assert patron and re.match(patron.group(1), motivo, re.IGNORECASE)
+
+
+def test_revision_vigente_en_segunda_linea_del_despachador():
+    cabecera = "⛔ El equipo de agentes no pudo completar este ticket."
+    aviso = "El revisor tiene una petición de cambios vigente y no se ha pronunciado sobre el último commit."
+    error = "Tiempo agotado esperando a que se fusione el PR"
+    for cuerpo, esperado in [
+        (f"{cabecera}\n\n{error}\n{aviso}", aviso),
+        (f"{cabecera}\n\n{error}\nVer log\n{aviso}", error),
+        (f"⛔ Otro motivo\n{aviso}", "⛔ Otro motivo"),
+    ]:
+        assert oficina._bloqueo([{"body": cuerpo, "created": "fecha"}]) == (esperado, "fecha")

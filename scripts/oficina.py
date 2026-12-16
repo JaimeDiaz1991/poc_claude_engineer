@@ -144,11 +144,19 @@ def _texto(cuerpo) -> str:
 
 
 def _bloqueo(comentarios: list) -> tuple[str, str]:
-    """Primera línea y fecha del último comentario que empieza por ⛔ o ⚠️."""
+    """Motivo breve y fecha del último comentario de bloqueo."""
     for c in reversed(comentarios):
         txt = _texto(c.get("body")).strip()
         if txt.startswith(("⛔", "⚠")):
-            return txt.splitlines()[0][:160], c.get("created", "")
+            motivo = txt.splitlines()[0]
+            cabecera = "⛔ El equipo de agentes no pudo completar este ticket."
+            if motivo == cabecera:
+                detalle = txt[len(cabecera):].strip()
+                lineas = [linea.strip() for linea in detalle.splitlines() if linea.strip()]
+                motivo = lineas[0] if lineas else ""
+                if len(lineas) > 1 and lineas[1].startswith("El revisor tiene una petición de cambios vigente"):
+                    motivo = lineas[1]
+            return motivo[:160], c.get("created", "")
     return "", ""
 
 
