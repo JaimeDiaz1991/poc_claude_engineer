@@ -760,3 +760,19 @@ def test_pagina_tiene_boton_motor_accesible():
     assert "#motor:focus-visible" in h
     i = h.index('id="motor"')
     assert "aria-pressed" in h[i:i + 200]
+
+
+def test_prioridad_operativa_y_nombres_de_regiones():
+    h = _html()
+    orden = ("salud", "atencion", "actividad", "meter", "cola", "board")
+    posiciones = [h.index(f'id="{nombre}"') for nombre in orden]
+    assert posiciones == sorted(posiciones)
+    for nombre in orden[:3]:
+        assert f'aria-labelledby="h-{nombre}"' in h
+        assert f'<h2 id="h-{nombre}">' in h
+
+
+def test_ticket_activo_con_texto_y_estados_distintos():
+    h = _html()
+    assert "Sin ticket activo" in h and "Trabajando sin clave conocida" in h
+    assert ">Activo<" in h

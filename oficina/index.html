@@ -66,6 +66,25 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 #atencion ul,#cola ul{margin:0;padding-left:18px}#atencion button{font:inherit;font-size:12px;padding:2px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 .t i.propuesta{border:1px dashed currentColor;font-style:italic;background:transparent}
 @media(max-width:800px){#board{grid-template-columns:1fr 1fr}#info{grid-template-columns:1fr}}
+body{overflow-wrap:anywhere}
+button:focus-visible,.list:focus-visible,#log:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.list:focus-visible{outline-offset:-3px}
+#salud{clear:both;padding-top:10px}
+#salud h2,#actividad h2{margin:0 0 6px;font-size:15px}
+#prioridad{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-bottom:12px}
+#prioridad #atencion{margin:0}
+#actividad{border-left:5px solid #7c5cff}
+#ticket{font-size:16px}
+#meter{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin-bottom:12px}
+#meter>div>div{flex-wrap:wrap}
+.crew{flex-wrap:wrap}
+@media(max-width:650px){
+ #board,#prioridad,#meter{grid-template-columns:1fr}
+ #boss{min-width:0;flex-basis:100%}
+ #boss svg.fig{width:72px}
+ #clock{width:100%;flex-direction:row;justify-content:center;gap:12px}
+ #clock svg{width:80px;height:80px}
+}
 </style>
 </head>
 <body>
@@ -74,6 +93,9 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 <button id="despertar" type="button" title="Lanza ya una pasada del despachador sin esperar a la próxima (launchctl kickstart, sin interrumpir una pasada en curso)">⏰ Despertar ya</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
 <button id="motor" type="button" aria-pressed="false" title="Motor del despachador desde la próxima pasada: Claude (por defecto) u opencode con Ollama en esta máquina (logs/motor)">Motor: Claude</button>
+<main>
+<section id="salud" aria-labelledby="h-salud">
+<h2 id="h-salud">Salud del despachador</h2>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
 <div id="avisomotor" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #0ea5e9;border-radius:8px;font-size:13px"></div>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
@@ -91,10 +113,16 @@ h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
    <text x="60" y="82" text-anchor="middle" font-size="12" fill="currentColor" id="ringtxt">próxima pasada</text></svg>
   <b id="cd" role="timer" aria-label="Tiempo hasta la próxima pasada del despachador">--:--</b>
  </div>
- <div id="meter" class="panel" style="min-width:230px"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div><h2 class="mut titulo" style="font-size:13px;font-weight:600;margin-top:10px">Despachador</h2><div id="bars"></div></div>
 </header>
-<main>
+</section>
+<div id="prioridad">
 <section id="atencion" class="panel" aria-labelledby="h-atencion"></section>
+<section id="actividad" class="panel" aria-labelledby="h-actividad">
+ <h2 id="h-actividad">Ticket activo</h2>
+ <strong id="ticket" role="status">Conectando…</strong>
+</section>
+</div>
+ <div id="meter" class="panel"><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div>
 <section id="cola" class="panel" aria-labelledby="h-cola"></section>
 <div id="board"></div>
 <div id="info">
@@ -134,7 +162,7 @@ function traducir(d){
   if(/descanso/.test(m))return["Zzz… descanso entre tickets","Me lo he ganado"];
   return["Zzz… espero: "+m,""];}
  if(d.modo==="ocioso")return["Todo al día, me echo una siesta","No hay tickets pendientes"];
- if(d.modo==="trabajando")return["Vigilando al agente en "+d.ticket,"Un ticket a la vez"];
+ if(d.modo==="trabajando")return[d.ticket?"Vigilando al agente en "+d.ticket:"Trabajando sin clave conocida","Un ticket a la vez"];
  if(d.modo==="celebrando")return["¡Ticket publicado! 🎉",m];
  if(d.modo==="ocupado")return["Otra instancia está en ello","Salgo sin molestar"];
  return["Sin datos del despachador aún",""];}
@@ -145,7 +173,7 @@ function tick(){
  $("cd").textContent=dos(Math.floor(r/60))+":"+dos(r%60);
  const an=$("avisonitro");an.hidden=!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando");if(!an.hidden)an.textContent="🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")";
  const al=$("avisolatido"),lt=S.latido,hh=x=>{const q=new Date(x);return dos(q.getHours())+":"+dos(q.getMinutes())};
- al.hidden=!(lt&&(lt.error||lt.viejo));if(!al.hidden){const e=lt.error;al.style.border="2px solid "+(e?"#ef4444":"#f59e0b");al.textContent=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)"}
+ al.hidden=!(lt&&(lt.error||lt.viejo));if(!al.hidden){const e=lt.error;al.style.border="2px solid "+(e?"#ef4444":"#f59e0b");const aviso=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)";if(al.textContent!==aviso)al.textContent=aviso}
  const frac=Math.min(1,r/ds.intervalo);$("ring").style.strokeDashoffset=326.7*(1-frac);
  const despierto=ds.modo==="trabajando"||ds.modo==="celebrando"||r<=15;
  $("bell").textContent=r<=15?"🔔":"⏰";
@@ -200,6 +228,7 @@ $("atencion").addEventListener("click",async e=>{const b=e.target.closest("butto
   if(r.ok){huella="";await cargar()}else{$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}}
  catch(err){$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}});
 function pintar(){
+ const foco=document.activeElement;
  const ds=S.despachador;paneles();
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
@@ -216,14 +245,21 @@ function pintar(){
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
  const trab=ds.modo==="trabajando";
+ const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
+ if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
   const act=trab&&(id==="en_curso"||id==="revision")&&ts.some(t=>t.clave===ds.ticket);
   const shown=id==="por_hacer"?ts.slice(0,10):ts;
   return`<div class="col"><h2 style="background:${col};color:#fff"><span>${nom}</span><span aria-label="${ts.length} tickets">${ts.length}</span></h2>
   <div class="crew">${crew.map(([n,c])=>`<div class="a ${act?"on":"off"}">${fig(c)}${n}${act?" trabajando":" <span aria-hidden=\"true\">💤</span><span class=\"ocultar\"> inactivo</span>"}</div>`).join("")}</div>
-  <ul class="list" role="list" tabindex="0" aria-label="Tickets en ${nom}">${shown.map(t=>`<li class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${t.bloqueado?`<span aria-hidden="true">🔒</span><span class="ocultar">bloqueado</span>`:""}${t.talla?(t.talla_propuesta?`<i class="propuesta">talla ${esc(t.talla)}?</i>`:`<i>talla ${esc(t.talla)}</i>`):""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></li>`).join("")}
+  <ul class="list" role="list" tabindex="0" aria-label="Tickets en ${nom}">${shown.map(t=>`<li class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${trab&&ds.ticket&&t.clave===ds.ticket?" <strong>Activo</strong>":""}${t.bloqueado?`<span aria-hidden="true">🔒</span><span class="ocultar">bloqueado</span>`:""}${t.talla?(t.talla_propuesta?`<i class="propuesta">talla ${esc(t.talla)}?</i>`:`<i>talla ${esc(t.talla)}</i>`):""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></li>`).join("")}
   ${ts.length>shown.length?`<li class="mas">+${ts.length-shown.length} más</li>`:""}</ul></div>`}).join("");
+ if(!foco.isConnected){
+  const nuevo=foco.id?$(foco.id):[...document.querySelectorAll("button[data-clave],.list")].find(el=>
+   foco.dataset.clave?el.dataset.clave===foco.dataset.clave:el.getAttribute("aria-label")===foco.getAttribute("aria-label"));
+  nuevo?.focus({preventScroll:true});
+ }
  $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<p><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</p>`).join("");
 }
 function anunciar(){const ds=S.despachador;
