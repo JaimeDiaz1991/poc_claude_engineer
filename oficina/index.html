@@ -116,6 +116,10 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 </style>
 </head>
 <body>
+<div id="desconexion" role="alert" hidden style="padding:12px;border:2px solid #e97c31;border-radius:10px">
+ <strong>Oficina sin conexión. Datos desactualizados.</strong>
+ Reintento automático cada 5 segundos. Si persiste, ejecuta <code>python3 "$HOME/Library/Application Support/Oficina de agentes/scripts/oficina-control.py" estado</code> y sigue el diagnóstico.
+</div>
 <h1>Oficina de agentes</h1>
 <nav aria-label="Secciones de la Oficina">
  <a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#meter">Consumo</a>
@@ -326,10 +330,13 @@ function anunciar(){const ds=S.despachador;
  motorPrev=mo;if(ds.modo===modoPrev)return;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
 async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
- try{S=await (await fetch("/estado.json",{cache:"no-store"})).json();
+ try{
+  const respuesta=await fetch("/estado.json",{cache:"no-store"});
+  if(!respuesta.ok)throw new Error("Servicio no disponible");
+  S=await respuesta.json();
   const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
-  if(h!==huella){huella=h;pintar();anunciar()}tick()}
- catch(e){huella="";$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
+  if(h!==huella){huella=h;pintar();anunciar()}tick();$("desconexion").hidden=true}
+ catch(e){huella="";$("desconexion").hidden=false;$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
  const b=$("reiniciar");b.disabled=true;b.textContent="Reiniciando…";
  try{await fetch("/reiniciar",{method:"POST",headers:{"X-Oficina":"1"}})}catch(e){}

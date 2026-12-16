@@ -734,6 +734,10 @@ def reiniciar() -> None:
 
 
 class Manejador(BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("X-Frame-Options", "DENY")
+        super().end_headers()
+
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
         if ruta not in ("/reiniciar", "/nitro", "/motor", "/cuota", "/hoy", "/talla", "/despertar"):
@@ -874,6 +878,11 @@ class Manejador(BaseHTTPRequestHandler):
         self.wfile.write(cuerpo)
 
     def do_GET(self):  # noqa: N802
+        hosts = self.headers.get_all("Host", [])
+        if (self.client_address[0] != "127.0.0.1" or len(hosts) != 1
+                or not re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", hosts[0], re.I)):
+            self.send_error(403)
+            return
         ruta = self.path.split("?")[0]
         if ruta == "/estado.json":
             cuerpo, tipo = json.dumps(estado()).encode(), "application/json"
