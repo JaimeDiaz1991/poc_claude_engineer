@@ -1,4 +1,6 @@
 """Contrato HTTP de instalación de la Oficina sin abrir puertos."""
+import json
+import struct
 import sys
 from http.client import HTTPMessage
 from pathlib import Path
@@ -35,8 +37,29 @@ def obtener(ruta, tipo):
     return peticion.wfile.write.call_args.args[0]
 
 
+def test_instalacion():
+    app = json.loads(obtener("/manifest.webmanifest", "application/manifest+json"))
+    assert app["name"] == "Oficina de agentes"
+    assert app["start_url"] == app["scope"] == "/"
+    assert app["display"] == "standalone"
+    assert {i["sizes"] for i in app["icons"]} == {"192x192", "512x512"}
+    for icono in app["icons"]:
+        imagen = obtener(icono["src"], "image/png")
+        assert imagen.startswith(b"\x89PNG\r\n\x1a\n")
+        assert "%dx%d" % struct.unpack(">II", imagen[16:24]) == icono["sizes"]
+
+
+@pytest.mark.parametrize("ruta", ["/../scripts/oficina.py", "/icon-42.png", "/manifest.json"])
+def test_rutas_desconocidas(ruta):
+    peticion = peticion_local(ruta, "localhost")
+    oficina.Manejador.do_GET(peticion)
+    peticion.send_error.assert_called_once_with(404)
+
+
 def test_pagina_instalable_y_aviso():
     html = obtener("/", "text/html; charset=utf-8").decode()
+    assert 'rel="manifest" href="/manifest.webmanifest"' in html
+    assert 'rel="apple-touch-icon" href="/icon-192.png"' in html
     assert 'id="desconexion" role="alert"' in html
     assert "Datos desactualizados" in html
     assert "El presupuesto de Claude no limita a opencode" in html

@@ -888,6 +888,10 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo, tipo = json.dumps(estado()).encode(), "application/json"
         elif ruta in ("/", "/index.html"):
             cuerpo, tipo = PAGINA.read_bytes(), "text/html; charset=utf-8"
+        elif ruta == "/manifest.webmanifest":
+            cuerpo, tipo = PAGINA.with_name("manifest.webmanifest").read_bytes(), "application/manifest+json"
+        elif ruta in ("/icon-192.png", "/icon-512.png"):
+            cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), "image/png"
         else:
             self.send_error(404)
             return
