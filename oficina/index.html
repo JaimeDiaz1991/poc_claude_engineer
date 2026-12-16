@@ -229,9 +229,9 @@ function paneles(){
   lista("Tallas por confirmar",a.tallas.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button></li>`))+
   lista("XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`));
  $("cola").innerHTML=`<h2 id="h-cola">Cola del despachador</h2>`+(S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
-  `<p>Siguiente: <b>${esc(c.siguiente||"ninguno elegible")}</b></p>`+
+  `<p>Siguiente: <strong style="font-size:1.25em">${esc(c.siguiente||"ninguno elegible")}</strong></p>`+
   (c.esperando.length?`<ul>${c.esperando.map(x=>`<li><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`).join("")}</ul>`:"")+
-  `<p class="mut" style="margin:0;font-size:12px">Solo refleja Jira; el freno de presupuesto se muestra arriba.</p>`;
+  `<p class="mut" style="margin:0;font-size:12px">${esc(c.motivo||"Previsión con los datos actuales. Puede cambiar antes de la siguiente pasada.")}</p>`;
  document.title=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";
 }
 $("atencion").addEventListener("click",async e=>{const b=e.target.closest("button[data-clave]");if(!b)return;b.disabled=true;

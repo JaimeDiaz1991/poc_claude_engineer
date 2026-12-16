@@ -16,6 +16,7 @@ siguiente pasada (ARQ-182): escribe o borra `logs/motor`.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import datetime as dt
 import fcntl
 import json
@@ -32,13 +33,14 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
+import despachador as motor_cola  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
-MOTORES = ("claude", "opencode")  # igual que scripts/despachador.py (la oficina no lo importa)
+MOTORES = ("claude", "opencode")  # igual que scripts/despachador.py
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
 HOY_DESDE = RAIZ / "logs" / "hoy-desde"          # ARQ-143: mismas señales que scripts/despachador.py
@@ -187,6 +189,8 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
         salida.append({"clave": clave, "resumen": f.get("summary", ""), "estado": estado,
                        "bloqueado": "bloqueado" in etiquetas, "etiquetas": etiquetas,
                        "talla": (conf or prop or "").upper() or None, "talla_propuesta": conf is None and prop is not None,
+                       "apto_opencode": motor_cola.apto_opencode(etiquetas, f.get("description")),
+                       "creado": f.get("created") or "", "criterios": motor_cola.tiene_criterios(f.get("description")),
                        "prioridad": (f.get("priority") or {}).get("name", "Medium"),
                        "bloqueantes": bloqueantes, "citadas": citadas,
                        "motivo_bloqueo": motivo, "bloqueado_desde": desde})
@@ -206,35 +210,42 @@ def _entorno_jira() -> dict:
     return env
 
 
-def jql_proyecto(p: str, hechas: bool) -> str:
-    if hechas:
-        return f"project = {p} AND statusCategory = Done ORDER BY updated DESC"
-    return f"project = {p} AND statusCategory != Done ORDER BY created ASC"
-
-
 PAGINA_JIRA, MAX_ABIERTOS = 100, 300
 
 
 def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
     tramos = ["0:4"] if hechas else [f"{d}:{PAGINA_JIRA}" for d in range(0, MAX_ABIERTOS, PAGINA_JIRA)]
     datos: list[dict] = []
+    # jira-cli añade proyecto y orden automáticamente a la consulta.
+    filtro = "statusCategory = Done" if hechas else "statusCategory != Done"
+    orden = ["--order-by", "updated"] if hechas else ["--order-by", "created", "--reverse"]
     for tramo in tramos:
-        r = subprocess.run(["jira", "issue", "list", "-p", p, "--raw", "-q", jql_proyecto(p, hechas), "--paginate", tramo],
+        r = subprocess.run(["jira", "issue", "list", "-p", p, "--raw", "-q", filtro, *orden, "--paginate", tramo],
                            capture_output=True, text=True, timeout=60, env=env)
-        pagina = json.loads(r.stdout) if r.returncode == 0 else []
+        if r.returncode:
+            raise subprocess.CalledProcessError(r.returncode, "jira")
+        pagina = json.loads(r.stdout)
         datos += pagina
         if len(pagina) < PAGINA_JIRA:
             break
     return datos
 
 
+class LoteJira(list):
+    incompleto = False
+
+
 def leer_tickets() -> list[dict]:
-    env, tickets = _entorno_jira(), []
+    env, tickets = _entorno_jira(), LoteJira()
     for p in PROYECTOS:
         try:
-            tickets += parsear_tickets(_lista_jira(p, False, env) + _lista_jira(p, True, env))
+            abiertos = _lista_jira(p, False, env)
+            tickets += parsear_tickets(abiertos)
+            if len(abiertos) >= MAX_ABIERTOS:
+                tickets.incompleto = True
+            tickets += parsear_tickets(_lista_jira(p, True, env))
         except (subprocess.SubprocessError, ValueError, OSError):
-            continue
+            tickets.incompleto = True
     return tickets
 
 
@@ -248,8 +259,6 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
         return "bloqueado"
     if pend:
         return "depende de " + ", ".join(pend)
-    if "motor-opencode" in et:
-        return "manual (motor-opencode)"
     if "talla-xl" in et:
         return "XL por partir"
     if t.get("talla_propuesta"):
@@ -259,18 +268,88 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
     return ""
 
 
-def cola_despachador(tickets: list[dict]) -> dict:
-    """Siguiente ticket elegible (prioridad y luego orden de creación, que es el de la lista) y los que esperan."""
-    por_hacer = [t for t in tickets if t["estado"] == "por_hacer"]
-    orden = sorted(por_hacer, key=lambda t: PRIORIDADES.get(t.get("prioridad"), 2))  # sort estable
-    siguiente, esperando = None, []
+def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
+                     motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False) -> dict:
+    """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
+    d = motor_cola
+    ahora = ahora or dt.datetime.now()
+    presupuesto = presupuesto or d.Presupuesto()
+    local = motor == "opencode"
+    orden = sorted((t for t in tickets if t["estado"] == "por_hacer"),
+                   key=lambda t: (PRIORIDADES.get(t.get("prioridad"), 2), t["creado"]))
+    esperando, candidatos = [], []
+    consultados = 0
     for t in orden:
-        m = motivo_no_elegible(t, tickets)
-        if m:
-            esperando.append({"clave": t["clave"], "motivo": m})
-        elif siguiente is None:
-            siguiente = t["clave"]
-    return {"siguiente": siguiente, "esperando": esperando}
+        etiquetas = t["etiquetas"]
+        motivo = motivo_no_elegible(t, tickets)
+        if d.talla_de(etiquetas) and not t["bloqueado"]:
+            consultados += 1
+            if consultados > 100:
+                motivo = "Fuera de los primeros 100 resultados del despachador"
+        if not motivo and t["clave"].rsplit("-", 1)[0] in rojos and d.ETIQUETA_ARREGLA_MAIN not in etiquetas:
+            motivo = "CI de main en rojo"
+        candidato = t
+        if not motivo and d.ETIQUETA_SPEC_OK not in etiquetas and not t["criterios"]:
+            if d.ETIQUETA_SPEC_PROPUESTA in etiquetas:
+                motivo = "Pendiente de aprobar la especificación"
+            elif local:
+                motivo = "Faltan criterios de aceptación para opencode"
+            else:
+                candidato = dict(t, refinar=True)
+        if not motivo and not d.elegibles_para_motor([candidato], motor):
+            motivo = "Prioridad o talla no admitida por opencode"
+        if motivo:
+            esperando.append({"clave": t["clave"], "motivo": motivo})
+        else:
+            candidatos.append(candidato)
+    siguiente = None
+    motivo = pausa or ("Todos los tickets están en espera" if orden else "No hay tickets por hacer")
+    if candidatos and not pausa and (local or not limite):
+        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro, local)
+        siguiente = elegido["clave"] if elegido else None
+        if elegido:
+            motivo = ""
+        for c in candidatos:
+            talla = d.TALLAS["talla-xs"] if c.get("refinar") else d.talla_de(c["etiquetas"])
+            cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, local)
+            if not cabe:
+                esperando.append({"clave": c["clave"], "motivo": razon})
+    # El intento local excepcional nunca refina ni consume presupuesto de Claude.
+    sin_presupuesto = candidatos and not siguiente and not motivo.startswith(d.MOTIVO_DESCANSO)
+    if not pausa and not local and (limite or sin_presupuesto):
+        motivo = limite or motivo
+        aptos = d.elegibles_para_motor(
+            [c for c in candidatos if c["apto_opencode"] and not c.get("refinar")], "opencode")
+        if not ollama:
+            motivo += " · Ollama no responde"
+        elif not aptos:
+            motivo += " · Sin tickets preparados para la alternativa opencode"
+        else:
+            siguiente = d.alternar_proyecto(aptos, list(registros))[0]["clave"]
+            motivo += " · Alternativa local con opencode"
+            esperando = [e for e in esperando if e["clave"] != siguiente]
+    return {"siguiente": siguiente, "esperando": esperando, "motivo": motivo}
+
+
+def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto):
+    d = motor_cola
+    try:
+        config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ)
+        p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
+        pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
+        hasta = d.leer_pausa(PAUSA)
+        limite = f"Límite de Claude hasta {hasta:%Y-%m-%d %H:%M}" if hasta and hasta > ahora else ""
+        if incompleto:
+            pausa = "Datos incompletos de Jira. No se puede confirmar el siguiente ticket."
+        elif motor not in MOTORES:
+            pausa = "Motor no válido"
+        elif not pausa and motor == "opencode" and not ollama:
+            pausa = "Ollama no responde"
+        return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
+                                motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
+                                limite=limite, ollama=ollama)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
 
 def atencion(tickets: list[dict]) -> dict:
@@ -321,7 +400,13 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
         if time.time() - _cache["t"] > 30:
             consumo, freno = leer_consumo()
-            _cache.update(t=time.time(), tickets=leer_tickets(), consumo=consumo, freno=freno)
+            lote = leer_tickets()
+            proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
+            rojos = {k for k, proyecto in motor_cola.PROYECTOS.items()
+                     if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
+            _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
+                          incompleto=getattr(lote, "incompleto", False))
+        rojos, incompleto = _cache.get("rojos", set()), _cache.get("incompleto", False)
         tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
     try:
         eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
@@ -335,18 +420,19 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
             pausa = ""
     except ValueError:
         pausa = ""
+    motor, ollama, nitro = leer_motor(), ollama_cacheado(), nitro_restante()
     return {
         "ahora": ahora.isoformat(timespec="seconds"),
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
-                        "nitro": nitro_restante() > 0, "nitro_restante": nitro_restante(),
+                        "nitro": nitro > 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": leer_motor(), "ollama": ollama_cacheado()},
+                        "motor": motor, "ollama": ollama},
         "consumo": consumo,
         "freno": freno,
-        "cola": cola_despachador(tickets),
+        "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto),
         "atencion": atencion(tickets),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
