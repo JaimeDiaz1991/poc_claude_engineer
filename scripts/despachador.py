@@ -112,6 +112,7 @@ from typing import Callable, Mapping, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import config_despachador  # noqa: E402
 import validador  # noqa: E402
+import traspasos  # noqa: E402
 import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
 import estimar_talla  # noqa: E402
@@ -2271,6 +2272,24 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     rama = f"{t['clave']}-{slug(t['resumen'])}"
     ruta = p.worktrees / t["clave"]
     p.worktrees.mkdir(parents=True, exist_ok=True)
+    pendiente = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
+    if pendiente.exists():
+        try:
+            puntero = json.loads(pendiente.read_text(encoding="utf-8"))
+            estado = json.loads((pendiente.parent / puntero["execution_id"] / "estado.json").read_text(encoding="utf-8"))
+            if estado.get("worktree") != str(ruta.resolve()) or estado.get("ticket") != t["clave"]:
+                raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este worktree: {pendiente}")
+            if not ruta.exists():
+                raise traspasos.ErrorRegistro(f"falta el worktree de la ejecución incompleta; diagnóstico: restaura {ruta} "
+                                                f"o inspecciona {pendiente}")
+            actual = sh("git", "branch", "--show-current", cwd=ruta)
+            if actual != estado.get("branch"):
+                raise traspasos.ErrorRegistro(f"la rama del worktree no coincide con el registro {pendiente}")
+            return ruta, actual
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            if isinstance(e, traspasos.ErrorRegistro):
+                raise
+            raise traspasos.ErrorRegistro(f"registro de ejecución incompleto inválido: {pendiente}: {e}") from e
     sh("git", "fetch", "origin", "main", cwd=p.repo)
     if ruta.exists():
         sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
@@ -2305,7 +2324,7 @@ TALLAS_OPENCODE = ("XS", "S")                            # el resto espera a Cla
 VUELTAS_REVISOR = 2
 ETIQUETA_OPENCODE = "motor-opencode"                     # la pone una persona (ARQ-35)
 SECCIONES_OPENCODE = ("OBJETIVO", "FICHEROS", "HECHO CUANDO")
-SIEMPRE_PERMITIDOS = ("tests/", "notas/")                # además de los FICHEROS del ticket
+SIEMPRE_PERMITIDOS = ("tests/",)                         # además de los FICHEROS del ticket
 
 
 def apto_opencode(etiquetas, descripcion) -> bool:
@@ -2324,7 +2343,7 @@ def ficheros_permitidos(descripcion) -> list[str]:
 
 
 def fuera_de_ficheros(cambiados: list[str], permitidos: list[str]) -> list[str]:
-    """Cambios fuera de los ficheros del ticket (o de tests/ y notas/)."""
+    """Cambios fuera de los ficheros del ticket (o de tests/)."""
     ok = [*permitidos, *SIEMPRE_PERMITIDOS]
     return [c for c in cambiados if not any(c == a or (a.endswith("/") and c.startswith(a)) for a in ok)]
 
@@ -2372,13 +2391,14 @@ def salida_opencode(subagentes: Mapping[str, int]) -> dict:
             "subagent_stats": {"by_type": dict(subagentes)}}
 
 
-def orden_opencode(agente: str, prompt: str, modelo: str, plan: Path, hallazgos: Path, hay_hallazgos: bool = False) -> list[str]:
-    """argv de una fase. El contexto pasa por ficheros en notas/, no por la conversación (64k)."""
+def orden_opencode(agente: str, prompt: str, modelo: str, plan: Path, hallazgos: Path,
+                   hay_hallazgos: bool = False, contenido_plan: str = "", contenido_hallazgos: str = "") -> list[str]:
+    """argv de una fase; consumidores reciben explícitamente el contexto de esta ejecución."""
     textos = {
-        "planificador": f"{prompt}\n\nEscribe el plan en {plan}.",
-        "programador": f"{prompt}\n\nImplementa el plan de {plan} con tests."
-                       + (f" Corrige ANTES los hallazgos del revisor de {hallazgos}." if hay_hallazgos else ""),
-        "revisor": f"{prompt}\n\nRevisa el trabajo contra {plan} y escribe los hallazgos en {hallazgos}. "
+        "planificador": f"{prompt}\n\nDevuelve el plan completo en tu respuesta y guárdalo también en {plan}.",
+        "programador": f"{prompt}\n\nPlan de esta ejecución:\n{contenido_plan}\n\nImplementa el plan con tests."
+                       + (f"\n\nHallazgos de esta ejecución:\n{contenido_hallazgos}\nCorrígelos." if hay_hallazgos else ""),
+        "revisor": f"{prompt}\n\nPlan de esta ejecución:\n{contenido_plan}\n\nRevisa el trabajo y escribe hallazgos/veredicto en {hallazgos}. "
                    "La ÚLTIMA línea del fichero debe ser exactamente APROBADO o CAMBIOS NECESARIOS.",
     }
     return ["opencode", "run", "--auto", "--format", "json", "-m", modelo, "--agent", agente, textos[agente]]
@@ -2394,43 +2414,82 @@ def veredicto_revisor(texto: str) -> Optional[str]:
 
 
 def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess.run,
-                    fases: Optional[tuple] = None) -> dict:
+                    fases: Optional[tuple] = None, contexto_plan: str = "",
+                    contexto_hallazgos: str = "") -> dict:
     """Planificador → programador → revisor; hasta VUELTAS_REVISOR vueltas de corrección.
     Falla si el revisor no se pronuncia o si tras las vueltas aún pide cambios.
-    Con `fases` (p. ej. solo el programador) lanza solo esas y NO borra notas/hallazgos.md:
-    el despachador lo escribe antes con los hallazgos a corregir."""
-    notas = ruta / "notas"
-    notas.mkdir(exist_ok=True)
-    plan, hallazgos = notas / "plan.md", notas / "hallazgos.md"
-    if fases is None:
-        hallazgos.unlink(missing_ok=True)  # nunca leer los de otra ejecución
+    Con `fases` se lanza solo la fase indicada; el contenido persistido sigue aislado en LOGS."""
+    import uuid
+    almacen = traspasos.AlmacenEjecuciones(LOGS)
+    almacen.purgar_completadas()
+    info_git = subprocess.run(["git", "branch", "--show-current"], cwd=ruta, text=True,
+                              capture_output=True, check=False)
+    rama = info_git.stdout.strip() if info_git.returncode == 0 else "prueba-aislada"
+    ticket = ruta.name if re.fullmatch(r"[A-Z][A-Z0-9]+-\d+", ruta.name) else "ARQ-0"
+    puntero = almacen.raiz / ticket / "incompleta.json"
+    if puntero.exists():
+        registro = almacen.reanudar(ticket, rama, str(ruta))
+        execution_id = registro["execution_id"]
+    else:
+        execution_id = str(uuid.uuid4())
+        registro = almacen.iniciar(ticket, rama, str(ruta), execution_id)
+    carpeta = almacen.ruta(registro["ticket"], execution_id)
+    plan, hallazgos = carpeta / "plan.md", carpeta / "hallazgos.md"
+    if fases and contexto_plan and registro["phase"] == "iniciada":
+        registro = almacen.guardar(registro, "planificada", plan=contexto_plan)
+        plan.write_text(contexto_plan, encoding="utf-8")
+        if contexto_hallazgos:
+            hallazgos.write_text(contexto_hallazgos, encoding="utf-8")
     cuenta: dict[str, int] = {}
     cola, vueltas = list(fases or ("planificador", "programador", "revisor")), 0
+    if fases is None and registro["phase"] != "iniciada":
+        if registro.get("plan"):
+            plan.write_text(registro["plan"], encoding="utf-8")
+        if registro.get("findings"):
+            hallazgos.write_text(registro["findings"], encoding="utf-8")
+        cola = {"planificada": ["programador", "revisor"], "implementada": ["revisor"],
+                "revisada": ["programador", "revisor"] if veredicto_revisor(registro.get("findings", "")) == "CAMBIOS NECESARIOS" else []
+                }.get(registro["phase"], cola)
+        if registro["phase"] == "revisada" and not cola:
+            registro = almacen.guardar(registro, "completada")
     with open(log_agente, "w") as salida:
         while cola:
             agente = cola.pop(0)
             if agente == "revisor":
-                hallazgos.unlink(missing_ok=True)  # el veredicto debe ser de esta ronda
-                hay = False
-            else:
-                hay = agente == "programador" and hallazgos.exists()
-            argv = orden_opencode(agente, prompt, MODELO_OPENCODE, plan, hallazgos, hay)
+                hallazgos.unlink(missing_ok=True)
+            hay = agente == "programador" and hallazgos.exists()
+            texto_plan = plan.read_text(encoding="utf-8") if plan.exists() else ""
+            texto_hallazgos = hallazgos.read_text(encoding="utf-8") if hay else ""
+            if agente in ("programador", "revisor") and not texto_plan.strip():
+                raise traspasos.ErrorRegistro("falta el plan de esta ejecución; traspaso detenido")
+            argv = orden_opencode(agente, prompt, MODELO_OPENCODE, plan, hallazgos, hay, texto_plan, texto_hallazgos)
             r = correr(argv, cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True,
                        timeout=TIEMPO_MAX_AGENTE, env=entorno_agente(os.environ))
             if r.returncode != 0:
                 raise RuntimeError(f"opencode ({agente}) terminó con código {r.returncode}. Ver {log_agente}")
             cuenta[agente] = cuenta.get(agente, 0) + 1
+            if agente == "planificador":
+                if not plan.exists() or not plan.read_text(encoding="utf-8").strip():
+                    raise traspasos.ErrorRegistro("el planificador no produjo el plan de esta ejecución")
+                registro = almacen.guardar(registro, "planificada", plan=plan.read_text(encoding="utf-8"))
+            elif agente == "programador":
+                registro = almacen.guardar(registro, "implementada")
             if agente != "revisor":
                 continue
             v = veredicto_revisor(hallazgos.read_text() if hallazgos.exists() else "")
             if v is None:
                 raise RuntimeError(f"El revisor de opencode no dejó un veredicto claro en {hallazgos.name}. Ver {log_agente}")
+            registro = almacen.guardar(registro, "revisada", findings=hallazgos.read_text(encoding="utf-8"))
             if v == "CAMBIOS NECESARIOS":
                 if vueltas >= VUELTAS_REVISOR:
                     raise RuntimeError(f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas. Ver {hallazgos}")
                 vueltas += 1
                 cola = ["programador", "revisor"]
-    return salida_opencode(cuenta)
+            else:
+                registro = almacen.guardar(registro, "completada")
+    resultado = salida_opencode(cuenta)
+    resultado["plan"] = registro.get("plan")
+    return resultado
 
 
 MARCADOR_HALLAZGOS = "<!-- MODO:hallazgos -->"
@@ -2575,7 +2634,9 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         if fase == "completa":
             salida_json = lanzar_opencode(prompt, ruta, log_agente)
         else:
-            salida_json = lanzar_opencode(prompt, ruta, log_agente, fases=("programador",))
+            salida_json = lanzar_opencode(prompt, ruta, log_agente, fases=("programador",),
+                                          contexto_plan=t.get("plan", ""),
+                                          contexto_hallazgos=t.get("findings", ""))
         r = subprocess.CompletedProcess([], 0)
     else:
         ajuste = ajuste_de(t, talla)
@@ -2654,6 +2715,45 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     talla = t.get("talla") or TALLAS["talla-m"]
     prompt = plantilla.format(resultado=resultado, verificacion=texto_verificacion(t["clave"]), **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas", "ajustes")})
     prompt += guia_factoria(t["clave"])
+    estado_claude = None
+    es_opencode = t.get("motor") == "opencode" or motor_de(os.environ) == "opencode"
+    if not es_opencode:
+        almacen = traspasos.AlmacenEjecuciones(LOGS)
+        almacen.purgar_completadas()
+        rama = t.get("rama")
+        if not rama:
+            try:
+                rama_git = subprocess.run(["git", "branch", "--show-current"], cwd=ruta, text=True,
+                                          capture_output=True, check=False)
+                rama = (rama_git.stdout.strip() if rama_git.returncode == 0 and isinstance(rama_git.stdout, str)
+                        else f"{t['clave']}-interactive")
+            except OSError:
+                rama = f"{t['clave']}-interactive"
+        puntero = almacen.raiz / t["clave"] / "incompleta.json"
+        if puntero.exists():
+            estado_claude = almacen.reanudar(t["clave"], rama, str(ruta))
+        else:
+            estado_claude = almacen.iniciar(t["clave"], rama, str(ruta))
+        carpeta_estado = almacen.ruta(t["clave"], estado_claude["execution_id"])
+        plan_path, findings_path = carpeta_estado / "plan.md", carpeta_estado / "hallazgos.md"
+        if estado_claude.get("plan"):
+            plan_path.write_text(estado_claude["plan"], encoding="utf-8")
+        if estado_claude.get("findings"):
+            findings_path.write_text(estado_claude["findings"], encoding="utf-8")
+        estado_path = carpeta_estado / "estado.json"
+        prompt += ("\n\n## Checkpoints obligatorios de esta ejecución\n"
+                   f"ID: {estado_claude['execution_id']}\nFase confirmada: {estado_claude['phase']}\n"
+                   f"Registro: {estado_path}\nPlan: {plan_path}\nHallazgos: {findings_path}\n"
+                   "Al terminar cada fase escribe primero el contenido completo del plan/hallazgos en sus rutas y confirma "
+                   "la fase con `python3 scripts/traspasos.py checkpoint` usando el registro indicado. Orden: planificador "
+                   "→ `planificada --plan PLAN`; programador → `implementada`; revisor → `revisada --findings HALLAZGOS`; "
+                   "solo tras veredicto APROBADO → `completada`. Confirma cada checkpoint antes de iniciar la fase siguiente. "
+                   "Si se reanuda, no repitas fases ya confirmadas: sigue desde la fase posterior y conserva el mismo plan. "
+                   "No guardes estos artefactos en el checkout ni los incluyas en commits.\n")
+        if estado_claude.get("plan"):
+            prompt += f"\n## Plan confirmado de esta ejecución\n{estado_claude['plan']}\n"
+        if estado_claude.get("findings"):
+            prompt += f"\n## Hallazgos confirmados de esta ejecución\n{estado_claude['findings']}\n"
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
@@ -2664,6 +2764,16 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
     datos = json.loads(resultado.read_text())
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
+    if not isinstance(datos.get("plan"), str) or not datos["plan"].strip():
+        raise traspasos.ErrorRegistro("el agente no devolvió el plan requerido; no se continúa con contexto vacío")
+    t["plan"] = datos["plan"]
+    if estado_claude:
+        estado_final = almacen.leer(t["clave"], estado_claude["execution_id"], t.get("rama") or rama, str(ruta))
+        if estado_final.get("phase") != "completada":
+            raise traspasos.ErrorRegistro(f"la sesión no confirmó todas las fases (última: {estado_final.get('phase')}); "
+                                          f"registro: {estado_path}")
+        if estado_final.get("plan") != datos["plan"]:
+            raise traspasos.ErrorRegistro("el plan del resultado no coincide con el checkpoint de esta ejecución")
     coste = salida_json.get("total_cost_usd") or 0
     declaradas = datos.get("skills")
     if isinstance(declaradas, list) and t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
@@ -2704,9 +2814,8 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
     prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + guia_factoria(t["clave"]) + normas_de_consumo(
         talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"), ajuste_de(t, talla), t["clave"])
-    if motor_de(os.environ) == "opencode":  # el contexto pasa por fichero: orden_opencode lo lee
-        (ruta / "notas").mkdir(exist_ok=True)
-        (ruta / "notas" / "hallazgos.md").write_text(acotar(hallazgos) + "\n")
+    if motor_de(os.environ) == "opencode":
+        t["findings"] = acotar(hallazgos)
     lanzar(t, ruta, prompt, talla, tope, log_vuelta, resultado, fase="correccion", vuelta=vuelta, origen=origen)
 
     if not resultado.exists():
@@ -2835,6 +2944,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
         return 1
     try:
         ruta, rama = preparar_worktree(t)
+        t["rama"] = rama
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         cambiados = sh("git", "diff", "--name-only", "origin/main..HEAD", cwd=ruta).split()
         fuera = fuera_de_ficheros(cambiados, ficheros_permitidos(t["descripcion"]))
@@ -2852,13 +2962,22 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
             log(f"PR abierto ({url_pr}) pero Jira no se actualizó: {e}")
         log(f"PR abierto {t['clave']} → {url_pr}")
     except Exception as e:
-        descartar_opencode(t, str(e))
-        if rama:
+        if isinstance(e, traspasos.ErrorRegistro):
+            try:
+                jira("issue", "move", t["clave"], T_POR_HACER)
+                jira("issue", "edit", t["clave"], "--label", ETIQUETA_BLOQUEO, "--no-input")
+                comentar(t["clave"], f"⛔ Traspaso de agentes bloqueado: {e}. Revisa el registro local bajo "
+                                     f"{LOGS / 'ejecuciones' / t['clave']} y conserva el worktree para diagnóstico.")
+            except Exception as jira_error:
+                log(f"Además falló al bloquear el ticket: {jira_error}")
+        else:
+            descartar_opencode(t, str(e))
+        if rama and not isinstance(e, traspasos.ErrorRegistro):
             sh("git", "push", "origin", "--delete", rama, cwd=ruta, check=False)
         return 0
     finally:
         anotar_resultado(t, final, verificado, registros)
-        if ruta is not None:
+        if ruta is not None and final == "ok":
             limpiar(t, ruta, rama)
     return 0
 
@@ -3289,6 +3408,18 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
 
 
 def limpiar(t: dict, ruta: Path, rama: str) -> None:
+    puntero = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
+    if puntero.exists():
+        try:
+            datos = json.loads(puntero.read_text(encoding="utf-8"))
+            archivo_estado = puntero.parent / datos["execution_id"] / "estado.json"
+            estado = json.loads(archivo_estado.read_text(encoding="utf-8"))
+            if estado.get("worktree") == str(ruta.resolve()):
+                log(f"Conservo {ruta}: ejecución incompleta en fase {estado.get('phase')}")
+                return
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log(f"Conservo {ruta}: no pude validar el registro incompleto: {e}")
+            return
     repo = proyecto_de(t["clave"]).repo
     sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
@@ -3677,6 +3808,7 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
     ruta, rama, final, fallo = None, "", "fallo", ""
     try:
         ruta, rama = preparar_worktree(t)
+        t["rama"] = rama
         exigir_guardarrailes(ruta)
         talla = t["talla"]
         _ejecutar_motor(t, ruta, prompt_refinado(t, resultado), talla, talla.tope, log_agente, resultado,
@@ -3741,6 +3873,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             raise RuntimeError(f"Tiene «{ETIQUETA_SPEC_OK}» pero no hay criterios de aceptación ni en la "
                                f"descripción ni en un comentario «{MARCA_SPEC}».")
         ruta, rama = preparar_worktree(t)
+        t["rama"] = rama
         exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         verificar_con_correccion(t, ruta)

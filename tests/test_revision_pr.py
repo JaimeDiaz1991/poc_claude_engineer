@@ -656,6 +656,7 @@ class TestTrabajoAjeno(unittest.TestCase):
             llamadas.append(a)
             return "abc refs/heads/ARQ-9-algo" if a[:2] == ("git", "ls-remote") else ""
         with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(d, "LOGS", Path(tmp) / "logs"), \
                 mock.patch.dict(d.PROYECTOS, {"ARQ": d.Proyecto("ARQ", Path(tmp) / "r", "https://x")}), \
                 mock.patch.object(d, "sh", falso):
             d.preparar_worktree({"clave": "ARQ-9", "resumen": "algo"})

@@ -4,6 +4,7 @@ git, los tests del repo y las plantillas son reales; Jira, GitHub y el agente se
 """
 import importlib.util
 import json
+from tests.agente_simulado import completar_fases
 import subprocess
 from pathlib import Path
 
@@ -88,6 +89,7 @@ def test_humo_de_repo_vacio_a_ticket_publicado(tmp_path, monkeypatch, modo):
         subprocess.run(["python3", "-m", "pytest", "-q"], cwd=ruta, check=True)  # deja cachés, como un agente
         git(ruta, "add", "-A")
         git(ruta, "commit", "-m", "HUM-1: saludo")
+        completar_fases(despachador, t["clave"], "saludar")
         resultado.write_text(json.dumps({"resultado": "ok", "plan": "saludar", "resumen": "hecho"}))
         return {"total_cost_usd": 0.1}
 

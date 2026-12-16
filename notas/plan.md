@@ -7,7 +7,7 @@
 5. **Review:** Mover el ticket a `In Review` y solicitar revisión.
 
 Límites: El foco es la optimización del tamaño, no la funcionalidad lingüística. Se debe mantener la paridad funcional.
-=======
+
 # Plan ARQ-182: elegir el motor del despachador desde la Oficina
 
 **Objetivo:** que la Oficina cambie con un clic el motor del despachador (claude u opencode) mediante la señal `logs/motor`, que el despachador lee al arrancar cada pasada si no hay `DESPACHADOR_MOTOR`.

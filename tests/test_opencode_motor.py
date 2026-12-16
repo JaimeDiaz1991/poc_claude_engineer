@@ -130,8 +130,12 @@ class TestLanzarOpencode(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.ruta = Path(self.tmp.name)
+        patch_logs = mock.patch.object(d, "LOGS", self.ruta / "logs")
+        patch_logs.start()
+        self.addCleanup(patch_logs.stop)
         self.log = self.ruta / "agente.log"
-        self.hall = self.ruta / "notas" / "hallazgos.md"
+        self.plan = None
+        self.hall = None
 
     def correr_con(self, veredictos, llamadas):
         """Simula opencode: el revisor escribe el siguiente veredicto de la lista."""
@@ -139,9 +143,17 @@ class TestLanzarOpencode(unittest.TestCase):
 
         def correr(argv, **k):
             llamadas.append(argv)
-            if argv[argv.index("--agent") + 1] == "revisor":
+            agente = argv[argv.index("--agent") + 1]
+            if agente == "planificador":
+                import re
+                self.plan = Path(re.search(r"guárdalo también en (.+)\.$", argv[-1]).group(1))
+                self.plan.write_text("Plan de prueba")
+            elif agente == "revisor":
+                import re
+                self.hall = Path(re.search(r"hallazgos/veredicto en (.+?)\. La ÚLTIMA", argv[-1]).group(1))
                 v = next(it)
                 if v is not None:
+                    self.hall.parent.mkdir(parents=True, exist_ok=True)
                     self.hall.write_text("Notas\n" + v)
             return ok()
         return correr
@@ -161,9 +173,25 @@ class TestLanzarOpencode(unittest.TestCase):
                               correr=self.correr_con(["CAMBIOS NECESARIOS", "APROBADO"], ll))
         progs = [a[-1] for a in ll if a[a.index("--agent") + 1] == "programador"]
         self.assertEqual(len(progs), 2)
-        self.assertNotIn("hallazgos.md", progs[0])
-        self.assertIn("hallazgos.md", progs[1])
+        self.assertNotIn("Hallazgos de esta ejecución", progs[0])
+        self.assertIn("Hallazgos de esta ejecución", progs[1])
         self.assertEqual(s["subagent_stats"]["by_type"]["revisor"], 2)
+
+    def test_reanuda_correccion_interrumpida_antes_de_revisar(self):
+        llamadas = []
+        correr = self.correr_con(["CAMBIOS NECESARIOS"], llamadas)
+
+        def interrumpir(argv, **kwargs):
+            if "Hallazgos de esta ejecución" in argv[-1]:
+                raise InterruptedError()
+            return correr(argv, **kwargs)
+
+        with self.assertRaises(InterruptedError):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=interrumpir)
+        llamadas.clear()
+        d.lanzar_opencode("P", self.ruta, self.log, correr=self.correr_con(["APROBADO"], llamadas))
+        self.assertEqual([a[a.index("--agent") + 1] for a in llamadas], ["programador", "revisor"])
+        self.assertIn("CAMBIOS NECESARIOS", llamadas[0][-1])
 
     def test_agotar_vueltas_con_cambios_pendientes_falla(self):
         ll = []
@@ -173,6 +201,7 @@ class TestLanzarOpencode(unittest.TestCase):
         self.assertEqual(sum("revisor" in a for a in ll), 1 + d.VUELTAS_REVISOR)
 
     def test_hallazgos_obsoletos_no_valen(self):
+        self.hall = self.ruta / "notas" / "hallazgos.md"
         self.hall.parent.mkdir()
         self.hall.write_text("APROBADO")  # de otra ejecución
         with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
@@ -193,8 +222,14 @@ class TestLanzarOpencode(unittest.TestCase):
 
         def correr(argv, **k):
             entornos.append(k["env"])
-            if "revisor" in argv:
-                self.hall.write_text("APROBADO")
+            agente = argv[argv.index("--agent") + 1]
+            if agente == "planificador":
+                import re
+                Path(re.search(r"guárdalo también en (.+)\.$", argv[-1]).group(1)).write_text("Plan")
+            elif agente == "revisor":
+                import re
+                hall = Path(re.search(r"hallazgos/veredicto en (.+?)\. La ÚLTIMA", argv[-1]).group(1))
+                hall.write_text("APROBADO")
             return ok()
         with mock.patch.dict("os.environ", {"GH_TOKEN": "x"}):
             d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
@@ -236,7 +271,7 @@ class TestLanzarAgenteElige(unittest.TestCase):
             t = self._t(ruta)
 
             def escribe(*a, **k):
-                res.write_text('{"resultado": "ok", "resumen": "hecho", "veredicto": "APROBADO"}')
+                res.write_text('{"resultado": "ok", "plan": "plan de prueba", "resumen": "hecho", "veredicto": "APROBADO"}')
                 return d.salida_opencode({"revisor": 1})
             with mock.patch.object(d, "lanzar_opencode", side_effect=escribe):
                 datos = d.lanzar_agente(t, ruta, res, ruta / "l.log")
@@ -538,7 +573,7 @@ class TestFallbackOpencode(unittest.TestCase):
     def test_ficheros(self):
         self.assertEqual(d.ficheros_permitidos(DESC), ["src/a.py", "scripts/b.py"])
         self.assertEqual(d.fuera_de_ficheros(["src/a.py", "tests/t.py", "notas/p.md", "VERSION", "src/c.py"],
-                                             ["src/a.py"]), ["VERSION", "src/c.py"])
+                                             ["src/a.py"]), ["notas/p.md", "VERSION", "src/c.py"])
 
     def test_cola_solo_opencode(self):
         def api(metodo, ruta, cuerpo=None, params=None):
