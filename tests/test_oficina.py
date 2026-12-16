@@ -587,7 +587,7 @@ def test_post_talla_fallo_de_jira_es_502(servidor, monkeypatch):
 def test_pagina_panel_atencion_cola_y_titulo():
     h = _html()
     assert "Necesita tu atención" in h and "Cola del despachador" in h and "aria-labelledby" in h
-    assert "<h3" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
+    assert "<summary" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
     assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
     for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):
         assert crudo not in h.replace("${esc(", ""), f"dato sin escapar: {crudo}"
@@ -917,3 +917,14 @@ def test_opencode_directo_ignora_limite_claude():
     ticket = _p("AA-1", ["talla-s", "spec-ok"])
     c = oficina.cola_despachador([ticket], motor="opencode", limite="Límite hasta las 18:30", ollama=True)
     assert c["siguiente"] == "AA-1" and not c["motivo"]
+
+
+def test_resumen_antes_de_las_listas_y_navegacion():
+    h = _html()
+    assert h.index("<nav") < h.index("<button")
+    for nombre in ("board", "atencion", "cola", "meter"):
+        assert f'href="#{nombre}"' in h
+    assert h.index('id="prevision"') < h.index('id="atencion"')
+    assert "<details" in h and "<summary" in h
+    assert "No hay tickets pendientes" not in h
+    assert "scrollTop" in h and "details[open]" in h
