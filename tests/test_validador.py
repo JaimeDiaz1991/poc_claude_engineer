@@ -123,17 +123,36 @@ def test_publicar_status_antes_de_fusionar(tmp_path, monkeypatch, estado, github
     assert "context=validacion-aceptacion" in status and f"state={github}" in status
 
 
-def test_vuelta_de_revision_revalida_el_sha_nuevo(monkeypatch):
+@pytest.mark.parametrize("estado", ['{"state":"OPEN","autoMergeRequest":null}',
+                                    '{"state":"OPEN","autoMergeRequest":{}}', '{"state":"OPEN"}', ''])
+def test_vuelta_de_revision_revalida_el_sha_nuevo(monkeypatch, estado):
+    orden = []
+
+    def ejecutar(*args, **kwargs):
+        orden.append(args[-1])
+        return 0, estado, ""
+
+    monkeypatch.setattr(d, "sh_resultado", ejecutar)
     cambios = d.ErrorCambiosPedidos.__new__(d.ErrorCambiosPedidos)
     cambios.url_review, cambios.head, cambios.cuerpo = "u", "viejo", ""
-    monkeypatch.setattr(d, "sh", lambda *a, **k: "viejo")
+    monkeypatch.setattr(d, "sh", lambda *a, **k: orden.append("push") if a[1] == "push" else "viejo")
     monkeypatch.setattr(d, "fusionar_con_puerta", mock.Mock(side_effect=[cambios, "m"]))
     monkeypatch.setattr(d, "hallazgos_de_pr", lambda *a: "h")
     monkeypatch.setattr(d, "corregir_con_programador", lambda *a: "nuevo")
-    monkeypatch.setattr(d, "validar", lambda *a: ("ok", []))
-    publicado = mock.Mock()
+    monkeypatch.setattr(d, "validar", lambda *a: (orden.append(("validar", a[-1])) or "ok", []))
+    monkeypatch.setattr(d, "validar_contra_preview", lambda *a: orden.append(("preview", a[-1])))
+    monkeypatch.setattr(d, "puerta_de_riesgo", lambda *a: orden.append(("riesgo", a[0]["validacion"])))
+    publicado = mock.Mock(side_effect=lambda *a: orden.append("check"))
     monkeypatch.setattr(d, "publicar_validacion", publicado)
-    assert d.fusionar_con_revision(ticket(validacion="ok"), Path("/x"), "rama", "url") == "m"
+    t = ticket(validacion="fallo")
+    previo = ["--disable-auto", "state,autoMergeRequest"]
+    if "null" not in estado:
+        with pytest.raises(d.ErrorRevisionHumana):
+            d.fusionar_con_revision(t, Path("/x"), "rama", "url")
+        assert orden == previo and t["pr_abierto"] == ("url", "rama")
+        return
+    assert d.fusionar_con_revision(t, Path("/x"), "rama", "url") == "m"
+    assert orden == previo + ["push", ("validar", "nuevo"), ("preview", "nuevo"), "check", ("riesgo", "ok")]
     assert publicado.call_args.args[-1] == "nuevo"
 
 
@@ -196,3 +215,24 @@ def test_refinado_sin_escenarios_borra_los_anteriores(tmp_path):
 def _riesgo_fusionable(monkeypatch):
     """ARQ-96: estos tests no van de la puerta de riesgo (ver test_riesgo.py)."""
     monkeypatch.setattr(d.riesgo, "decidir", lambda *a: (True, "test"))
+
+
+@pytest.mark.parametrize("bucket,segundo,final", [("pass", "fallo", "fallo"), ("pass", "error", "ok"),
+                                                  ("fail", "fallo", "ok"), (None, "fallo", "ok")])
+def test_validar_contra_preview(monkeypatch, bucket, segundo, final):
+    t, urls = {**ticket(), "validacion": "ok", "validacion_nota": "previa"}, []
+    monkeypatch.setattr(d, "proyecto_de", lambda clave: {})
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda p, n: f"https://bolo-pr-{n}.x.workers.dev")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: ())
+    monkeypatch.setattr(d, "_leer_json", lambda *a: [{"name": "preview", "bucket": bucket}] if bucket else [])
+
+    def validar(t_, ruta, sha):
+        urls.append(t_["preview_url"])
+        t_["validacion_nota"] = "nueva"
+        return segundo, []
+
+    monkeypatch.setattr(d, "validar", validar)
+    d.validar_contra_preview(t, Path("/x"), "https://github.com/o/r/pull/7", "abc", dormir=lambda s: None)
+    assert t["validacion"] == final and "preview_url" not in t
+    assert urls == (["https://bolo-pr-7.x.workers.dev"] if bucket == "pass" else [])
+    assert t["validacion_nota"] == ("nueva" if final == "fallo" else "previa")

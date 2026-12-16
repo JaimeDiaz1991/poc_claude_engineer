@@ -119,6 +119,7 @@ import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
+import senales  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -181,6 +182,7 @@ class Proyecto:
     bloques: tuple = ()
     autonomia: int = config_proyecto.AUTONOMIA_POR_DEFECTO
     spec_xs_sin_aprobacion: bool = False
+    preview: bool = False
     rutas_riesgo_alto: tuple = ()
 
     @property
@@ -198,7 +200,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
-                               p.spec_xs_sin_aprobacion, p.rutas_riesgo_alto)
+                               p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto)
             for p in config.proyectos}
 
 
@@ -238,6 +240,7 @@ WORKFLOW_CI = "Tests"                                    # `name:` de ci.yml (fi
 # Un check que no esté aquí no se filtra por workflow.
 WORKFLOW_DE_CHECK = {"tests": WORKFLOW_CI, "revision-claude": "Revisión Claude", "a11y": "Tests"}
 CHECK_REVISION = "revision-claude"                       # el revisor externo (ver revision-claude.yml)
+CHECK_PREVIEW = "preview"                                # job de docs/plantillas/preview/preview.yml
 TIEMPO_MAX_FUSION = 25 * 60                              # segundos esperando a que se fusione
 ESPERA_APARICION_CHECKS = 3 * 60                         # si el check no aparece: el CI no arrancó
 INTERVALO_SONDEO = 15
@@ -1382,7 +1385,8 @@ def id_de_run(link: str) -> str:
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
                    dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                    requeridos=CHECKS_REQUERIDOS,
-                   al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None) -> str:
+                   al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None,
+                   al_ver_checks: Optional[Callable[[list], None]] = None) -> str:
     """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
 
     - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
@@ -1422,6 +1426,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
         transcurrido = reloj() - inicio
         if isinstance(checks, list):
+            if al_ver_checks:
+                al_ver_checks(checks)
             resultado, problemas = clasificar_checks(checks, requeridos)
             if resultado == "fallo":
                 enlaces = ", ".join(f"{c.get('name')}: {c.get('link') or '(sin enlace)'}" for c in problemas)
@@ -1455,7 +1461,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
 
 
 def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
-                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None) -> str:
+                        dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
+                        avisar_preview: Optional[Callable] = None) -> str:
     """Activa el auto-merge (GitHub fusiona cuando «tests» pasa) y espera. Devuelve el SHA del merge.
 
     - Solo usa --auto si la ruleset de main exige los checks: con gh >= 2.x, `--auto` sobre un PR
@@ -1536,14 +1543,19 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
         else:
             log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
-        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar)
+        return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar,
+                              al_ver_checks=avisar_preview)
     except ErrorCambiosPedidos:
+        if avisar_preview:
+            avisar_preview()
         raise  # el PR sigue abierto: lo corrige el bucle de publicar() (ni cierre ni borrado de rama)
     except Exception as e:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
         if isinstance(datos, dict) and estado_pr(datos) == "fusionado":
             log(f"{e} — pero el PR {url_pr} ya está fusionado: sigo.")
             return (datos.get("mergeCommit") or {}).get("oid", "")
+        if avisar_preview:
+            avisar_preview()  # antes de cerrar el PR (borra la preview) o bloquear el ticket
         if (isinstance(datos, dict) and estado_pr(datos) == "abierto" and not isinstance(e, ErrorCI)
                 and datos.get("reviewDecision") == "CHANGES_REQUESTED"):
             # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
@@ -2902,6 +2914,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                             "escenarios": escenarios}, ensure_ascii=False)
         prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
                   + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")
+        if t.get("preview_url"):
+            prompt += f"\n## Preview\n\n{t['preview_url']}\n"
         log_agente = LOGS / f"{t['clave']}-validacion-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
         t.setdefault("logs_extra", []).append(log_agente)
         # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
@@ -2958,6 +2972,42 @@ def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable
         except ErrorSinCambios as e:
             log(f"El programador no cambió nada tras la validación: {e}")
             return
+
+
+INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
+
+
+def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
+                           dormir: Callable = time.sleep) -> None:
+    """ARQ-95: con la preview desplegada, repite la validación ya superada pasándole su URL (escenarios de
+    interfaz). Solo puede endurecer el veredicto: sin preview o sin respuesta se mantiene el anterior."""
+    if t.get("validacion") != "ok" or not tiene_criterios(t.get("descripcion")):
+        return
+    nota = t.get("validacion_nota", "")
+    try:
+        url = config_proyecto.url_preview(proyecto_de(t["clave"]), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
+        if not url:
+            return
+        for _ in range(INTENTOS_PREVIEW):
+            checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=ruta),
+                                "la preview")
+            estado = next((c.get("bucket") for c in checks or [] if c.get("name") == CHECK_PREVIEW), None)
+            if estado in ("pass", "fail", "cancel", "skipping"):
+                break
+            dormir(PAUSA_PREVIEW)
+        if estado != "pass":
+            log(f"Sin preview en verde para {url_pr}: se mantiene la validación sin ella")
+            return
+        t["preview_url"] = url
+        estado = validar(t, ruta, sha)[0]
+        if estado == "fallo":
+            t["validacion"] = estado
+            return
+    except Exception as e:
+        log(f"No pude validar contra la preview de {url_pr} (se mantiene el veredicto): {e}")
+    finally:
+        t.pop("preview_url", None)
+    t["validacion_nota"] = nota
 
 
 def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -> None:
@@ -3052,7 +3102,9 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
     if "validacion" in t:
-        publicar_validacion(t, ruta, rama, url_pr, sh("git", "rev-parse", "HEAD", cwd=ruta))
+        sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+        validar_contra_preview(t, ruta, url_pr, sha)
+        publicar_validacion(t, ruta, rama, url_pr, sha)
     t["veredicto"] = str(datos.get("veredicto", ""))
     puerta_de_riesgo(t, ruta, rama, url_pr)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
@@ -3069,14 +3121,45 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     return nueva, url_pr
 
 
+def avisador_preview(clave: str, url_pr: str, cwd: Path) -> Optional[Callable]:
+    """ARQ-95: función que comenta en Jira la URL de la preview (una vez) cuando el check «preview»
+    del PR está en verde; None si el proyecto no tiene preview. Nunca interrumpe la fusión."""
+    try:
+        url = config_proyecto.url_preview(proyecto_de(clave), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
+    except Exception as e:
+        log(f"Sin preview para {clave}: {e}")
+        return None
+    if not url:
+        return None
+    avisado = False
+
+    def avisar(checks: Optional[list] = None) -> None:
+        nonlocal avisado
+        if avisado:
+            return
+        try:
+            if checks is None:  # salidas en las que no se han leído los checks
+                checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=cwd),
+                                    "la preview")
+            if any(c.get("name") == CHECK_PREVIEW and c.get("bucket") == "pass" for c in checks or []):
+                avisado = True
+                comentar_info(clave, f"Preview del PR {url_pr}: {url}")
+        except Exception as e:
+            log(f"No pude avisar de la preview de {url_pr} (se sigue): {e}")
+
+    return avisar
+
+
 def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     """fusionar_con_puerta con hasta VUELTAS_REVISOR vueltas del programador si el revisor pide cambios.
     Cada vuelta: hallazgos de la review → programador (mismo worktree) → push SIN --force a la misma
     rama → de nuevo la puerta con el SHA nuevo. Tras agotarlas, ErrorRevisionRechaza: el PR sigue abierto."""
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    aviso = avisador_preview(t["clave"], url_pr, ruta) if "clave" in t else None
+    extra = {"avisar_preview": aviso} if aviso else {}
     for vuelta in range(VUELTAS_REVISOR + 1):
         try:
-            sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama)
+            sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama, **extra)
             t.pop("pr_abierto", None)
             return sha_merge
         except ErrorCambiosPedidos as e:
@@ -3096,24 +3179,21 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                 except Exception as err:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
-            # ARQ-96: la corrección puede subir el riesgo y el auto-merge sigue armado tras un push
-            if "validacion" in t:  # el SHA corregido aún no está validado: sin auto-merge armado al empujar
-                t["validacion"] = None
-                sh("gh", "pr", "merge", url_pr, "--disable-auto", cwd=ruta, check=False)
-            try:
-                puerta_de_riesgo(t, ruta, rama, url_pr)
-            except ErrorRevisionHumana as h:
-                desarmado = sh_resultado("gh", "pr", "merge", url_pr, "--disable-auto", cwd=ruta)[0] == 0
-                if not desarmado:  # sin desarmar no se empuja: GitHub podría fusionarlo
-                    raise ErrorRevisionHumana(f"{h}\nLa corrección NO se ha subido: "
-                                              "no pude desactivar el auto-merge.") from h
-                sh("git", "push", "origin", rama, cwd=ruta, timeout=300)
-                raise
+            # GitHub puede conservar el auto-merge al cambiar el SHA. Incluso si ya
+            # estaba desactivado, exigir confirmación explícita antes de subir la corrección.
+            sh_resultado("gh", "pr", "merge", url_pr, "--disable-auto", cwd=ruta)
+            respuesta = sh_resultado("gh", "pr", "view", url_pr, "--json", "state,autoMergeRequest", cwd=ruta)
+            estado = _leer_json(*respuesta, "el auto-merge") if respuesta[0] == 0 else None
+            if not isinstance(estado, dict) or estado.get("state") != "OPEN" or estado.get("autoMergeRequest", True) is not None:
+                raise ErrorRevisionHumana(f"No se subió la corrección: no pude confirmar que el PR "
+                                          f"siga abierto y sin auto-merge. PR: {url_pr}")
             sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
             if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
                 t["pr_abierto"], t["vuelta_validacion"] = (url_pr, rama), vuelta + 1
                 t["validacion"] = validar(t, ruta, sha)[0]
+                validar_contra_preview(t, ruta, url_pr, sha)
                 publicar_validacion(t, ruta, rama, url_pr, sha)
+            puerta_de_riesgo(t, ruta, rama, url_pr)
         except ErrorRevisionHumana:
             raise
         except ErrorRevisionRechaza:
@@ -3150,6 +3230,62 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     else:
         log("Sin publicar.yml ni job deploy: etiqueto y despliego desde el Mac (scripts/publish.sh o publicar.sh)")
         publicar_desde_el_mac(t, ruta, nueva, url_pr)
+    comprobar_produccion(t, ruta, nueva, modo)
+
+
+def cloudflare_de(clave_proyecto: str) -> dict:
+    return next((dict(p.cloudflare) for p in CONFIG_PROYECTO.proyectos if p.clave == clave_proyecto), {})
+
+
+def es_worker(cf: dict, ruta: Path) -> bool:
+    return bool(cf.get("worker") or cf.get("carpeta") or any(
+        (ruta / f"wrangler.{ext}").is_file() for ext in ("jsonc", "json", "toml")))
+
+
+def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
+    """ARQ-97: prueba de humo del Worker recién publicado; si falla, senales hace el rollback."""
+    prefijo = t["clave"].split("-")[0]
+    proyecto = TODOS_LOS_PROYECTOS.get(prefijo)
+    if not proyecto or not proyecto.web or modo in ("ninguna", "script"):
+        return
+    cf = cloudflare_de(prefijo)
+    if not es_worker(cf, ruta):
+        return
+    estado, detalle = senales.tras_despliegue(
+        t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
+        api=api, comentar=comentar, proyectos=list(TODOS_LOS_PROYECTOS))
+    if estado == "fallo":
+        raise ErrorPublicacion(detalle)
+    if estado == "inconcluso":
+        try:
+            comentar_info(t["clave"], f"Aviso: no pude comprobar {proyecto.web} tras publicar v{nueva} "
+                                      f"(sin respuesta: {detalle}). No se hace rollback; compruébalo a mano.")
+        except Exception as e:  # la publicación fue bien: el aviso no la convierte en fallo
+            log(f"No pude avisar en {t['clave']}: {senales.sanear(e)}")
+
+
+def revisar_senales() -> None:
+    """ARQ-97: errores de producción, scrapers, buzón y despliegues manuales. Nunca interrumpe la pasada."""
+    try:
+        workers = {}
+        for clave, p in TODOS_LOS_PROYECTOS.items():
+            # Sin worker configurado se toma el primer nombre del host (<worker>.<cuenta>.workers.dev)
+            host = urllib.parse.urlparse(p.web or "").hostname or ""
+            worker = cloudflare_de(clave).get("worker") or host.split(".")[0]
+            if worker:
+                workers[worker] = clave
+        senales.revisar(list(TODOS_LOS_PROYECTOS), workers, LOGS, api=api, env=os.environ,
+                        ahora=dt.datetime.now(dt.timezone.utc),
+                        repos={clave: p.repo for clave, p in TODOS_LOS_PROYECTOS.items()})
+        # En cada pasada (no cada hora): un publicar.yml a mano no pasa por comprobar_produccion
+        for clave, p in TODOS_LOS_PROYECTOS.items():
+            cf = cloudflare_de(clave)
+            if p.web and p.en_actions and es_worker(cf, p.repo):
+                senales.humo_manual(clave, p.web, p.repo, p.repo / cf.get("carpeta", ""), cf.get("worker", ""),
+                                    LOGS, api=api, proyectos=list(TODOS_LOS_PROYECTOS),
+                                    ahora=dt.datetime.now(dt.timezone.utc))
+    except Exception as e:
+        log(f"No pude revisar las señales de producción: {senales.sanear(e)}")
 
 
 def crear_tag_y_release(t: dict, ruta: Path, nueva: str, url_pr: str) -> None:
@@ -3529,6 +3665,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     cargar_token()
     if "--simular" not in sys.argv:
         recoger_huerfanos()
+        revisar_senales()
         publicar_lecciones(ahora)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
         _marca("pausa", f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")

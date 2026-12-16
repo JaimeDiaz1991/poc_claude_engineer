@@ -28,6 +28,16 @@ def sin_ajustes_manuales(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_produccion(request, monkeypatch):
+    """ARQ-97: ningún test hace la prueba de humo ni lee señales reales."""
+    import despachador
+    for modulo in (despachador, getattr(request.module, "d", None)):  # algún test recarga el módulo
+        for nombre in ("comprobar_produccion", "revisar_senales"):
+            if hasattr(modulo, nombre):
+                monkeypatch.setattr(modulo, nombre, lambda *a: None)
+
+
+@pytest.fixture(autouse=True)
 def sin_retrospectiva(request, monkeypatch):
     """ARQ-98: ningún test lanza la retrospectiva real (claude) al simular un fallo."""
     import despachador

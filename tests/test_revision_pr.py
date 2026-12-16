@@ -41,6 +41,9 @@ class EjecutorRevision(td.EjecutorFalso):
         self.sha_cabeza = None  # None: el sondeo da por buena la cabeza
 
     def __call__(self, *args, cwd=None, timeout=None):
+        if args[:3] == ("gh", "pr", "view") and args[-1] == "state,autoMergeRequest":
+            self.llamadas.append(args)
+            return 0, json.dumps({"state": "OPEN", "autoMergeRequest": None}), ""
         if args[:3] == ("gh", "pr", "view") and args[-1] == "headRefOid":  # ARQ-170: sondeo de cabeza
             self.llamadas.append(args)
             return 0, json.dumps({"headRefOid": self.sha_cabeza}), ""
@@ -303,7 +306,7 @@ class TestPublicarConRevision(td.BasePublicar, unittest.TestCase):
         self.assertIn(URL_PR, str(cm.exception))
         self.assertEqual(self.cierres(), [])
         self.assertEqual(self.borrados_remotos(), [])
-        self.assertEqual([m for m in self.merges() if "--disable-auto" in m], [])
+        self.assertEqual(len([m for m in self.merges() if "--disable-auto" in m]), 2)
         self.assertEqual(len([p for p in self.pushes() if "-u" not in p]), 2)
         self.assertEqual(self.ticket["pr_abierto"], (URL_PR, "ARQ-9-algo"))
 
