@@ -37,6 +37,7 @@ El botón «Motor» de la oficina alterna entre Claude (por defecto) y opencode 
 - **Ollama**: si eliges opencode y Ollama no responde en `127.0.0.1:11434`, la oficina pide confirmación y muestra un aviso; el despachador no coge tickets hasta que responda.
 - **Solo local**: `POST /motor` acepta únicamente `{"motor": "claude"|"opencode"}` desde esta máquina (como `/nitro`).
 - **Runtime**: launchd ejecuta el runtime publicado (`~/agentes-lab-runtime`); la señal solo surte efecto cuando el runtime se actualiza a una versión que la incluya. Igual que Nitro, la oficina y el despachador deben compartir `logs/`: una oficina lanzada desde otra copia (worktree) escribe en otro `logs/` y la señal no llega.
+- **Contrato común (ARQ-215)**: `scripts/motores.py` es la lista compartida de motores, roles, tallas y política de coste que usan el despachador y la oficina. El preflight comprueba el binario, dependencias y capacidades antes de reclamar un ticket. La salida normalizada marca el coste no medible como desconocido; el registro de consumo lo cuenta al tope completo de esa ejecución. Registrar un nombre no implementa por sí solo su ejecución: Claude y opencode mantienen sus rutas actuales; Codex no está habilitado.
 
 ### Configuración y perfil de plan
 
