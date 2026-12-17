@@ -1,0 +1,56 @@
+# Oficina en macOS
+
+El servicio de usuario arranca al iniciar sesión y solo escucha en
+http://127.0.0.1:8765/. Usa una copia estable de `scripts`, `config` y `oficina`
+en `~/Library/Application Support/Oficina de agentes`, con `logs` enlazado al
+directorio de registros del despachador. Conserva el mismo intérprete Python
+3.11 o posterior durante la instalación. Comprueba que `jira` y `gh` estén
+configurados para tu cuenta y que el token de Jira esté en el llavero.
+
+Desde la raíz de la rama revisada, solo en una primera instalación y con el
+destino libre, prepara la copia estable. Ajusta las rutas a tus repositorios.
+
+```sh
+destino="$HOME/Library/Application Support/Oficina de agentes"
+mkdir -m 700 "$destino" &&
+  cp -R scripts config oficina "$destino/" &&
+  ln -s "$HOME/agentes-lab/logs" "$destino/logs"
+```
+
+Si falla algún paso, revisa el destino antes de continuar. Usa la ruta completa
+del Python 3.12 del despachador si no está en PATH. Evita Python 3.9 del sistema.
+
+```sh
+cd "$HOME/Library/Application Support/Oficina de agentes"
+export DESPACHADOR_REPO_ARQ="$HOME/agentes-lab"
+export DESPACHADOR_REPO_BOLO="$HOME/bolometro"
+export DESPACHADOR_LOGS="$DESPACHADOR_REPO_ARQ/logs"
+python3.12 scripts/oficina-control.py instalar
+python3.12 scripts/oficina-control.py estado
+```
+
+El primer arranque puede tardar mientras se consulta Jira. El comando de
+estado comprueba la respuesta y muestra el número de tickets. Si Jira no
+responde, comprueba `jira issue list --paginate 1` y las credenciales de tu
+cuenta. Si el puerto está ocupado, identifica al propietario con
+`lsof -nP -iTCP:8765 -sTCP:LISTEN`. Cierra únicamente tu vista previa si la
+reconoces. El instalador conserva procesos ajenos y rechaza otro plist.
+
+## Recuperación
+
+Si la aplicación no abre, espera al menos diez segundos para que launchd
+relance el proceso y consulta el estado de nuevo. Revisa `oficina-error.log`
+en la carpeta de instalación. Para examinar el registro del servicio usa
+`launchctl print "gui/$(id -u)/dev.agentes-lab.oficina"`. Si no está cargado,
+repite la instalación. Tras el siguiente inicio de sesión, consulta el estado
+y abre la ventana para verificar los datos. El servicio funciona mientras
+tu sesión está abierta.
+
+Para cambiar el intérprete, rutas o herramientas, desinstala el servicio y
+repite la instalación con el entorno corregido. Este comando descarga solo
+el agente de la Oficina y elimina su plist. Conserva la aplicación del Dock,
+el despachador, la copia del código y los registros.
+
+```sh
+python3.12 scripts/oficina-control.py desinstalar
+```
