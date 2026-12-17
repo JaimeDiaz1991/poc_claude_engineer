@@ -13,13 +13,13 @@ Para obtener una visión del estado de los tickets, utiliza los siguientes coman
 ## Distinción de Estados
 
 **1. Cola Vacía (Estado Normal):**
-*   El comando `jira issue list --plain -s "To Do"` no devuelve ningún ticket.
+*   El comando ./scripts/despachador-control.sh estado no devuelve ningún ticket.
 *   Esto significa que no hay tareas en estado "To Do" en ningún proyecto. La oficina está completa por ahora.
 *   **Acción:** Verificar si se deben crear nuevos tickets.
 
 **2. Bloqueo de OpenCode (Estado Anómalo):**
 *   El ticket existe, pero está etiquetado con `bloqueado`.
-*   El comando `jira issue list` muestra el ticket, pero la descripción incluye la etiqueta `bloqueado` y/o tiene un enlace de bloqueo (`is blocked by`).
+*   El comando ./scripts/despachador-control.sh log muestra el ticket, pero la descripción incluye la etiqueta `bloqueado` y/o tiene un enlace de bloqueo (`is blocked by`).
 *   **Acción:** Consultar los logs (`logs/despachador.log` o `logs/CLAVE-N-*.log`) para entender el motivo del bloqueo.
 
 ## Pasos antes de reintentar (Prevención de Duplicación de PR)
