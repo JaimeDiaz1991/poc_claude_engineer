@@ -1,29 +1,33 @@
-# Diagnóstico de estado de la oficina
+# Diagnóstico de Estado de la Oficina: Cola Vacía vs. Bloqueo de OpenCode
 
-Esta guía está dirigida a usuarios de Mac que operan el motor de desarrollo agéntico. Permite distinguir entre una cola vacía y un ticket bloqueado sin modificar el servicio.
+Esta guía está dirigida a usuarios que operan en macOS y necesitan distinguir si la falta de tickets pendientes se debe a una cola vacía o a un estado de bloqueo por el revisor de OpenCode.
 
-## 1. Consultar estado de tickets
-Utiliza `jira` para listar tareas pendientes:
-`jira issue list --plain -s "To Do"`
+## Comandos de Consulta Operacionales (Mac)
 
-Si no hay salida, la cola de tareas está vacía (no hay candidatos para el despachador).
+Para obtener una visión del estado de los tickets, utiliza los siguientes comandos del despachador:
+1. **Ver pendientes:** `scripts/despachador-control.sh jira issue list --plain -s "To Do"`
+2. **Revisar un ticket:** `scripts/despachador-control.sh jira issue view CLAVE-N --plain --comments 5`
 
-## 2. Distinguir Bloqueo de OpenCode
-Un ticket está bloqueado por el revisor de OpenCode si:
-1. El ticket tiene la etiqueta `bloqueado`.
-2. El ticket tiene enlaces «is blocked by» a tickets sin terminar.
-3. El despachador ha devuelto el ticket a «Tareas por hacer» con una etiqueta `bloqueado` y un comentario de motivo.
-4. Revisa los comentarios del ticket (`jira issue view CLAVE-N --plain --comments 5`) para ver el veredicto del revisor.
+*Nota: Asegúrate de que `jira-cli` está configurado y, si falla la autenticación, usa `export JIRA_API_TOKEN="$(security find-generic-password -s jira-cli -w)" && jira ...`*
 
-## 3. Dónde consultar el log del agente
-Para rastrear el proceso del despachador, utiliza el script de control:
-`scripts/despachador-control.sh`
+## Distinción de Estados
 
-## 4. Pasos antes de reintentar
-Antes de reintentar, verifica:
-* **Jira:** Estado, comentarios y etiquetas.
-* **GitHub:** Estado del PR (¿está abierto?), y si el CI falló.
-* **Despachador:** Revisa el log con `scripts/despachador-control.sh`.
-No dupliques una PR.
+**1. Cola Vacía (Estado Normal):**
+*   El comando `jira issue list --plain -s "To Do"` no devuelve ningún ticket.
+*   Esto significa que no hay tareas en estado "To Do" en ningún proyecto. La oficina está completa por ahora.
+*   **Acción:** Verificar si se deben crear nuevos tickets.
 
-**Nota:** El despachador solo funciona con tareas en «Tareas por hacer» sin la etiqueta `bloqueado`.
+**2. Bloqueo de OpenCode (Estado Anómalo):**
+*   El ticket existe, pero está etiquetado con `bloqueado`.
+*   El comando `jira issue list` muestra el ticket, pero la descripción incluye la etiqueta `bloqueado` y/o tiene un enlace de bloqueo (`is blocked by`).
+*   **Acción:** Consultar el log del agente (`scripts/despachador.py` o el log del worktree) para entender el motivo del bloqueo.
+
+## Pasos antes de reintentar (Prevención de Duplicación de PR)
+
+1. **Revisar Jira:** Verificar que el ticket esté etiquetado como `bloqueado` y revisar los comentarios para entender la causa.
+2. **Revisar GitHub:** Consultar la URL del PR y el estado del CI (en `.github/workflows/ci.yml`) para ver si el chequeo `tests` ha fallado.
+3. **Revisar Agente:** Revisar el log del agente para confirmar la causa (ej. error de integración, rechazo del planificador).
+
+**Importante:** Nunca reintentar sin entender la causa. Si el PR está abierto, no duplicar tareas; resolver el bloqueo existente o solicitar cambios al revisor.
+
+Skills usadas: search-first

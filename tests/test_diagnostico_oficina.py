@@ -1,43 +1,46 @@
 import pytest
 import os
 
-def test_guide_commands_present():
+def test_diagnostico_oficina_commands_are_present():
     """
-    Verifica que la guía de diagnóstico contiene los comandos clave
-    para la distinción entre cola vacía y bloqueo.
+    Verifica que docs/diagnostico-oficina.md incluye los comandos de consulta
+    para diagnosticar el estado de la oficina.
     """
-    guide_path = "docs/diagnostico-oficina.md"
-    assert os.path.exists(guide_path)
-    
-    # Comando 1: Listar tareas (para cola vacía)
-    assert "jira issue list" in open(guide_path, 'r').read()
-    
-    # Comando 2: Consultar log del despachador
-    assert "scripts/despachador-control.sh" in open(guide_path, 'r').read()
+    # Asumimos que el archivo ha sido creado en el paso anterior.
+    if not os.path.exists("docs/diagnostico-oficina.md"):
+        pytest.fail("El archivo docs/diagnostico-oficina.md no existe.")
 
-def test_guide_distinction_check():
-    """
-    Verifica que la guía aborda la distinción entre cola vacía y bloqueos.
-    """
-    guide_path = "docs/diagnostico-oficina.md"
-    assert os.path.exists(guide_path)
-    
-    # La guía debe hablar de la ausencia de candidatos (cola vacía)
-    assert "no hay salida, la cola de tareas está vacía" in open(guide_path, 'r').read()
-    
-    # La guía debe hablar de la distinción de bloqueo (revisor)
-    assert "bloqueado por el revisor" in open(guide_path, 'r').read()
+    with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
+        content = f.read()
 
-def test_guide_commands_used_in_commit_plan():
-    """
-    Esta prueba es una verificación de proceso y no de funcionalidad.
-    Asegura que los archivos están listos para el commit local.
-    """
-    # En un entorno real, se usaría git status para verificar,
-    # pero aquí simulamos la existencia de archivos necesarios.
-    assert os.path.exists("docs/diagnostico-oficina.md")
-    assert os.path.exists("tests/test_diagnostico_oficina.py")
+    # Criterio de aceptación: debe mencionar los comandos de consulta de manera robusta.
+    assert "jira issue list" in content.lower() and "jira issue view" in content.lower(), "El diagnóstico no menciona los comandos de consulta requeridos."
 
-# Ejecución de verificación final:
-# 1. git status --porcelain debe ser limpio.
-# 2. pytest debe pasar.
+def test_diagnostico_oficina_is_in_spanish():
+    """
+    Asegura que la guía está en español, aunque es difícil de probar de forma perfecta.
+    Se verifica la presencia de frases clave en español.
+    """
+    content = ""
+    try:
+        with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
+            content = f.read()
+    except FileNotFoundError:
+        pytest.fail("El archivo docs/diagnostico-oficina.md no existe para la verificación.")
+
+    # Criterio de aceptación: la guía debe estar en español (verificación por frases clave).
+    assert "diagnóstico de estado" in content.lower() or "cola vacía" in content.lower() or "bloqueo de opencode" in content.lower(), "La guía no parece estar en español."
+
+def test_diagnostico_oficina_has_clear_distinction():
+    """
+    Verifica que la guía distingue entre cola vacía y bloqueo.
+    """
+    content = ""
+    try:
+        with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
+            content = f.read()
+    except FileNotFoundError:
+        pytest.fail("El archivo docs/diagnostico-oficina.md no existe para la verificación.")
+
+    # Criterio de aceptación: la guía debe distinguir claramente los estados.
+    assert "cola vacía" in content.lower() and "bloqueo de opencode" in content.lower(), "La guía no distingue claramente la cola vacía ni el bloqueo de OpenCode."
