@@ -1113,6 +1113,19 @@ class TestProyectos(unittest.TestCase):
 
 
 # --- Modo nube (ARQ-8) --------------------------------------------------------------------
+class TestChecksPorProyecto(unittest.TestCase):
+    def test_fusionar_con_revision_pasa_los_checks_configurados(self):
+        from dataclasses import replace
+        original = d.TODOS_LOS_PROYECTOS["BOLO"]
+        personalizado = replace(original, checks=("tests", "a11y"))
+        with mock.patch.dict(d.TODOS_LOS_PROYECTOS, {"BOLO": personalizado}), \
+             mock.patch.object(d, "sh", return_value=SHA_HEAD), \
+             mock.patch.object(d, "fusionar_con_puerta", return_value=SHA_MERGE) as fusionar:
+            resultado = d.fusionar_con_revision({"clave": "BOLO-226"}, Path("/tmp/bolo"), "rama", URL_PR)
+        self.assertEqual(resultado, SHA_MERGE)
+        self.assertEqual(fusionar.call_args.kwargs["checks_requeridos"], ("tests", "a11y"))
+
+
 class TestFiltroProyectos(unittest.TestCase):
     def test_sin_variable_todos(self):
         self.assertEqual(list(d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {})), ["ARQ", "BOLO"])
@@ -1225,9 +1238,11 @@ class TestEntornoAgente(unittest.TestCase):
             with mock.patch.dict(d.os.environ, self.ENV, clear=True), \
                     mock.patch.object(d, "CONSUMO", ruta / "consumo.jsonl"), \
                     mock.patch.object(d, "LOGS", ruta / "logs"), \
+                    mock.patch.object(d, "exigir_guardarrailes"), \
                     mock.patch.object(d, "comentar"), \
                     mock.patch.object(d.subprocess, "run", side_effect=falso) as run:
-                d.lanzar_agente(t, ruta, resultado, ruta / "a.log")
+                d.lanzar_agente(t, ruta, resultado, ruta / "a.log",
+                                plantilla_path=ruta / "scripts" / "prompt-agente.md")
             kw = run.call_args.kwargs
             self.assertNotIn("GH_TOKEN", kw["env"])
             self.assertNotIn("JIRA_API_TOKEN", kw["env"])
@@ -1374,8 +1389,9 @@ class TestRegistroDeEjecucion(unittest.TestCase):
 
             dobles = {n: mock.DEFAULT for n in (
                 "comentar", "cargar_token", "reclamar", "anotar_presupuesto", "cerrar_en_jira", "log",
-                "bloquear", "anotar_coste_real", "limpiar", "exigir_sin_rama_previa")}
+                "bloquear", "anotar_coste_real", "limpiar", "exigir_sin_rama_previa", "exigir_guardarrailes")}
             with mock.patch.multiple(d, LOGS=ruta, CONSUMO=ruta / "c.jsonl", PAUSA=ruta / "p", **dobles), \
+                    mock.patch.object(d, "RUTA_PROMPT_AGENTE", ruta / "scripts" / "prompt-agente.md"), \
                     mock.patch.object(d, "siguiente_ticket", side_effect=[t, None]), \
                     mock.patch.object(d, "preparar_worktree", return_value=(ruta, "rama")), \
                     mock.patch.object(d, "verificar", side_effect=verificar), \

@@ -190,10 +190,13 @@ class TestLimiteDeUso(unittest.TestCase):
 
         consumo = ruta / "consumo.jsonl"
         with mock.patch.object(d.subprocess, "run", side_effect=falso) as run, \
+                mock.patch.object(d, "exigir_guardarrailes"), \
                 mock.patch.object(d, "LOGS", ruta / "logs"), \
                 mock.patch.object(d, "CONSUMO", consumo), mock.patch.object(d, "comentar") as com:
             try:
-                d.lanzar_agente({"clave": "BOLO-9", "rama": "prueba", "talla": d.TALLAS["talla-s"]}, ruta, resultado, log_agente)
+                d.lanzar_agente({"clave": "BOLO-9", "rama": "prueba", "talla": d.TALLAS["talla-s"]},
+                                ruta, resultado, log_agente,
+                                plantilla_path=ruta / "scripts" / "prompt-agente.md")
                 err = None
             except Exception as e:  # noqa: BLE001
                 err = e

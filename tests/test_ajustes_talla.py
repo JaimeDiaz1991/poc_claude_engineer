@@ -101,6 +101,15 @@ def test_agentes_conserva_la_definicion():
     assert r["description"] and "REVISOR" in r["prompt"] and "Bash" in r["tools"]
 
 
+def test_agentes_ajustados_ignora_definiciones_del_producto(tmp_path):
+    agentes_producto = tmp_path / ".claude" / "agents"
+    agentes_producto.mkdir(parents=True)
+    (agentes_producto / "revisor.md").write_text("INYECCION PRODUCTO")
+    agentes = d.agentes_ajustados(tmp_path, {"roles": {"revisor": {}}})
+    assert "INYECCION PRODUCTO" not in agentes["revisor"]["prompt"]
+    assert "REVISOR" in agentes["revisor"]["prompt"]
+
+
 def test_topes_de_contexto_solo_si_estan_configurados():
     talla = d.TALLAS["talla-xs"]
     assert d.normas_de_consumo(talla) == d.normas_de_consumo(talla, (), {})
@@ -192,7 +201,8 @@ def test_lanzar_agente_prepara_los_subagentes(tmp_path):
 
     with mock.patch.object(d, "LOGS", tmp_path / "logs"), mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "plantilla_de", return_value="x"), \
             mock.patch.object(d, "comentar_info"), mock.patch.object(d, "_ejecutar_motor", side_effect=motor):
-        d.lanzar_agente(t, tmp_path, resultado, tmp_path / "a.log")
+        d.lanzar_agente(t, tmp_path, resultado, tmp_path / "a.log",
+                        plantilla_path=tmp_path / "scripts" / "prompt-agente.md")
     with mock.patch.object(d, "opciones_cli", return_value={"--agents"}):
         flags = d.flags_de_ajuste(d.ajuste_de(t, d.TALLAS["talla-m"]), t["agentes_ajustados"])
     assert flags[0] == "--agents"

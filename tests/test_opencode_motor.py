@@ -173,7 +173,7 @@ class TestLanzarOpencode(unittest.TestCase):
 
         def correr(argv, **kwargs):
             llamadas.append(argv)
-            if len(llamadas) == 1 and "programador" in argv:
+            if len(llamadas) == 1 and argv[argv.index("--agent") + 1].endswith("programador"):
                 next(mensajes)
             return simular(argv, **kwargs)
         return correr
@@ -246,7 +246,7 @@ class TestLanzarOpencode(unittest.TestCase):
         simular = self.jsonl(["Plan", "Código"])
 
         def correr(argv, **kwargs):
-            if "revisor" in argv:
+            if argv[argv.index("--agent") + 1].endswith("revisor"):
                 estado = next(d.LOGS.glob("ejecuciones/*/*/estado.json"))
                 estado.with_name("hallazgos.md").write_text("APROBADO")
                 return ok()
@@ -290,7 +290,8 @@ class TestLanzarOpencode(unittest.TestCase):
     def test_tres_fases_en_orden(self):
         ll = []
         s = d.lanzar_opencode("PROMPT", self.ruta, self.log, correr=self.correr_con(["APROBADO"], ll))
-        self.assertEqual([a[a.index("--agent") + 1] for a in ll], ["planificador", "programador", "revisor"])
+        self.assertEqual([a[a.index("--agent") + 1] for a in ll],
+                         ["factory-planificador", "factory-programador", "factory-revisor"])
         for a in ll:
             self.assertEqual(a[:5], ["opencode", "run", "--auto", "--format", "json"])
             self.assertIn("--standalone", a)
@@ -301,7 +302,7 @@ class TestLanzarOpencode(unittest.TestCase):
         ll = []
         s = d.lanzar_opencode("P", self.ruta, self.log,
                               correr=self.correr_con(["CAMBIOS NECESARIOS", "APROBADO"], ll))
-        progs = [a[-1] for a in ll if a[a.index("--agent") + 1] == "programador"]
+        progs = [a[-1] for a in ll if a[a.index("--agent") + 1] == "factory-programador"]
         self.assertEqual(len(progs), 2)
         self.assertNotIn("Hallazgos de esta ejecución", progs[0])
         self.assertIn("Hallazgos de esta ejecución", progs[1])
@@ -320,7 +321,8 @@ class TestLanzarOpencode(unittest.TestCase):
             d.lanzar_opencode("P", self.ruta, self.log, correr=interrumpir)
         llamadas.clear()
         d.lanzar_opencode("P", self.ruta, self.log, correr=self.correr_con(["APROBADO"], llamadas))
-        self.assertEqual([a[a.index("--agent") + 1] for a in llamadas], ["programador", "revisor"])
+        self.assertEqual([a[a.index("--agent") + 1] for a in llamadas],
+                         ["factory-programador", "factory-revisor"])
         self.assertIn("CAMBIOS NECESARIOS", llamadas[0][-1])
 
     def test_agotar_vueltas_con_cambios_pendientes_falla(self):
@@ -328,7 +330,8 @@ class TestLanzarOpencode(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "sigue pidiendo cambios"):
             d.lanzar_opencode("P", self.ruta, self.log,
                               correr=self.correr_con(["CAMBIOS NECESARIOS"] * 5, ll))
-        self.assertEqual(sum("revisor" in a for a in ll), 1 + d.VUELTAS_REVISOR)
+        self.assertEqual(sum(a[a.index("--agent") + 1].endswith("revisor") for a in ll),
+                         1 + d.VUELTAS_REVISOR)
 
     def test_hallazgos_obsoletos_no_valen(self):
         self.hall = self.ruta / "notas" / "hallazgos.md"
@@ -360,6 +363,10 @@ class TestLanzarOpencode(unittest.TestCase):
         self.assertTrue(entornos)
         for e in entornos:
             self.assertNotIn("GH_TOKEN", e)
+            config = Path(e["OPENCODE_CONFIG_DIR"])
+            for rol in ("planificador", "programador", "revisor"):
+                generado = config / "agents" / f"factory-{rol}.md"
+                self.assertEqual(generado.read_text(), (RAIZ / ".opencode" / "agent" / f"{rol}.md").read_text())
 
 
 class TestLanzarAgenteElige(unittest.TestCase):
@@ -379,7 +386,8 @@ class TestLanzarAgenteElige(unittest.TestCase):
             res = ruta / "res.json"
             res.write_text("{}")
             with self.assertRaises(RuntimeError):  # el agente «no escribe» resultado ok: se borra y no existe
-                d.lanzar_agente(self._t(ruta), ruta, res, ruta / "l.log")
+                d.lanzar_agente(self._t(ruta), ruta, res, ruta / "l.log",
+                                plantilla_path=ruta / "scripts" / "prompt-agente.md")
             lo.assert_not_called()
             self.assertEqual(run.call_args[0][0][0], "claude")
 
@@ -399,7 +407,8 @@ class TestLanzarAgenteElige(unittest.TestCase):
                 return {**d.salida_opencode({"revisor": 1}), "plan": "plan de prueba",
                         "resumen": "hecho", "veredicto": "APROBADO"}
             with mock.patch.object(d, "lanzar_opencode", side_effect=escribe):
-                datos = d.lanzar_agente(t, ruta, res, ruta / "l.log")
+                datos = d.lanzar_agente(t, ruta, res, ruta / "l.log",
+                                        plantilla_path=ruta / "scripts" / "prompt-agente.md")
             self.assertEqual(datos["resultado"], "ok")
             reg = anot.call_args[0][1]
             self.assertEqual(reg["motor"], "opencode")

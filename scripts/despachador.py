@@ -127,6 +127,7 @@ from resumen_fallo import resumir_salida_tests  # noqa: E402
 CONFIG_PROYECTO = config_proyecto.cargar()  # ARQ-55: config/proyecto.json
 JIRA = CONFIG_PROYECTO.sitio
 RAIZ_DESPACHADOR = Path(__file__).resolve().parent.parent  # ~/agentes-lab
+RUTA_PROMPT_AGENTE = RAIZ_DESPACHADOR / "scripts" / "prompt-agente.md"
 
 
 def ruta_logs(env: Mapping[str, str]) -> Path:
@@ -185,6 +186,7 @@ class Proyecto:
     spec_xs_sin_aprobacion: bool = False
     preview: bool = False
     rutas_riesgo_alto: tuple = ()
+    checks: tuple = config_proyecto.CHECKS_POR_DEFECTO
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
@@ -201,7 +203,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
-                               p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto)
+                               p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto, p.checks)
             for p in config.proyectos}
 
 
@@ -233,8 +235,7 @@ MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del
 MAX_SPEC = 8000
 CONFIG_JIRA_CLI = Path.home() / ".config" / ".jira" / ".config.yml"
 
-# Puerta de CI. «tests» es el `name` del job de .github/workflows/ci.yml y el check requerido
-# de la ruleset de main: si se renombra allí, hay que cambiarlo aquí y en la ruleset.
+# Puerta de CI. «tests» es obligatorio; proyectos[].checks declara los demás contextos que deben pasar.
 CHECKS_REQUERIDOS = ("tests",)
 WORKFLOW_CI = "Tests"                                    # `name:` de ci.yml (filtra checks homónimos)
 # Workflow de cada check requerido conocido (los checks homónimos de otro workflow no cuentan).
@@ -937,13 +938,13 @@ def flags_de_ajuste(ajuste: dict, agentes: Optional[dict]) -> list[str]:
 
 
 def agentes_ajustados(ruta: Path, ajuste: dict) -> dict:
-    """JSON para --agents con los subagentes configurados, conservando descripción, tools y cuerpo."""
+    """JSON para --agents desde las definiciones confiables de la factoría, no del producto."""
     agentes = {}
     for rol, cambios in ajuste.get("roles", {}).items():
         if rol == "principal":
             continue
         try:
-            _, cabecera, cuerpo = (ruta / ".claude" / "agents" / f"{rol}.md").read_text(encoding="utf-8").split("---", 2)
+            _, cabecera, cuerpo = (RAIZ_DESPACHADOR / ".claude" / "agents" / f"{rol}.md").read_text(encoding="utf-8").split("---", 2)
             meta = dict(re.findall(r"^(\w+):\s*(.+?)\s*$", cabecera, re.M))
             agente = {"description": meta["description"], "prompt": cuerpo.strip()}
         except (OSError, ValueError, KeyError) as e:
@@ -1122,12 +1123,15 @@ def entorno_agente(env: Mapping[str, str]) -> dict:
     return limpio
 
 
-def entorno_opencode(env: Mapping[str, str]) -> dict:
-    """OpenCode local solo necesita el entorno de ejecución, no credenciales de proveedores."""
+def entorno_opencode(env: Mapping[str, str], config_dir: Optional[Path] = None) -> dict:
+    """OpenCode recibe solo su entorno permitido y agentes temporales externos al producto."""
     permitidas = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
                   "SHELL", "TERM", "TZ", "VIRTUAL_ENV", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
                   "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"}
-    return entorno_agente({k: v for k, v in env.items() if k in permitidas})
+    limpio = entorno_agente({k: v for k, v in env.items() if k in permitidas})
+    if config_dir is not None:
+        limpio["OPENCODE_CONFIG_DIR"] = str(config_dir)
+    return limpio
 
 
 def ruta_resultado(clave: str, sufijo: str = "") -> Path:
@@ -1471,8 +1475,10 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
 
 def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
                         dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
-                        avisar_preview: Optional[Callable] = None) -> str:
-    """Activa el auto-merge (GitHub fusiona cuando «tests» pasa) y espera. Devuelve el SHA del merge.
+                        avisar_preview: Optional[Callable] = None,
+                        checks_requeridos=CHECKS_REQUERIDOS) -> str:
+    """Activa el auto-merge cuando la ruleset exige los checks configurados y espera al resto.
+    Devuelve el SHA del merge.
 
     - Solo usa --auto si la ruleset de main exige los checks: con gh >= 2.x, `--auto` sobre un PR
       sin requisitos pendientes lo fusiona al momento, sin esperar al CI.
@@ -1535,9 +1541,10 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             log("AVISO: la ruleset de main tiene dismiss_stale_reviews_on_push: tras el push de una vuelta GitHub "
                 "descartará la review CHANGES_REQUESTED y podría fusionar con `tests` en verde sin esperar al revisor.")
         exigidos = checks_requeridos_en_reglas(reglas) - {None} if isinstance(reglas, list) else set()
-        puerta = set(CHECKS_REQUERIDOS) <= exigidos
-        # Se espera a lo mismo que exige la ruleset (lo que necesita el deploy + revision-claude), no solo a «tests»
-        requeridos = tuple(CHECKS_REQUERIDOS) + tuple(sorted(exigidos - set(CHECKS_REQUERIDOS)))
+        base = tuple(checks_requeridos)
+        puerta = set(base) <= exigidos
+        # Se espera a los checks configurados y a los adicionales que exige la ruleset.
+        requeridos = base + tuple(sorted(exigidos - set(base)))
 
         if puerta:
             esperar_cabeza()
@@ -1550,7 +1557,7 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             else:
                 raise RuntimeError(f"No se pudo activar el auto-merge de {url_pr}: {error[-500:]}")
         else:
-            log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
+            log(f"main no exige todos los checks configurados ({', '.join(base)}). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
         return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar,
                               al_ver_checks=avisar_preview)
@@ -2321,8 +2328,11 @@ class ErrorGuardarrailes(RuntimeError):
 
 
 def exigir_guardarrailes(ruta: Path) -> None:
-    """Con el código del despachador, no el del worktree (que el agente puede cambiar)."""
-    problemas = revisar_claude.revisar(ruta)
+    """Valida los roles centrales y también la configuración Claude presente en el producto."""
+    raices = [RAIZ_DESPACHADOR]
+    if Path(ruta).resolve() != RAIZ_DESPACHADOR.resolve():
+        raices.append(Path(ruta))
+    problemas = [f"{base}: {p}" for base in raices for p in revisar_claude.revisar(base)]
     if problemas:
         raise ErrorGuardarrailes("Guardarraíles de .claude/ (docs/skills.md): " + "; ".join(problemas[:10]))
 
@@ -2418,7 +2428,22 @@ def orden_opencode(agente: str, prompt: str, modelo: str, plan: Path, hallazgos:
     }
     mensaje = (f"{prompt}\n\nTrabaja en el directorio actual. El despachador gestiona Jira, VERSION, push, "
                f"PR y publicación. No los toques. No escribas informes en disco.\n{textos[agente]}")
-    return ["opencode", "run", "--auto", "--format", "json", "--standalone", "-m", modelo, "--agent", agente, mensaje]
+    return ["opencode", "run", "--auto", "--format", "json", "--standalone", "-m", modelo,
+            "--agent", f"factory-{agente}", mensaje]
+
+
+def preparar_agentes_opencode(carpeta: Path) -> Path:
+    """Materializa los tres roles centrales bajo LOGS para OPENCODE_CONFIG_DIR; nunca en el repo producto."""
+    config_dir = Path(carpeta) / "opencode-config"
+    agentes_dir = config_dir / "agents"
+    agentes_dir.mkdir(parents=True, exist_ok=True)
+    for rol in ("planificador", "programador", "revisor"):
+        fuente = RAIZ_DESPACHADOR / ".opencode" / "agent" / f"{rol}.md"
+        if not fuente.is_file():
+            raise RuntimeError(f"Falta el agente central de OpenCode: {fuente}")
+        destino = agentes_dir / f"factory-{rol}.md"
+        destino.write_text(fuente.read_text(encoding="utf-8"), encoding="utf-8")
+    return config_dir
 
 
 def texto_final_opencode(lineas) -> str:
@@ -2508,6 +2533,7 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
         registro = almacen.iniciar(ticket, rama, str(ruta), execution_id)
     carpeta = almacen.ruta(registro["ticket"], execution_id)
     plan, hallazgos = carpeta / "plan.md", carpeta / "hallazgos.md"
+    config_opencode = preparar_agentes_opencode(carpeta)
     if fases and contexto_plan and registro["phase"] == "iniciada":
         registro = almacen.guardar(registro, "planificada", plan=contexto_plan, findings=contexto_hallazgos)
         plan.write_text(contexto_plan, encoding="utf-8")
@@ -2547,7 +2573,8 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
             argv = orden_opencode(agente, prompt, MODELO_OPENCODE, plan, hallazgos, hay, texto_plan, texto_hallazgos)
             inicio_fase = salida.tell()
             r = correr(argv, cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True,
-                       timeout=TIEMPO_MAX_AGENTE, env=entorno_opencode(os.environ))
+                       timeout=TIEMPO_MAX_AGENTE,
+                       env=entorno_opencode(os.environ, config_dir=config_opencode))
             if r.returncode != 0:
                 raise RuntimeError(f"opencode ({agente}) terminó con código {r.returncode}. Ver {log_agente}")
             salida.flush()
@@ -2818,9 +2845,10 @@ def texto_skills(skills) -> str:
     return texto_de_tercero_para_pr(", ".join(str(s) for s in skills), 300)
 
 
-def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dict:
+def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
+                   plantilla_path: Optional[Path] = None) -> dict:
     exigir_guardarrailes(ruta)
-    texto_plantilla = (ruta / "scripts" / "prompt-agente.md").read_text()  # el del repo del proyecto
+    texto_plantilla = Path(plantilla_path or RUTA_PROMPT_AGENTE).read_text(encoding="utf-8")
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     texto_plantilla = aplicar_bloques(texto_plantilla, proyecto.bloques if proyecto else ())
     plantilla = plantilla_de(texto_plantilla, "completo")
@@ -2855,11 +2883,14 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path) -> dic
         if estado_claude.get("findings"):
             findings_path.write_text(estado_claude["findings"], encoding="utf-8")
         estado_path = carpeta_estado / "estado.json"
+        comando_checkpoint = " ".join((shlex.quote(sys.executable),
+                                         shlex.quote(str(RAIZ_DESPACHADOR / "scripts" / "traspasos.py")),
+                                         "checkpoint", shlex.quote(str(estado_path))))
         prompt += ("\n\n## Checkpoints obligatorios de esta ejecución\n"
                    f"ID: {estado_claude['execution_id']}\nFase confirmada: {estado_claude['phase']}\n"
                    f"Registro: {estado_path}\nPlan: {plan_path}\nHallazgos: {findings_path}\n"
                    "Al terminar cada fase escribe primero el contenido completo del plan/hallazgos en sus rutas y confirma "
-                   "la fase con `python3 scripts/traspasos.py checkpoint` usando el registro indicado. Orden: planificador "
+                   f"la fase con `{comando_checkpoint} FASE [--plan PLAN] [--findings HALLAZGOS]`. Orden: planificador "
                    "→ `planificada --plan PLAN`; programador → `implementada`; revisor → `revisada --findings HALLAZGOS`; "
                    "solo tras veredicto APROBADO → `completada`. Confirma cada checkpoint antes de iniciar la fase siguiente. "
                    "Si se reanuda, no repitas fases ya confirmadas: sigue desde la fase posterior y conserva el mismo plan. "
@@ -3533,6 +3564,8 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
     aviso = avisador_preview(t["clave"], url_pr, ruta) if "clave" in t else None
     extra = {"avisar_preview": aviso} if aviso else {}
+    proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
+    extra["checks_requeridos"] = proyecto.checks if proyecto else CHECKS_REQUERIDOS
     for vuelta in range(VUELTAS_REVISOR + 1):
         try:
             sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama, **extra)

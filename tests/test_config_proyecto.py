@@ -19,17 +19,38 @@ def test_config_real_conserva_el_comportamiento():
     todos = d.construir_proyectos(cp.cargar(), {})
     assert list(todos) == ["ARQ", "BOLO"]
     assert todos["ARQ"].repo == d.RAIZ_DESPACHADOR
+    assert todos["ARQ"].checks == ("tests",)
     assert todos["BOLO"].repo == d.RAIZ_DESPACHADOR.parent / "bolometro"
+    assert todos["BOLO"].checks == ("tests",)
     assert list(d.filtrar_proyectos(todos, {"DESPACHADOR_EN_ACTIONS": "1"})) == ["ARQ"]
 
 
 def test_ejemplo_valido_y_repo_por_entorno():
     cfg = cp.cargar(RAIZ / "config" / "proyecto.ejemplo.json")
+    assert cfg.schema_version == 1
+    assert cfg.proyectos[0].checks == ("tests",)
     assert d.construir_proyectos(cfg, {"DESPACHADOR_REPO_ABC": "/tmp/r"})["ABC"].repo == Path("/tmp/r")
+
+
+def test_checks_adicionales_se_conservan_en_el_runtime():
+    datos = copy.deepcopy(BASE)
+    datos["proyectos"][0]["checks"] = ["tests", "lint"]
+    cfg = cp.validar(datos)
+    assert d.construir_proyectos(cfg, {})["ABC"].checks == ("tests", "lint")
+
+
+def test_schema_version_legado_y_no_compatible():
+    assert cp.validar(copy.deepcopy(BASE)).schema_version == 1
+    datos = copy.deepcopy(BASE)
+    datos["schema_version"] = 2
+    with pytest.raises(cp.ErrorProyecto, match="versión no compatible"):
+        cp.validar(datos)
 
 
 @pytest.mark.parametrize("campo,valor,mensaje", [
     ("clave", "abc", "clave de Jira"), ("tests", [], "lista no vacía"), ("tests", ['a "b'], "comillas"),
+    ("checks", [], "lista no vacía"), ("checks", ["lint"], "check obligatorio"),
+    ("checks", ["tests", "tests"], "no puede repetir"),
     ("publicacion", "ftp", "debe ser una de"), ("web", "http://x", "https"), ("otra", 1, "desconocida"),
     ("clave", "XYZ", "repetidas"),
 ])

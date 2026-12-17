@@ -101,11 +101,22 @@ class Guardarrailes(unittest.TestCase):
 
     def lanzar(self):
         self.escribir("scripts/prompt-agente.md", "hola")
+        revisar = d.revisar_claude.revisar
         with mock.patch.object(d.subprocess, "run", side_effect=RuntimeError("parar")) as run, \
+                mock.patch.object(d.revisar_claude, "revisar",
+                                  side_effect=lambda base: [] if Path(base).resolve() == d.RAIZ_DESPACHADOR.resolve()
+                                  else revisar(base)), \
                 mock.patch.object(d, "LOGS", self.repo / "logs"), mock.patch.object(d, "log"):
             with self.assertRaises(RuntimeError) as e:
-                d.lanzar_agente({"clave": "ARQ-1", "rama": "prueba"}, self.repo, self.repo / "r.json", self.repo / "a.log")
+                d.lanzar_agente({"clave": "ARQ-1", "rama": "prueba"}, self.repo, self.repo / "r.json",
+                                self.repo / "a.log", plantilla_path=self.repo / "scripts" / "prompt-agente.md")
         return run, str(e.exception)
+
+    def test_guardarrailes_revisa_factoría_y_producto(self):
+        with mock.patch.object(d.revisar_claude, "revisar", return_value=[]) as revisar:
+            d.exigir_guardarrailes(self.repo)
+        self.assertEqual([Path(c.args[0]).resolve() for c in revisar.call_args_list],
+                         [d.RAIZ_DESPACHADOR.resolve(), self.repo.resolve()])
 
     def test_despachador_no_concede_permisos_extra(self):
         orden = self.lanzar()[0].call_args.args[0]

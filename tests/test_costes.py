@@ -327,10 +327,12 @@ class TestMain(ConTmp):
 
         parches = {
             "LOGS": logs, "CONSUMO": logs / "consumo.jsonl", "PAUSA": logs / "pausa", "api": jira,
+            "RUTA_PROMPT_AGENTE": ruta / "scripts" / "prompt-agente.md",
             "RUTA_CONFIG": logs / "sin-config.json",  # sin franjas: no depende de la hora
             "cargar_token": mock.Mock(), "proponer_tallas": mock.Mock(), "siguiente_ticket": mock.Mock(side_effect=[ticket, None]),
             "reclamar": mock.Mock(), "preparar_worktree": mock.Mock(return_value=(ruta, "rama")),
             "verificar": mock.Mock(), "limpiar": mock.Mock(), "exigir_sin_rama_previa": mock.Mock(),
+            "exigir_guardarrailes": mock.Mock(),
             "publicar": publicar or mock.Mock(return_value=("1.0.0", "url")), "cerrar_en_jira": mock.Mock(),
             "bloquear": mock.Mock(), "jira": mock.Mock(),
             "comentar": mock.Mock(side_effect=lambda clave, texto: self.comentarios.append(texto)),

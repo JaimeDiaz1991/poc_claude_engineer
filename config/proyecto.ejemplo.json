@@ -1,4 +1,5 @@
 {
+  "schema_version": 1,
   "jira": {
     "sitio": "https://tu-sitio.atlassian.net",
     "board": "Tablero de ABC"
@@ -6,6 +7,7 @@
   "proyectos": [
     {
       "clave": "ABC",
+      "checks": ["tests"],
       "autonomia": 1,
       "spec_xs_sin_aprobacion": false,
       "repo": ".",
