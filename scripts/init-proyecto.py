@@ -73,7 +73,6 @@ def copiar_plantillas(repo: Path, *, sitio: str, clave: str, publicacion: str, t
         "VERSION": "0.1.0\n",
         ".gitignore": GITIGNORE,
         **({"tests/test_inicial.py": TEST_INICIAL} if sin_tests else {}),
-        "scripts/prompt-agente.md": (raiz / "scripts" / "prompt-agente.md").read_text(encoding="utf-8"),
         "CLAUDE.md": plantilla("CLAUDE.md").replace("{clave}", clave).replace("{sitio}", sitio)
                      .replace("{tests}", "\n".join(f"- `{t}`" for t in tests)),
         ".github/workflows/ci.yml": plantilla("ci.yml").replace(

@@ -16,4 +16,5 @@ Nunca muestres tokens ni los escribas en archivos, comentarios o commits.
 ## Reglas
 
 - Cambios mínimos, con tests.
-- Si te lanza el despachador, sigue `scripts/prompt-agente.md`: no hagas push, merge, despliegue ni cambies `VERSION`.
+- El despachador aporta roles y prompts neutrales desde la factoría. Conserva aquí solo las reglas locales del proyecto; usa `MISSION.md` para alcance de dominio. No copies agentes ni checkpoints del motor.
+- Si te lanza el despachador, sigue sus instrucciones: no hagas push, merge, despliegue ni cambies `VERSION`.

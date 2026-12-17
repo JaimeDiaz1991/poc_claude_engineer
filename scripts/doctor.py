@@ -130,7 +130,7 @@ def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.envir
         if not repo.is_dir():
             res.append((f"{p.clave}: repo", False, f"no existe {repo}: clónalo o corrige config/proyecto.json"))
             continue
-        for fichero in ("VERSION", "scripts/prompt-agente.md"):
+        for fichero in ("VERSION",):
             res.append((f"{p.clave}: {fichero}", (repo / fichero).is_file(),
                         "créalo con scripts/init-proyecto.py"))
         codigo, salida = run(["gh", "api", "repos/{owner}/{repo}/rules/branches/main"], repo)

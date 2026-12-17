@@ -101,6 +101,7 @@ def test_doctor_respeta_la_variable_de_repo(tmp_path):
         "DESPACHADOR_REPO_ABC": str(movido)}, plataforma="linux", raiz=motor)
     nombres = {n: ok for n, ok, _ in res}
     assert "ABC: repo" not in nombres and nombres["ABC: VERSION"]
+    assert "ABC: scripts/prompt-agente.md" not in nombres
 
 
 @pytest.mark.parametrize("fichero, texto", [("scripts/publicar.sh", ""),

@@ -12,8 +12,8 @@ de talla; luego lo lleva hasta producción sin intervención en el repo de su pr
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
   2. Crea una rama CLAVE-N-... en un worktree aparte (no toca tu copia de trabajo).
   3. Lanza Claude Code sin ventana (claude -p, modo auto) con el flujo
-     planificador → programador → revisor (el prompt es scripts/prompt-agente.md del repo
-     del proyecto). El agente comenta en el ticket y hace commit.
+     planificador → programador → revisor (los prompts neutrales vienen del runtime de la factoría;
+     el producto aporta sus instrucciones de dominio). El agente comenta en el ticket y hace commit.
   4. Comprueba de forma independiente que los tests pasan.
   5. Sube la versión (Bug → parche, resto → menor), abre el PR y activa el auto-merge:
      GitHub lo fusiona solo cuando el check requerido «tests» pasa (ruleset de main).
@@ -174,7 +174,7 @@ def nitro_activo(ruta: Optional[Path] = None) -> bool:
 @dataclass(frozen=True)
 class Proyecto:
     """Un proyecto de Jira y el repo donde se desarrollan sus tickets. Cada repo debe tener
-    VERSION, scripts/prompt-agente.md, el job «tests» de CI y, para publicar,
+    VERSION y el job «tests» de CI y, para publicar,
     .github/workflows/publicar.yml, un job «deploy» en ci.yml o, si no, scripts/publish.sh
     (o scripts/publicar.sh)."""
     clave: str
@@ -2650,7 +2650,7 @@ MAX_TICKET_PR = 1500  # caracteres (extracto saneado) de la descripción que van
 MAX_RESUMEN_PR = 2000  # caracteres del resumen del agente en el cuerpo del PR
 _RE_DELIMITADOR_TICKET = re.compile(r"=+\s*ticket\s*=+", re.I)
 
-# Modo «hallazgos» por defecto: se usa si el prompt-agente.md del repo del proyecto no trae el marcador
+# Modo «hallazgos» por defecto: se usa si el prompt neutral de la factoría no trae el marcador
 PROMPT_HALLAZGOS_POR_DEFECTO = """Trabajas en MODO AUTÓNOMO: nadie va a responderte ni a aprobar nada. No hagas preguntas; decide tú con criterio.
 
 Ticket: {clave} ({tipo})
