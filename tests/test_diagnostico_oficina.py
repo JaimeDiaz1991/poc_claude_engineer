@@ -42,17 +42,7 @@ def test_diagnostico_oficina_has_clear_distinction():
     except FileNotFoundError:
         pytest.fail("El archivo docs/diagnostico-oficina.md no existe para la verificación.")
 
-    def test_diagnostico_oficina_rejects_jira_sequence():
-    """
-    Verifica que la guía rechaza la secuencia incorrecta 'despachador-control.sh jira'.
-    """
-    content = ""
-    try:
-        with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
-            content = f.read()
-    except FileNotFoundError:
-        pytest.fail("El archivo docs/diagnostico_oficina.md no existe para la verificación.")
-
+    
 # Criterio de aceptación: la guía debe desaconsejar la secuencia 'despachador-control.sh jira'.
 assert "despachador-control.sh jira" not in content, "La guía menciona la secuencia incorrecta 'despachador-control.sh jira'."
     def test_diagnostico_oficina_rejects_jira_sequence():
