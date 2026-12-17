@@ -5,8 +5,8 @@ Esta guía está dirigida a usuarios que operan en macOS y necesitan distinguir 
 ## Comandos de Consulta Operacionales (Mac)
 
 Para obtener una visión del estado de los tickets, utiliza los siguientes comandos del despachador:
-1. **Ver pendientes:** `scripts/despachador-control.sh jira issue list --plain -s "To Do"`
-2. **Revisar un ticket:** `scripts/despachador-control.sh jira issue view CLAVE-N --plain --comments 5`
+1. **Ver pendientes:** ./scripts/despachador-control.sh estado
+2. **Revisar un ticket:** ./scripts/despachador-control.sh log
 
 *Nota: Asegúrate de que `jira-cli` está configurado y, si falla la autenticación, usa `export JIRA_API_TOKEN="$(security find-generic-password -s jira-cli -w)" && jira ...`*
 
@@ -20,7 +20,7 @@ Para obtener una visión del estado de los tickets, utiliza los siguientes coman
 **2. Bloqueo de OpenCode (Estado Anómalo):**
 *   El ticket existe, pero está etiquetado con `bloqueado`.
 *   El comando `jira issue list` muestra el ticket, pero la descripción incluye la etiqueta `bloqueado` y/o tiene un enlace de bloqueo (`is blocked by`).
-*   **Acción:** Consultar el log del agente (`scripts/despachador.py` o el log del worktree) para entender el motivo del bloqueo.
+*   **Acción:** Consultar los logs (`logs/despachador.log` o `logs/CLAVE-N-*.log`) para entender el motivo del bloqueo.
 
 ## Pasos antes de reintentar (Prevención de Duplicación de PR)
 
@@ -30,4 +30,3 @@ Para obtener una visión del estado de los tickets, utiliza los siguientes coman
 
 **Importante:** Nunca reintentar sin entender la causa. Si el PR está abierto, no duplicar tareas; resolver el bloqueo existente o solicitar cambios al revisor.
 
-Skills usadas: search-first

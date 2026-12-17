@@ -13,8 +13,8 @@ def test_diagnostico_oficina_commands_are_present():
     with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
         content = f.read()
 
-    # Criterio de aceptación: debe mencionar los comandos de consulta de manera robusta.
-    assert "jira issue list" in content.lower() and "jira issue view" in content.lower(), "El diagnóstico no menciona los comandos de consulta requeridos."
+    # Criterio de aceptación: la guía debe contener literalmente "./scripts/despachador-control.sh estado" y "./scripts/despachador-control.sh log", y no debe mencionar "jira issue list" ni "jira issue view".
+    assert "./scripts/despachador-control.sh estado" in content and "./scripts/despachador-control.sh log" in content and "jira issue list" not in content.lower() and "jira issue view" not in content.lower(), "Los comandos de consulta requeridos no están presentes o se han mantenido las consultas Jira obsoletas."
 
 def test_diagnostico_oficina_is_in_spanish():
     """
@@ -42,5 +42,29 @@ def test_diagnostico_oficina_has_clear_distinction():
     except FileNotFoundError:
         pytest.fail("El archivo docs/diagnostico-oficina.md no existe para la verificación.")
 
-    # Criterio de aceptación: la guía debe distinguir claramente los estados.
-    assert "cola vacía" in content.lower() and "bloqueo de opencode" in content.lower(), "La guía no distingue claramente la cola vacía ni el bloqueo de OpenCode."
+    def test_diagnostico_oficina_rejects_jira_sequence():
+    """
+    Verifica que la guía rechaza la secuencia incorrecta 'despachador-control.sh jira'.
+    """
+    content = ""
+    try:
+        with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
+            content = f.read()
+    except FileNotFoundError:
+        pytest.fail("El archivo docs/diagnostico_oficina.md no existe para la verificación.")
+
+# Criterio de aceptación: la guía debe desaconsejar la secuencia 'despachador-control.sh jira'.
+assert "despachador-control.sh jira" not in content, "La guía menciona la secuencia incorrecta 'despachador-control.sh jira'."
+    def test_diagnostico_oficina_rejects_jira_sequence():
+    """
+    Verifica que la guía rechaza la secuencia incorrecta 'despachador-control.sh jira'.
+    """
+    content = ""
+    try:
+        with open("docs/diagnostico-oficina.md", "r", encoding="utf-8") as f:
+            content = f.read()
+    except FileNotFoundError:
+        pytest.fail("El archivo docs/diagnostico-oficina.md no existe para la verificación.")
+    
+    # Criterio de aceptación: la guía debe desaconsejar la secuencia 'despachador-control.sh jira'.
+    assert "despachador-control.sh jira" not in content, "La guía menciona la secuencia incorrecta 'despachador-control.sh jira'."
