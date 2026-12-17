@@ -31,8 +31,9 @@ Se usa `jira` (jira-cli), ya configurado con `CLAVE` como proyecto por defecto.
 ## Modo autónomo (despachador)
 
 Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
-ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`
-(y sin enlaces «is blocked by» a tickets sin terminar) de cualquiera de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
+ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin la etiqueta `bloqueado`,
+sin enlaces «is blocked by» a tickets sin terminar y que no sea una épica aunque tenga etiqueta de talla, de cualquiera
+de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
 verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
 `.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
