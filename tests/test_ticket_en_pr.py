@@ -1,4 +1,5 @@
 """ARQ-155: el revisor externo ve lo que pide el ticket (cuerpo del PR, workflow y checklist)."""
+import pytest
 import importlib.util
 import re
 import sys
@@ -154,3 +155,9 @@ class TestChecklistPrompt(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.fixture(autouse=True)
+def _riesgo_fusionable(monkeypatch):
+    """ARQ-96: estos tests no van de la puerta de riesgo (ver test_riesgo.py)."""
+    monkeypatch.setattr(d.riesgo, "decidir", lambda *a: (True, "test"))

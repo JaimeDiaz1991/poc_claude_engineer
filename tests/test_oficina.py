@@ -587,6 +587,10 @@ def test_post_talla_fallo_de_jira_es_502(servidor, monkeypatch):
 def test_pagina_panel_atencion_cola_y_titulo():
     h = _html()
     assert "Necesita tu atención" in h and "Cola del despachador" in h and "aria-labelledby" in h
+    assert 'lista("humanos","PR a la espera de una persona"' in h
+    inicio_xl = h.index('lista("grandes","XL por partir"')
+    inicio_humanos = h.index('lista("humanos","PR a la espera de una persona"')
+    assert "+" in h[inicio_xl:inicio_humanos] and ";" not in h[inicio_xl:inicio_humanos]
     assert "<summary" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
     assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
     for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):

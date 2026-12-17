@@ -39,6 +39,7 @@ class DatosProyecto:
     autonomia: int = AUTONOMIA_POR_DEFECTO
     spec_xs_sin_aprobacion: bool = False
     preview: bool = False          # ARQ-95: preview por PR (docs/preview.md)
+    rutas_riesgo_alto: tuple = ()   # ARQ-96: se suman a las fijas de riesgo.py
 
 
 @dataclass(frozen=True)
@@ -107,7 +108,10 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
     d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia",
-                        "spec_xs_sin_aprobacion", "preview"), ("clave", "repo"))
+                        "spec_xs_sin_aprobacion", "preview", "rutas_riesgo_alto"), ("clave", "repo"))
+    rutas = d.get("rutas_riesgo_alto", [])
+    if not isinstance(rutas, list) or not all(isinstance(r, str) and r for r in rutas):
+        raise ErrorProyecto(f"{donde}.rutas_riesgo_alto: debe ser una lista de patrones")
     clave = _texto(d["clave"], f"{donde}.clave")
     if not CLAVE.fullmatch(clave):
         raise ErrorProyecto(f"{donde}.clave: «{clave}» no es una clave de Jira (p. ej. «ABC»)")
@@ -144,7 +148,7 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
         raise ErrorProyecto(f"{donde}.preview: exige «web» de la forma https://<worker>.<subdominio>.workers.dev")
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
                          _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
-                         autonomia, spec_xs, preview)
+                         autonomia, spec_xs, preview, tuple(rutas))
 
 
 def validar(datos) -> ConfigProyecto:

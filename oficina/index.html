@@ -276,7 +276,8 @@ function paneles(){
  $("atencion").innerHTML=`<h2 id="h-atencion">Necesita tu atención</h2>`+
   lista("bloqueos","Bloqueados",[...a.bloqueados].sort((a,b)=>falloCI(b.motivo||"")-falloCI(a.motivo||"")).map(incidencia))+
   lista("tallas","Tallas por confirmar",a.tallas.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button></li>`))+
-  lista("grandes","XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`));
+  lista("grandes","XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`))+
+  lista("humanos","PR a la espera de una persona",(a.humanos||[]).map(x=>`<li><b>${esc(x.clave)}</b> ${x.riesgo?`[riesgo ${esc(x.riesgo)}] `:""}${esc(x.resumen)}</li>`));
  $("cola").innerHTML=`<h2 id="h-cola">Cola del despachador</h2>`+(S.despachador.motor==="opencode"?"<p>El presupuesto de Claude no limita a opencode. Se mantienen los descansos por fallo.</p>":S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
   `<p>Siguiente: <strong style="font-size:1.25em">${esc(c.siguiente||"ninguno elegible")}</strong></p>`+
   lista("esperas","Tickets en espera",c.esperando.map(x=>`<li><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+

@@ -17,6 +17,7 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].publicacion` | no | `auto` (por defecto: detecta), `ninguna` (solo merge y tag/release), `cloudflare`, `script` (`scripts/publicar.sh`: en Actions si hay `publicar.yml`, si no desde el Mac), `actions` (`publicar.yml`) o `deploy-ci` (job `deploy` de `ci.yml`). `publicar.yml` usa el valor del primer proyecto; en modo `script` el script recibe el secreto opcional `PUBLICAR_SECRETO` del environment `produccion` |
 | `proyectos[].cloudflare` | no | `worker`, `directorio`, `carpeta` (subcarpeta del repo desde la que se monta y despliega; `directorio` es relativo a ella), `secreto_token`, `secreto_cuenta` (nombres `CLOUDFLARE_*`). Sin `worker`/`directorio` manda `wrangler.jsonc` |
 | `proyectos[].autonomia` | no | Entero 0-3 (por defecto 1): 0 solo propone, 1 PR para humano, 2 auto-merge por riesgo bajo, 3 auto-merge salvo riesgo alto. Ver [flujo-de-trabajo.md](flujo-de-trabajo.md) |
+| `proyectos[].rutas_riesgo_alto` | no | Patrones extra (`fnmatch`) que hacen un PR de riesgo alto; ver `FACTORY_RULES.md` |
 | `proyectos[].spec_xs_sin_aprobacion` | no | Booleano (por defecto `false`): la spec propuesta para un ticket `talla-xs` se aprueba sola (`spec-ok`) |
 | `proyectos[].en_actions` | no | `true` si lo atiende el despachador en GitHub Actions (`DESPACHADOR_EN_ACTIONS=1`) |
 

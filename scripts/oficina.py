@@ -189,6 +189,7 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
         salida.append({"clave": clave, "resumen": f.get("summary", ""), "estado": estado,
                        "bloqueado": "bloqueado" in etiquetas, "etiquetas": etiquetas,
                        "talla": (conf or prop or "").upper() or None, "talla_propuesta": conf is None and prop is not None,
+                       "riesgo": next((e[7:] for e in etiquetas if e.startswith("riesgo-")), None),
                        "apto_opencode": motor_cola.apto_opencode(etiquetas, f.get("description")),
                        "creado": f.get("created") or "", "criterios": motor_cola.tiene_criterios(f.get("description")),
                        "prioridad": (f.get("priority") or {}).get("name", "Medium"),
@@ -360,7 +361,10 @@ def atencion(tickets: list[dict]) -> dict:
     tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
               for t in vivos if t.get("talla_propuesta")]
     xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos if "talla-xl" in (t.get("etiquetas") or [])]
-    return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "total": len(bloq) + len(tallas) + len(xl)}
+    humanos = [{"clave": t["clave"], "resumen": t["resumen"], "riesgo": t.get("riesgo")}
+               for t in vivos if "revision-humana" in (t.get("etiquetas") or [])]
+    return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos,
+            "total": len(bloq) + len(tallas) + len(xl) + len(humanos)}
 
 
 def confirmar_talla(clave: str, talla: str) -> None:
