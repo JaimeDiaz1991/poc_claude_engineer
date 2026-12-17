@@ -8,7 +8,7 @@ Para obtener una visión del estado de los tickets, utiliza los siguientes coman
 1. **Ver pendientes:** ./scripts/despachador-control.sh estado
 2. **Revisar un ticket:** ./scripts/despachador-control.sh log
 
-*Nota: Asegúrate de que `jira-cli` está configurado y, si falla la autenticación, usa `export JIRA_API_TOKEN="$(security find-generic-password -s jira-cli -w)" && jira ...`*
+
 
 ## Distinción de Estados
 
