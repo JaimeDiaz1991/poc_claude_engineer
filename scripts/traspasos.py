@@ -257,11 +257,9 @@ def checkpoint(estado_path: Path, phase: str, plan_path: Path | None = None,
         plan = _leer_artefacto(Path(plan_path) if plan_path else None, carpeta)
         findings = _leer_artefacto(Path(findings_path) if findings_path else None, carpeta)
         evidence = _leer_artefacto(Path(evidence_path) if evidence_path else None, carpeta)
-        if evidence is None:
-            raise ErrorRegistro("falta el archivo de evidencia del checkpoint")
         evidencia = json.loads(evidence) if evidence is not None else None
         actualizado = almacen.guardar(estado, phase, plan=plan, findings=findings,
-                                      evidencia=evidencia, exigir_git=True)
+                                      evidencia=evidencia, exigir_git=evidencia is not None)
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ErrorRegistro(f"no se pudo confirmar {phase} en {estado_path}: {e}") from e
     return actualizado

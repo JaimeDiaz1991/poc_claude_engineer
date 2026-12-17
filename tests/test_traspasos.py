@@ -110,15 +110,20 @@ def test_checkpoint_no_lee_artefactos_fuera_de_logs_ni_con_credenciales(tmp_path
         checkpoint(estado_path, "planificada", plan)
 
 
-def test_checkpoint_exige_evidencia_y_snapshot_git(tmp_path):
+def test_checkpoint_legacy_marca_evidencia_incompleta_y_exige_git_con_evidencia(tmp_path):
     almacen = AlmacenEjecuciones(tmp_path / "logs")
     registro = almacen.iniciar("ARQ-212", "ARQ-212-test", tmp_path)
     estado_path = almacen.ruta("ARQ-212", registro["execution_id"]) / "estado.json"
     plan = estado_path.parent / "plan.md"
     plan.write_text("plan")
-    with pytest.raises(ErrorRegistro, match="falta el archivo de evidencia"):
-        checkpoint(estado_path, "planificada", plan)
+    registro = checkpoint(estado_path, "planificada", plan)
+    assert registro["tests"] == [{"name": "suite del proyecto", "status": "not_run"}]
+    assert registro["pending"] == ["implementación", "pruebas", "revisión"]
+    assert registro["git_snapshot_error"]
     evidence_path = escribir_evidencia(estado_path.parent / "evidencia.json")
+    # La fase ya se confirmó; la API requiere la transición siguiente para probar modo estricto.
+    registro["phase"] = "iniciada"
+    (estado_path.parent / "estado.json").write_text(json.dumps(registro))
     with pytest.raises(ErrorRegistro, match="revisión o cambios de Git"):
         checkpoint(estado_path, "planificada", plan, evidence_path=evidence_path)
 
