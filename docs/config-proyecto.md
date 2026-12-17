@@ -15,7 +15,7 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].preview` | no | `true` publica en Jira la URL de la preview por PR (ver [preview.md](preview.md)); exige `web` en `workers.dev`. Por defecto `false` |
 | `proyectos[].tests` | no | Comandos locales de verificación, en orden y sin shell. Por defecto `python3 -m pytest -q` y `npm test`. Los `npm` se omiten sin `package.json` (con lock, antes va `npm ci`) |
 | `proyectos[].checks` | no | Contextos de CI requeridos por el despachador. Por defecto `tests`; debe incluirlo. Puede añadir checks del repo como `a11y`. Se esperan junto con los contextos que exija la ruleset de `main`. |
-| `proyectos[].bloques` | no | Bloques opcionales del `scripts/prompt-agente.md` de ese repo que se incluyen (p. ej. `["web"]`). Por defecto ninguno |
+| `proyectos[].bloques` | no | Bloques opcionales del prompt neutral alojado en la factoría que se incluyen (p. ej. `["web"]`). Por defecto ninguno |
 | `proyectos[].publicacion` | no | `auto` (por defecto: detecta), `ninguna` (solo merge y tag/release), `cloudflare`, `script` (`scripts/publicar.sh`: en Actions si hay `publicar.yml`, si no desde el Mac), `actions` (`publicar.yml`) o `deploy-ci` (job `deploy` de `ci.yml`). `publicar.yml` usa el valor del primer proyecto; en modo `script` el script recibe el secreto opcional `PUBLICAR_SECRETO` del environment `produccion` |
 | `proyectos[].cloudflare` | no | `worker`, `directorio`, `carpeta` (subcarpeta del repo desde la que se monta y despliega; `directorio` es relativo a ella), `secreto_token`, `secreto_cuenta` (nombres `CLOUDFLARE_*`). Sin `worker`/`directorio` manda `wrangler.jsonc` |
 | `proyectos[].autonomia` | no | Entero 0-3 (por defecto 1): 0 solo propone, 1 PR para humano, 2 auto-merge por riesgo bajo, 3 auto-merge salvo riesgo alto. Ver [flujo-de-trabajo.md](flujo-de-trabajo.md) |
@@ -25,9 +25,21 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 
 La ausencia de `schema_version` se interpreta temporalmente como versión `1`, para mantener configuraciones existentes. Las nuevas configuraciones deben declarar el campo. Los cambios incompatibles requieren una versión mayor, migración explícita y una vía de reversión antes de retirar la lectura legado.
 
-## Plantilla `scripts/prompt-agente.md` (una por repo)
+## Prompts y propiedad
 
-El despachador la rellena con `str.format`, así que las llaves literales van dobladas (`{{` y `}}`).
+Los prompts neutrales y roles viven en el runtime de la factoría; `init-proyecto.py` no los copia al producto.
+El proyecto conserva sus instrucciones de dominio en `MISSION.md` y sus reglas locales en `CLAUDE.md` o
+`AGENTS.md`, además de su propio CI y pruebas. Los checkpoints y demás estado temporal se escriben fuera del
+checkout del producto. El producto no importa dependencias runtime de orquestación.
+
+Durante la transición pueden existir `scripts/prompt-agente.md` heredados en proyectos. El runtime de la
+factoría no los consume y `doctor.py` no los exige; no se eliminan automáticamente. Para volver a un runtime
+anterior que los exija, restaura ese archivo desde la versión previa del proyecto. La configuración sin
+`schema_version` sigue leyéndose como v1 y conserva `tests` como check obligatorio.
+
+## Prompt neutral de la factoría
+
+Los bloques opcionales configurables en `proyectos[].bloques` pertenecen al prompt central `scripts/prompt-agente.md` del runtime de la factoría. El despachador lo rellena con `str.format`, por lo que las llaves literales van dobladas (`{{` y `}}`).
 
 - Campos: `{clave}`, `{tipo}`, `{resumen}`, `{descripcion}`, `{comentarios}`, `{resultado}` (ruta del JSON) y `{verificacion}` (los comandos `tests` del proyecto).
 - Tras el marcador `<!-- MODO:hallazgos -->` va el prompt de corrección, que además admite `{hallazgos}`, `{origen}`, `{vuelta}` y `{maximo}`.

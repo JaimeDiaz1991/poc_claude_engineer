@@ -117,7 +117,7 @@ flowchart TD
 | Quién arranca | launchd, cada 10 min | Una persona en una sesión de Claude Code |
 | Aprobación del plan | No | Sí |
 | Push y merge | Despachador | Tras tu visto bueno |
-| Guía | `scripts/prompt-agente.md` | `CLAUDE.md` |
+| Guía | Prompt neutral desde el runtime de factoría | `CLAUDE.md`/`AGENTS.md` del producto |
 
 En interactivo, antes de trabajar a mano un ticket pendiente, ponle la etiqueta `bloqueado` para que el despachador no lo coja.
 

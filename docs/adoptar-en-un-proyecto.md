@@ -21,9 +21,9 @@ Todo se ejecuta desde la raíz del repo del motor (no desde un worktree: las rut
    Usa `--test` y `--publicacion` solo si quieres otra cosa. Nunca sobrescribe ficheros. Si la clave ya está configurada, no cambia la entrada.
 4. **Revisa el contrato de tu repo** (lo que `init` no toca porque ya existe):
    - `VERSION` en la raíz.
-   - `scripts/prompt-agente.md`: se rellena con `str.format`, así que las llaves literales van dobladas y debe
-     pedir el JSON en `{resultado}`. Ver [config-proyecto](config-proyecto.md). Puedes conservar el tuyo.
    - `.github/workflows/ci.yml` con un job llamado `tests`.
+   - `MISSION.md` para las reglas de dominio. Los roles y prompts neutrales los aporta el runtime de la factoría;
+     `init` no los copia al producto. Ver [config-proyecto](config-proyecto.md).
 5. **Haz los pasos manuales** que imprime `init` y que te falten.
 6. **Comprueba**: `python3 scripts/doctor.py --clave ABC`. Si el repo no está en la ruta configurada,
    usa `DESPACHADOR_REPO_ABC=/ruta/al/repo`.
@@ -36,7 +36,7 @@ que **no se cambió nada en `bolometro` ni en `config/proyecto.json`**. Se conse
 reglas de datos) y su CI (jobs `a11y`, `lighthouse` y `deploy`): sustituirlos por las plantillas cambiaría su
 comportamiento. `init` se ensayó sobre un clon y `doctor` sobre el repo real. `ARQ` (la antigua `CONV`) no cambia.
 
-`doctor` detectó la publicación `deploy-ci`, `VERSION`, el prompt y las transiciones de Jira. **Quedó sin
+`doctor` detectó la publicación `deploy-ci`, `VERSION` y las transiciones de Jira. **Quedó sin
 verificar la ruleset de `main`**: `gh` no estaba autenticado en el entorno de la prueba. Repite `doctor` en una
 terminal con `gh` autenticado.
 
