@@ -1151,7 +1151,21 @@ class TestFiltroProyectos(unittest.TestCase):
         jql = d.construir_jql(["ARQ"])
         self.assertIn("project IN (ARQ)", jql)
         self.assertIn("bloqueado", jql)
+        self.assertIn("issuetype != Epic", jql)
         self.assertNotIn("BOLO", jql)
+
+    def test_siguiente_ticket_descarta_epica_con_etiqueta_de_talla(self):
+        epic = {"key": "ARQ-42", "fields": {
+            "issuetype": {"name": "Epic"}, "labels": ["talla-s"],
+            "issuelinks": [], "description": "", "priority": {"name": "High"}}}
+        elegir = lambda candidatos, *args, **kwargs: (candidatos[0] if candidatos else None, "test")
+        with mock.patch.object(d, "api", return_value={"issues": [epic]}) as api_mock, \
+                mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda candidatos: candidatos), \
+                mock.patch.object(d, "elegibles_para_motor", side_effect=lambda candidatos, *_: candidatos), \
+                mock.patch.object(d, "elegir_ticket", side_effect=elegir), \
+                mock.patch.object(d, "_detalle_ticket", side_effect=lambda candidato, _: candidato):
+            self.assertIsNone(d.siguiente_ticket())
+        self.assertIn("issuetype", api_mock.call_args.kwargs["params"]["fields"])
 
 
 class TestRutasPorEntorno(unittest.TestCase):

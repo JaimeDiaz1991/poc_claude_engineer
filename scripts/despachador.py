@@ -6,7 +6,8 @@ espera la etiqueta «spec-ok» (ver docs/despachador.md).
 
 Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proyectos de PROYECTOS
 (ARQ → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
-«bloqueado» y sin enlaces «is blocked by» pendientes, y lo lleva hasta producción sin intervención en el repo de su proyecto:
+«bloqueado», sin enlaces «is blocked by» pendientes y que no sea una épica aunque tenga etiqueta
+de talla; luego lo lleva hasta producción sin intervención en el repo de su proyecto:
 
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
   2. Crea una rama CLAVE-N-... en un worktree aparte (no toca tu copia de trabajo).
@@ -1010,11 +1011,12 @@ def normas_de_consumo(talla: Talla, etiquetas=(), contexto: Optional[dict] = Non
 
 
 def construir_jql(claves) -> str:
-    """Solo tickets con talla asumible (XS-L). Sin talla o XL, el despachador no los toca."""
+    """Solo tickets con talla asumible (XS-L), nunca épicas. Sin talla o XL, no se despachan."""
     return (
         f'project IN ({", ".join(claves)}) AND status = "To Do" '
         f'AND labels IN ({", ".join(TALLAS)}) '
         f'AND labels NOT IN ({ETIQUETA_BLOQUEO}) '
+        'AND issuetype != Epic '
         "ORDER BY priority DESC, created ASC"
     )
 
@@ -2083,10 +2085,12 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
     `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
     r = api("GET", "/rest/api/3/search/jql", params={
-        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority", "maxResults": "100"})
+        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority,issuetype", "maxResults": "100"})
     candidatos = []
     saltados: list[str] = []
     for i in r["issues"]:
+        if (i["fields"].get("issuetype") or {}).get("name") == "Epic":
+            continue
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
         if not bloqueantes:
             bloqueantes = dependencias_textuales_pendientes(i["key"], i["fields"].get("description") or "")
