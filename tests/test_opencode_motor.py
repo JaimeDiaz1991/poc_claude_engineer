@@ -1,5 +1,6 @@
 """Tests del motor opencode del despachador (ARQ-51). Sin red ni opencode real."""
 import contextlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,22 @@ def ok(*a, **k):
 
 
 class TestSeleccionDeMotor(unittest.TestCase):
+    def test_pytest_aisla_motor_heredado(self):
+        resultado = subprocess.run(
+            [sys.executable, "-c", """
+import os
+import runpy
+
+runpy.run_path("tests/conftest.py")
+import despachador
+print(despachador.motor_de(os.environ))
+"""],
+            cwd=RAIZ,
+            env={**os.environ, "DESPACHADOR_MOTOR": "opencode"},
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        self.assertEqual(resultado.stdout.strip(), "claude")
+
     def test_por_defecto_claude(self):
         self.assertEqual(d.motor_de({}), "claude")
         self.assertEqual(d.motor_de({"DESPACHADOR_MOTOR": ""}), "claude")
