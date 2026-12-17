@@ -47,3 +47,14 @@ def sin_retrospectiva(request, monkeypatch):
         for modulo in (despachador, getattr(request.module, "d", None)):  # algún test recarga el módulo
             if hasattr(modulo, "retrospectiva_de_fallo"):
                 monkeypatch.setattr(modulo, "retrospectiva_de_fallo", lambda *a: None)
+
+
+@pytest.fixture(autouse=True)
+def motores_disponibles_sin_instalacion(request, monkeypatch):
+    """Los tests offline simulan diagnóstico OK; los casos de fallo lo sustituyen explícitamente."""
+    import despachador
+    import motores
+    diagnostico = lambda: motores.DiagnosticoMotor(True)
+    for modulo in (despachador, getattr(request.module, "d", None)):
+        if hasattr(modulo, "diagnosticar_motor"):
+            monkeypatch.setattr(modulo, "diagnosticar_motor", lambda _nombre: diagnostico())
