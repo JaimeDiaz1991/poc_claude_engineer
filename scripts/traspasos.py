@@ -5,12 +5,15 @@ import json
 import os
 import re
 import sys
+import subprocess
+import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+GIT_EXECUTABLE = shutil.which("git") or "/usr/bin/git"
 FASES = ("iniciada", "planificada", "implementada", "revisada", "completada")
 TRANSICIONES = {"iniciada": {"planificada"}, "planificada": {"implementada"},
                 "implementada": {"revisada"}, "revisada": {"implementada", "completada"},
@@ -21,6 +24,92 @@ _EJECUCION = re.compile(r"^[a-f0-9-]{16,64}$")
 
 class ErrorRegistro(ValueError):
     """El registro no existe, está corrupto o no pertenece a este checkout."""
+
+
+def _lista_texto(valor: Any, campo: str) -> list[str]:
+    if not isinstance(valor, list) or any(not isinstance(item, str) or not item.strip()
+                                          or len(item) > 300 for item in valor):
+        raise ErrorRegistro(f"{campo} debe ser una lista de textos breves")
+    if len(valor) > 100:
+        raise ErrorRegistro(f"{campo} excede el máximo de elementos")
+    patron_secreto = re.compile(r"(?i)(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*\S+|bearer\s+\S+")
+    if any(patron_secreto.search(item) for item in valor):
+        raise ErrorRegistro(f"{campo} no puede contener credenciales")
+    return [item.strip() for item in valor]
+
+
+def _evidencia(valor: Any) -> dict:
+    if not isinstance(valor, dict) or set(valor) != {"tests", "pending"}:
+        raise ErrorRegistro("evidencia debe contener solo tests y pending")
+    tests = valor["tests"]
+    if not isinstance(tests, list) or len(tests) > 100:
+        raise ErrorRegistro("tests debe ser una lista breve")
+    normalizados = []
+    for prueba in tests:
+        if (not isinstance(prueba, dict) or set(prueba) != {"name", "status"}
+                or not isinstance(prueba["name"], str) or not prueba["name"].strip()
+                or len(prueba["name"]) > 300
+                or not isinstance(prueba["status"], str)
+                or prueba["status"] not in {"passed", "failed", "not_run"}):
+            raise ErrorRegistro("cada test debe tener name y status válido")
+        _lista_texto([prueba["name"]], "tests.name")
+        normalizados.append({"name": prueba["name"].strip(), "status": prueba["status"]})
+    return {"tests": normalizados, "pending": _lista_texto(valor["pending"], "pending")}
+
+
+def _git_output(args: list[str]) -> str:
+    proceso = subprocess.Popen(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        stdout, stderr = proceso.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proceso.kill()
+        proceso.communicate()
+        raise
+    if proceso.returncode:
+        raise subprocess.CalledProcessError(proceso.returncode, args, stdout, stderr)
+    return stdout
+
+
+def _snapshot_git(worktree: str) -> tuple[str | None, list[str], str | None]:
+    try:
+        git = [GIT_EXECUTABLE, "-C", worktree]
+        revision = _git_output([*git, "rev-parse", "HEAD"]).strip()
+        if not re.fullmatch(r"[a-fA-F0-9]{40,64}", revision):
+            raise ErrorRegistro("git devolvió una revisión no válida")
+        estado = _git_output([*git, "status", "--short", "--untracked-files=all", "-z"])
+        cambios = []
+        entradas = estado.split("\0")
+        indice = 0
+        while indice < len(entradas):
+            entrada = entradas[indice]
+            indice += 1
+            if not entrada:
+                break
+            ruta = entrada[3:] if len(entrada) >= 4 else ""
+            if ruta and ruta not in cambios:
+                cambios.append(ruta)
+            if ("R" in entrada[:2] or "C" in entrada[:2]) and indice < len(entradas):
+                original = entradas[indice]
+                indice += 1
+                if original and original not in cambios:
+                    cambios.append(original)
+        return revision, cambios[:1000], None
+    except (OSError, subprocess.SubprocessError, ErrorRegistro):
+        return None, [], "no se pudo leer revisión o cambios de Git"
+
+
+def _leer_artefacto(path: Path | None, carpeta: Path) -> str | None:
+    if path is None:
+        return None
+    ruta = Path(path).resolve()
+    if not ruta.is_relative_to(carpeta.resolve()):
+        raise ErrorRegistro("los artefactos del checkpoint deben quedar dentro de su ejecución en logs")
+    texto = ruta.read_text(encoding="utf-8")
+    if len(texto) > 200_000:
+        raise ErrorRegistro("el artefacto del checkpoint excede el tamaño permitido")
+    if re.search(r"(?i)(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*\S+|bearer\s+\S+", texto):
+        raise ErrorRegistro("el artefacto del checkpoint no puede contener credenciales")
+    return texto
 
 
 def _atomico(path: Path, datos: Any) -> None:
@@ -57,6 +146,8 @@ class AlmacenEjecuciones:
         registro = {"schema_version": SCHEMA_VERSION, "execution_id": execution_id,
                     "ticket": ticket, "branch": branch, "worktree": str(Path(worktree).resolve()),
                     "phase": "iniciada", "plan": None, "findings": None,
+                    "git_revision": None, "git_snapshot_error": None,
+                    "changes": [], "tests": [], "pending": [],
                     "updated_at": datetime.now(timezone.utc).isoformat()}
         carpeta = self.ruta(ticket, execution_id)
         _atomico(carpeta / "estado.json", registro)
@@ -64,10 +155,14 @@ class AlmacenEjecuciones:
         return registro
 
     def guardar(self, registro: dict, phase: str, *, plan: str | None = None,
-                findings: str | None = None) -> dict:
+                findings: str | None = None, evidencia: dict | None = None,
+                exigir_git: bool = False) -> dict:
         if phase not in FASES:
             raise ErrorRegistro(f"fase desconocida: {phase}")
-        nuevo = {**registro, "phase": phase, "updated_at": datetime.now(timezone.utc).isoformat()}
+        nuevo = {"git_revision": None, "git_snapshot_error": None,
+                 "changes": [], "tests": [], "pending": [],
+                 **registro, "schema_version": SCHEMA_VERSION, "phase": phase,
+                 "updated_at": datetime.now(timezone.utc).isoformat()}
         fase_anterior = registro.get("phase", "iniciada")
         if phase != fase_anterior and phase not in TRANSICIONES.get(fase_anterior, set()):
             raise ErrorRegistro(f"transición de fase inválida: {registro.get('phase')} → {phase}")
@@ -75,6 +170,23 @@ class AlmacenEjecuciones:
             nuevo["plan"] = plan
         if findings is not None:
             nuevo["findings"] = findings
+        revision, cambios, error_git = _snapshot_git(nuevo["worktree"])
+        if exigir_git and error_git:
+            raise ErrorRegistro(error_git)
+        nuevo["git_revision"], nuevo["changes"], nuevo["git_snapshot_error"] = revision, cambios, error_git
+        if evidencia is not None:
+            datos = _evidencia(evidencia)
+            nuevo["tests"], nuevo["pending"] = datos["tests"], datos["pending"]
+        else:
+            if not nuevo["tests"]:
+                nuevo["tests"] = [{"name": "suite del proyecto", "status": "not_run"}]
+            if not nuevo["pending"]:
+                nuevo["pending"] = {
+                    "planificada": ["implementación", "pruebas", "revisión"],
+                    "implementada": ["pruebas", "revisión"],
+                    "revisada": ["CI/PR"],
+                    "completada": ["CI/PR"],
+                }.get(phase, [])
         if phase in ("planificada", "implementada", "revisada", "completada") and not nuevo.get("plan"):
             raise ErrorRegistro(f"falta el plan para la fase {phase}")
         if phase in ("revisada",) and nuevo.get("findings") is None:
@@ -102,11 +214,15 @@ class AlmacenEjecuciones:
             registro = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError) as e:
             raise ErrorRegistro(f"registro corrupto o ausente: {path}: {e}") from e
-        if (registro.get("schema_version") != SCHEMA_VERSION or registro.get("ticket") != ticket
+        if (registro.get("schema_version") not in (1, SCHEMA_VERSION) or registro.get("ticket") != ticket
                 or registro.get("execution_id") != execution_id or registro.get("branch") != branch
                 or Path(registro.get("worktree", "")).resolve() != Path(worktree).resolve()
                 or registro.get("phase") not in FASES):
             raise ErrorRegistro(f"registro incompatible con ticket/rama/worktree actuales: {path}")
+        if registro.get("schema_version") == 1:
+            registro = {**registro, "schema_version": SCHEMA_VERSION, "git_revision": None,
+                        "git_snapshot_error": "registro previo sin evidencia Git", "changes": [],
+                        "tests": [], "pending": []}
         return registro
 
     def purgar_completadas(self, dias: int = 30, ahora: datetime | None = None) -> int:
@@ -131,15 +247,21 @@ class AlmacenEjecuciones:
 
 
 def checkpoint(estado_path: Path, phase: str, plan_path: Path | None = None,
-               findings_path: Path | None = None) -> dict:
+               findings_path: Path | None = None, evidence_path: Path | None = None) -> dict:
     """Confirma una fase desde los contenidos escritos por el agente bajo LOGS."""
     estado_path = Path(estado_path)
     try:
         estado = json.loads(estado_path.read_text(encoding="utf-8"))
         almacen = AlmacenEjecuciones(estado_path.parents[3])
-        plan = Path(plan_path).read_text(encoding="utf-8") if plan_path else None
-        findings = Path(findings_path).read_text(encoding="utf-8") if findings_path else None
-        actualizado = almacen.guardar(estado, phase, plan=plan, findings=findings)
+        carpeta = estado_path.parent
+        plan = _leer_artefacto(Path(plan_path) if plan_path else None, carpeta)
+        findings = _leer_artefacto(Path(findings_path) if findings_path else None, carpeta)
+        evidence = _leer_artefacto(Path(evidence_path) if evidence_path else None, carpeta)
+        if evidence is None:
+            raise ErrorRegistro("falta el archivo de evidencia del checkpoint")
+        evidencia = json.loads(evidence) if evidence is not None else None
+        actualizado = almacen.guardar(estado, phase, plan=plan, findings=findings,
+                                      evidencia=evidencia, exigir_git=True)
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ErrorRegistro(f"no se pudo confirmar {phase} en {estado_path}: {e}") from e
     return actualizado
@@ -151,7 +273,7 @@ def main(argv: list[str]) -> int:
         return 2
     estado_path, phase = Path(argv[1]), argv[2]
     args = argv[3:]
-    plan = findings = None
+    plan = findings = evidence = None
     while args:
         flag, *args = args
         if not args:
@@ -162,11 +284,13 @@ def main(argv: list[str]) -> int:
             plan = Path(value)
         elif flag == "--findings":
             findings = Path(value)
+        elif flag == "--evidence":
+            evidence = Path(value)
         else:
             print(f"Opción desconocida: {flag}", file=sys.stderr)
             return 2
     try:
-        checkpoint(estado_path, phase, plan, findings)
+        checkpoint(estado_path, phase, plan, findings, evidence)
     except ErrorRegistro as e:
         print(str(e), file=sys.stderr)
         return 1

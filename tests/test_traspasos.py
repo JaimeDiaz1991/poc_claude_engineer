@@ -1,10 +1,21 @@
 """Contrato aislado y recuperable de contexto entre fases (ARQ-201)."""
 import json
+import subprocess
 
 import pytest
 from unittest import mock
 
 from scripts.traspasos import AlmacenEjecuciones, ErrorRegistro, checkpoint
+
+
+def evidencia(pendiente=()):
+    return {"tests": [{"name": "suite del proyecto", "status": "not_run"}],
+            "pending": list(pendiente)}
+
+
+def escribir_evidencia(path, pendiente=()):
+    path.write_text(json.dumps(evidencia(pendiente)))
+    return path
 
 
 def test_ejecuciones_concurrentes_se_aislan_y_reanudan(tmp_path):
@@ -40,12 +51,90 @@ def test_escritura_atomica_y_purga_solo_completadas(tmp_path, monkeypatch):
     assert almacen.purgar_completadas(dias=0) == 1
 
 
+def test_checkpoint_registra_revision_cambios_pruebas_y_pendientes(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    (repo / "base.py").write_text("base\n")
+    subprocess.run(["git", "-C", str(repo), "add", "base.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "commit", "-m", "base"],
+                   check=True, capture_output=True)
+    (repo / "base.py").write_text("cambio\n")
+    (repo / "nuevo.py").write_text("nuevo\n")
+    (repo / "base.py").rename(repo / "renombrado.py")
+    subprocess.run(["git", "-C", str(repo), "add", "--all"], check=True)
+
+    almacen = AlmacenEjecuciones(tmp_path / "logs")
+    registro = almacen.iniciar("ARQ-212", "ARQ-212-test", repo)
+    evidencia = {"tests": [{"name": "tests/test_traspasos.py", "status": "passed"}],
+                 "pending": ["revisión independiente"]}
+    registro = almacen.guardar(registro, "planificada", plan="plan", evidencia=evidencia)
+
+    assert len(registro["git_revision"]) in (40, 64)
+    assert sorted(registro["changes"]) == ["base.py", "nuevo.py", "renombrado.py"]
+    assert registro["tests"] == evidencia["tests"]
+    assert registro["pending"] == evidencia["pending"]
+
+
+def test_checkpoint_rechaza_credenciales_y_migra_estado_v1(tmp_path):
+    almacen = AlmacenEjecuciones(tmp_path / "logs")
+    registro = almacen.iniciar("ARQ-212", "ARQ-212-test", tmp_path)
+    with pytest.raises(ErrorRegistro, match="credenciales"):
+        almacen.guardar(registro, "planificada", plan="plan",
+                        evidencia={"tests": [], "pending": ["token=abc123"]})
+
+    estado_path = almacen.ruta("ARQ-212", registro["execution_id"]) / "estado.json"
+    antiguo = json.loads(estado_path.read_text())
+    antiguo["schema_version"] = 1
+    for campo in ("git_revision", "changes", "tests", "pending"):
+        antiguo.pop(campo)
+    estado_path.write_text(json.dumps(antiguo))
+    migrado = almacen.leer("ARQ-212", registro["execution_id"], "ARQ-212-test", tmp_path)
+    assert migrado["schema_version"] == 2
+    assert migrado["changes"] == migrado["tests"] == migrado["pending"] == []
+
+
+def test_checkpoint_no_lee_artefactos_fuera_de_logs_ni_con_credenciales(tmp_path):
+    almacen = AlmacenEjecuciones(tmp_path / "logs")
+    registro = almacen.iniciar("ARQ-212", "ARQ-212-test", tmp_path)
+    estado_path = almacen.ruta("ARQ-212", registro["execution_id"]) / "estado.json"
+    plan_externo = tmp_path / "secreto.md"
+    plan_externo.write_text("plan")
+    with pytest.raises(ErrorRegistro, match="dentro de su ejecución"):
+        checkpoint(estado_path, "planificada", plan_externo)
+
+    plan = estado_path.parent / "plan.md"
+    plan.write_text("password=privado")
+    with pytest.raises(ErrorRegistro, match="credenciales"):
+        checkpoint(estado_path, "planificada", plan)
+
+
+def test_checkpoint_exige_evidencia_y_snapshot_git(tmp_path):
+    almacen = AlmacenEjecuciones(tmp_path / "logs")
+    registro = almacen.iniciar("ARQ-212", "ARQ-212-test", tmp_path)
+    estado_path = almacen.ruta("ARQ-212", registro["execution_id"]) / "estado.json"
+    plan = estado_path.parent / "plan.md"
+    plan.write_text("plan")
+    with pytest.raises(ErrorRegistro, match="falta el archivo de evidencia"):
+        checkpoint(estado_path, "planificada", plan)
+    evidence_path = escribir_evidencia(estado_path.parent / "evidencia.json")
+    with pytest.raises(ErrorRegistro, match="revisión o cambios de Git"):
+        checkpoint(estado_path, "planificada", plan, evidence_path=evidence_path)
+
+
 def test_flujo_claude_reanuda_desde_el_ultimo_checkpoint(tmp_path):
     import despachador as d
 
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     (repo / "scripts" / "prompt-agente.md").write_text("ticket {clave}; resultado {resultado}")
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    (repo / "scripts" / "prompt-agente.md").write_text("ticket {clave}; resultado {resultado}")
+    subprocess.run(["git", "-C", str(repo), "add", "scripts/prompt-agente.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "commit", "-m", "base"],
+                   check=True, capture_output=True)
     logs = tmp_path / "logs"
     resultado = logs / "resultado.json"
     ticket = {"clave": "ARQ-201", "rama": "ARQ-201-test", "tipo": "Task", "resumen": "prueba",
@@ -57,7 +146,8 @@ def test_flujo_claude_reanuda_desde_el_ultimo_checkpoint(tmp_path):
         estado_path = almacen.raiz / "ARQ-201" / estado["execution_id"] / "estado.json"
         plan = estado_path.parent / "plan.md"
         plan.write_text("plan aprobado")
-        checkpoint(estado_path, "planificada", plan)
+        checkpoint(estado_path, "planificada", plan, evidence_path=escribir_evidencia(
+            estado_path.parent / "evidencia.json", ["programación", "pruebas", "revisión"]))
         raise RuntimeError("interrupción simulada")
 
     with mock.patch.object(d, "LOGS", logs), mock.patch.object(d, "exigir_guardarrailes"), \
@@ -75,11 +165,14 @@ def test_flujo_claude_reanuda_desde_el_ultimo_checkpoint(tmp_path):
         estado_path = almacen.raiz / "ARQ-201" / primera / "estado.json"
         estado = almacen.leer("ARQ-201", primera, ticket["rama"], str(repo))
         assert estado["phase"] == "planificada"
-        checkpoint(estado_path, "implementada")
+        checkpoint(estado_path, "implementada", evidence_path=escribir_evidencia(
+            estado_path.parent / "evidencia.json", ["pruebas", "revisión"]))
         hallazgos = estado_path.parent / "hallazgos.md"
         hallazgos.write_text("APROBADO")
-        checkpoint(estado_path, "revisada", findings_path=hallazgos)
-        checkpoint(estado_path, "completada")
+        checkpoint(estado_path, "revisada", findings_path=hallazgos,
+                   evidence_path=escribir_evidencia(estado_path.parent / "evidencia.json", ["pruebas", "CI/PR"]))
+        checkpoint(estado_path, "completada", evidence_path=escribir_evidencia(
+            estado_path.parent / "evidencia.json", ["pruebas", "CI/PR"]))
         resultado.write_text(json.dumps({"resultado": "ok", "plan": "plan aprobado", "resumen": "hecho"}))
         return {"total_cost_usd": 0}
 
@@ -91,5 +184,7 @@ def test_flujo_claude_reanuda_desde_el_ultimo_checkpoint(tmp_path):
     assert f"Fase confirmada: planificada" in prompts[0]
     assert f"{d.RAIZ_DESPACHADOR}/scripts/traspasos.py checkpoint" in prompts[0]
     assert "FASE [--plan PLAN] [--findings HALLAZGOS]" in prompts[0]
+    assert "--evidence EVIDENCIA" in prompts[0]
+    assert "revisión Git" in prompts[0]
     assert "plan aprobado" in prompts[0]
     assert not puntero.exists()
