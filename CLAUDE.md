@@ -57,7 +57,7 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 1. Lee el ticket. Muévelo a `En curso`.
 2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → captura el plan devuelto como contenido estructurado del orquestador; no lo guardes en `notas/`.
 3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno. Conserva exactamente ese contenido para las fases siguientes.
-4. Crea la rama `CLAVE-N-descripcion-corta`.
+4. Actualiza las referencias con `git fetch origin` y crea `CLAVE-N-descripcion-corta` explícitamente desde la principal actualizada, por ejemplo `git switch -c CLAVE-N-descripcion-corta origin/main` (o `git worktree add -b CLAVE-N-descripcion-corta <ruta> origin/main`). Nunca partas de una rama local potencialmente desfasada.
 5. Delega en el subagente `programador` pasando explícitamente el plan aprobado y los hallazgos de esta ejecución → implementa con tests.
 6. Mueve el ticket a `In Review`. Delega en el subagente `revisor` pasando el mismo plan y los hallazgos → revisa sin haber visto la implementación.
 7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
