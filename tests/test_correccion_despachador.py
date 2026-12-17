@@ -277,16 +277,16 @@ class TestCorregirConProgramador(BaseMotor):
             d.corregir_con_programador(self.t, self.ruta, "h", 1, "tests", verificar_fn=verificar)
         verificar.assert_called_once_with(self.ruta)
 
-    def test_opencode_solo_programador_y_hallazgos_en_fichero(self):
+    def test_opencode_revisa_la_correccion_con_hallazgos(self):
         with mock.patch.dict(d.os.environ, {"DESPACHADOR_MOTOR": "opencode"}), \
                 mock.patch.object(d, "lanzar_opencode", return_value=d.salida_opencode({"programador": 1})) as lo, \
                 mock.patch.object(d, "sh", side_effect=self.sh_falso):
             def escribe(*a, **k):
-                d.ruta_resultado("ARQ-1", "-v1").write_text('{"resultado": "ok", "resumen": "x"}')
-                return d.salida_opencode({"programador": 1})
+                return {**d.salida_opencode({"programador": 1, "revisor": 1}), "plan": "plan inicial",
+                        "veredicto": "APROBADO", "resumen": "x"}
             lo.side_effect = escribe
             d.corregir_con_programador(self.t, self.ruta, "falla test_x", 1, "tests", verificar_fn=lambda r: None)
-        self.assertEqual(lo.call_args.kwargs["fases"], ("programador",))
+        self.assertEqual(lo.call_args.kwargs["fases"], ("programador", "revisor"))
         self.assertIn("falla test_x", lo.call_args.kwargs["contexto_hallazgos"])
 
 
@@ -303,6 +303,9 @@ class TestLanzarOpencodeFases(unittest.TestCase):
                 agentes.append(argv[argv.index("--agent") + 1])
                 self.assertIn(plan, argv[-1])
                 self.assertIn(hallazgo, argv[-1])
+                print('{"type":"text","part":{"type":"text","messageID":"m","text":"Corregido"}}',
+                      file=kw["stdout"])
+                print('{"type":"step_finish","part":{"messageID":"m","reason":"stop"}}', file=kw["stdout"])
                 return mock.Mock(returncode=0)
             with mock.patch.object(d, "entorno_agente", return_value={}), mock.patch.object(d, "LOGS", logs):
                 s = d.lanzar_opencode("P", ruta, ruta / "l.log", correr=correr, fases=("programador",),
