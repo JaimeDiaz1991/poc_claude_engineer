@@ -208,7 +208,8 @@ class TestCorregirConProgramador(BaseMotor):
         with mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "_ejecutar_motor",
                                                                               side_effect=RuntimeError("stop")):
             with self.assertRaises(RuntimeError):
-                d.lanzar_agente(self.t, self.ruta, self.logs / "r.json", self.logs / "a.log")
+                d.lanzar_agente(self.t, self.ruta, self.logs / "r.json", self.logs / "a.log",
+                                plantilla_path=self.ruta / "scripts" / "prompt-agente.md")
         self.assertIn("ORIGINAL", self.t["plantilla_hallazgos"])
 
     def test_exito_devuelve_el_nuevo_head_y_comenta(self):
@@ -310,7 +311,7 @@ class TestLanzarOpencodeFases(unittest.TestCase):
             with mock.patch.object(d, "entorno_agente", return_value={}), mock.patch.object(d, "LOGS", logs):
                 s = d.lanzar_opencode("P", ruta, ruta / "l.log", correr=correr, fases=("programador",),
                                       contexto_plan=plan, contexto_hallazgos=hallazgo)
-        self.assertEqual(agentes, ["programador"])
+        self.assertEqual(agentes, ["factory-programador"])
         self.assertEqual(s["subagent_stats"]["by_type"], {"programador": 1})
 
 

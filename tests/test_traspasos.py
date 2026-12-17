@@ -63,7 +63,8 @@ def test_flujo_claude_reanuda_desde_el_ultimo_checkpoint(tmp_path):
     with mock.patch.object(d, "LOGS", logs), mock.patch.object(d, "exigir_guardarrailes"), \
             mock.patch.object(d, "comentar_info"), mock.patch.object(d, "_ejecutar_motor", side_effect=fase_interrumpida):
         with pytest.raises(RuntimeError, match="interrupción simulada"):
-            d.lanzar_agente(ticket, repo, resultado, logs / "primera.log")
+            d.lanzar_agente(ticket, repo, resultado, logs / "primera.log",
+                            plantilla_path=repo / "scripts" / "prompt-agente.md")
 
     puntero = almacen.raiz / "ARQ-201" / "incompleta.json"
     primera = json.loads(puntero.read_text())["execution_id"]
@@ -84,8 +85,11 @@ def test_flujo_claude_reanuda_desde_el_ultimo_checkpoint(tmp_path):
 
     with mock.patch.object(d, "LOGS", logs), mock.patch.object(d, "exigir_guardarrailes"), \
             mock.patch.object(d, "comentar_info"), mock.patch.object(d, "_ejecutar_motor", side_effect=completar):
-        d.lanzar_agente(ticket, repo, resultado, logs / "segunda.log")
+        d.lanzar_agente(ticket, repo, resultado, logs / "segunda.log",
+                        plantilla_path=repo / "scripts" / "prompt-agente.md")
 
     assert f"Fase confirmada: planificada" in prompts[0]
+    assert f"{d.RAIZ_DESPACHADOR}/scripts/traspasos.py checkpoint" in prompts[0]
+    assert "FASE [--plan PLAN] [--findings HALLAZGOS]" in prompts[0]
     assert "plan aprobado" in prompts[0]
     assert not puntero.exists()

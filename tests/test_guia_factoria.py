@@ -59,7 +59,7 @@ def test_agentes_leen_la_guia(agente):
 
 def test_lanzar_agente_incluye_la_guia(tmp_path, monkeypatch):
     (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "prompt-agente.md").write_text("p")
+    (tmp_path / "scripts" / "prompt-agente.md").write_text("ORIGEN_PRODUCTO {clave}")
     prompts = []
 
     def motor(t, ruta, prompt, *resto):
@@ -72,3 +72,5 @@ def test_lanzar_agente_incluye_la_guia(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="fin"):
         d.lanzar_agente(t, tmp_path, tmp_path / "resultado.json", tmp_path / "agente.log")
     assert "GUÍA DE LA FACTORÍA" in prompts[0]
+    assert "MODO AUTÓNOMO" in prompts[0]
+    assert "ORIGEN_PRODUCTO" not in prompts[0]

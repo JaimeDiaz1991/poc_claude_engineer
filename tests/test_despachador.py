@@ -1238,9 +1238,11 @@ class TestEntornoAgente(unittest.TestCase):
             with mock.patch.dict(d.os.environ, self.ENV, clear=True), \
                     mock.patch.object(d, "CONSUMO", ruta / "consumo.jsonl"), \
                     mock.patch.object(d, "LOGS", ruta / "logs"), \
+                    mock.patch.object(d, "exigir_guardarrailes"), \
                     mock.patch.object(d, "comentar"), \
                     mock.patch.object(d.subprocess, "run", side_effect=falso) as run:
-                d.lanzar_agente(t, ruta, resultado, ruta / "a.log")
+                d.lanzar_agente(t, ruta, resultado, ruta / "a.log",
+                                plantilla_path=ruta / "scripts" / "prompt-agente.md")
             kw = run.call_args.kwargs
             self.assertNotIn("GH_TOKEN", kw["env"])
             self.assertNotIn("JIRA_API_TOKEN", kw["env"])
