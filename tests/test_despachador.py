@@ -11,6 +11,7 @@ from tests.agente_simulado import completar_fases
 import os
 import re
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -1230,6 +1231,11 @@ class TestEntornoAgente(unittest.TestCase):
             ruta = Path(tmp)
             (ruta / "scripts").mkdir()
             (ruta / "scripts" / "prompt-agente.md").write_text("{clave} {resultado}")
+            subprocess.run(["git", "init", str(ruta)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(ruta), "add", "scripts/prompt-agente.md"], check=True)
+            subprocess.run(["git", "-C", str(ruta), "-c", "user.name=Test", "-c",
+                            "user.email=test@example.invalid", "commit", "-m", "base"],
+                           check=True, capture_output=True)
             resultado = ruta / "res.json"
             t = {"clave": "ARQ-1", "rama": "test-branch"}
 
@@ -1241,12 +1247,20 @@ class TestEntornoAgente(unittest.TestCase):
                 estado_path = puntero.parent / estado["execution_id"] / "estado.json"
                 plan = estado_path.parent / "plan.md"
                 plan.write_text("plan de prueba")
-                d.traspasos.checkpoint(estado_path, "planificada", plan)
-                d.traspasos.checkpoint(estado_path, "implementada")
+                evidencia = estado_path.parent / "evidencia.json"
+                evidencia.write_text(json.dumps({"tests": [{"name": "suite", "status": "not_run"}],
+                                                 "pending": ["implementación", "revisión"]}))
+                d.traspasos.checkpoint(estado_path, "planificada", plan, evidence_path=evidencia)
+                evidencia.write_text(json.dumps({"tests": [{"name": "suite", "status": "not_run"}],
+                                                 "pending": ["revisión"]}))
+                d.traspasos.checkpoint(estado_path, "implementada", evidence_path=evidencia)
                 hallazgos = estado_path.parent / "hallazgos.md"
                 hallazgos.write_text("APROBADO")
-                d.traspasos.checkpoint(estado_path, "revisada", findings_path=hallazgos)
-                d.traspasos.checkpoint(estado_path, "completada")
+                evidencia.write_text(json.dumps({"tests": [{"name": "suite", "status": "not_run"}],
+                                                 "pending": ["CI/PR"]}))
+                d.traspasos.checkpoint(estado_path, "revisada", findings_path=hallazgos,
+                                       evidence_path=evidencia)
+                d.traspasos.checkpoint(estado_path, "completada", evidence_path=evidencia)
                 return mock.Mock(returncode=0)
 
             with mock.patch.dict(d.os.environ, self.ENV, clear=True), \

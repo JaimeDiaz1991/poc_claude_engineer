@@ -1,6 +1,7 @@
 """ARQ-27: modelo, esfuerzo, turnos y contexto por talla y rol."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -177,6 +178,11 @@ def test_medidor_por_skill(tmp_path):
 def test_lanzar_agente_prepara_los_subagentes(tmp_path):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "prompt-agente.md").write_text("x")
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "scripts/prompt-agente.md"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "commit", "-m", "base"],
+                   check=True, capture_output=True)
     agentes = tmp_path / ".claude" / "agents"
     agentes.mkdir(parents=True)
     (agentes / "revisor.md").write_text("---\nname: revisor\ndescription: Revisa\n---\ncuerpo")
@@ -191,12 +197,20 @@ def test_lanzar_agente_prepara_los_subagentes(tmp_path):
         estado_path = puntero.parent / estado["execution_id"] / "estado.json"
         plan = estado_path.parent / "plan.md"
         plan.write_text("plan de prueba")
-        estado = d.traspasos.checkpoint(estado_path, "planificada", plan)
-        estado = d.traspasos.checkpoint(estado_path, "implementada")
+        evidencia = estado_path.parent / "evidencia.json"
+        evidencia.write_text(json.dumps({"tests": [{"name": "suite", "status": "not_run"}],
+                                         "pending": ["implementación", "revisión"]}))
+        estado = d.traspasos.checkpoint(estado_path, "planificada", plan, evidence_path=evidencia)
+        evidencia.write_text(json.dumps({"tests": [{"name": "suite", "status": "not_run"}],
+                                         "pending": ["revisión"]}))
+        estado = d.traspasos.checkpoint(estado_path, "implementada", evidence_path=evidencia)
         hallazgos = estado_path.parent / "hallazgos.md"
         hallazgos.write_text("APROBADO")
-        estado = d.traspasos.checkpoint(estado_path, "revisada", findings_path=hallazgos)
-        d.traspasos.checkpoint(estado_path, "completada")
+        evidencia.write_text(json.dumps({"tests": [{"name": "suite", "status": "not_run"}],
+                                         "pending": ["CI/PR"]}))
+        estado = d.traspasos.checkpoint(estado_path, "revisada", findings_path=hallazgos,
+                                       evidence_path=evidencia)
+        d.traspasos.checkpoint(estado_path, "completada", evidence_path=evidencia)
         return {}
 
     with mock.patch.object(d, "LOGS", tmp_path / "logs"), mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "plantilla_de", return_value="x"), \

@@ -2946,6 +2946,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
             estado_claude = almacen.iniciar(t["clave"], rama, str(ruta))
         carpeta_estado = almacen.ruta(t["clave"], estado_claude["execution_id"])
         plan_path, findings_path = carpeta_estado / "plan.md", carpeta_estado / "hallazgos.md"
+        evidence_path = carpeta_estado / "evidencia.json"
         if estado_claude.get("plan"):
             plan_path.write_text(estado_claude["plan"], encoding="utf-8")
         if estado_claude.get("findings"):
@@ -2956,9 +2957,12 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                                          "checkpoint", shlex.quote(str(estado_path))))
         prompt += ("\n\n## Checkpoints obligatorios de esta ejecución\n"
                    f"ID: {estado_claude['execution_id']}\nFase confirmada: {estado_claude['phase']}\n"
-                   f"Registro: {estado_path}\nPlan: {plan_path}\nHallazgos: {findings_path}\n"
+                   f"Registro: {estado_path}\nPlan: {plan_path}\nHallazgos: {findings_path}\nEvidencia: {evidence_path}\n"
                    "Al terminar cada fase escribe primero el contenido completo del plan/hallazgos en sus rutas y confirma "
-                   f"la fase con `{comando_checkpoint} FASE [--plan PLAN] [--findings HALLAZGOS]`. Orden: planificador "
+                   f"la fase con `{comando_checkpoint} FASE [--plan PLAN] [--findings HALLAZGOS] --evidence EVIDENCIA`. "
+                   "El JSON de evidencia contiene solo `tests` (lista de `{name,status}`, status: passed/failed/not_run) "
+                   "y `pending` (lista de tareas breves); no incluyas salidas de comandos ni credenciales. "
+                   "El registro añade automáticamente la revisión Git y las rutas cambiadas del worktree. Orden: planificador "
                    "→ `planificada --plan PLAN`; programador → `implementada`; revisor → `revisada --findings HALLAZGOS`; "
                    "solo tras veredicto APROBADO → `completada`. Confirma cada checkpoint antes de iniciar la fase siguiente. "
                    "Si se reanuda, no repitas fases ya confirmadas: sigue desde la fase posterior y conserva el mismo plan. "
@@ -2967,6 +2971,10 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
             prompt += f"\n## Plan confirmado de esta ejecución\n{estado_claude['plan']}\n"
         if estado_claude.get("findings"):
             prompt += f"\n## Hallazgos confirmados de esta ejecución\n{estado_claude['findings']}\n"
+        if estado_claude.get("tests") or estado_claude.get("pending"):
+            prompt += ("\n## Evidencia del último checkpoint\n"
+                       f"Pruebas: {json.dumps(estado_claude.get('tests', []), ensure_ascii=False)}\n"
+                       f"Pendiente: {json.dumps(estado_claude.get('pending', []), ensure_ascii=False)}\n")
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
