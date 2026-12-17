@@ -55,6 +55,7 @@ def motores_disponibles_sin_instalacion(request, monkeypatch):
     import despachador
     import motores
     diagnostico = lambda: motores.DiagnosticoMotor(True)
-    for modulo in (despachador, getattr(request.module, "d", None)):
+    for modulo in (despachador, getattr(request.module, "d", None),
+                   getattr(request.module, "despachador", None)):
         if hasattr(modulo, "diagnosticar_motor"):
             monkeypatch.setattr(modulo, "diagnosticar_motor", lambda _nombre: diagnostico())
