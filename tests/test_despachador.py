@@ -1113,6 +1113,19 @@ class TestProyectos(unittest.TestCase):
 
 
 # --- Modo nube (ARQ-8) --------------------------------------------------------------------
+class TestChecksPorProyecto(unittest.TestCase):
+    def test_fusionar_con_revision_pasa_los_checks_configurados(self):
+        from dataclasses import replace
+        original = d.TODOS_LOS_PROYECTOS["BOLO"]
+        personalizado = replace(original, checks=("tests", "a11y"))
+        with mock.patch.dict(d.TODOS_LOS_PROYECTOS, {"BOLO": personalizado}), \
+             mock.patch.object(d, "sh", return_value=SHA_HEAD), \
+             mock.patch.object(d, "fusionar_con_puerta", return_value=SHA_MERGE) as fusionar:
+            resultado = d.fusionar_con_revision({"clave": "BOLO-226"}, Path("/tmp/bolo"), "rama", URL_PR)
+        self.assertEqual(resultado, SHA_MERGE)
+        self.assertEqual(fusionar.call_args.kwargs["checks_requeridos"], ("tests", "a11y"))
+
+
 class TestFiltroProyectos(unittest.TestCase):
     def test_sin_variable_todos(self):
         self.assertEqual(list(d.filtrar_proyectos(d.TODOS_LOS_PROYECTOS, {})), ["ARQ", "BOLO"])

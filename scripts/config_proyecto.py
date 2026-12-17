@@ -20,6 +20,8 @@ SECRETOS_CLOUDFLARE = {"secreto_token": "CLOUDFLARE_API_TOKEN", "secreto_cuenta"
 AUTONOMIAS = (0, 1, 2, 3)          # ARQ-92: ver FACTORY_RULES.md
 AUTONOMIA_POR_DEFECTO = 1
 TESTS_POR_DEFECTO = ("python3 -m pytest -q", "npm test")
+CHECKS_POR_DEFECTO = ("tests",)
+VERSION_ESQUEMA = 1
 
 
 class ErrorProyecto(ValueError):
@@ -40,6 +42,7 @@ class DatosProyecto:
     spec_xs_sin_aprobacion: bool = False
     preview: bool = False          # ARQ-95: preview por PR (docs/preview.md)
     rutas_riesgo_alto: tuple = ()   # ARQ-96: se suman a las fijas de riesgo.py
+    checks: tuple = CHECKS_POR_DEFECTO
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class ConfigProyecto:
     sitio: str
     board: str
     proyectos: tuple               # el primero es el principal
+    schema_version: int = VERSION_ESQUEMA
 
     @property
     def claves(self) -> tuple:
@@ -108,7 +112,7 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
     d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia",
-                        "spec_xs_sin_aprobacion", "preview", "rutas_riesgo_alto"), ("clave", "repo"))
+                        "spec_xs_sin_aprobacion", "preview", "rutas_riesgo_alto", "checks"), ("clave", "repo"))
     rutas = d.get("rutas_riesgo_alto", [])
     if not isinstance(rutas, list) or not all(isinstance(r, str) and r for r in rutas):
         raise ErrorProyecto(f"{donde}.rutas_riesgo_alto: debe ser una lista de patrones")
@@ -125,6 +129,14 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
             raise
         except ValueError as e:
             raise ErrorProyecto(f"{donde}.tests[{i}]: comillas sin cerrar") from e
+    checks = d.get("checks", list(CHECKS_POR_DEFECTO))
+    if not isinstance(checks, list) or not checks:
+        raise ErrorProyecto(f"{donde}.checks: debe ser una lista no vacía de nombres de check")
+    checks = tuple(_texto(nombre, f"{donde}.checks[{i}]") for i, nombre in enumerate(checks))
+    if "tests" not in checks:
+        raise ErrorProyecto(f"{donde}.checks: debe incluir el check obligatorio «tests»")
+    if len(set(checks)) != len(checks):
+        raise ErrorProyecto(f"{donde}.checks: no puede repetir nombres")
     publicacion = d.get("publicacion", "auto")
     if publicacion not in PUBLICACIONES:
         raise ErrorProyecto(f"{donde}.publicacion: debe ser una de {', '.join(PUBLICACIONES)}")
@@ -148,11 +160,14 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
         raise ErrorProyecto(f"{donde}.preview: exige «web» de la forma https://<worker>.<subdominio>.workers.dev")
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
                          _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
-                         autonomia, spec_xs, preview, tuple(rutas))
+                         autonomia, spec_xs, preview, tuple(rutas), checks)
 
 
 def validar(datos) -> ConfigProyecto:
-    raiz = _objeto(datos, "proyecto.json", ("jira", "proyectos"), ("jira", "proyectos"))
+    raiz = _objeto(datos, "proyecto.json", ("schema_version", "jira", "proyectos"), ("jira", "proyectos"))
+    schema_version = raiz.get("schema_version", VERSION_ESQUEMA)  # sin campo = contrato legado v1
+    if type(schema_version) is not int or schema_version != VERSION_ESQUEMA:
+        raise ErrorProyecto(f"proyecto.json.schema_version: versión no compatible ({schema_version!r}); soportada: {VERSION_ESQUEMA}")
     jira = _objeto(raiz["jira"], "jira", ("sitio", "board"), ("sitio", "board"))
     lista = raiz["proyectos"]
     if not isinstance(lista, list) or not lista:
@@ -161,7 +176,8 @@ def validar(datos) -> ConfigProyecto:
     claves = [p.clave for p in proyectos]
     if len(set(claves)) != len(claves):
         raise ErrorProyecto("proyectos: hay claves repetidas")
-    return ConfigProyecto(_url(jira["sitio"], "jira.sitio"), _texto(jira["board"], "jira.board"), proyectos)
+    return ConfigProyecto(_url(jira["sitio"], "jira.sitio"), _texto(jira["board"], "jira.board"), proyectos,
+                          schema_version)
 
 
 def cargar(ruta: Path = RUTA) -> ConfigProyecto:

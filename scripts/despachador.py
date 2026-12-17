@@ -185,6 +185,7 @@ class Proyecto:
     spec_xs_sin_aprobacion: bool = False
     preview: bool = False
     rutas_riesgo_alto: tuple = ()
+    checks: tuple = config_proyecto.CHECKS_POR_DEFECTO
 
     @property
     def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
@@ -201,7 +202,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
         return Path(os.path.normpath(RAIZ_DESPACHADOR / Path(p.repo).expanduser()))
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
-                               p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto)
+                               p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto, p.checks)
             for p in config.proyectos}
 
 
@@ -233,8 +234,7 @@ MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del
 MAX_SPEC = 8000
 CONFIG_JIRA_CLI = Path.home() / ".config" / ".jira" / ".config.yml"
 
-# Puerta de CI. «tests» es el `name` del job de .github/workflows/ci.yml y el check requerido
-# de la ruleset de main: si se renombra allí, hay que cambiarlo aquí y en la ruleset.
+# Puerta de CI. «tests» es obligatorio; proyectos[].checks declara los demás contextos que deben pasar.
 CHECKS_REQUERIDOS = ("tests",)
 WORKFLOW_CI = "Tests"                                    # `name:` de ci.yml (filtra checks homónimos)
 # Workflow de cada check requerido conocido (los checks homónimos de otro workflow no cuentan).
@@ -1471,8 +1471,10 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
 
 def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
                         dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
-                        avisar_preview: Optional[Callable] = None) -> str:
-    """Activa el auto-merge (GitHub fusiona cuando «tests» pasa) y espera. Devuelve el SHA del merge.
+                        avisar_preview: Optional[Callable] = None,
+                        checks_requeridos=CHECKS_REQUERIDOS) -> str:
+    """Activa el auto-merge cuando la ruleset exige los checks configurados y espera al resto.
+    Devuelve el SHA del merge.
 
     - Solo usa --auto si la ruleset de main exige los checks: con gh >= 2.x, `--auto` sobre un PR
       sin requisitos pendientes lo fusiona al momento, sin esperar al CI.
@@ -1535,9 +1537,10 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             log("AVISO: la ruleset de main tiene dismiss_stale_reviews_on_push: tras el push de una vuelta GitHub "
                 "descartará la review CHANGES_REQUESTED y podría fusionar con `tests` en verde sin esperar al revisor.")
         exigidos = checks_requeridos_en_reglas(reglas) - {None} if isinstance(reglas, list) else set()
-        puerta = set(CHECKS_REQUERIDOS) <= exigidos
-        # Se espera a lo mismo que exige la ruleset (lo que necesita el deploy + revision-claude), no solo a «tests»
-        requeridos = tuple(CHECKS_REQUERIDOS) + tuple(sorted(exigidos - set(CHECKS_REQUERIDOS)))
+        base = tuple(checks_requeridos)
+        puerta = set(base) <= exigidos
+        # Se espera a los checks configurados y a los adicionales que exige la ruleset.
+        requeridos = base + tuple(sorted(exigidos - set(base)))
 
         if puerta:
             esperar_cabeza()
@@ -1550,7 +1553,7 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             else:
                 raise RuntimeError(f"No se pudo activar el auto-merge de {url_pr}: {error[-500:]}")
         else:
-            log("main no exige el check «tests» (sin ruleset). Espero a los checks y fusiono yo.")
+            log(f"main no exige todos los checks configurados ({', '.join(base)}). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
         return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar,
                               al_ver_checks=avisar_preview)
@@ -3533,6 +3536,8 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
     aviso = avisador_preview(t["clave"], url_pr, ruta) if "clave" in t else None
     extra = {"avisar_preview": aviso} if aviso else {}
+    proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
+    extra["checks_requeridos"] = proyecto.checks if proyecto else CHECKS_REQUERIDOS
     for vuelta in range(VUELTAS_REVISOR + 1):
         try:
             sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama, **extra)

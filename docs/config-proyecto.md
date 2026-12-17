@@ -5,6 +5,7 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 
 | Campo | Obligatorio | Descripción |
 |---|---|---|
+| `schema_version` | no (legado: `1`) | Versión del contrato. La versión actual es `1`; se rechazan versiones desconocidas. |
 | `jira.sitio` | sí | URL `https://…` del sitio de Jira |
 | `jira.board` | sí | Nombre del tablero del proyecto principal |
 | `proyectos` | sí | Lista no vacía. El primero es el principal (jira-cli y `publicar.yml`) |
@@ -12,7 +13,8 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].repo` | sí | Ruta del repo: relativa a la raíz de este, absoluta o con `~`. `DESPACHADOR_REPO_<CLAVE>` la sustituye |
 | `proyectos[].web` | no | URL `https://…` publicada |
 | `proyectos[].preview` | no | `true` publica en Jira la URL de la preview por PR (ver [preview.md](preview.md)); exige `web` en `workers.dev`. Por defecto `false` |
-| `proyectos[].tests` | no | Comandos que verifica el despachador, en orden y sin shell. Por defecto `python3 -m pytest -q` y `npm test`. Los `npm` se omiten sin `package.json` (con lock, antes va `npm ci`) |
+| `proyectos[].tests` | no | Comandos locales de verificación, en orden y sin shell. Por defecto `python3 -m pytest -q` y `npm test`. Los `npm` se omiten sin `package.json` (con lock, antes va `npm ci`) |
+| `proyectos[].checks` | no | Contextos de CI requeridos por el despachador. Por defecto `tests`; debe incluirlo. Puede añadir checks del repo como `a11y`. Se esperan junto con los contextos que exija la ruleset de `main`. |
 | `proyectos[].bloques` | no | Bloques opcionales del `scripts/prompt-agente.md` de ese repo que se incluyen (p. ej. `["web"]`). Por defecto ninguno |
 | `proyectos[].publicacion` | no | `auto` (por defecto: detecta), `ninguna` (solo merge y tag/release), `cloudflare`, `script` (`scripts/publicar.sh`: en Actions si hay `publicar.yml`, si no desde el Mac), `actions` (`publicar.yml`) o `deploy-ci` (job `deploy` de `ci.yml`). `publicar.yml` usa el valor del primer proyecto; en modo `script` el script recibe el secreto opcional `PUBLICAR_SECRETO` del environment `produccion` |
 | `proyectos[].cloudflare` | no | `worker`, `directorio`, `carpeta` (subcarpeta del repo desde la que se monta y despliega; `directorio` es relativo a ella), `secreto_token`, `secreto_cuenta` (nombres `CLOUDFLARE_*`). Sin `worker`/`directorio` manda `wrangler.jsonc` |
@@ -20,6 +22,8 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].rutas_riesgo_alto` | no | Patrones extra (`fnmatch`) que hacen un PR de riesgo alto; ver `FACTORY_RULES.md` |
 | `proyectos[].spec_xs_sin_aprobacion` | no | Booleano (por defecto `false`): la spec propuesta para un ticket `talla-xs` se aprueba sola (`spec-ok`) |
 | `proyectos[].en_actions` | no | `true` si lo atiende el despachador en GitHub Actions (`DESPACHADOR_EN_ACTIONS=1`) |
+
+La ausencia de `schema_version` se interpreta temporalmente como versión `1`, para mantener configuraciones existentes. Las nuevas configuraciones deben declarar el campo. Los cambios incompatibles requieren una versión mayor, migración explícita y una vía de reversión antes de retirar la lectura legado.
 
 ## Plantilla `scripts/prompt-agente.md` (una por repo)
 

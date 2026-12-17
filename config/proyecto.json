@@ -1,4 +1,5 @@
 {
+  "schema_version": 1,
   "jira": {
     "sitio": "https://jaime-is-a-dev.atlassian.net",
     "board": "CONV board"
@@ -18,6 +19,7 @@
     {
       "clave": "BOLO",
       "autonomia": 1,
+      "checks": ["tests"],
       "repo": "../bolometro",
       "web": "https://bolometro.agentes-lab.workers.dev",
       "preview": true
