@@ -1,0 +1,188 @@
+"""Local Codex app-server budget guard; no character-based token estimates."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+import json
+import subprocess
+from typing import Any, Iterable
+
+CAP = Decimal("0.30")
+RESPONSE_RESERVE = Decimal("0.01")  # 20k tokens, all billed at output rate
+IN_FLIGHT_RESERVE = RESPONSE_RESERVE * 2
+STOP_AT = CAP - IN_FLIGHT_RESERVE
+CONTEXT_WINDOW = 20_000
+PRICES = {
+    "input": Decimal("0.10") / 1_000_000,
+    "cached": Decimal("0.01") / 1_000_000,
+    "cache_write": Decimal("0.25") / 1_000_000,
+    "output": Decimal("0.50") / 1_000_000,
+}
+COUNTERS = ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens",
+            "outputTokens", "reasoningOutputTokens", "totalTokens")
+REQUIRED_COUNTERS = set(COUNTERS) - {"cacheWriteInputTokens"}
+KNOWN_NON_ACCOUNTING_EVENTS = {
+    "turn/started", "turn/diff/updated", "turn/plan/updated",
+    "turn/moderationMetadata", "item/started", "item/completed",
+    "item/agentMessage/delta", "item/plan/delta",
+    "item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction",
+    "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
+    "item/mcpToolCall/progress", "item/reasoning/summaryPartAdded",
+    "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
+    "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
+}
+
+
+class GuardError(RuntimeError):
+    """Invalid or unverifiable accounting/protocol state: stop closed."""
+
+
+@dataclass(frozen=True)
+class Usage:
+    input: int
+    cached: int
+    cache_write: int
+    output: int
+    reasoning: int
+    total: int
+
+    @classmethod
+    def parse(cls, raw: Any) -> "Usage":
+        if not isinstance(raw, dict):
+            raise GuardError("usage missing or not an object")
+        missing = REQUIRED_COUNTERS - raw.keys()
+        extra = raw.keys() - set(COUNTERS)
+        if missing or extra:
+            raise GuardError(f"unknown/incomplete usage counters: missing={sorted(missing)}, extra={sorted(extra)}")
+        values = []
+        for key in COUNTERS:
+            v = raw.get(key, 0) if key == "cacheWriteInputTokens" else raw[key]
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise GuardError(f"invalid counter {key}")
+            values.append(raw.get(key, 0) if key == "cacheWriteInputTokens" else v)
+        u = cls(*values)
+        if u.cached + u.cache_write > u.input or u.reasoning > u.output:
+            raise GuardError("inconsistent token counters")
+        if u.total != u.input + u.output:
+            raise GuardError("totalTokens does not match input + output")
+        return u
+
+    def cost(self) -> Decimal:
+        uncached = self.input - self.cached - self.cache_write
+        return (Decimal(uncached) * PRICES["input"] +
+                Decimal(self.cached) * PRICES["cached"] +
+                Decimal(self.cache_write) * PRICES["cache_write"] +
+                Decimal(self.output) * PRICES["output"])
+
+
+class BudgetGuard:
+    def __init__(self, cap: Decimal = CAP):
+        if cap <= IN_FLIGHT_RESERVE:
+            raise GuardError("budget cannot cover response reserve")
+        self.cap = cap
+        self.stop_at = cap - IN_FLIGHT_RESERVE
+        self.latest: Usage | None = None
+        self.cost = Decimal(0)
+        self.interrupt_sent = False
+
+    def update(self, raw: Any) -> bool:
+        usage = Usage.parse(raw)
+        if self.latest == usage:  # repeated cumulative snapshot
+            return self.interrupt_sent
+        if self.latest is not None:
+            if any(getattr(usage, f) < getattr(self.latest, f) for f in Usage.__dataclass_fields__):
+                raise GuardError("cumulative usage decreased")
+            if usage.input < self.latest.input or usage.output < self.latest.output:
+                raise GuardError("cumulative usage regressed")
+        new_cost = usage.cost()
+        if new_cost < self.cost:
+            raise GuardError("computed cost decreased")
+        self.cost = new_cost
+        self.latest = usage
+        if self.cost >= self.stop_at:
+            self.interrupt_sent = True
+        if self.cost > self.cap:
+            raise GuardError("budget cap exceeded")
+        return self.interrupt_sent
+
+
+def codex_command() -> list[str]:
+    """Only starts the local protocol process; callers decide when to start it."""
+    return ["codex", "app-server", "--listen", "stdio://",
+            "-c", f"model_context_window={CONTEXT_WINDOW}"]
+
+
+class AppServerProtocol:
+    """Small JSON-RPC dispatcher suitable for a line-oriented app-server stream."""
+    def __init__(self, guard: BudgetGuard, thread_id: str, turn_id: str):
+        self.guard, self.thread_id, self.turn_id = guard, thread_id, turn_id
+        self.next_id = 1
+        self._interrupt_requested = False
+        self.interrupted = False
+
+    def interrupt(self) -> dict[str, Any]:
+        if self._interrupt_requested or not all(
+            isinstance(value, str) and value.strip() for value in (self.thread_id, self.turn_id)
+        ):
+            raise GuardError("invalid or duplicate interrupt")
+        self._interrupt_requested = True
+        request = {"jsonrpc": "2.0", "id": self.next_id, "method": "turn/interrupt",
+                   "params": {"threadId": self.thread_id, "turnId": self.turn_id}}
+        self.next_id += 1
+        return request
+
+    def consume(self, message: Any) -> dict[str, Any] | None:
+        if not isinstance(message, dict) or not isinstance(message.get("method"), str):
+            raise GuardError("unknown or malformed app-server event")
+        method = message["method"]
+        if method == "thread/tokenUsage/updated":
+            params = message.get("params")
+            if not isinstance(params, dict) or params.get("threadId") != self.thread_id:
+                raise GuardError("token usage for unknown thread")
+            if "turnId" in params and params["turnId"] != self.turn_id:
+                raise GuardError("token usage for unknown turn")
+            usage = params.get("tokenUsage")
+            if not isinstance(usage, dict):
+                raise GuardError("tokenUsage missing")
+            raw = usage.get("total")
+            should_interrupt = self.guard.update(raw)
+            if should_interrupt and not self._interrupt_requested:
+                return self.interrupt()
+            return None
+        if method in {"turn/failed", "error"}:
+            raise GuardError("app-server reported turn error")
+        if method == "turn/completed":
+            params = message.get("params")
+            turn = params.get("turn") if isinstance(params, dict) else None
+            if (not isinstance(turn, dict) or params.get("threadId") != self.thread_id
+                    or turn.get("id") != self.turn_id):
+                raise GuardError("completion for unknown thread or turn")
+            status = turn.get("status")
+            if status not in ("completed", "interrupted"):
+                raise GuardError("invalid terminal status")
+            if self._interrupt_requested and status != "interrupted":
+                raise GuardError("interrupt not confirmed")
+            self.interrupted = status == "interrupted"
+            return None
+        if method in KNOWN_NON_ACCOUNTING_EVENTS:
+            return None
+        raise GuardError(f"unknown app-server event: {method}")
+
+def read_events(lines: Iterable[str], protocol: AppServerProtocol):
+    """Parser de trazas finitas. Para procesos vivos usar AppServerProbe.interrupt_canary."""
+    for line in lines:
+        try:
+            message = json.loads(line)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise GuardError("invalid JSON-RPC line") from exc
+        request = protocol.consume(message)
+        if request is not None:
+            yield request
+    if protocol._interrupt_requested and not protocol.interrupted:
+        raise GuardError("stream ended before interruption was confirmed")
+
+
+def start_local_app_server() -> subprocess.Popen[str]:
+    """Start only the protocol server; it does not create a model turn."""
+    return subprocess.Popen(codex_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, bufsize=1)
