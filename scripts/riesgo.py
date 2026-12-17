@@ -40,7 +40,7 @@ def clasificar(ficheros, talla="", validacion=None, veredicto="", politica=None)
     altos, medios = [], []
     codigo = [(r, n) for r, n in ficheros if not r.startswith("notas/")]
     for motivo, patrones in {**RUTAS_ALTAS, "rutas del proyecto": politica.get("rutas_altas", ())}.items():
-        tocados = [r for r, _ in codigo if any(fnmatchcase(r.lower(), p.lower()) for p in patrones)]
+        tocados = [r for r, _ in ficheros if any(fnmatchcase(r.lower(), p.lower()) for p in patrones)]
         if tocados:
             altos.append(f"{motivo}: {', '.join(tocados[:3])}")
     lineas = sum(max(n, 0) for _, n in codigo)
@@ -54,7 +54,7 @@ def clasificar(ficheros, talla="", validacion=None, veredicto="", politica=None)
         medios.append(f"talla {talla or 'desconocida'}")
     if validacion in ("fallo", "error"):
         altos.append(f"validación de aceptación: {validacion}")
-    texto = (veredicto or "").upper()
+    texto = (veredicto or "").upper().replace("_", " ")
     if "CAMBIOS NECESARIOS" in texto or "RECHAZ" in texto:
         altos.append("el revisor no aprueba")
     elif not texto.lstrip(" *#_").startswith("APROBADO"):

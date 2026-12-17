@@ -444,9 +444,13 @@ def test_tope_de_finalizadas():
     assert len(oficina.parsear_tickets(datos, max_finalizadas=4)) == 4
 
 
-def test_jql_proyecto():
-    assert "project = ARQ" in oficina.jql_proyecto("ARQ", False) and "statusCategory != Done" in oficina.jql_proyecto("ARQ", False)
-    assert "statusCategory = Done" in oficina.jql_proyecto("BOLO", True) and "updated DESC" in oficina.jql_proyecto("BOLO", True)
+def test_jira_incompleto_no_equivale_a_cola_vacia(monkeypatch):
+    monkeypatch.setattr(oficina, "_entorno_jira", lambda: {})
+    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **kw: oficina.subprocess.CompletedProcess([], 1))
+    lote = oficina.leer_tickets()
+    assert lote.incompleto and not lote
+    cola = oficina._prevision(lote, dt.datetime.now(), "claude", False, False, set(), lote.incompleto)
+    assert "Jira" in cola["motivo"] and cola["siguiente"] is None
 
 
 def test_leer_tickets_pagina_abiertos_y_pide_4_hechas(monkeypatch):
@@ -462,6 +466,12 @@ def test_leer_tickets_pagina_abiertos_y_pide_4_hechas(monkeypatch):
 
     def run(cmd, **k):
         llamadas.append(cmd)
+        assert cmd[cmd.index("-p") + 1] == "ARQ"
+        filtro = cmd[cmd.index("-q") + 1]
+        assert filtro in ("statusCategory != Done", "statusCategory = Done")
+        abiertas = "!=" in filtro
+        assert ("--reverse" in cmd) == abiertas
+        assert cmd[cmd.index("--order-by") + 1] == ("created" if abiertas else "updated")
         pag = cmd[cmd.index("--paginate") + 1]
         if "Done" in " ".join(cmd) and "!=" not in " ".join(cmd):
             return R(_json.dumps([_it("A-900", "Finalizada")]))
@@ -488,7 +498,7 @@ def test_motivo_no_elegible_cada_caso():
     assert m(_p("A-1", ["talla-propuesta-s"])) == "propuesta S?, sin confirmar"
     assert m(_p("A-1")) == "sin talla"
     assert m(_p("A-1", ["talla-m"])) == ""
-    assert m(_p("A-1", ["motor-opencode", "talla-m"])) == "manual (motor-opencode)"
+    assert m(_p("A-1", ["motor-opencode", "talla-m"])) == ""  # El JQL real no excluye esta etiqueta
 
 
 def test_cola_despachador_orden_por_prioridad_y_siguiente():
@@ -525,6 +535,8 @@ def test_estado_expone_freno_cola_y_atencion(monkeypatch):
     monkeypatch.setattr(oficina, "leer_tickets", lambda: ts)
     monkeypatch.setattr(oficina, "leer_consumo", lambda: ("hoy 1/2", "Freno actual: ninguno"))
     oficina._cache["t"] = 0
+    monkeypatch.setattr(oficina.motor_cola, "motivo_de_pausa", lambda *a, **kw: "")
+    monkeypatch.setattr(oficina, "leer_motor", lambda: "claude")
     e = oficina.estado()
     assert e["freno"] == "Freno actual: ninguno" and e["cola"]["siguiente"] == "A-1" and e["atencion"]["total"] == 0
     oficina._cache["t"] = 0
@@ -575,11 +587,11 @@ def test_post_talla_fallo_de_jira_es_502(servidor, monkeypatch):
 def test_pagina_panel_atencion_cola_y_titulo():
     h = _html()
     assert "Necesita tu atención" in h and "Cola del despachador" in h and "aria-labelledby" in h
-    assert 'lista("PR a la espera de una persona"' in h
-    inicio_xl = h.index('lista("XL por partir"')
-    inicio_humanos = h.index('lista("PR a la espera de una persona"')
+    assert 'lista("humanos","PR a la espera de una persona"' in h
+    inicio_xl = h.index('lista("grandes","XL por partir"')
+    inicio_humanos = h.index('lista("humanos","PR a la espera de una persona"')
     assert "+" in h[inicio_xl:inicio_humanos] and ";" not in h[inicio_xl:inicio_humanos]
-    assert "<h3" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
+    assert "<summary" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
     assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
     for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):
         assert crudo not in h.replace("${esc(", ""), f"dato sin escapar: {crudo}"
@@ -764,3 +776,159 @@ def test_pagina_tiene_boton_motor_accesible():
     assert "#motor:focus-visible" in h
     i = h.index('id="motor"')
     assert "aria-pressed" in h[i:i + 200]
+
+
+def test_prioridad_operativa_y_nombres_de_regiones():
+    h = _html()
+    orden = ("salud", "atencion", "actividad", "meter", "cola", "board")
+    posiciones = [h.index(f'id="{nombre}"') for nombre in orden]
+    assert posiciones == sorted(posiciones)
+    for nombre in orden[:3]:
+        assert f'aria-labelledby="h-{nombre}"' in h
+        assert f'<h2 id="h-{nombre}">' in h
+
+
+def test_ticket_activo_con_texto_y_estados_distintos():
+    h = _html()
+    assert "Sin ticket activo" in h and "Trabajando sin clave conocida" in h
+    assert ">Activo<" in h
+
+
+@pytest.mark.parametrize("motivo", [
+    "Falló el CI del PR #42 → tests",
+    "El revisor sigue pidiendo cambios tras 2 vueltas de corrección.",
+    "No se pudo crear la rama",
+])
+@pytest.mark.parametrize("adf", [False, True])
+def test_motivo_real_del_despachador(motivo, adf):
+    lineas = ["⛔ El equipo de agentes no pudo completar este ticket.", motivo, "Ver log"]
+    cuerpo = "\n\n".join(lineas)
+    if adf:
+        cuerpo = {"type": "doc", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": linea}]}
+            for linea in lineas
+        ]}
+    ts = oficina.parsear_tickets([_it("A-1", labels=["bloqueado"], comentarios=[(cuerpo, "fecha")])])
+    incidencia, = oficina.atencion(ts)["bloqueados"]
+    assert incidencia["motivo"] == motivo
+    assert incidencia["desde"] == "fecha"
+
+
+def test_dependencia_y_finalizada_no_generan_incidencias():
+    ts = oficina.parsear_tickets([
+        _it("AB-8", "En curso"), _it("AB-9", desc="depende de AB-8"),
+        _it("AB-7", "Finalizada", labels=["bloqueado"]),
+    ])
+    assert oficina.atencion(ts)["total"] == 0
+    assert oficina.cola_despachador(ts)["esperando"] == [{"clave": "AB-9", "motivo": "depende de AB-8"}]
+
+
+def test_panel_distingue_gravedad_y_espera():
+    h = _html()
+    for texto in ("Fallo de CI", "Cambios solicitados", "Gravedad alta", "Gravedad media",
+                  "Motivo no disponible", "Antigüedad desconocida", "Espera por dependencia"):
+        assert texto in h
+    assert "x.motivo||x.resumen" not in h
+
+
+def test_revision_sin_comentarios_legibles():
+    import re
+
+    motivo = "El revisor pidió cambios pero la review llegó sin texto ni comentarios legibles"
+    patron = re.search(r"/(\^El revisor [^/]+)/i", _html())
+    assert patron and re.match(patron.group(1), motivo, re.IGNORECASE)
+
+
+def test_revision_vigente_en_segunda_linea_del_despachador():
+    cabecera = "⛔ El equipo de agentes no pudo completar este ticket."
+    aviso = "El revisor tiene una petición de cambios vigente y no se ha pronunciado sobre el último commit."
+    error = "Tiempo agotado esperando a que se fusione el PR"
+    for cuerpo, esperado in [
+        (f"{cabecera}\n\n{error}\n{aviso}", aviso),
+        (f"{cabecera}\n\n{error}\nVer log\n{aviso}", error),
+        (f"⛔ Otro motivo\n{aviso}", "⛔ Otro motivo"),
+    ]:
+        assert oficina._bloqueo([{"body": cuerpo, "created": "fecha"}]) == (esperado, "fecha")
+
+
+@pytest.mark.parametrize("motor,ultimo,dia,esperado", [
+    ("claude", "AA-9", 6, "BB-2"),
+    ("claude", "BB-9", 6, "AA-1"),
+    ("claude", "BB-9", 0.4, "BB-2"),
+    ("opencode", "BB-9", 6, "BB-2"),
+])
+def test_prevision_paridad(monkeypatch, motor, ultimo, dia, esperado):
+    import despachador as d
+
+    ahora = dt.datetime(2026, 12, 16, 11)
+    historial = [{"clave": ultimo, "inicio": "2026-10-10T10:00:00", "coste": 0, "resultado": "ok"}]
+    pendientes = [_it("AA-1", labels=["talla-m", "spec-ok"]),
+                  _it("BB-2", labels=["talla-xs", "spec-ok"])]
+    p = d.Presupuesto(dia=dia)
+    monkeypatch.setattr(d, "motor_de", lambda env: motor)
+    monkeypatch.setattr(d, "_detalle_ticket", lambda c, registros: c)
+
+    def jira(metodo, ruta, params):
+        assert metodo == "GET" and ruta.endswith("search/jql")
+        return {"issues": pendientes}
+
+    monkeypatch.setattr(d, "api", jira)
+    real = d.siguiente_ticket(historial, p, ahora, exigir_spec=True, sin_cuota_claude=motor == "opencode")
+    cola = oficina.cola_despachador(oficina.parsear_tickets(pendientes), registros=historial,
+                                    presupuesto=p, ahora=ahora, motor=motor)
+    assert cola["siguiente"] == real["clave"] == esperado
+    if dia < 1 or motor == "opencode":
+        assert cola["esperando"][0]["clave"] == "AA-1"
+
+
+def test_prevision_frenos_y_preparacion():
+    ts = [_p("AA-1", ["talla-s"]), _p("BB-1", ["talla-s", "spec-propuesta"])]
+    assert oficina.cola_despachador([])["motivo"]
+    assert oficina.cola_despachador(ts, pausa="Pausa hasta 10:30")["motivo"] == "Pausa hasta 10:30"
+    c = oficina.cola_despachador(ts, rojos={"AA"})
+    assert c["siguiente"] is None and c["motivo"] and len(c["esperando"]) == 2
+    assert oficina.cola_despachador(ts, motor="opencode")["siguiente"] is None
+
+
+@pytest.mark.parametrize("limite", ["", "Límite hasta las 18:30"])
+@pytest.mark.parametrize("ollama", [True, False])
+def test_prevision_alternativa_local(limite, ollama):
+    d = oficina.motor_cola
+    texto = "OBJETIVO: mejorar\nFICHEROS: a.py\nHECHO CUANDO: funciona"
+    etiquetas = ["motor-opencode", "talla-s"]
+    ts = [_p("AA-1", etiquetas, prio="Highest", desc=texto),
+          _p("AA-2", etiquetas, desc=texto), _p("BB-1", etiquetas, desc=texto)]
+    assert "OBJETIVO" not in str(ts)
+    datos = dict(ahora=dt.datetime(2026, 12, 16, 11), limite=limite, ollama=ollama,
+                 presupuesto=d.Presupuesto(dia=6 if limite else 0.1),
+                 registros=[{"clave": "AA-8", "inicio": "2026-10-10T10:00:00", "coste": 0}])
+    cola = oficina.cola_despachador(ts, **datos)
+    assert cola["siguiente"] == ("BB-1" if ollama else None)
+    assert ("opencode" if ollama else "Ollama") in cola["motivo"]
+    assert all(x["clave"] != cola["siguiente"] for x in cola["esperando"])
+    assert oficina.cola_despachador(ts, pausa="Pausa manual", **datos)["siguiente"] is None
+
+
+def test_prevision_descanso_sin_alternativa():
+    t = _p("AA-1", ["motor-opencode", "talla-s"], desc="OBJETIVO\nFICHEROS\nHECHO CUANDO: ok")
+    c = oficina.cola_despachador([t], ahora=dt.datetime(2026, 12, 16, 11), ollama=True,
+                                 presupuesto=oficina.motor_cola.Presupuesto(descanso=600),
+                                 registros=[{"clave": "AA-8", "inicio": "2026-12-16T10:59:00", "coste": 0}])
+    assert not c["siguiente"] and "descanso" in c["motivo"]
+
+
+def test_opencode_directo_ignora_limite_claude():
+    ticket = _p("AA-1", ["talla-s", "spec-ok"])
+    c = oficina.cola_despachador([ticket], motor="opencode", limite="Límite hasta las 18:30", ollama=True)
+    assert c["siguiente"] == "AA-1" and not c["motivo"]
+
+
+def test_resumen_antes_de_las_listas_y_navegacion():
+    h = _html()
+    assert h.index("<nav") < h.index("<button")
+    for nombre in ("board", "atencion", "cola", "meter"):
+        assert f'href="#{nombre}"' in h
+    assert h.index('id="prevision"') < h.index('id="atencion"')
+    assert "<details" in h and "<summary" in h
+    assert "No hay tickets pendientes" not in h
+    assert "scrollTop" in h and "details[open]" in h

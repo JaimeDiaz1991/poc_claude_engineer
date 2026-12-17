@@ -1,5 +1,7 @@
 """Tests del motor opencode del despachador (ARQ-51). Sin red ni opencode real."""
 import contextlib
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,22 @@ def ok(*a, **k):
 
 
 class TestSeleccionDeMotor(unittest.TestCase):
+    def test_pytest_aisla_motor_heredado(self):
+        resultado = subprocess.run(
+            [sys.executable, "-c", """
+import os
+import runpy
+
+runpy.run_path("tests/conftest.py")
+import despachador
+print(despachador.motor_de(os.environ))
+"""],
+            cwd=RAIZ,
+            env={**os.environ, "DESPACHADOR_MOTOR": "opencode"},
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        self.assertEqual(resultado.stdout.strip(), "claude")
+
     def test_por_defecto_claude(self):
         self.assertEqual(d.motor_de({}), "claude")
         self.assertEqual(d.motor_de({"DESPACHADOR_MOTOR": ""}), "claude")
@@ -117,9 +135,16 @@ class TestVeredicto(unittest.TestCase):
         self.assertEqual(d.veredicto_revisor("bien\nAPROBADO\n"), "APROBADO")
         self.assertEqual(d.veredicto_revisor("x\n**CAMBIOS NECESARIOS**\n\n"), "CAMBIOS NECESARIOS")
 
+    def test_rechaza_contradicciones_con_formato(self):
+        for aviso in ("- CAMBIOS NECESARIOS", "Estado: CAMBIOS NECESARIOS", "> BLOQUEADO",
+                      "CAMBIOS NECESARIOS — faltan pruebas", "## CAMBIOS", "1. RECHAZADO",
+                      '**Veredicto:** CAMBIOS', '{"veredicto": "CAMBIOS"}'):
+            with self.subTest(aviso=aviso):
+                self.assertIsNone(d.veredicto_revisor(aviso + "\nAPROBADO"))
+
     def test_frase_con_la_subcadena_no_cuenta(self):
         self.assertIsNone(d.veredicto_revisor("No hay cambios necesarios, pero revisa esto."))
-        self.assertEqual(d.veredicto_revisor("CAMBIOS NECESARIOS: x\nAPROBADO"), "APROBADO")
+        self.assertIsNone(d.veredicto_revisor("CAMBIOS NECESARIOS: x\nAPROBADO"))
 
     def test_vacio(self):
         self.assertIsNone(d.veredicto_revisor("  \n"))
@@ -134,29 +159,133 @@ class TestLanzarOpencode(unittest.TestCase):
         patch_logs.start()
         self.addCleanup(patch_logs.stop)
         self.log = self.ruta / "agente.log"
-        self.plan = None
-        self.hall = None
 
     def correr_con(self, veredictos, llamadas):
-        """Simula opencode: el revisor escribe el siguiente veredicto de la lista."""
-        it = iter(veredictos)
+        """Emite los mensajes de cada fase en el formato de OpenCode."""
+        def textos():
+            yield "Plan de prueba"
+            for veredicto in veredictos:
+                yield "Implementado"
+                yield "Notas\n" + (veredicto or "")
 
-        def correr(argv, **k):
+        mensajes = textos()
+        simular = self.jsonl(mensajes)
+
+        def correr(argv, **kwargs):
             llamadas.append(argv)
-            agente = argv[argv.index("--agent") + 1]
-            if agente == "planificador":
-                import re
-                self.plan = Path(re.search(r"guárdalo también en (.+)\.$", argv[-1]).group(1))
-                self.plan.write_text("Plan de prueba")
-            elif agente == "revisor":
-                import re
-                self.hall = Path(re.search(r"hallazgos/veredicto en (.+?)\. La ÚLTIMA", argv[-1]).group(1))
-                v = next(it)
-                if v is not None:
-                    self.hall.parent.mkdir(parents=True, exist_ok=True)
-                    self.hall.write_text("Notas\n" + v)
+            if len(llamadas) == 1 and "programador" in argv:
+                next(mensajes)
+            return simular(argv, **kwargs)
+        return correr
+
+    def jsonl(self, textos):
+        respuestas = iter(textos)
+
+        def correr(argv, **kwargs):
+            respuesta = next(respuestas)
+            eventos = [
+                {"type": "text", "part": {"type": "text", "messageID": "anterior", "text": "OK"}},
+                {"type": "tool_use", "part": {"type": "tool", "text": "APROBADO"}},
+                {"type": "text", "part": {"type": "text", "messageID": "fin", "text": respuesta}},
+                {"type": "step_finish", "part": {"messageID": "fin", "reason": "stop"}},
+            ]
+            for evento in eventos:
+                print(json.dumps(evento), file=kwargs["stdout"])
             return ok()
         return correr
+
+    def test_arq124_sin_fichero_de_revisor(self):
+        simular = self.jsonl(["Plan", "Código", "CAMBIOS", "Corregido", "Informe\nOK"])
+        salida = d.lanzar_opencode("P", self.ruta, self.log, correr=simular)
+        self.assertEqual(salida["plan"], "Plan")
+        self.assertEqual(salida["resumen"], "Corregido")
+        self.assertEqual(salida["veredicto"], "APROBADO")
+        self.assertEqual(salida["subagent_stats"]["by_type"]["revisor"], 2)
+
+    def test_ignora_aprobacion_previa_y_de_herramientas(self):
+        with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl(["Plan", "Listo", ""]))
+
+    def test_bloqueo_explicito_no_se_reanuda_como_aprobacion(self):
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "BLOQUEADO"):
+                d.lanzar_opencode("P", self.ruta, self.log,
+                                  correr=self.jsonl(["Plan", "Listo", "BLOQUEADO"]))
+
+    def test_contradiccion_no_aprueba(self):
+        for texto in ("CAMBIOS\nOK", "BLOQUEADO\nAPROBADO", "[GRAVE] fallo\nAPROBADO",
+                      "¿APROBADO?", '{"resultado":"bloqueado"}\nOK'):
+            self.assertNotEqual(d.veredicto_revisor(texto), "APROBADO")
+
+    def test_correccion_externa_cierra_el_registro(self):
+        salida = d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl(["Corregido", "OK"]),
+                                   fases=("programador", "revisor"), contexto_plan="Plan",
+                                   contexto_hallazgos="Falta prueba")
+        self.assertEqual(salida["veredicto"], "APROBADO")
+        self.assertFalse(list(d.LOGS.rglob("incompleta.json")))
+
+    def test_error_o_mensaje_truncado_no_aprueba(self):
+        texto = json.dumps({"type": "text", "part": {"type": "text", "messageID": "m", "text": "OK"}})
+        self.assertFalse(d.texto_final_opencode([texto]))
+        with self.assertRaises(RuntimeError):
+            d.texto_final_opencode([texto, '{"type":"error"}'])
+
+    def test_rechazo_del_plan_detiene_el_programador(self):
+        with self.assertRaisesRegex(RuntimeError, "RECHAZADO"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl(["RECHAZADO: alcance"]))
+
+    def test_bloqueo_del_programador_detiene_la_revision(self):
+        with self.assertRaisesRegex(RuntimeError, "BLOQUEADO"):
+            d.lanzar_opencode("P", self.ruta, self.log,
+                              correr=self.jsonl(["Plan", '{"resultado":"bloqueado","motivo":"x"}']))
+
+    def test_veredicto_previo_no_se_puede_contradecir(self):
+        self.assertIsNone(d.veredicto_revisor("Veredicto: CAMBIOS NECESARIOS\nAPROBADO"))
+
+    def test_fichero_plantado_sin_respuesta_no_aprueba(self):
+        simular = self.jsonl(["Plan", "Código"])
+
+        def correr(argv, **kwargs):
+            if "revisor" in argv:
+                estado = next(d.LOGS.glob("ejecuciones/*/*/estado.json"))
+                estado.with_name("hallazgos.md").write_text("APROBADO")
+                return ok()
+            return simular(argv, **kwargs)
+
+        with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
+
+    def test_contradiccion_con_puntuacion_o_markdown(self):
+        for linea in ("CAMBIOS NECESARIOS. Fallan los tests.", "**Veredicto:** CAMBIOS NECESARIOS"):
+            self.assertIsNone(d.veredicto_revisor(linea + "\nAPROBADO"))
+
+    def test_reanudar_no_concede_otras_dos_vueltas(self):
+        with self.assertRaisesRegex(RuntimeError, "sigue pidiendo cambios"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.correr_con(["CAMBIOS"] * 3, []))
+        with self.assertRaisesRegex(RuntimeError, "sigue pidiendo cambios"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl([]))
+
+    def test_fases_explicitas_no_saltan_bloqueo(self):
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "BLOQUEADO"):
+                d.lanzar_opencode("P", self.ruta, self.log, fases=("programador", "revisor"),
+                                  contexto_plan="Plan", correr=self.jsonl(["Listo", "BLOQUEADO"] if not _ else []))
+
+    def test_fases_explicitas_reanudan_desde_revision(self):
+        with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
+            d.lanzar_opencode("P", self.ruta, self.log, fases=("programador", "revisor"),
+                              contexto_plan="Plan", contexto_hallazgos="Fallo", correr=self.jsonl(["Listo", ""]))
+        estado = json.loads(next(d.LOGS.glob("ejecuciones/*/*/estado.json")).read_text())
+        self.assertEqual(estado["findings"], "Fallo")
+        salida = d.lanzar_opencode("P", self.ruta, self.log, fases=("programador", "revisor"),
+                                   correr=self.jsonl(["OK"]))
+        self.assertEqual(salida["subagent_stats"]["by_type"], {"revisor": 1})
+        self.assertEqual(salida["resumen"], "Listo")
+
+    def test_mencion_descriptiva_no_bloquea(self):
+        texto = "Se añadió una prueba para el estado BLOQUEADO"
+        salida = d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl(["Plan", texto, texto + "\nOK"]))
+        self.assertEqual(salida["veredicto"], "APROBADO")
 
     def test_tres_fases_en_orden(self):
         ll = []
@@ -164,6 +293,7 @@ class TestLanzarOpencode(unittest.TestCase):
         self.assertEqual([a[a.index("--agent") + 1] for a in ll], ["planificador", "programador", "revisor"])
         for a in ll:
             self.assertEqual(a[:5], ["opencode", "run", "--auto", "--format", "json"])
+            self.assertIn("--standalone", a)
             self.assertIn(d.MODELO_OPENCODE, a)
         self.assertEqual(s["subagent_stats"]["by_type"], {"planificador": 1, "programador": 1, "revisor": 1})
 
@@ -220,17 +350,11 @@ class TestLanzarOpencode(unittest.TestCase):
     def test_no_pasa_tokens_de_github(self):
         entornos = []
 
+        simular = self.correr_con(["APROBADO"], [])
+
         def correr(argv, **k):
             entornos.append(k["env"])
-            agente = argv[argv.index("--agent") + 1]
-            if agente == "planificador":
-                import re
-                Path(re.search(r"guárdalo también en (.+)\.$", argv[-1]).group(1)).write_text("Plan")
-            elif agente == "revisor":
-                import re
-                hall = Path(re.search(r"hallazgos/veredicto en (.+?)\. La ÚLTIMA", argv[-1]).group(1))
-                hall.write_text("APROBADO")
-            return ok()
+            return simular(argv, **k)
         with mock.patch.dict("os.environ", {"GH_TOKEN": "x"}):
             d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
         self.assertTrue(entornos)
@@ -271,8 +395,9 @@ class TestLanzarAgenteElige(unittest.TestCase):
             t = self._t(ruta)
 
             def escribe(*a, **k):
-                res.write_text('{"resultado": "ok", "plan": "plan de prueba", "resumen": "hecho", "veredicto": "APROBADO"}')
-                return d.salida_opencode({"revisor": 1})
+                self.assertNotIn(str(res), a[0])
+                return {**d.salida_opencode({"revisor": 1}), "plan": "plan de prueba",
+                        "resumen": "hecho", "veredicto": "APROBADO"}
             with mock.patch.object(d, "lanzar_opencode", side_effect=escribe):
                 datos = d.lanzar_agente(t, ruta, res, ruta / "l.log")
             self.assertEqual(datos["resultado"], "ok")

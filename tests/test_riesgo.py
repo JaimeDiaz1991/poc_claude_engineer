@@ -15,7 +15,7 @@ def nivel(ruta="app.py", lineas=10, talla="S", validacion="ok", veredicto="APROB
 
 @pytest.mark.parametrize("ruta", [
     ".github/workflows/ci.yml", "scripts/despachador.py", "scripts/riesgo.py", "FACTORY_RULES.md",
-    "config/proyecto.json", ".env", "web/.env.local", "api/secretos.py", "db/migrations/1.py",
+    "notas/.env", "notas/migracion.sql", "config/proyecto.json", ".env", "web/.env.local", "api/secretos.py", "db/migrations/1.py",
     "package.json", "examples/x/wrangler.jsonc", "tests/conftest.py"])
 def test_rutas_sensibles_son_altas(ruta):
     assert nivel(ruta) == "alto"
@@ -24,6 +24,7 @@ def test_rutas_sensibles_son_altas(ruta):
 @pytest.mark.parametrize("kwargs,esperado", [
     ({}, "bajo"), ({"lineas": 151}, "medio"), ({"lineas": 601}, "alto"), ({"lineas": -1}, "medio"),
     ({"talla": "M"}, "medio"), ({"talla": ""}, "medio"), ({"veredicto": ""}, "medio"),
+    ({"veredicto": "CAMBIOS_NECESARIOS"}, "alto"),
     ({"veredicto": "CAMBIOS NECESARIOS"}, "alto"), ({"validacion": "fallo"}, "alto"),
     ({"politica": {"rutas_altas": ("app.*",)}}, "alto")])
 def test_clasificacion(kwargs, esperado):
