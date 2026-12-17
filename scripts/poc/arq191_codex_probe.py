@@ -1,4 +1,4 @@
-"""Pre-turn Codex app-server protocol probe (never sends turn/start)."""
+"""Codex app-server protocol probe and guarded turn transport."""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - ruta del CLI directo
     )
 
 RESPONSE_TIMEOUT_SECONDS = 10.0
+GUARDED_TURN_TIMEOUT_SECONDS = 600.0
 DEFAULT_REPO_CWD = Path(__file__).resolve().parents[2]
 
 
@@ -152,6 +153,126 @@ class AppServerProbe:
                 acknowledged = True
             else:
                 protocol.consume(message)
+
+    def execute_bounded_turn(self, thread_id: str, prompt: str, guard: BudgetGuard,
+                             timeout: float = GUARDED_TURN_TIMEOUT_SECONDS) -> dict[str, Any]:
+        """Stream one turn, account every usage event, and confirm any budget interrupt."""
+        if not isinstance(thread_id, str) or not thread_id.strip() or not isinstance(prompt, str) or not prompt:
+            raise GuardError("thread id and prompt are required")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise GuardError("turn timeout must be positive")
+        request_id = self.next_id
+        self.next_id += 1
+        self._send({"jsonrpc": "2.0", "id": request_id, "method": "turn/start",
+                    "params": {"threadId": thread_id,
+                               "input": [{"type": "text", "text": prompt}]}})
+        deadline = time.monotonic() + timeout
+        turn_id: str | None = None
+        protocol: AppServerProtocol | None = None
+        start_ack = False
+        interrupt_id: int | None = None
+        interrupt_ack = False
+        terminal_status: str | None = None
+        output: list[str] = []
+
+        def bind_turn(candidate: Any) -> None:
+            nonlocal turn_id, protocol
+            if not isinstance(candidate, str) or not candidate:
+                raise GuardError("turn/start omitted the turn id")
+            if turn_id is not None and turn_id != candidate:
+                raise GuardError("app-server changed the turn id")
+            turn_id = candidate
+            if protocol is None:
+                protocol = AppServerProtocol(guard, thread_id, turn_id)
+                protocol.next_id = self.next_id
+
+        while True:
+            if time.monotonic() >= deadline:
+                raise GuardError("timed out waiting for bounded turn completion")
+            line = self._readline(deadline)
+            if not line:
+                raise GuardError("app-server stdout closed during turn")
+            try:
+                message = json.loads(line)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise GuardError("non-JSON data during turn") from exc
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                raise GuardError("malformed JSON-RPC message during turn")
+
+            if "method" in message:
+                if "id" in message:
+                    raise GuardError("unexpected app-server request during turn")
+                method = message["method"]
+                params = message.get("params")
+                if not isinstance(params, dict):
+                    raise GuardError("notification parameters missing")
+                if (protocol is None and params.get("threadId") == thread_id
+                        and isinstance(params.get("turnId"), str)):
+                    bind_turn(params["turnId"])
+                if method in {"turn/started", "turn/completed"}:
+                    turn = params.get("turn")
+                    if params.get("threadId") != thread_id or not isinstance(turn, dict):
+                        raise GuardError("turn notification for unknown thread")
+                    bind_turn(turn.get("id"))
+                    if method == "turn/completed":
+                        terminal_status = turn.get("status")
+                elif method == "item/agentMessage/delta":
+                    if params.get("threadId") != thread_id:
+                        raise GuardError("agent output for unknown thread")
+                    bind_turn(params.get("turnId"))
+                    delta = params.get("delta")
+                    if not isinstance(delta, str):
+                        raise GuardError("agent output delta is malformed")
+                    output.append(delta)
+                elif method == "thread/tokenUsage/updated":
+                    if params.get("threadId") != thread_id:
+                        raise GuardError("token usage for unknown thread")
+                    bind_turn(params.get("turnId"))
+                if protocol is None:
+                    raise GuardError("app-server event arrived before turn identity")
+                interrupt = protocol.consume(message)
+                if interrupt is not None:
+                    interrupt_id = interrupt["id"]
+                    self._send(interrupt)
+                    self.next_id = protocol.next_id
+            elif "id" in message:
+                response_id = message.get("id")
+                if type(response_id) is not int:
+                    raise GuardError("JSON-RPC response id is malformed")
+                if response_id == request_id:
+                    if "error" in message:
+                        raise GuardError("app-server rejected turn/start")
+                    result = message.get("result")
+                    turn = result.get("turn") if isinstance(result, dict) else None
+                    if not isinstance(turn, dict):
+                        raise GuardError("turn/start response has no turn")
+                    bind_turn(turn.get("id"))
+                    start_ack = True
+                elif response_id == interrupt_id and interrupt_id is not None:
+                    if interrupt_ack:
+                        raise GuardError("duplicate interrupt response")
+                    if "error" in message or not isinstance(message.get("result"), dict):
+                        raise GuardError("app-server did not acknowledge turn/interrupt")
+                    interrupt_ack = True
+                else:
+                    raise GuardError("unexpected JSON-RPC response id during turn")
+            else:
+                raise GuardError("unrecognized JSON-RPC message during turn")
+
+            if start_ack and terminal_status is not None:
+                if terminal_status not in ("completed", "interrupted"):
+                    raise GuardError("invalid terminal status")
+                if protocol is None or protocol.guard.latest is None:
+                    raise GuardError("turn completed without verifiable token usage")
+                if protocol._interrupt_requested and not interrupt_ack:
+                    continue
+                if protocol._interrupt_requested and terminal_status != "interrupted":
+                    raise GuardError("turn did not confirm the requested interruption")
+                if not protocol._interrupt_requested and terminal_status != "completed":
+                    raise GuardError("turn ended without a requested interruption")
+                return {"thread_id": thread_id, "turn_id": turn_id, "status": terminal_status,
+                        "interrupted": protocol.interrupted, "output": "".join(output),
+                        "usage": protocol.guard.latest, "cost_usd": protocol.guard.cost}
 
     def close(self) -> None:
         try:
