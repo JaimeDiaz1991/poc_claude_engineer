@@ -97,12 +97,24 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "method": "turn/started",
                                       "params": {"threadId": "thread-1",
                                                  "turn": {"id": "turn-1", "status": "inProgress"}}})
+            commentary = "Voy a ejecutar la tarea y luego devolver el JSON."
+            self.process.stdout.push({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+                                      "params": {"threadId": "thread-1", "turnId": "turn-1",
+                                                 "itemId": "comment-1", "delta": commentary}})
+            self.process.stdout.push({"jsonrpc": "2.0", "method": "item/completed",
+                                      "params": {"threadId": "thread-1", "turnId": "turn-1",
+                                                 "item": {"id": "comment-1", "type": "agentMessage",
+                                                          "phase": "commentary", "text": commentary}}})
             output = ("respuesta no estructurada" if self.process.mode == "salida-invalida" else
                       '{"resultado":"ok","plan":"plan","resumen":"hecho",'
                       '"veredicto":"APROBADO","hallazgos":"","skills":[]}')
             self.process.stdout.push({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
                                       "params": {"threadId": "thread-1", "turnId": "turn-1",
                                                  "itemId": "item-1", "delta": output}})
+            self.process.stdout.push({"jsonrpc": "2.0", "method": "item/completed",
+                                      "params": {"threadId": "thread-1", "turnId": "turn-1",
+                                                 "item": {"id": "item-1", "type": "agentMessage",
+                                                          "phase": "final_answer", "text": output}}})
             if self.process.mode != "sin-uso":
                 raw = None if self.process.mode == "uso-invalido" else usage(
                     output=560_000 if self.process.mode == "umbral" else 100)

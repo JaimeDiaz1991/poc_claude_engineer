@@ -245,6 +245,43 @@ def test_bounded_turn_accepts_codex_notifications_without_jsonrpc(monkeypatch, j
     assert sent[0]["method"] == "turn/start"
 
 
+def test_bounded_turn_returns_final_answer_without_intermediate_commentary(monkeypatch):
+    p = AppServerProbe(FakeProcess())
+    p.next_id = 5
+    monkeypatch.setattr(p, "_send", lambda _message: None)
+    final_json = '{"resultado":"ok","plan":"pwd","resumen":"hecho",' \
+                 '"veredicto":"APROBADO","hallazgos":"","skills":[]}'
+    for event in [
+        {"jsonrpc": "2.0", "id": 5, "result": {"turn": {"id": "tu"}}},
+        {"method": "turn/started", "params": {
+            "threadId": "th", "turn": {"id": "tu", "status": "inProgress"}}},
+        {"method": "item/agentMessage/delta", "params": {
+            "threadId": "th", "turnId": "tu", "itemId": "comment-1",
+            "delta": "Voy a ejecutar pwd."}},
+        {"method": "item/completed", "params": {
+            "threadId": "th", "turnId": "tu", "item": {
+                "id": "comment-1", "type": "agentMessage", "phase": "commentary",
+                "text": "Voy a ejecutar pwd."}}},
+        {"method": "item/agentMessage/delta", "params": {
+            "threadId": "th", "turnId": "tu", "itemId": "final-1", "delta": final_json}},
+        {"method": "item/completed", "params": {
+            "threadId": "th", "turnId": "tu", "item": {
+                "id": "final-1", "type": "agentMessage", "phase": "final_answer",
+                "text": final_json}}},
+        {"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "th", "turnId": "tu", "tokenUsage": {"total": {
+                "inputTokens": 2, "cachedInputTokens": 0, "outputTokens": 1,
+                "reasoningOutputTokens": 0, "totalTokens": 3}}}},
+        terminal(thread="th", turn="tu", status="completed"),
+    ]:
+        p.process.stdout.add(event)
+
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+
+    assert result["status"] == "completed"
+    assert result["output"] == final_json
+
+
 def test_bounded_turn_ignores_status_updates_for_other_threads(monkeypatch):
     p = AppServerProbe(FakeProcess())
     p.next_id = 5
