@@ -12,20 +12,22 @@ from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 
 
-_MARCA = re.compile(r"(?m)^<!-- revision-opencode sha=([0-9a-f]{40}) -->$")
+_MARCA = re.compile(r"(?m)^<!-- revision-(opencode|codex) sha=([0-9a-f]{40}) -->$")
 _VEREDICTO = re.compile(r"(?m)^Veredicto: (APROBADO|CAMBIOS NECESARIOS)$")
 
 
-def cuerpo_comentario(veredicto: str, sha: str, resumen: str) -> str:
+def cuerpo_comentario(veredicto: str, sha: str, resumen: str, motor: str = "opencode") -> str:
     if veredicto not in ("APROBADO", "CAMBIOS NECESARIOS"):
-        raise ValueError("veredicto de OpenCode no reconocido")
+        raise ValueError("veredicto de revisión local no reconocido")
+    if motor not in ("opencode", "codex"):
+        raise ValueError("motor de revisión local no reconocido")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("SHA de revisión no válido")
-    return f"<!-- revision-opencode sha={sha} -->\nVeredicto: {veredicto}\n\n{resumen.strip()}"
+    return f"<!-- revision-{motor} sha={sha} -->\nVeredicto: {veredicto}\n\n{resumen.strip()}"
 
 
 def evaluar_comentarios(comentarios: Iterable[dict], propietario: str, sha_actual: str) -> tuple[str, str]:
-    """Devuelve el único veredicto del comentario del propietario para el SHA actual, o un error."""
+    """Devuelve el veredicto local del propietario para el SHA actual, o un error."""
     candidatos = []
     for comentario in comentarios:
         if not isinstance(comentario, dict):
@@ -52,7 +54,7 @@ def evaluar_comentarios(comentarios: Iterable[dict], propietario: str, sha_actua
     if not candidatos:
         return "", "no hay comentario de revisión local del propietario"
     _, marcas, cuerpo = max(candidatos, key=lambda candidato: candidato[0])
-    if len(marcas) != 1 or marcas[0].group(1) != sha_actual:
+    if len(marcas) != 1 or marcas[0].group(2) != sha_actual:
         return "", "el comentario local no corresponde al SHA actual"
     veredictos = _VEREDICTO.findall(cuerpo)
     if len(veredictos) != 1:
@@ -104,7 +106,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     veredicto, motivo = comprobar(args.repo, args.pr, args.owner, args.sha)
     if veredicto == "APROBADO":
-        mensaje = f"Revisión local OpenCode aprobada por {args.owner} para el SHA actual {args.sha}."
+        mensaje = f"Revisión local aprobada por {args.owner} para el SHA actual {args.sha}."
         print(f"::notice::{mensaje}")
         titulo = "## Fallback de revisión local: APROBADO"
         codigo = 0
