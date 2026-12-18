@@ -165,6 +165,10 @@ Antes de abrir el PR, un validador independiente del motor elegido comprueba la 
 - Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
 - Límites: el aislamiento es por permisos, no un sandbox (un Bash con ruta absoluta podría leer los escenarios); en Actions `logs/` es efímero; los PRs de opencode sin presupuesto no se validan.
 
+## Fallback de revisión local (ARQ-184)
+
+Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, verifica el comentario local de OpenCode más reciente asociado al SHA actual del PR, ordenado por `created_at`. Solo acepta el comentario del propietario del repositorio si contiene exactamente una línea de veredicto `Veredicto: APROBADO`; el resto del comentario puede incluir el resumen. Un autor ajeno, SHA distinto, veredicto `CAMBIOS NECESARIOS` o comentario ausente mantiene el check en rojo. El workflow descarga el verificador desde el commit base y consulta la API de GitHub: no ejecuta código del PR. El despachador publica el comentario tras abrir el PR y activa auto-merge mediante la puerta normal, que sigue esperando todos los checks requeridos.
+
 ## Retrospectiva de fallos (ARQ-98)
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.

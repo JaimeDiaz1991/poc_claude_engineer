@@ -720,11 +720,27 @@ class TestFallbackOpencode(unittest.TestCase):
         with mock.patch.object(d, "api", api), mock.patch.object(d, "log"):
             self.assertEqual(d.siguiente_ticket(solo_opencode=True)["clave"], "ARQ-2")
 
-    def test_pr_sin_automerge(self):
+    def test_pr_publica_revision_local_atada_al_sha(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "VERSION").write_text("1.0.0\n")
             llamadas = []
-            with mock.patch.object(d, "sh", lambda *a, **k: llamadas.append(a) or "https://pr"):
-                v, url = d.publicar_pr_abierto({"clave": "ARQ-9", "tipo": "Tarea", "resumen": "r"}, Path(tmp), "rama", {})
+            sha = "a" * 40
+
+            def sh(*args, **kwargs):
+                llamadas.append(args)
+                if args[:3] == ("git", "rev-parse", "HEAD"):
+                    return sha
+                if args[:3] == ("gh", "pr", "create"):
+                    return "https://pr"
+                return ""
+
+            with mock.patch.object(d, "sh", sh):
+                v, url = d.publicar_pr_abierto(
+                    {"clave": "ARQ-9", "tipo": "Tarea", "resumen": "r"}, Path(tmp), "rama",
+                    {"veredicto": "APROBADO", "resumen": "Sin hallazgos."},
+                )
             self.assertEqual(url, "https://pr")
-            self.assertFalse(any("merge" in x for a in llamadas for x in a))
+            comentario = next(a for a in llamadas if a[:3] == ("gh", "pr", "comment"))
+            body = comentario[comentario.index("--body") + 1]
+            self.assertIn(f"<!-- revision-opencode sha={sha} -->", body)
+            self.assertIn("Veredicto: APROBADO", body)
