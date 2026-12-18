@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from scripts.poc.arq191_codex_guard import GuardError
+from scripts.poc.arq191_codex_guard import BudgetGuard, GuardError
 from scripts.poc.arq191_codex_probe import AppServerProbe, run_probe
 from scripts.poc import arq191_codex_probe as probe_module
 
@@ -213,6 +213,45 @@ def fake_canary(monkeypatch, events):
     for event in events:
         p.process.stdout.add(event)
     return p, sent
+
+
+@pytest.mark.parametrize("jsonrpc", [None, "2.0"])
+def test_bounded_turn_accepts_codex_notifications_without_jsonrpc(monkeypatch, jsonrpc):
+    p = AppServerProbe(FakeProcess())
+    p.next_id = 5
+    sent = []
+    monkeypatch.setattr(p, "_send", sent.append)
+    started = {"method": "turn/started", "params": {
+        "threadId": "th", "turn": {"id": "tu", "status": "inProgress"}}}
+    usage = {"method": "thread/tokenUsage/updated", "params": {
+        "threadId": "th", "turnId": "tu", "tokenUsage": {"total": {
+            "inputTokens": 2, "cachedInputTokens": 0, "outputTokens": 1,
+            "reasoningOutputTokens": 0, "totalTokens": 3}}}}
+    completed = terminal(thread="th", turn="tu", status="completed")
+    if jsonrpc is not None:
+        started["jsonrpc"] = jsonrpc
+        usage["jsonrpc"] = jsonrpc
+        completed["jsonrpc"] = jsonrpc
+    for event in [
+        {"jsonrpc": "2.0", "id": 5, "result": {"turn": {"id": "tu"}}},
+        started, usage, completed,
+    ]:
+        p.process.stdout.add(event)
+
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+
+    assert result["status"] == "completed"
+    assert result["usage"].total == 3
+    assert sent[0]["method"] == "turn/start"
+
+
+def test_bounded_turn_rejects_invalid_jsonrpc_version(monkeypatch):
+    p = AppServerProbe(FakeProcess())
+    monkeypatch.setattr(p, "_send", lambda _message: None)
+    p.process.stdout.add({"jsonrpc": "1.0", "method": "server/ready", "params": {}})
+
+    with pytest.raises(GuardError, match="malformed JSON-RPC"):
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
 
 
 @pytest.mark.parametrize("reverse", [True, False])

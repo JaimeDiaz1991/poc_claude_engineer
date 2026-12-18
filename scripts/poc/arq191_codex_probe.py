@@ -196,7 +196,8 @@ class AppServerProbe:
                 message = json.loads(line)
             except (TypeError, json.JSONDecodeError) as exc:
                 raise GuardError("non-JSON data during turn") from exc
-            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            if (not isinstance(message, dict)
+                    or ("jsonrpc" in message and message["jsonrpc"] != "2.0")):
                 raise GuardError("malformed JSON-RPC message during turn")
 
             if "method" in message:
