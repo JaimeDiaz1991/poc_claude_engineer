@@ -36,6 +36,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
+import traza as traza_ticket  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
@@ -405,6 +406,16 @@ _cache: dict = {"t": 0.0, "tickets": [], "consumo": "", "freno": ""}
 _cerrojo = threading.Lock()
 
 
+def _etapa_traza(ticket: Optional[str]) -> Optional[str]:
+    """Etapa real (traza ARQ-100) del ticket en curso; None si no hay o no se puede leer."""
+    if not ticket:
+        return None
+    try:
+        return traza_ticket.etapa_actual(traza_ticket.cargar(motor_cola.LOGS, ticket))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
@@ -450,6 +461,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
+        "etapa": _etapa_traza(d["ticket"]),
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
@@ -1011,6 +1023,15 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo, tipo = PAGINA.with_name("manifest.webmanifest").read_bytes(), "application/manifest+json"
         elif ruta in ("/icon-192.png", "/icon-512.png"):
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), "image/png"
+        elif re.fullmatch(r"/traza/[A-Z][A-Z0-9]+-\d+\.json", ruta):
+            try:
+                traza = traza_ticket.cargar(motor_cola.LOGS, ruta[7:-5])
+            except traza_ticket.ErrorTraza:
+                traza = None
+            if traza is None:
+                self.send_error(404)
+                return
+            cuerpo, tipo = json.dumps(traza).encode(), "application/json"
         else:
             self.send_error(404)
             return

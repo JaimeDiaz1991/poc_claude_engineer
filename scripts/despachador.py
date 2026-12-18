@@ -118,6 +118,7 @@ import config_despachador  # noqa: E402
 import validador  # noqa: E402
 import riesgo  # noqa: E402
 import traspasos  # noqa: E402
+import traza as traza_ticket  # noqa: E402
 import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
 import estimar_talla  # noqa: E402
@@ -4203,7 +4204,8 @@ def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
             "description": f"{t['clave']}: {t['resumen']}"})
     jira("issue", "edit", t["clave"], "--fix-version", nombre, "--no-input")
     jira("issue", "move", t["clave"], T_LISTO)
-    comentar_info(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}" + (f"\nWeb: {p.web}" if p.web else ""))
+    comentar_info(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}" + (f"\nWeb: {p.web}" if p.web else "")
+                  + f"\nTraza: python3 scripts/traza.py ver {t['clave']}")
 
 
 def debe_devolver(e: Exception) -> bool:
@@ -4696,6 +4698,31 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
     return 0, False
 
 
+def _traza(t: dict, etapa: str, **datos) -> None:
+    """ARQ-100: anota la etapa del ticket; la traza es auxiliar y nunca rompe el flujo."""
+    try:
+        previa = traza_ticket.cargar(LOGS, t["clave"])
+        if previa and traza_ticket.debe_saltar(previa, etapa):
+            return  # etapa ya superada en una ejecución anterior: no se retrocede
+        traza_ticket.avanzar(LOGS, t["clave"], etapa, **datos)
+    except Exception as e:  # noqa: BLE001
+        log(f"Traza de {t.get('clave')} no actualizada ({etapa}): {e}")
+
+
+def _traza_iniciar(t: dict) -> Optional[dict]:
+    """Conserva la traza previa si es válida y no está desplegada (reanudación); si no, la reinicia.
+    Devuelve la traza previa conservada o None."""
+    try:
+        previa = traza_ticket.cargar(LOGS, t["clave"])
+        if previa and previa.get("ticket") == t["clave"] and previa["etapa"] != "desplegado":
+            log(f"{t['clave']}: reanudando en la etapa {previa['etapa']}")
+            return previa
+        traza_ticket.avanzar(LOGS, t["clave"], "refinado", reiniciar=True, execution_id=t.get("execution_id"))
+    except Exception as e:  # noqa: BLE001
+        log(f"Traza de {t['clave']} no iniciada: {e}")
+    return None
+
+
 def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[dict]) -> tuple[int, bool]:
     """Un ticket de principio a fin. Devuelve (código de salida, ¿se puede encadenar otro?)."""
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
@@ -4716,20 +4743,33 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         return 1, False
     anotar_presupuesto(t)
     _marca("bloqueado", "", t["clave"])
+    previa = _traza_iniciar(t)
     final, verificado, fallo = "fallo", False, ""
     try:
         if t.get("sin_spec"):
             raise RuntimeError(f"Tiene «{ETIQUETA_SPEC_OK}» pero no hay criterios de aceptación ni en la "
                                f"descripción ni en un comentario «{MARCA_SPEC}».")
-        ruta, rama = preparar_worktree(t)
-        t["rama"] = rama
-        exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
-        datos = lanzar_agente(t, ruta, resultado, log_agente)
-        verificar_con_correccion(t, ruta)
-        verificado = True
-        validar_con_correccion(t, ruta)
-        version, url_pr = publicar(t, ruta, rama, datos)
+        # en_pr se anota tras publicar (PR fusionado y desplegado): solo falta cerrar en Jira
+        if previa and traza_ticket.debe_saltar(previa, "validando") and previa.get("pr_url") \
+                and str(previa.get("despliegue", "")).startswith("v"):
+            version, url_pr = previa["despliegue"][1:], previa["pr_url"]
+            log(f"{t['clave']}: PR ya publicado en la traza; salto agente, verificación y publicación")
+            verificado = True
+        else:
+            ruta, rama = preparar_worktree(t)
+            t["rama"] = rama
+            exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
+            _traza(t, "planificado")
+            _traza(t, "construyendo")
+            datos = lanzar_agente(t, ruta, resultado, log_agente)
+            verificar_con_correccion(t, ruta)
+            verificado = True
+            _traza(t, "validando")
+            validar_con_correccion(t, ruta)
+            version, url_pr = publicar(t, ruta, rama, datos)
+            _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}")
         cerrar_en_jira(t, version, url_pr)
+        _traza(t, "desplegado", despliegue=f"v{version}")
         final = "ok"
         _marca("hecho", f"v{version} {url_pr}", t["clave"])
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
