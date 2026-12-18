@@ -265,6 +265,14 @@ class AppServerProbe:
                             or not isinstance(status.get("type"), str)):
                         raise GuardError("thread status for unknown thread or malformed")
                     continue
+                if method == "thread/settings/updated":
+                    settings = params.get("threadSettings")
+                    if (params.get("threadId") != thread_id or not isinstance(settings, dict)):
+                        raise GuardError("thread settings for unknown thread or malformed")
+                    if protocol is None:
+                        # This notification updates settings for subsequent turns; the
+                        # active turn has its own validated sandboxPolicy in turn/start.
+                        continue
                 if (method in {"item/started", "item/completed"}
                         and params.get("threadId") == thread_id and not params.get("turnId")):
                     continue
