@@ -78,6 +78,47 @@ def test_validar_aislado_y_guarda_escenarios(entorno):
     assert d.leer_consumo(d.CONSUMO)[-1]["validacion"] == "ok"
 
 
+def test_tope_del_validador_es_independiente_del_restante_del_ticket(entorno, monkeypatch):
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    visto = {}
+    real = subprocess.run
+
+    def correr(args, **kw):
+        if args[0] != "claude":
+            return real(args, **kw)
+        visto["args"] = args
+        resultado = Path(args[args.index("--add-dir") + 1]) / "resultado.json"
+        resultado.write_text(json.dumps({"escenarios": [{**ESC, "pasa": True}]}))
+        return subprocess.CompletedProcess(args, 0)
+
+    with mock.patch.object(d, "tope_restante", return_value=0.09) as restante, \
+            mock.patch.object(d.subprocess, "run", side_effect=correr):
+        assert d.validar(ticket(), entorno, "HEAD") == ("ok", [])
+    assert visto["args"][visto["args"].index("--max-budget-usd") + 1] == "0.40"
+    restante.assert_not_called()
+
+
+@pytest.mark.parametrize("resultado", [
+    {"api_error": "error_max_budget_usd"},
+    {"subtype": "error_max_budget_usd"},
+    {"terminal_reason": "budget_exhausted"},
+])
+def test_agotamiento_del_presupuesto_tiene_motivo_explicito(entorno, monkeypatch, resultado):
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    real = subprocess.run
+
+    def correr(args, **kw):
+        if args[0] == "claude":
+            kw["stdout"].write(json.dumps(resultado))
+            return subprocess.CompletedProcess(args, 1)
+        return real(args, **kw)
+
+    t = ticket()
+    with mock.patch.object(d.subprocess, "run", side_effect=correr):
+        assert d.validar(t, entorno, "HEAD") == ("error", [])
+    assert "el validador se quedó sin presupuesto (tope 0.40 $eq)" in t["validacion_nota"]
+
+
 def test_sin_criterios_no_lanza_claude(entorno):
     with mock.patch.object(d.subprocess, "run", side_effect=AssertionError):
         assert d.validar(ticket(descripcion="vago"), entorno, "abc") == ("ok", [])

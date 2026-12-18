@@ -3536,12 +3536,11 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         anotar_consumo(CONSUMO, {**registro, "validacion": "sin_criterios"})
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
-    talla = t.get("talla") or TALLAS["talla-m"]
     temporales, salida_json = [], {}
     estado, fallidos, motivo = "error", [], ""
     try:
         if not con_opencode:
-            tope = min(tope_restante(t, talla, leer_consumo(CONSUMO)), TOPE_VALIDACION)
+            tope = TOPE_VALIDACION
         temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
         copia = validador.preparar_copia(ruta, sha, temporales[0])
         resultado = temporales[1] / "resultado.json"
@@ -3572,6 +3571,10 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                     cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
                     env=entorno_agente(os.environ))
             salida_json = leer_salida_claude(log_agente)
+            if (salida_json.get("api_error") == "error_max_budget_usd"
+                    or salida_json.get("subtype") == "error_max_budget_usd"
+                    or salida_json.get("terminal_reason") == "budget_exhausted"):
+                raise RuntimeError(f"el validador se quedó sin presupuesto (tope {tope:.2f} $eq)")
             if salida_json.get("api_error") != "usage_limit_reached":
                 if r.returncode != 0:
                     raise RuntimeError(f"el validador terminó con código {r.returncode}")
