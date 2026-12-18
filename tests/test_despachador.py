@@ -1268,6 +1268,42 @@ class TestRutasPorEntorno(unittest.TestCase):
             sh.assert_called_once_with("git", "worktree", "prune", cwd=repo, timeout=60)
             d._RAICES_WORKTREES_INICIADAS.clear()
 
+    def test_repara_permisos_de_raiz_worktrees_del_usuario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp) / "worktrees"
+            raiz.mkdir(mode=0o755)
+            raiz.chmod(0o755)
+
+            d._asegurar_directorio_worktrees(raiz)
+
+            self.assertEqual(raiz.stat().st_mode & 0o777, 0o700)
+
+    def test_rechaza_raiz_worktrees_ajena_sin_cambiar_permisos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp) / "worktrees"
+            raiz.mkdir(mode=0o755)
+            raiz.chmod(0o755)
+            uid_actual = os.getuid()
+
+            with mock.patch.object(d.os, "getuid", return_value=uid_actual + 1):
+                with self.assertRaisesRegex(RuntimeError, "pertenecer al usuario"):
+                    d._asegurar_directorio_worktrees(raiz)
+
+            self.assertEqual(raiz.stat().st_mode & 0o777, 0o755)
+
+    def test_rechaza_raiz_worktrees_que_es_enlace_simbolico(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destino = Path(tmp) / "datos"
+            destino.mkdir()
+            destino.chmod(0o755)
+            raiz = Path(tmp) / "worktrees"
+            raiz.symlink_to(destino, target_is_directory=True)
+
+            with self.assertRaisesRegex(RuntimeError, "enlace simbólico"):
+                d._asegurar_directorio_worktrees(raiz)
+
+            self.assertEqual(destino.stat().st_mode & 0o777, 0o755)
+
     def test_poda_referencias_huerfanas_y_conserva_ramas_y_commits(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"

@@ -97,6 +97,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -2467,8 +2468,22 @@ def _asegurar_directorio_worktrees(ruta: Path) -> None:
     if ruta.is_symlink():
         raise RuntimeError(f"la ruta dedicada de worktrees es un enlace simbólico: {ruta}")
     ruta.mkdir(mode=0o700, parents=True, exist_ok=True)
-    estado = ruta.stat()
-    if estado.st_uid != os.getuid() or estado.st_mode & 0o077:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(ruta, flags)
+    except OSError as e:
+        raise RuntimeError(f"la ruta dedicada de worktrees debe ser un directorio seguro: {ruta}") from e
+    try:
+        estado = os.fstat(descriptor)
+        if not stat.S_ISDIR(estado.st_mode) or estado.st_uid != os.getuid():
+            raise RuntimeError(f"la ruta dedicada de worktrees debe pertenecer al usuario y tener permisos 0700: {ruta}")
+        if stat.S_IMODE(estado.st_mode) != 0o700:
+            os.fchmod(descriptor, 0o700)
+    finally:
+        os.close(descriptor)
+    estado = ruta.lstat()
+    if ruta.is_symlink() or not stat.S_ISDIR(estado.st_mode) or estado.st_uid != os.getuid() \
+            or stat.S_IMODE(estado.st_mode) != 0o700:
         raise RuntimeError(f"la ruta dedicada de worktrees debe pertenecer al usuario y tener permisos 0700: {ruta}")
 
 
