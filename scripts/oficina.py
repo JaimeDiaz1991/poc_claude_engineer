@@ -178,10 +178,12 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
         conf = next((m.group(1) for e in etiquetas if (m := RE_TALLA.match(e))), None)
         prop = next((e.rsplit("-", 1)[-1] for e in etiquetas if e.startswith("talla-propuesta-")), None)
         bloqueantes = []
-        for l in f.get("issuelinks") or []:
+        # ARQ-223: jira-cli (`--raw`) usa issueLinks/issueType y el estado anidado trae solo el nombre.
+        for l in f.get("issuelinks") or f.get("issueLinks") or []:
             ing = l.get("inwardIssue")
-            if ing and "blocked by" in (l.get("type") or {}).get("inward", "") and \
-                    ing.get("fields", {}).get("status", {}).get("statusCategory", {}).get("key") != "done":
+            est = (ing or {}).get("fields", {}).get("status", {})
+            hecho = (est.get("statusCategory") or {}).get("key") == "done" or ESTADOS.get(est.get("name", "")) == "hecho"
+            if ing and "blocked by" in (l.get("type") or {}).get("inward", "") and not hecho:
                 bloqueantes.append(ing.get("key"))
         clave = it.get("key")
         citadas = []
@@ -191,6 +193,7 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
         motivo, desde = _bloqueo((f.get("comment") or {}).get("comments") or [])
         salida.append({"clave": clave, "resumen": f.get("summary", ""), "estado": estado,
                        "bloqueado": "bloqueado" in etiquetas, "etiquetas": etiquetas,
+                       "epica": (f.get("issuetype") or f.get("issueType") or {}).get("name") == "Epic",
                        "talla": (conf or prop or "").upper() or None, "talla_propuesta": conf is None and prop is not None,
                        "riesgo": next((e[7:] for e in etiquetas if e.startswith("riesgo-")), None),
                        "apto_opencode": motor_cola.apto_opencode(etiquetas, f.get("description")),
@@ -264,7 +267,7 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
     if pend:
         return "depende de " + ", ".join(pend)
     if "talla-xl" in et:
-        return "XL por partir"
+        return "XL ya dividida" if "dividido" in et else "XL por partir"
     if t.get("talla_propuesta"):
         return f"propuesta {t['talla']}?, sin confirmar"
     if not t.get("talla"):
@@ -279,7 +282,8 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     ahora = ahora or dt.datetime.now()
     presupuesto = presupuesto or d.Presupuesto()
     local = motor == "opencode"
-    orden = sorted((t for t in tickets if t["estado"] == "por_hacer"),
+    # ARQ-223: como el despachador (ARQ-174), las épicas nunca entran en la cola.
+    orden = sorted((t for t in tickets if t["estado"] == "por_hacer" and not t.get("epica")),
                    key=lambda t: (PRIORIDADES.get(t.get("prioridad"), 2), t["creado"]))
     esperando, candidatos = [], []
     consultados = 0
@@ -361,12 +365,14 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
 
 def atencion(tickets: list[dict]) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
-    vivos = [t for t in tickets if t["estado"] != "hecho"]
+    # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
+    vivos = [t for t in tickets if t["estado"] != "hecho" and not t.get("epica")]
     bloq = [{"clave": t["clave"], "resumen": t["resumen"], "motivo": t.get("motivo_bloqueo", ""),
              "desde": t.get("bloqueado_desde", "")} for t in vivos if t["bloqueado"]]
     tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
               for t in vivos if t.get("talla_propuesta")]
-    xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos if "talla-xl" in (t.get("etiquetas") or [])]
+    xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos
+          if "talla-xl" in (t.get("etiquetas") or []) and "dividido" not in (t.get("etiquetas") or [])]
     humanos = [{"clave": t["clave"], "resumen": t["resumen"], "riesgo": t.get("riesgo")}
                for t in vivos if "revision-humana" in (t.get("etiquetas") or [])]
     return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos,
