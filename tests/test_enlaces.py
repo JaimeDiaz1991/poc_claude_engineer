@@ -54,6 +54,28 @@ def test_claves_citadas_como_dependencia():
     assert d.claves_citadas_como_dependencia(txt, "BOLO-1") == ["CONV-14", "ARQ-7"]
 
 
+def test_claves_citadas_ignora_menciones_contextuales_y_epica():
+    casos = [
+        ("ARQ-152", "BOLO-167: borró la rama remota un minuto después de que Jaime empujara el cambio."),
+        ("BOLO-145", "Épica BOLO-143. Depende de Venta 1."),
+        ("BOLO-153", "Épica BOLO-143. Depende de Venta 1."),
+    ]
+    for ticket, descripcion in casos:
+        assert d.claves_citadas_como_dependencia(descripcion) == [], ticket
+
+
+def test_claves_citadas_extrae_solo_dependencias_inmediatas_y_listas():
+    txt = "Depende de BOLO-144.\n"
+    txt += "bloqueado por ARQ-17 y ARQ-18.\n"
+    txt += "Depends on CONV-14.\n"
+    txt += "Después de BOLO-20, se documentó ARQ-999.\n"
+    txt += "requires CONV-15, CONV-16.\n"
+    txt += "La épica BOLO-143 se cita antes: requiere CONV-15."
+    assert d.claves_citadas_como_dependencia(txt) == [
+        "BOLO-144", "ARQ-17", "ARQ-18", "CONV-14", "BOLO-20", "CONV-15", "CONV-16",
+    ]
+
+
 def test_claves_citadas_acepta_descripcion_adf():
     # ARQ-139: la API v3 devuelve la descripción como ADF (dict), no como texto
     adf = {"type": "doc", "version": 1, "content": [
@@ -80,6 +102,25 @@ def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
     monkeypatch.setattr(d, "api", api)
     assert d.siguiente_ticket()["clave"] == "ARQ-29"
     assert "BOLO-157←ARQ-9" in capsys.readouterr().out
+
+
+def test_siguiente_ticket_ignora_epica_padre_citada_en_descripcion(monkeypatch):
+    llamadas = []
+
+    def api(metodo, ruta, cuerpo=None, params=None):
+        llamadas.append(ruta)
+        if ruta.endswith("/search/jql"):
+            return {"issues": [{"key": "BOLO-145", "fields": {
+                "parent": {"key": "BOLO-143"}, "labels": ["talla-s"],
+                "description": "Épica BOLO-143. Depende de Venta 1."}}]}
+        if ruta.endswith("/BOLO-143"):
+            return {"fields": {"status": {"statusCategory": {"key": "new"}}}}
+        return {"fields": {"summary": "x", "issuetype": {"name": "Tarea"},
+                            "comment": {"comments": []}}}
+
+    monkeypatch.setattr(d, "api", api)
+    assert d.siguiente_ticket()["clave"] == "BOLO-145"
+    assert not any(ruta.endswith("/BOLO-143") for ruta in llamadas)
 
 
 # ARQ-142: ventanas reales de /usage

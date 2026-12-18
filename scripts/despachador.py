@@ -1891,7 +1891,13 @@ def bloqueantes_pendientes(enlaces) -> list[str]:
 
 
 RE_CLAVE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
-RE_DEPENDENCIA = re.compile(r"depend|bloquead|requiere|necesita|despu[eé]s de|blocked|requires|needs|after", re.I)
+RE_DEPENDENCIA = re.compile(
+    r"\b(?:depende\s+de|bloquead[oa]s?\s+por|requiere|tras|despu[eé]s\s+de|"
+    r"blocked\s+by|depends\s+on|requires|needs|after)\b\s*[:\-]?\s*", re.I
+)
+RE_LISTA_DEPENDENCIAS = re.compile(
+    rf"{RE_CLAVE.pattern}(?:(?:\s*,\s*|\s+(?:y|and)\s+){RE_CLAVE.pattern})*", re.I
+)
 
 
 def texto_de_descripcion(descripcion) -> str:
@@ -1921,14 +1927,15 @@ def texto_de_descripcion(descripcion) -> str:
 
 
 def claves_citadas_como_dependencia(descripcion, propia: str = "") -> list[str]:
-    """ARQ-118: claves de otros tickets citadas en líneas que expresan dependencia («depende de
-    CONV-14», «bloqueado por…») aunque no haya enlace «is blocked by» en Jira."""
+    """ARQ-118/175: extrae solo claves inmediatamente tras expresiones de dependencia textual."""
     claves: list[str] = []
     for linea in texto_de_descripcion(descripcion).splitlines():
-        if RE_DEPENDENCIA.search(linea):
-            for k in RE_CLAVE.findall(linea):
-                if k != propia and k not in claves:
-                    claves.append(k)
+        for expresion in RE_DEPENDENCIA.finditer(linea):
+            lista = RE_LISTA_DEPENDENCIAS.match(linea, expresion.end())
+            if lista:
+                for k in RE_CLAVE.findall(lista.group(0)):
+                    if k != propia and k not in claves:
+                        claves.append(k)
     return claves
 
 
