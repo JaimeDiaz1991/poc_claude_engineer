@@ -1493,6 +1493,28 @@ def id_de_run(link: str) -> str:
     return m.group(1) if m else ""
 
 
+def _recuperar_check_ausente(url_pr: str, cwd: Path, ejecutar: Callable) -> bool:
+    """ARQ-124: el check requerido no aparece. Comprueba `mergeable` y, si no hay conflicto, cierra y
+    reabre el PR (evento `reopened`) para que Actions lo vuelva a evaluar. Devuelve True si lo reabrió.
+    Con conflicto (GitHub no lanza workflows) o si falla algo, devuelve False y se bloquea como antes.
+    Nunca fusiona: la espera de checks sigue siendo la misma."""
+    c, salida, error = ejecutar("gh", "pr", "view", url_pr, "--json", "mergeable", cwd=cwd)
+    datos = _leer_json(c, salida, error, "mergeable")
+    if isinstance(datos, dict) and datos.get("mergeable") == "CONFLICTING":
+        log(f"{url_pr} tiene conflicto con main: GitHub no lanza los workflows; no se reintenta.")
+        return False
+    codigo, _, error = ejecutar("gh", "pr", "close", url_pr, cwd=cwd)
+    if codigo != 0:
+        log(f"No pude cerrar {url_pr} para recuperar el CI: {error[-200:]}")
+        return False
+    codigo, _, error = ejecutar("gh", "pr", "reopen", url_pr, cwd=cwd)
+    if codigo != 0:
+        log(f"No pude reabrir {url_pr}: {error[-200:]}")
+        return False
+    log(f"El check no aparecía en {url_pr}: PR cerrado y reabierto una vez para relanzar el CI.")
+    return True
+
+
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
                    dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                    requeridos=CHECKS_REQUERIDOS,
@@ -1518,6 +1540,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     inicio = reloj()
     fusionado_por_mi = False
     relanzado = False       # ¿ya se relanzó revision-claude?
+    recuperado = False      # ARQ-124: ¿ya se intentó recuperar el check ausente?
+    inicio_recuperacion = 0.0
     inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
@@ -1562,9 +1586,17 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
             if resultado == "ok" and al_pasar_checks and not fusionado_por_mi:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
-            if ausentes and transcurrido > ESPERA_APARICION_CHECKS:
+            if ausentes and transcurrido - inicio_recuperacion > ESPERA_APARICION_CHECKS:
+                if not recuperado:
+                    # ARQ-124: un único intento de recuperación antes de bloquear (nunca fusiona sin tests)
+                    recuperado, inicio_recuperacion = True, transcurrido
+                    if _recuperar_check_ausente(url_pr, cwd, ejecutar):
+                        dormir(INTERVALO_SONDEO)
+                        continue
                 raise ErrorFusion(f"El CI no arrancó: no aparece el check {', '.join(ausentes)} "
-                                  f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min.")
+                                  f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min"
+                                  f"{' y un intento de recuperación' if recuperado else ''}"
+                                  f".")
         if transcurrido > TIEMPO_MAX_FUSION:
             raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando a que "
                               f"se fusione {url_pr}.")
@@ -3552,10 +3584,30 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
         log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
 
 
+def integrar_main(ruta: Path) -> None:
+    """ARQ-124: antes de abrir el PR, la rama debe contener main (un PR con conflicto no lanza el CI).
+    Si ya lo contiene no hace nada; si no, fusiona origin/main; con conflicto aborta y lanza RuntimeError."""
+    sh("git", "-c", "gc.auto=0", "fetch", "origin", "main", cwd=ruta, timeout=300)
+    try:
+        sh("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=ruta)
+        return
+    except Exception:
+        pass
+    try:
+        sh("git", "merge", "--no-edit", "origin/main", cwd=ruta)
+    except Exception as error:
+        try:
+            sh("git", "merge", "--abort", cwd=ruta)
+        except Exception:
+            pass
+        raise RuntimeError(f"la rama no integra con main (conflicto de merge): {error}") from error
+
+
 def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     """Camino de opencode: publica el PR y ata el fallback de revisión a su SHA actual."""
     if datos.get("veredicto") != "APROBADO":
         raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
+    integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
@@ -4063,6 +4115,7 @@ def esperar_humano(t: dict, aviso: str) -> None:
 
 
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
+    integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")

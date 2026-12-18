@@ -305,6 +305,44 @@ class TestEsperarFusion(unittest.TestCase):
         self.assertGreater(reloj.t, d.ESPERA_APARICION_CHECKS)
         self.assertLess(reloj.t, d.TIEMPO_MAX_FUSION)
 
+    def _ejecutor_ci(self, mergeable="MERGEABLE", aparece_tras_reabrir=False):  # ARQ-124
+        base = EjecutorFalso(["OPEN"], [SIN_CHECKS])
+        estado = {"reabierto": False}
+
+        def ej(*args, cwd=None, timeout=None):
+            if args[:3] == ("gh", "pr", "view") and args[-1] == "mergeable":
+                base.llamadas.append(args)
+                return 0, json.dumps({"mergeable": mergeable}), ""
+            if args[:3] == ("gh", "pr", "reopen"):
+                estado["reabierto"] = True
+            if args[:3] == ("gh", "pr", "view") and estado["reabierto"] and aparece_tras_reabrir:
+                base.llamadas.append(args)
+                return 0, json.dumps({"state": "MERGED", "mergedAt": "2026-12-01T10:05:00Z",
+                                      "mergeCommit": {"oid": SHA_MERGE}}), ""
+            return base(*args, cwd=cwd, timeout=timeout)
+        ej.llamadas = base.llamadas
+        return ej
+
+    def test_sin_check_se_recupera_una_vez_cerrando_y_reabriendo(self):  # ARQ-124
+        ej = self._ejecutor_ci(aparece_tras_reabrir=True)
+        sha, _ = self.esperar(ej)
+        self.assertEqual(sha, SHA_MERGE)
+        self.assertEqual(sum(1 for a in ej.llamadas if a[:3] == ("gh", "pr", "close")), 1)
+        self.assertEqual(sum(1 for a in ej.llamadas if a[:3] == ("gh", "pr", "reopen")), 1)
+
+    def test_sin_check_tras_recuperar_bloquea_sin_fusionar(self):  # ARQ-124
+        ej = self._ejecutor_ci()
+        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó.*recuperación"):
+            self.esperar(ej)
+        self.assertEqual(sum(1 for a in ej.llamadas if a[:3] == ("gh", "pr", "reopen")), 1)
+        self.assertFalse([a for a in ej.llamadas if a[:3] == ("gh", "pr", "merge")])
+
+    def test_sin_check_con_conflicto_no_reabre(self):  # ARQ-124
+        ej = self._ejecutor_ci(mergeable="CONFLICTING")
+        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó"):
+            self.esperar(ej)
+        self.assertFalse([a for a in ej.llamadas if a[:3] in (("gh", "pr", "close"), ("gh", "pr", "reopen"))])
+
     def test_pending_eterno_timeout(self):
         ej = EjecutorFalso(["OPEN"], [checks_json(check("pending"), codigo=8)])
         reloj = Reloj()
