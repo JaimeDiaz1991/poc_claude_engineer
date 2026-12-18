@@ -167,7 +167,7 @@ Antes de abrir el PR, un validador independiente del motor elegido comprueba la 
 
 ## Fallback de revisión local (ARQ-184)
 
-Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, verifica el comentario local de OpenCode asociado al SHA actual del PR. Solo acepta el comentario del propietario del repositorio con una única línea `Veredicto: APROBADO`; un autor ajeno, SHA distinto, veredicto `CAMBIOS NECESARIOS` o comentario ausente mantiene el check en rojo. El workflow descarga el verificador desde el commit base y consulta la API de GitHub: no ejecuta código del PR. El despachador publica el comentario tras abrir el PR y activa auto-merge mediante la puerta normal, que sigue esperando todos los checks requeridos.
+Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, verifica el comentario local de OpenCode más reciente asociado al SHA actual del PR, ordenado por `created_at`. Solo acepta el comentario del propietario del repositorio si contiene exactamente una línea de veredicto `Veredicto: APROBADO`; el resto del comentario puede incluir el resumen. Un autor ajeno, SHA distinto, veredicto `CAMBIOS NECESARIOS` o comentario ausente mantiene el check en rojo. El workflow descarga el verificador desde el commit base y consulta la API de GitHub: no ejecuta código del PR. El despachador publica el comentario tras abrir el PR y activa auto-merge mediante la puerta normal, que sigue esperando todos los checks requeridos.
 
 ## Retrospectiva de fallos (ARQ-98)
 

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 
 
@@ -37,10 +38,20 @@ def evaluar_comentarios(comentarios: Iterable[dict], propietario: str, sha_actua
             continue
         marcas = list(_MARCA.finditer(cuerpo))
         if marcas:
-            candidatos.append((marcas, cuerpo))
+            creado = comentario.get("created_at")
+            if not isinstance(creado, str):
+                return "", "el comentario local no tiene fecha válida"
+            try:
+                fecha = datetime.fromisoformat(creado.replace("Z", "+00:00"))
+                if fecha.tzinfo is None:
+                    return "", "el comentario local no tiene fecha válida"
+                fecha = fecha.astimezone(timezone.utc)
+            except ValueError:
+                return "", "el comentario local no tiene fecha válida"
+            candidatos.append((fecha, marcas, cuerpo))
     if not candidatos:
         return "", "no hay comentario de revisión local del propietario"
-    marcas, cuerpo = candidatos[-1]
+    _, marcas, cuerpo = max(candidatos, key=lambda candidato: candidato[0])
     if len(marcas) != 1 or marcas[0].group(1) != sha_actual:
         return "", "el comentario local no corresponde al SHA actual"
     veredictos = _VEREDICTO.findall(cuerpo)

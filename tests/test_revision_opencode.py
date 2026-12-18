@@ -22,10 +22,11 @@ OTRO_SHA = "b" * 40
 OWNER = "JaimeDiaz1991"
 
 
-def comentario(usuario=OWNER, sha=SHA, veredicto="APROBADO"):
+def comentario(usuario=OWNER, sha=SHA, veredicto="APROBADO", creado="2026-12-18T10:00:00Z"):
     return {
         "user": {"login": usuario},
         "body": f"<!-- revision-opencode sha={sha} -->\nVeredicto: {veredicto}\n\nHallazgos locales.",
+        "created_at": creado,
     }
 
 
@@ -43,9 +44,20 @@ def test_rechaza_autor_ajeno_sha_viejo_o_sin_comentario():
 
 def test_ultimo_veredicto_del_propietario_para_el_sha_prevalece():
     veredicto, _ = evaluar_comentarios(
-        [comentario(veredicto="APROBADO"), comentario(veredicto="CAMBIOS NECESARIOS")], OWNER, SHA
+        [
+            comentario(veredicto="CAMBIOS NECESARIOS", creado="2026-12-18T11:00:00Z"),
+            comentario(veredicto="APROBADO", creado="2026-12-18T10:00:00Z"),
+        ],
+        OWNER,
+        SHA,
     )
     assert veredicto == "CAMBIOS NECESARIOS"
+
+
+def test_rechaza_comentario_local_sin_fecha():
+    candidato = comentario()
+    del candidato["created_at"]
+    assert evaluar_comentarios([candidato], OWNER, SHA) == ("", "el comentario local no tiene fecha válida")
 
 
 def test_rechaza_veredictos_duplicados_o_no_reconocidos():
