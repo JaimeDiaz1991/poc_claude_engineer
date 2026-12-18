@@ -31,6 +31,7 @@ KNOWN_NON_ACCOUNTING_EVENTS = {
     "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
     "mcpServer/startupStatus/updated",
     "thread/status/changed",
+    "thread/readState/changed",
     "thread/settings/updated",
     "warning",
     "account/updated", "account/rateLimits/updated",

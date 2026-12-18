@@ -62,6 +62,20 @@ class FakeStdin:
                                                          "approvalPolicy": "never",
                                                          "sandboxPolicy": policy,
                                                      }}})
+            if self.process.mode in ("init-events", "malformed-read-state",
+                                     "malformed-read-state-revision",
+                                     "malformed-read-state-position"):
+                read_state = {"firstUnread": None, "revision": "fixture-1"}
+                if self.process.mode == "malformed-read-state-revision":
+                    read_state["revision"] = ""
+                if self.process.mode == "malformed-read-state-position":
+                    read_state["firstUnread"] = "invalid"
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "thread/readState/changed",
+                                          "params": {
+                                              "threadId": ("other-thread" if self.process.mode == "malformed-read-state"
+                                                           else "thread-1"),
+                                              "readState": read_state,
+                                          }})
             if self.process.mode == "init-events":
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "item/plan/delta",
                                           "params": {"delta": "plan de inicialización"}})
@@ -206,6 +220,22 @@ def test_codex_rejects_thread_settings_for_unknown_thread(tmp_path):
     assert resultado.estado == "error"
     assert "thread settings for unknown thread" in resultado.error
     assert resultado.coste_usd is None
+    assert not (tmp_path / "resultado.json").exists()
+
+
+def test_codex_rejects_read_state_for_unknown_thread(tmp_path):
+    for mode in ("malformed-read-state", "malformed-read-state-revision",
+                 "malformed-read-state-position"):
+        motor, _procesos = adapter(tmp_path, mode)
+
+        resultado = motor.ejecutar(roles=("programador",), prompt="trabaja",
+                                   presupuesto_usd=0.30,
+                                   contexto={"rol": "programador", "cwd": str(tmp_path),
+                                             "resultado": tmp_path / "resultado.json"})
+
+        assert resultado.estado == "error"
+        assert "thread read state for unknown thread or malformed" in resultado.error
+        assert resultado.coste_usd is None
     assert not (tmp_path / "resultado.json").exists()
 
 
