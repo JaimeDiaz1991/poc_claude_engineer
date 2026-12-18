@@ -60,6 +60,11 @@ def test_rechaza_comentario_local_sin_fecha():
     assert evaluar_comentarios([candidato], OWNER, SHA) == ("", "el comentario local no tiene fecha válida")
 
 
+def test_rechaza_fecha_local_sin_zona_horaria():
+    candidato = comentario(creado="2026-12-18T10:00:00")
+    assert evaluar_comentarios([candidato], OWNER, SHA) == ("", "el comentario local no tiene fecha válida")
+
+
 def test_rechaza_veredictos_duplicados_o_no_reconocidos():
     doble = comentario()
     doble["body"] += "\nVeredicto: APROBADO"
