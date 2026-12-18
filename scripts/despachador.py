@@ -123,6 +123,7 @@ import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
 import senales  # noqa: E402
 import motores as contrato_motores  # noqa: E402
+import revision_opencode  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -3220,20 +3221,48 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
 
 
 def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
-    """Camino de opencode (ARQ-35): sube la versión, abre el PR y lo deja SIN fusionar ni auto-merge."""
+    """Camino de opencode: publica el PR y ata el fallback de revisión a su SHA actual."""
+    if datos.get("veredicto") != "APROBADO":
+        raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
+    sha = sh("git", "rev-parse", "HEAD", cwd=ruta).strip()
     cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{datos.get('resumen', '')}\n\n"
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
-              "⚠️ Hecho con opencode (modelo local) sin presupuesto de Claude: "
-              "NO se fusiona solo; lo revisa una persona o Claude.\n\n"
+              "Revisión local OpenCode publicada para el SHA actual. Auto-merge espera los checks "
+              "requeridos y el check `revision-claude`.\n\n"
               "🤖 Desarrollado por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+    comentario = revision_opencode.cuerpo_comentario(datos["veredicto"], sha, str(datos.get("resumen", "")))
+    try:
+        sh("gh", "pr", "comment", url_pr, "--body", comentario, cwd=ruta)
+    except Exception as error:
+        # Claude puede revisar normalmente; si agotó cuota, el fallback falla cerrado sin este comentario.
+        log(f"No pude publicar el comentario de revisión local en {url_pr}: {error}")
     return nueva, url_pr
+
+
+def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str) -> str:
+    """Exige los tests y la revisión remota, incluido el fallback local, antes del merge."""
+    return fusionar_con_puerta(url_pr, ruta, sha, rama,
+                               checks_requeridos=("tests", CHECK_REVISION))
+
+
+def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: str, sha: str) -> str:
+    """Fusiona tras la puerta y reutiliza el ciclo normal de publicación y cierre en Jira."""
+    sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama)
+    try:
+        _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
+        cerrar_en_jira(t, version, url_pr)
+    except ErrorPublicacion:
+        raise
+    except Exception as error:
+        raise ErrorPublicacion(f"v{version} ya está en main, pero falló su publicación: {error}") from error
+    return sha_merge
 
 
 def descartar_opencode(t: dict, motivo: str) -> None:
@@ -3285,11 +3314,35 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
         final = "ok"  # el PR ya existe: un fallo de Jira no debe descartarlo
         try:
             jira("issue", "move", t["clave"], "In Review")
-            comentar(t["clave"], f"🔎 PR abierto con opencode (v{version}), sin auto-merge: {url_pr}\n"
-                                 "Pendiente de revisión por una persona o Claude.")
+            comentar(t["clave"], f"🔎 PR con revisión local opencode (v{version}): {url_pr}\n"
+                                 "Auto-merge espera los checks requeridos; el fallback de revisión solo vale "
+                                 "para el autor del repositorio y el SHA actual.")
         except Exception as e:
             log(f"PR abierto ({url_pr}) pero Jira no se actualizó: {e}")
-        log(f"PR abierto {t['clave']} → {url_pr}")
+        log(f"PR abierto {t['clave']} → {url_pr}; esperando checks para auto-merge")
+        sha_head = sh("git", "rev-parse", "HEAD", cwd=ruta)
+        try:
+            sha_merge = publicar_pr_opencode(t, ruta, rama, version, url_pr, sha_head)
+        except Exception as error:
+            if isinstance(error, ErrorPublicacion):
+                final = "fallo"
+                log(f"PR de opencode fusionado; publicación pendiente: {error}")
+                try:
+                    jira("issue", "move", t["clave"], T_EN_CURSO)
+                    bloquear(t, str(error), log_agente, devolver=False, mover=False)
+                except Exception as jira_error:
+                    log(f"Además falló al bloquear {t['clave']} tras el merge: {jira_error}")
+                return 0
+            # El PR conserva su rama para revisión; los checks y el revisor nunca se saltan.
+            log(f"PR de opencode {url_pr} sigue abierto; auto-merge pendiente: {error}")
+            try:
+                jira("issue", "move", t["clave"], "In Review")
+                comentar(t["clave"], f"⏳ El PR sigue abierto sin fusionar: {url_pr}\n\n{str(error)[:1500]}")
+            except Exception as jira_error:
+                log(f"Además falló al actualizar Jira para {url_pr}: {jira_error}")
+            return 0
+        log(f"PR de opencode fusionado y publicado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
+        return 1
     except Exception as e:
         if isinstance(e, traspasos.ErrorRegistro):
             try:

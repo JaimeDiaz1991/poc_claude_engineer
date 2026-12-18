@@ -27,8 +27,12 @@ def evaluar_comentarios(comentarios: Iterable[dict], propietario: str, sha_actua
     """Devuelve el único veredicto del comentario del propietario para el SHA actual, o un error."""
     candidatos = []
     for comentario in comentarios:
+        if not isinstance(comentario, dict):
+            continue
         autor = (comentario.get("user") or {}).get("login", "")
         cuerpo = comentario.get("body") or ""
+        if not isinstance(autor, str) or not isinstance(cuerpo, str):
+            continue
         if autor.casefold() != propietario.casefold():
             continue
         marcas = list(_MARCA.finditer(cuerpo))
@@ -63,15 +67,19 @@ def comprobar(repo: str, pr: str, propietario: str, sha_evento: str,
               gh_json: Callable = _gh_json) -> tuple[str, str]:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         return "", "repositorio no válido"
-    if not pr.isdigit() or not re.fullmatch(r"[0-9a-f]{40}", sha_evento):
-        return "", "pull request o SHA no válido"
+    if not propietario or not pr.isdigit() or not re.fullmatch(r"[0-9a-f]{40}", sha_evento):
+        return "", "propietario, pull request o SHA no válido"
     base = f"repos/{repo}"
     try:
         pull = gh_json(f"{base}/pulls/{pr}")
-        if (pull.get("head") or {}).get("sha") != sha_evento:
+        if not isinstance(pull, dict) or not isinstance(pull.get("head"), dict):
+            return "", "respuesta de GitHub inválida para el PR"
+        if pull["head"].get("sha") != sha_evento:
             return "", "el SHA del evento ya no es la cabeza actual del PR"
         comentarios = gh_json(f"{base}/issues/{pr}/comments?per_page=100", paginar=True)
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+        if not isinstance(comentarios, list):
+            return "", "respuesta de GitHub inválida para los comentarios del PR"
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError) as error:
         return "", f"no se pudieron consultar los comentarios del PR: {error}"
     return evaluar_comentarios(comentarios, propietario, sha_evento)
 
