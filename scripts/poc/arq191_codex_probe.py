@@ -207,6 +207,34 @@ class AppServerProbe:
                 params = message.get("params")
                 if not isinstance(params, dict):
                     raise GuardError("notification parameters missing")
+                # App-server can flush initialization notifications after thread/start
+                # returns. They carry no turn usage and must not hide a later budget event.
+                if method in {"remoteControl/status/changed", "skills/changed",
+                              "account/updated", "account/rateLimits/updated"}:
+                    continue
+                if method == "warning":
+                    if (params.get("threadId") not in (None, thread_id)
+                            or not isinstance(params.get("message"), str)):
+                        raise GuardError("warning for unknown thread or malformed")
+                    continue
+                if method == "thread/started":
+                    thread = params.get("thread")
+                    if not isinstance(thread, dict) or thread.get("id") != thread_id:
+                        raise GuardError("thread/started for unknown thread")
+                    continue
+                if method == "mcpServer/startupStatus/updated":
+                    if params.get("threadId") not in (None, thread_id):
+                        raise GuardError("MCP startup status for unknown thread")
+                    continue
+                if method == "thread/status/changed":
+                    status = params.get("status")
+                    if (params.get("threadId") != thread_id or not isinstance(status, dict)
+                            or not isinstance(status.get("type"), str)):
+                        raise GuardError("thread status for unknown thread or malformed")
+                    continue
+                if (method in {"item/started", "item/completed"}
+                        and params.get("threadId") == thread_id and not params.get("turnId")):
+                    continue
                 if (protocol is None and params.get("threadId") == thread_id
                         and isinstance(params.get("turnId"), str)):
                     bind_turn(params["turnId"])
