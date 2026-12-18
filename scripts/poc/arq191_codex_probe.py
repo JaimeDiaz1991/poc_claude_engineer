@@ -206,7 +206,10 @@ class AppServerProbe:
         interrupt_id: int | None = None
         interrupt_ack = False
         terminal_status: str | None = None
-        output: list[str] = []
+        output_by_item: dict[str, list[str]] = {}
+        last_output_item_id: str | None = None
+        last_completed_output: str | None = None
+        final_output: str | None = None
 
         def bind_turn(candidate: Any) -> None:
             nonlocal turn_id, protocol
@@ -306,10 +309,29 @@ class AppServerProbe:
                     if params.get("threadId") != thread_id:
                         raise GuardError("agent output for unknown thread")
                     bind_turn(params.get("turnId"))
+                    item_id = params.get("itemId")
                     delta = params.get("delta")
-                    if not isinstance(delta, str):
+                    if not isinstance(item_id, str) or not item_id or not isinstance(delta, str):
                         raise GuardError("agent output delta is malformed")
-                    output.append(delta)
+                    output_by_item.setdefault(item_id, []).append(delta)
+                    last_output_item_id = item_id
+                elif method == "item/completed":
+                    item = params.get("item")
+                    if isinstance(item, dict) and item.get("type") == "agentMessage":
+                        if params.get("threadId") != thread_id:
+                            raise GuardError("agent output for unknown thread")
+                        bind_turn(params.get("turnId"))
+                        item_id = item.get("id")
+                        text = item.get("text")
+                        if not isinstance(item_id, str) or not item_id:
+                            raise GuardError("completed agent message omitted its item id")
+                        if text is not None and not isinstance(text, str):
+                            raise GuardError("completed agent message text is malformed")
+                        completed_text = (text if isinstance(text, str)
+                                          else "".join(output_by_item.get(item_id, [])))
+                        last_completed_output = completed_text
+                        if item.get("phase") == "final_answer":
+                            final_output = completed_text
                 elif method == "thread/tokenUsage/updated":
                     if params.get("threadId") != thread_id:
                         raise GuardError("token usage for unknown thread")
@@ -364,8 +386,11 @@ class AppServerProbe:
                     raise GuardError("turn did not confirm the requested interruption")
                 if not protocol._interrupt_requested and terminal_status != "completed":
                     raise GuardError("turn ended without a requested interruption")
+                final_text = (final_output if final_output is not None else
+                              last_completed_output if last_completed_output is not None else
+                              "".join(output_by_item.get(last_output_item_id or "", [])))
                 return {"thread_id": thread_id, "turn_id": turn_id, "status": terminal_status,
-                        "interrupted": protocol.interrupted, "output": "".join(output),
+                        "interrupted": protocol.interrupted, "output": final_text,
                         "usage": protocol.guard.latest, "cost_usd": protocol.guard.cost}
 
     def close(self) -> None:
