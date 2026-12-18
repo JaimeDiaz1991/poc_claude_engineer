@@ -7,6 +7,7 @@ Sin red: los comandos (`sh`, `sh_resultado`), el reloj y el sueño se inyectan o
 
 import importlib.util
 import json
+import hashlib
 from tests.agente_simulado import completar_fases
 import os
 import re
@@ -1087,12 +1088,15 @@ class TestProyectos(unittest.TestCase):
     def test_cada_clave_va_a_su_repo(self):
         repo_arq = Path(os.environ.get("DESPACHADOR_REPO_ARQ") or RAIZ)  # ARQ-164
         self.assertEqual(d.proyecto_de("ARQ-12").repo, repo_arq)
-        with mock.patch.object(d, "id_arranque", return_value="boot-id"):
+        huella_bolo = hashlib.sha256(os.fsencode(str((RAIZ.parent / "bolometro").resolve()))).hexdigest()[:12]
+        huella_arq = hashlib.sha256(os.fsencode(str(repo_arq.resolve()))).hexdigest()[:12]
+        with mock.patch.object(d, "id_arranque", return_value="boot-id"), \
+                mock.patch.dict(d.os.environ, {"GITHUB_ACTIONS": "", "RUNNER_TEMP": ""}):
             bolo = d.proyecto_de("BOLO-3")
             self.assertEqual(bolo.repo, RAIZ.parent / "bolometro")
-            self.assertEqual(bolo.worktrees, Path("/tmp/agentes-lab-worktrees/bolometro/boot-id").resolve())
+            self.assertEqual(bolo.worktrees, Path(f"/tmp/agentes-lab-worktrees/bolometro-{huella_bolo}/boot-id").resolve())
             self.assertEqual(d.proyecto_de("ARQ-1").worktrees,
-                             (Path("/tmp/agentes-lab-worktrees") / repo_arq.name.lower() / "boot-id").resolve())
+                             (Path("/tmp/agentes-lab-worktrees") / f"{repo_arq.name.lower()}-{huella_arq}" / "boot-id").resolve())
         self.assertIn("bolometro", bolo.web)
 
     def test_proyecto_desconocido_lanza_error(self):
@@ -1113,7 +1117,8 @@ class TestProyectos(unittest.TestCase):
                     mock.patch.object(d, "id_arranque", side_effect=AssertionError("Actions no usa boot id")), \
                     mock.patch.object(d, "sh", lambda *a, **kw: llamadas.append((a, kw.get("cwd"))) or ""):
                 ruta, rama = d.preparar_worktree({"clave": "BOLO-3", "resumen": "Más conciertos"})
-            self.assertEqual(ruta, Path(tmp).resolve() / "worktrees" / "bolometro" / "runner" / "BOLO-3")
+            huella = hashlib.sha256(os.fsencode(str(falso.repo.resolve()))).hexdigest()[:12]
+            self.assertEqual(ruta, Path(tmp).resolve() / "worktrees" / f"bolometro-{huella}" / "runner" / "BOLO-3")
             self.assertEqual(rama, "BOLO-3-mas-conciertos")
             self.assertTrue(all(Path(cwd).resolve() == falso.repo.resolve() for _, cwd in llamadas))
 
@@ -1200,13 +1205,21 @@ class TestRutasPorEntorno(unittest.TestCase):
 
     def test_worktrees_por_defecto_y_por_entorno(self):
         p = d.TODOS_LOS_PROYECTOS["ARQ"]
+        huella = hashlib.sha256(os.fsencode(str(p.repo.resolve()))).hexdigest()[:12]
+        repo_ruta = f"{p.repo.name.lower()}-{huella}"
         with mock.patch.object(d, "id_arranque", return_value="boot-id"):
             self.assertEqual(d.ruta_worktrees(p, {}),
-                             (Path("/tmp/agentes-lab-worktrees") / p.repo.name.lower() / "boot-id").resolve())
+                             (Path("/tmp/agentes-lab-worktrees") / repo_ruta / "boot-id").resolve())
             self.assertEqual(d.ruta_worktrees(p, {"DESPACHADOR_WORKTREES": "/tmp/w"}),
-                             (Path("/tmp/w") / p.repo.name.lower() / "boot-id").resolve())
+                             (Path("/tmp/w") / repo_ruta / "boot-id").resolve())
         self.assertEqual(d.ruta_worktrees(p, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": "/tmp/runner"}),
-                         (Path("/tmp/runner/worktrees") / p.repo.name.lower() / "runner").resolve())
+                         (Path("/tmp/runner/worktrees") / repo_ruta / "runner").resolve())
+
+    def test_repos_con_mismo_nombre_no_comparten_worktrees(self):
+        primero = d.Proyecto("ARQ", Path("/tmp/checkout-a/repo"), "https://x")
+        segundo = d.Proyecto("ARQ", Path("/tmp/checkout-b/repo"), "https://x")
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": "/tmp/runner"}
+        self.assertNotEqual(d.ruta_worktrees(primero, env), d.ruta_worktrees(segundo, env))
 
     def test_rechaza_worktrees_persistentes_o_raices_compartidas(self):
         p = d.TODOS_LOS_PROYECTOS["ARQ"]
@@ -1221,16 +1234,18 @@ class TestRutasPorEntorno(unittest.TestCase):
 
     def test_proyecto_worktrees_respeta_el_entorno(self):
         p = d.Proyecto("ARQ", Path("/x/repo"), "https://x")
+        huella = hashlib.sha256(os.fsencode(str(p.repo.resolve()))).hexdigest()[:12]
         with mock.patch.dict(d.os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": "/tmp/run",
                                             "DESPACHADOR_WORKTREES": "/tmp/run/w"}):
-            self.assertEqual(p.worktrees, Path("/tmp/run/w/repo/runner").resolve())
+            self.assertEqual(p.worktrees, Path(f"/tmp/run/w/repo-{huella}/runner").resolve())
 
     def test_limpia_solo_raices_registradas_de_arranques_anteriores(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
             proyecto = d.Proyecto("ARQ", repo, "https://x")
-            base = Path(tmp) / "agentes-lab-worktrees" / "repo"
+            huella = hashlib.sha256(os.fsencode(str(repo.resolve()))).hexdigest()[:12]
+            base = Path(tmp) / "agentes-lab-worktrees" / f"repo-{huella}"
             raiz_actual = base / "boot-actual"
             anterior = base / "boot-anterior"
             no_gestionado = base / "datos-ajenos"

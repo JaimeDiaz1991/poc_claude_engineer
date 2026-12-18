@@ -89,6 +89,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -185,8 +186,9 @@ def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str], plataforma: Opt
     nombre_repo = re.sub(r"[^A-Za-z0-9._-]+", "-", proyecto.repo.name).strip(".-").lower()
     if not nombre_repo:
         raise ValueError("el repositorio no tiene un nombre válido para su ruta de worktrees")
+    huella_repo = hashlib.sha256(os.fsencode(str(proyecto.repo.resolve()))).hexdigest()[:12]
     arranque = "runner" if runner_temp else id_arranque(plataforma or sys.platform)
-    return base / nombre_repo / arranque
+    return base / f"{nombre_repo}-{huella_repo}" / arranque
 
 
 LOGS = ruta_logs(os.environ)
