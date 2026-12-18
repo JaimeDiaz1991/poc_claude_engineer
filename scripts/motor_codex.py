@@ -136,6 +136,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
 
     nombre = "codex"
     contrato = CONTRATO_CODEX
+    PRESUPUESTO_MAXIMO_USD = float(CAP)
 
     def __init__(self, *, process_factory: Callable[[], Any] | None = None,
                  probe_factory: Callable[[Any], AppServerProbe] = AppServerProbe,
