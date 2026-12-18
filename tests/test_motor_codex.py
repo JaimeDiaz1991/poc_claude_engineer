@@ -52,6 +52,16 @@ class FakeStdin:
             if policy is not None and (policy.get("type") != "workspaceWrite"
                                        or policy.get("networkAccess") is not False):
                 raise AssertionError("unsafe Codex sandbox policy")
+            if self.process.mode in ("init-events", "malformed-settings"):
+                settings_thread = ("other-thread" if self.process.mode == "malformed-settings"
+                                   else "thread-1")
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "thread/settings/updated",
+                                          "params": {"threadId": settings_thread,
+                                                     "threadSettings": {
+                                                         "cwd": request["params"].get("cwd"),
+                                                         "approvalPolicy": "never",
+                                                         "sandboxPolicy": policy,
+                                                     }}})
             if self.process.mode == "init-events":
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "item/plan/delta",
                                           "params": {"delta": "plan de inicialización"}})
@@ -183,6 +193,20 @@ def test_delayed_app_server_initialization_events_do_not_mask_turn_usage(tmp_pat
     assert resultado.estado == "ok"
     assert resultado.uso["contadores"]["input"] == 100
     assert procesos[0].waited
+
+
+def test_codex_rejects_thread_settings_for_unknown_thread(tmp_path):
+    motor, procesos = adapter(tmp_path, "malformed-settings")
+
+    resultado = motor.ejecutar(roles=("programador",), prompt="trabaja",
+                               presupuesto_usd=0.30,
+                               contexto={"rol": "programador", "cwd": str(tmp_path),
+                                         "resultado": tmp_path / "resultado.json"})
+
+    assert resultado.estado == "error"
+    assert "thread settings for unknown thread" in resultado.error
+    assert resultado.coste_usd is None
+    assert not (tmp_path / "resultado.json").exists()
 
 
 def test_codex_environment_drops_dispatcher_and_cloud_credentials():
