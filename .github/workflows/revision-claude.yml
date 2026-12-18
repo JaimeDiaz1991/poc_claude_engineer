@@ -144,26 +144,6 @@ jobs:
                   resumen.write(f"## Revisión Claude omitida por límite\n\n{aviso} Los checks de tests siguen siendo obligatorios.\n")
           PY
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.TIENE_TOKEN == 'true' && steps.diagnostico.outputs.rate_limit == 'true'
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .revision-base
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Verificar fallback local de OpenCode
-        if: env.TIENE_TOKEN == 'true' && steps.diagnostico.outputs.rate_limit == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          OWNER: ${{ github.repository_owner }}
-          SHA_EVENTO: ${{ github.event.pull_request.head.sha }}
-        run: >-
-          python3 .revision-base/scripts/revision_opencode.py
-          --repo "$REPO" --pr "$PR" --owner "$OWNER" --sha "$SHA_EVENTO"
-
       - name: Publicar veredicto
         if: env.TIENE_TOKEN == 'true' && steps.diagnostico.outputs.rate_limit != 'true'
         env:

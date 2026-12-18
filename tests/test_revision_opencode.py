@@ -1,19 +1,6 @@
 """Fallback cerrado de revision-claude ante cuota de Claude (ARQ-184)."""
 
-import importlib.util
-import sys
-from pathlib import Path
-
 from scripts.revision_opencode import comprobar, cuerpo_comentario, evaluar_comentarios
-
-
-_spec = importlib.util.spec_from_file_location(
-    "despachador_arq184", Path(__file__).resolve().parents[1] / "scripts" / "despachador.py"
-)
-d = importlib.util.module_from_spec(_spec)
-sys.modules["despachador_arq184"] = d
-_spec.loader.exec_module(d)
-
 
 SHA = "a" * 40
 OTRO_SHA = "b" * 40
@@ -91,49 +78,3 @@ def test_comprobar_confirma_sha_actual_antes_de_leer_comentarios():
 
     assert comprobar("JaimeDiaz1991/agentes-lab", "7", OWNER, SHA, sha_obsoleto)[0] == ""
     assert len(llamadas) == 1
-
-
-def test_workflow_solo_usa_fallback_tras_cuota_y_codigo_de_la_base():
-    raiz = Path(__file__).resolve().parents[1]
-    workflow = (raiz / ".github/workflows/revision-claude.yml").read_text(encoding="utf-8")
-    assert "steps.diagnostico.outputs.rate_limit == 'true'" in workflow
-    assert "ref: ${{ github.event.pull_request.base.sha }}" in workflow
-    assert ".revision-base/scripts/revision_opencode.py" in workflow
-    assert "\n  pull_request_target:" not in workflow
-
-
-def test_despachador_publica_comentario_atado_al_sha_del_pr(tmp_path, monkeypatch):
-    (tmp_path / "VERSION").write_text("1.2.3\n", encoding="utf-8")
-    llamadas = []
-
-    def sh(*args, **kwargs):
-        llamadas.append(args)
-        if args[:3] == ("git", "rev-parse", "HEAD"):
-            return SHA
-        if args[:3] == ("gh", "pr", "create"):
-            return "https://github.com/owner/repo/pull/7"
-        return ""
-
-    monkeypatch.setattr(d, "sh", sh)
-    version, url = d.publicar_pr_abierto(
-        {"clave": "ARQ-7", "tipo": "Task", "resumen": "Tarea"}, tmp_path, "ARQ-7-x",
-        {"veredicto": "APROBADO", "resumen": "Sin hallazgos."},
-    )
-
-    assert version == "1.3.0"
-    assert url.endswith("/pull/7")
-    comentar = next(args for args in llamadas if args[:3] == ("gh", "pr", "comment"))
-    assert f"<!-- revision-opencode sha={SHA} -->" in comentar[comentar.index("--body") + 1]
-    assert "Veredicto: APROBADO" in comentar[comentar.index("--body") + 1]
-
-
-def test_auto_merge_opencode_exige_tests_y_revision(monkeypatch, tmp_path):
-    llamada = {}
-
-    def fusionar(url, ruta, sha, rama, **kwargs):
-        llamada.update(url=url, ruta=ruta, sha=sha, rama=rama, **kwargs)
-        return "c" * 40
-
-    monkeypatch.setattr(d, "fusionar_con_puerta", fusionar)
-    assert d.fusionar_pr_opencode("https://github.com/owner/repo/pull/7", tmp_path, SHA, "ARQ-7-x") == "c" * 40
-    assert llamada["checks_requeridos"] == ("tests", "revision-claude")

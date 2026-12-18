@@ -11,10 +11,6 @@
 - `.github/dependabot.yml`: actualizaciones semanales de las acciones (un PR agrupado) y de pip, con 7 días de espera (`cooldown`) desde que se publica una versión. `dependabot-automerge.yml` activa el auto-merge de las de parche y menor **solo si `main` exige `tests`** (si no, no hace nada y lo deja escrito en el *Summary*); las mayores se revisan a mano.
 - Todas las acciones van fijadas por SHA completo (con la versión en un comentario); Dependabot las mantiene.
 
-### Fallback de revisión local OpenCode (ARQ-184)
-
-Solo se usa ante el 429 temprano de cuota de Claude. El workflow ejecuta el verificador descargado del commit base y consulta comentarios por API; nunca ejecuta código del PR. El fallback requiere que el login del autor sea el propietario del repositorio, que la marca incluya la cabeza actual y que haya un único veredicto `APROBADO`. Un comentario ausente, ajeno, obsoleto o con `CAMBIOS NECESARIOS` mantiene `revision-claude` en rojo. El despachador añade la marca al PR y la auto-fusión sigue supeditada a los checks requeridos.
-
 ### Puesta en marcha de la puerta (orden)
 
 1. Ajustes del repo: solo *squash*, **Allow auto-merge** y borrar la rama al fusionar (`gh repo edit --enable-auto-merge --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge`).
