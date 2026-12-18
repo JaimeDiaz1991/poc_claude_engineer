@@ -265,6 +265,16 @@ class AppServerProbe:
                             or not isinstance(status.get("type"), str)):
                         raise GuardError("thread status for unknown thread or malformed")
                     continue
+                if method == "thread/readState/changed":
+                    state = params.get("readState")
+                    first_unread = state.get("firstUnread") if isinstance(state, dict) else None
+                    if (params.get("threadId") != thread_id or not isinstance(state, dict)
+                            or not isinstance(state.get("revision"), str) or not state["revision"]
+                            or (first_unread is not None and not isinstance(first_unread, dict))):
+                        raise GuardError("thread read state for unknown thread or malformed")
+                    if protocol is None:
+                        # Read/unread position is UI state, not turn identity or token usage.
+                        continue
                 if method == "thread/settings/updated":
                     settings = params.get("threadSettings")
                     if (params.get("threadId") != thread_id or not isinstance(settings, dict)):
