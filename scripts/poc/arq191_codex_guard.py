@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import json
 import subprocess
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 CAP = Decimal("0.30")
 RESPONSE_RESERVE = Decimal("0.01")  # 20k tokens, all billed at output rate
@@ -186,7 +186,8 @@ def read_events(lines: Iterable[str], protocol: AppServerProtocol):
         raise GuardError("stream ended before interruption was confirmed")
 
 
-def start_local_app_server() -> subprocess.Popen[str]:
+def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
     """Start only the protocol server; it does not create a model turn."""
     return subprocess.Popen(codex_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, bufsize=1)
+                            stderr=subprocess.PIPE, text=True, bufsize=1,
+                            env=dict(env) if env is not None else None)

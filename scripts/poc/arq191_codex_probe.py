@@ -98,11 +98,12 @@ class AppServerProbe:
             msg["params"] = params
         self._send(msg)
 
-    def connect_and_start_thread(self, cwd: str) -> str:
+    def connect_and_start_thread(self, cwd: str, *, sandbox_policy: dict[str, Any] | None = None) -> str:
         # This is deliberately the entire protocol scope: no turn/start method.
         self.request("initialize", {"clientInfo": {
             "name": "arq191_guardrail_probe", "title": "ARQ-191 guardrail probe",
-            "version": "0.1.0"}})
+            "version": "0.1.0"}, "capabilities": {
+                "experimentalApi": True, "requestAttestation": False}})
         self.notify("initialized")
         config_result = self.request("config/read", {"cwd": cwd, "includeLayers": False})
         config = config_result.get("config")
@@ -115,10 +116,28 @@ class AppServerProbe:
                 f"expected {CONTEXT_WINDOW}"
             )
         self.effective_context_window = effective_context
-        result = self.request("thread/start", {"cwd": cwd})
+        params: dict[str, Any] = {"cwd": cwd}
+        if sandbox_policy is not None:
+            roots = sandbox_policy.get("writableRoots")
+            if (sandbox_policy.get("type") != "workspaceWrite" or roots != [cwd]
+                    or sandbox_policy.get("networkAccess") is not False):
+                raise GuardError("Codex sandbox must be workspace-write, restricted to cwd, with network disabled")
+            if (sandbox_policy.get("excludeTmpdirEnvVar") is not True
+                    or sandbox_policy.get("excludeSlashTmp") is not True):
+                raise GuardError("Codex sandbox must exclude temporary-directory write roots")
+            params.update({"sandbox": "workspace-write", "runtimeWorkspaceRoots": [cwd],
+                           "approvalPolicy": "never"})
+        result = self.request("thread/start", params)
         thread = result.get("thread")
         if not isinstance(thread, dict) or not isinstance(thread.get("id"), str) or not thread["id"]:
             raise GuardError("thread/start response has no thread id")
+        if sandbox_policy is not None:
+            effective = result.get("sandbox")
+            if (not isinstance(effective, dict) or effective.get("type") != "workspaceWrite"
+                    or effective.get("networkAccess") is not False):
+                raise GuardError(f"Codex did not apply the requested workspace-write sandbox: {effective!r}")
+            if result.get("runtimeWorkspaceRoots") != [cwd]:
+                raise GuardError("Codex did not apply the requested runtime workspace root")
         return thread["id"]
 
     def interrupt_canary(self, thread_id: str, turn_id: str) -> None:
@@ -155,7 +174,10 @@ class AppServerProbe:
                 protocol.consume(message)
 
     def execute_bounded_turn(self, thread_id: str, prompt: str, guard: BudgetGuard,
-                             timeout: float = GUARDED_TURN_TIMEOUT_SECONDS) -> dict[str, Any]:
+                             timeout: float = GUARDED_TURN_TIMEOUT_SECONDS,
+                             sandbox_policy: dict[str, Any] | None = None,
+                             cwd: str | None = None,
+                             output_schema: dict[str, Any] | None = None) -> dict[str, Any]:
         """Stream one turn, account every usage event, and confirm any budget interrupt."""
         if not isinstance(thread_id, str) or not thread_id.strip() or not isinstance(prompt, str) or not prompt:
             raise GuardError("thread id and prompt are required")
@@ -163,9 +185,18 @@ class AppServerProbe:
             raise GuardError("turn timeout must be positive")
         request_id = self.next_id
         self.next_id += 1
-        self._send({"jsonrpc": "2.0", "id": request_id, "method": "turn/start",
-                    "params": {"threadId": thread_id,
-                               "input": [{"type": "text", "text": prompt}]}})
+        params: dict[str, Any] = {"threadId": thread_id,
+                                  "input": [{"type": "text", "text": prompt}]}
+        if sandbox_policy is not None:
+            if (cwd is None or sandbox_policy.get("type") != "workspaceWrite"
+                    or sandbox_policy.get("writableRoots") != [cwd]
+                    or sandbox_policy.get("networkAccess") is not False):
+                raise GuardError("Codex turn sandbox must be restricted to cwd with network disabled")
+            params.update({"cwd": cwd, "runtimeWorkspaceRoots": [cwd], "approvalPolicy": "never",
+                           "sandboxPolicy": sandbox_policy})
+        if output_schema is not None:
+            params["outputSchema"] = output_schema
+        self._send({"jsonrpc": "2.0", "id": request_id, "method": "turn/start", "params": params})
         deadline = time.monotonic() + timeout
         turn_id: str | None = None
         protocol: AppServerProtocol | None = None
