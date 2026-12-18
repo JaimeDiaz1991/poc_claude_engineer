@@ -1,5 +1,6 @@
 """ARQ-166: el agente no puede publicar, fusionar ni tocar Jira/Cloudflare."""
 import sys
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -78,6 +79,8 @@ class TestDiagnosticoCheckpoints(unittest.TestCase):
         self.assertIn("planificador ni en programador", d.aviso_delegacion({"revisor": 1}))
         self.assertEqual(d.aviso_delegacion({"planificador": 1, "revisor": 1}), "el agente no delegó en programador")
         self.assertIn("planificador", d.aviso_delegacion(None))
+        for talla in ("XS", "S"):  # su flujo les manda no delegar
+            self.assertEqual(d.aviso_delegacion(None, talla), "")
 
     def test_diagnostico_fases_con_commit(self):
         r = mock.Mock(returncode=0, stdout="f0015f1\n")
@@ -94,7 +97,56 @@ class TestDiagnosticoCheckpoints(unittest.TestCase):
         self.assertIn("la rama no tiene commits", txt)
 
 
+class TestRegistrosHuerfanos(unittest.TestCase):
+    """Un registro cuyo worktree ya no existe no puede bloquear el reintento; uno con trabajo, sí se respeta."""
+
+    def preparar(self, tmp, worktree):
+        logs = Path(tmp) / "logs"
+        carpeta = logs / "ejecuciones" / "ARQ-9"
+        (carpeta / ("a" * 16)).mkdir(parents=True)
+        (carpeta / "incompleta.json").write_text(json.dumps({"execution_id": "a" * 16}))
+        (carpeta / ("a" * 16) / "estado.json").write_text(json.dumps(
+            {"ticket": "ARQ-9", "worktree": str(worktree), "branch": "ARQ-9-algo", "phase": "revisada"}))
+        with mock.patch.object(d, "LOGS", logs), \
+                mock.patch.dict(d.PROYECTOS, {"ARQ": d.Proyecto("ARQ", Path(tmp) / "r", "https://x")}), \
+                mock.patch.object(d, "preparar_raiz_worktrees", return_value=Path(tmp) / "nueva"), \
+                mock.patch.object(d, "sh", return_value=""):
+            return carpeta, d.preparar_worktree({"clave": "ARQ-9", "resumen": "algo"})
+
+    def test_worktree_desaparecido_se_archiva_y_empieza_de_cero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            carpeta, (_, rama) = self.preparar(tmp, Path(tmp) / "borrado" / "ARQ-9")
+            self.assertEqual(rama, "ARQ-9-algo")
+            self.assertFalse((carpeta / "incompleta.json").exists())
+            self.assertEqual(len(list(carpeta.glob("huerfana-*.json"))), 1)
+            self.assertTrue((carpeta / ("a" * 16) / "estado.json").exists())
+
+    def test_worktree_de_otra_ruta_que_existe_sigue_bloqueando(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "otra").mkdir()
+            with self.assertRaises(d.traspasos.ErrorRegistro):
+                self.preparar(tmp, Path(tmp) / "otra")
+
+
+class TestRescatarRama(unittest.TestCase):
+    def test_commits_sin_fusionar_se_guardan(self):
+        sha, llamadas = "c" * 40, []
+        with mock.patch.object(d, "sh", lambda *a, **k: llamadas.append(a) or (sha if "--list" in a else "")):
+            d.rescatar_rama("ARQ-9-algo", Path("."))
+        self.assertIn(("git", "branch", "-f", "rescate/ARQ-9-algo-ccccccc", sha), llamadas)
+
+    def test_sin_commits_no_crea_nada(self):
+        llamadas = []
+        with mock.patch.object(d, "sh", lambda *a, **k: llamadas.append(a) or ""):
+            d.rescatar_rama("ARQ-9-algo", Path("."))
+        self.assertEqual(len(llamadas), 1)
+
+
 class TestPromptCheckpoints(unittest.TestCase):
+    def test_norma_cubre_el_trabajo_sin_subagentes(self):
+        for trozo in ("TODAS las tallas", "sin subagentes", "`planificada`", "`implementada`", "`revisada`", "`completada`"):
+            self.assertIn(trozo, d.NORMA_CHECKPOINTS)
+
     def test_prompt_pide_checkpoint_en_cada_paso(self):
         txt = (Path(__file__).resolve().parent.parent / "scripts" / "prompt-agente.md").read_text()
         for fase in ("planificada --plan", "`implementada`", "revisada --findings", "`completada`", "RECHAZA"):

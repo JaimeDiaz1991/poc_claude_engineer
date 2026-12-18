@@ -2547,6 +2547,25 @@ def preparar_raiz_worktrees(proyecto: "Proyecto") -> Path:
     return raiz
 
 
+def archivar_registro_huerfano(pendiente: Path) -> None:
+    """ARQ-222: el worktree del registro ya no existe (p. ej. /tmp tras reiniciar el Mac): no hay nada que
+    reanudar. El registro se conserva para diagnóstico y solo se aparta el puntero que bloqueaba el reintento."""
+    destino = pendiente.with_name(f"huerfana-{dt.datetime.now():%Y%m%d-%H%M%S}.json")
+    pendiente.replace(destino)
+    log(f"Registro sin worktree: lo archivo en {destino} y empiezo de cero.")
+
+
+def rescatar_rama(rama: str, repo: Path) -> None:
+    """Antes de borrar una rama local, guarda en rescate/ los commits que no están en main (ARQ-222)."""
+    sha = sh("git", "branch", "--list", rama, "--no-merged", "origin/main", "--format=%(objectname)",
+             cwd=repo, check=False)
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return
+    destino = f"rescate/{rama}-{sha[:7]}"
+    sh("git", "branch", "-f", destino, sha, cwd=repo, check=False)
+    log(f"Guardo los commits sin fusionar de {rama} en {destino}.")
+
+
 def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
@@ -2556,15 +2575,17 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
         try:
             puntero = json.loads(pendiente.read_text(encoding="utf-8"))
             estado = json.loads((pendiente.parent / puntero["execution_id"] / "estado.json").read_text(encoding="utf-8"))
-            if estado.get("worktree") != str(ruta.resolve()) or estado.get("ticket") != t["clave"]:
+            if estado.get("ticket") != t["clave"]:
+                raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este ticket: {pendiente}")
+            if not Path(estado["worktree"]).exists():
+                archivar_registro_huerfano(pendiente)
+            elif estado["worktree"] != str(ruta.resolve()):
                 raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este worktree: {pendiente}")
-            if not ruta.exists():
-                raise traspasos.ErrorRegistro(f"falta el worktree de la ejecución incompleta; diagnóstico: restaura {ruta} "
-                                                f"o inspecciona {pendiente}")
-            actual = sh("git", "branch", "--show-current", cwd=ruta)
-            if actual != estado.get("branch"):
-                raise traspasos.ErrorRegistro(f"la rama del worktree no coincide con el registro {pendiente}")
-            return ruta, actual
+            else:
+                actual = sh("git", "branch", "--show-current", cwd=ruta)
+                if actual != estado.get("branch"):
+                    raise traspasos.ErrorRegistro(f"la rama del worktree no coincide con el registro {pendiente}")
+                return ruta, actual
         except (OSError, ValueError, KeyError, TypeError) as e:
             if isinstance(e, traspasos.ErrorRegistro):
                 raise
@@ -2580,6 +2601,7 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
         git_fetch(rama, p.repo)
         sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
         return ruta, rama
+    rescatar_rama(rama, p.repo)
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
     sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=p.repo)
     return ruta, rama
@@ -3071,8 +3093,11 @@ def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str
     return salida_json, {"proceso": proceso, "modelo": modelo, "principal": principal, "extra": extra}
 
 
-def aviso_delegacion(subagentes: Optional[Mapping[str, object]]) -> str:
-    """Aviso (no bloqueo) si el agente no delegó en planificador o programador. Vacío si delegó en ambos."""
+def aviso_delegacion(subagentes: Optional[Mapping[str, object]], talla: str = "M") -> str:
+    """Aviso (no bloqueo) si el agente no delegó en planificador o programador. Vacío si delegó en ambos
+    o si su talla (XS, S) le manda trabajar sin ellos."""
+    if talla in ("XS", "S"):
+        return ""
     por_tipo = subagentes if isinstance(subagentes, Mapping) else {}
     faltan = [r for r in ("planificador", "programador") if not por_tipo.get(r)]
     if not faltan:
@@ -3255,6 +3280,16 @@ def prompt_codex_roles(prompt: str) -> str:
     return prompt
 
 
+# ARQ-222: va tras las normas de consumo, que en XS y S mandan trabajar sin subagentes
+NORMA_CHECKPOINTS = (
+    "- Los checkpoints son obligatorios en TODAS las tallas, también sin subagentes: son fases del trabajo, no "
+    "delegaciones. Si tu talla te manda hacer una fase tú mismo, hazla tú y confírmala igual: `planificada` con un plan "
+    "de 3-5 líneas antes de tocar código, `implementada` al acabar el código, `revisada` con los hallazgos de la "
+    "revisión (en XS, la tuya del diff) y `completada` solo si el veredicto es APROBADO. Si corriges tras la revisión, "
+    "vuelve a `implementada` y confirma otra `revisada` de lo corregido.\n"
+)
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    plantilla_path: Optional[Path] = None) -> dict:
     exigir_guardarrailes(ruta)
@@ -3355,6 +3390,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
     prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste, t["clave"])
+    if estado_claude:
+        prompt += NORMA_CHECKPOINTS
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -3371,10 +3408,11 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         if estado_final.get("phase") != "completada":
             raise traspasos.ErrorRegistro(f"la sesión no confirmó todas las fases (última: {estado_final.get('phase')}); "
                                           f"{diagnostico_fases(estado_final, ruta)}; registro: {estado_path}")
-        if estado_final.get("plan") != datos["plan"]:
-            raise traspasos.ErrorRegistro("el plan del resultado no coincide con el checkpoint de esta ejecución")
+        if " ".join(str(estado_final.get("plan")).split()) != " ".join(datos["plan"].split()):
+            log(f"{t['clave']}: el plan del resultado difiere del confirmado; uso el del checkpoint.")
+        t["plan"] = datos["plan"] = estado_final["plan"]
     coste = salida_json.get("total_cost_usd") or 0
-    aviso = aviso_delegacion((salida_json.get("subagent_stats") or {}).get("by_type")) \
+    aviso = aviso_delegacion((salida_json.get("subagent_stats") or {}).get("by_type"), talla.nombre) \
         if (t.get("motor") or motor_de(os.environ)) == "claude" else ""
     if aviso:
         log(f"⚠️ {t['clave']}: {aviso}")
@@ -4284,7 +4322,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
         log(f"Además falló al actualizar Jira: {e}")
 
 
-def limpiar(t: dict, ruta: Path, rama: str) -> None:
+def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
     puntero = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
     if puntero.exists():
         try:
@@ -4299,6 +4337,8 @@ def limpiar(t: dict, ruta: Path, rama: str) -> None:
             return
     repo = proyecto_de(t["clave"]).repo
     sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
+    if rescatar:
+        rescatar_rama(rama, repo)
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
 
 
@@ -4793,7 +4833,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         if final == "fallo":
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
-            limpiar(t, ruta, rama)
+            limpiar(t, ruta, rama, rescatar=final == "fallo")
     return 0, True
 
 

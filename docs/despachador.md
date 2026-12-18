@@ -112,6 +112,9 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 
 - `claude -p` recibe `--add-dir` de `logs/ejecuciones/CLAVE/<id>` (plan, hallazgos, evidencia y `estado.json`), además de la carpeta del resultado, para poder confirmar los checkpoints.
 - `prompt-agente.md` pide el checkpoint justo tras cada fase; sin checkpoints completos el resultado se rechaza (no se relaja).
+- Los checkpoints son fases del trabajo, no delegaciones: en XS y S, donde la talla manda trabajar sin (todos los) subagentes, el agente hace la fase y la confirma él mismo (`NORMA_CHECKPOINTS`).
+- Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero. Si existe en otra ruta, se sigue bloqueando.
+- Antes de borrar una rama local con commits sin fusionar, se guarda en `rescate/<rama>-<sha>`.
 - Si el resultado es `ok` pero el registro no está en «completada», el bloqueo indica las fases que faltan y si la rama tiene commits (causa: checkpoints sin confirmar).
 - Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
 - Prueba manual pendiente: un ticket XS con motor claude debe llegar a «completada» (caso de referencia: ARQ-221, PR #153).
