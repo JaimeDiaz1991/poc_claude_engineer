@@ -41,6 +41,26 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(c.ErrorConfig):
             self.cargar({"ticket_tracker": "nada"})
 
+    def test_topes_pesos_y_reintentos_tienen_defaults_y_son_configurables(self):
+        cfg = self.cargar({})
+        self.assertEqual((cfg.tope_diario_total, cfg.tope_diario_por_proyecto), (12, {}))
+        self.assertEqual(cfg.pesos_proyectos, {"ARQ": 1, "BOLO": 1})
+        self.assertEqual(cfg.reintentos_fetch, {"max": 3, "espera_base_s": 30, "factor": 4})
+        cfg = self.cargar({"tope_diario": {"total": 8, "por_proyecto": {"BOLO": 3}},
+                           "pesos_proyectos": {"ARQ": 2, "BOLO": 1},
+                           "reintentos": {"max": 2, "espera_base_s": 5, "factor": 3}})
+        self.assertEqual((cfg.tope_diario_total, cfg.tope_diario_por_proyecto), (8, {"BOLO": 3}))
+        self.assertEqual(cfg.pesos_proyectos, {"ARQ": 2, "BOLO": 1})
+        self.assertEqual(cfg.reintentos_fetch, {"max": 2, "espera_base_s": 5, "factor": 3.0})
+
+    def test_topes_pesos_y_reintentos_invalidos(self):
+        for datos in ({"tope_diario": {"total": True}},
+                      {"tope_diario": {"por_proyecto": {"ARQ": 0}}},
+                      {"pesos_proyectos": {"ARQ": 0, "BOLO": 0}},
+                      {"reintentos": {"factor": 1}}):
+            with self.subTest(datos=datos), self.assertRaises(c.ErrorConfig):
+                self.cargar(datos)
+
     def test_sin_fichero_es_pro(self):
         self.assertEqual(c.cargar(self.ruta, {}).plan, "pro")
 

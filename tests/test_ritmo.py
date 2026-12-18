@@ -446,6 +446,70 @@ class TestDescansoFallo(unittest.TestCase):
         self.assertEqual(d.fallos_seguidos(r), 1)
 
 
+class TestTopesYPesosDiarios(unittest.TestCase):
+    def test_cuenta_claves_unicas_hoy_y_permite_reintentar_la_misma(self):
+        ahora = T(2026, 12, 18, 12)
+        registros = [reg(T(2026, 12, 18, 8), 0.2, "ARQ-1"),
+                     reg(T(2026, 12, 18, 9), 0.1, "ARQ-1"),
+                     reg(T(2026, 12, 17, 23), 0.1, "BOLO-2")]
+        p = d.Presupuesto(tope_diario_total=1, tope_diario_por_proyecto={"ARQ": 1})
+        candidatos = [{"clave": "ARQ-1"}, {"clave": "ARQ-2"}, {"clave": "BOLO-3"}]
+        self.assertEqual([x["clave"] for x in d.aplicar_topes_diarios(candidatos, registros, ahora, p)], ["ARQ-1"])
+
+    def test_cupo_total_y_por_proyecto(self):
+        ahora = T(2026, 12, 18, 12)
+        registros = [reg(T(2026, 12, 18, 8), 0.2, "ARQ-1")]
+        p = d.Presupuesto(tope_diario_total=2, tope_diario_por_proyecto={"ARQ": 1})
+        candidatos = [{"clave": "ARQ-2"}, {"clave": "BOLO-3"}]
+        self.assertEqual([x["clave"] for x in d.aplicar_topes_diarios(candidatos, registros, ahora, p)], ["BOLO-3"])
+
+    def test_siguiente_ticket_se_pausa_al_agotar_el_tope_total(self):
+        ahora = T(2026, 12, 18, 12)
+        registros = [reg(T(2026, 12, 18, 8), 0.2, "ARQ-1")]
+        issue = {"key": "BOLO-2", "fields": {"issuetype": {"name": "Tarea"}, "labels": ["talla-s"]}}
+        salida = {}
+        with mock.patch.object(d, "api", return_value={"issues": [issue]}), \
+                mock.patch.object(d, "bloqueantes_pendientes", return_value=[]), \
+                mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda cs: cs):
+            self.assertIsNone(d.siguiente_ticket(registros, d.Presupuesto(tope_diario_total=1), ahora, salida=salida))
+        self.assertEqual(salida, {"motivo": "tope de tickets diario", "hay_candidatos": True})
+
+    def test_pesos_reparten_sin_cambiar_prioridades_y_excluyen_cero(self):
+        c = [{"clave": "ARQ-1", "prioridad": "High"},
+             {"clave": "BOLO-1", "prioridad": "High"},
+             {"clave": "ARQ-2", "prioridad": "High"},
+             {"clave": "BOLO-2", "prioridad": "Low"}]
+        orden = d.alternar_proyecto(c, [], {"ARQ": 2, "BOLO": 1}, T(2026, 12, 18))
+        self.assertEqual([x["clave"] for x in orden], ["ARQ-1", "BOLO-1", "ARQ-2", "BOLO-2"])
+        sin_bolo = d.alternar_proyecto(c, [], {"ARQ": 1, "BOLO": 0}, T(2026, 12, 18))
+        self.assertEqual([x["clave"] for x in sin_bolo], ["ARQ-1", "ARQ-2"])
+
+
+class TestReintentosFetch(unittest.TestCase):
+    def test_fetch_usa_espera_exponencial_y_se_recupera(self):
+        esperas, llamadas = [], []
+        def sh(*args, **kwargs):
+            llamadas.append(args)
+            if len(llamadas) < 3:
+                raise RuntimeError("Falló `git fetch` (128): HTTP 503 Service Unavailable")
+            return "ok"
+        with mock.patch.object(d, "sh", sh), mock.patch.object(d.time, "sleep", esperas.append):
+            self.assertEqual(d.git_fetch("main", Path("/tmp")), "ok")
+        self.assertEqual(esperas, [30, 120])
+        self.assertEqual(len(llamadas), 3)
+
+    def test_fetch_no_reintenta_fallo_no_transitorio(self):
+        llamadas = []
+        def sh(*args, **kwargs):
+            llamadas.append(args)
+            raise RuntimeError("permission denied")
+        with mock.patch.object(d, "sh", sh), mock.patch.object(d.time, "sleep") as dormir:
+            with self.assertRaisesRegex(RuntimeError, "permission denied"):
+                d.git_fetch("main", Path("/tmp"))
+        self.assertEqual(len(llamadas), 1)
+        dormir.assert_not_called()
+
+
 class TestEncadenar(unittest.TestCase):
     def correr(self, tickets, relojes=None, cabe_tras=None, pausa=None):
         """Ejecuta main con N tickets simulados y devuelve cuántos se procesaron."""

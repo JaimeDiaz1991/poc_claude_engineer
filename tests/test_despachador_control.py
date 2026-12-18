@@ -1,0 +1,66 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+RAIZ = Path(__file__).resolve().parent.parent
+CONTROL = RAIZ / "scripts" / "despachador-control.sh"
+
+
+@unittest.skipUnless(shutil.which("zsh"), "hace falta zsh")
+class TestIntervaloControl(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.home = self.base / "home"
+        self.logs = self.base / "logs"
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        self.home.mkdir()
+        self.launchctl = self.bin / "launchctl"
+        self.launchctl.write_text("#!/bin/sh\necho \"$*\" >> \"$LAUNCHCTL_LOG\"\nif [ \"$1\" = print ]; then [ \"$ACTIVE\" = 1 ]; else exit 0; fi\n")
+        self.launchctl.chmod(0o755)
+        fake_bash = self.bin / "bash"
+        fake_bash.write_text("#!/bin/sh\nexit 0\n")
+        fake_bash.chmod(0o755)
+        fake_python = self.bin / "python311"
+        fake_python.write_text("#!/bin/sh\nexit 0\n")
+        fake_python.chmod(0o755)
+        self.env = {**os.environ, "HOME": str(self.home), "DESPACHADOR_LOGS": str(self.logs),
+                    "DESPACHADOR_PYTHON": str(fake_python), "PATH": f"{self.bin}:{os.environ['PATH']}",
+                    "LAUNCHCTL_LOG": str(self.base / "launchctl.log"), "ACTIVE": "0"}
+
+    def run_control(self, *args, active="0"):
+        env = {**self.env, "ACTIVE": active}
+        return subprocess.run(["zsh", str(CONTROL), *args], cwd=RAIZ, env=env, text=True,
+                              capture_output=True, timeout=10)
+
+    def test_intervalo_guarda_valor_y_rechaza_invalidos(self):
+        r = self.run_control("intervalo", "15")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.logs / "intervalo").read_text().strip(), "15")
+        self.assertIn("encender usará 15", r.stdout)
+        for valor in ("0", "-3", "abc", "1.5", ""):
+            with self.subTest(valor=valor):
+                self.assertNotEqual(self.run_control("intervalo", valor).returncode, 0)
+
+    def test_intervalo_en_marcha_genera_plist_y_recarga(self):
+        r = self.run_control("intervalo", "5", active="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        plist = self.home / "Library/LaunchAgents/dev.agentes-lab.despachador.plist"
+        self.assertIn("<integer>300</integer>", plist.read_text())
+        llamadas = (self.base / "launchctl.log").read_text()
+        self.assertIn("bootout", llamadas)
+        self.assertIn("bootstrap", llamadas)
+
+    def test_encender_respeta_intervalo_guardado(self):
+        self.assertEqual(self.run_control("intervalo", "15").returncode, 0)
+        r = self.run_control("encender")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        plist = self.home / "Library/LaunchAgents/dev.agentes-lab.despachador.plist"
+        self.assertIn("<integer>900</integer>", plist.read_text())
+        self.assertIn("cada 15 minutos", r.stdout)
