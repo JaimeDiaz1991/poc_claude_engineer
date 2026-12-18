@@ -107,6 +107,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
@@ -138,10 +139,54 @@ def ruta_logs(env: Mapping[str, str]) -> Path:
     return Path(env.get("DESPACHADOR_LOGS") or RAIZ_DESPACHADOR / "logs")
 
 
-def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str]) -> Path:
-    """Por defecto ~/<repo>-worktrees; DESPACHADOR_WORKTREES lo cambia (runner de Actions)."""
+RAIZ_WORKTREES_TEMP = Path("/tmp/agentes-lab-worktrees")
+
+
+@lru_cache(maxsize=2)
+def id_arranque(plataforma: str) -> str:
+    """Identificador estable de la sesión del sistema; nunca deriva del reloj civil."""
+    if plataforma == "darwin":
+        resultado = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True,
+                                   text=True, timeout=5)
+        if resultado.returncode != 0:
+            raise RuntimeError("no se pudo leer kern.bootsessionuuid")
+        valor = resultado.stdout.strip().lower()
+    elif plataforma.startswith("linux"):
+        valor = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip().lower()
+    else:
+        raise RuntimeError(f"plataforma sin identificador de arranque compatible: {plataforma}")
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", valor):
+        raise RuntimeError("no se pudo obtener un identificador estable de arranque")
+    return valor
+
+
+def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str], plataforma: Optional[str] = None) -> Path:
+    """Worktrees en una raíz temporal aislada por repositorio y arranque (o por job de Actions)."""
+    runner_temp = None
+    if env.get("RUNNER_TEMP"):
+        ruta_runner = Path(env["RUNNER_TEMP"])
+        if (not ruta_runner.is_absolute() or env.get("GITHUB_ACTIONS", "").lower() != "true"
+                or ruta_runner.resolve() in (Path("/").resolve(), Path("/tmp").resolve())):
+            raise ValueError("RUNNER_TEMP solo se admite como subruta temporal de un runner de GitHub Actions")
+        runner_temp = ruta_runner.resolve()
     fija = env.get("DESPACHADOR_WORKTREES")
-    return Path(fija) if fija else proyecto.repo.parent / f"{proyecto.repo.name}-worktrees"
+    if fija:
+        candidata = Path(fija).expanduser()
+        if not candidata.is_absolute():
+            raise ValueError("DESPACHADOR_WORKTREES debe ser una ruta temporal absoluta")
+        base = candidata.resolve()
+        permitidas = [Path("/tmp").resolve(), *([runner_temp] if runner_temp else [])]
+        if base in permitidas or not any(base.is_relative_to(raiz) for raiz in permitidas):
+            raise ValueError("DESPACHADOR_WORKTREES debe ser una subruta dedicada de /tmp o RUNNER_TEMP")
+    else:
+        base = runner_temp / "worktrees" if runner_temp else RAIZ_WORKTREES_TEMP.resolve()
+        if not runner_temp and not base.is_relative_to(Path("/tmp").resolve()):
+            raise ValueError("la raíz temporal por defecto debe permanecer bajo /tmp")
+    nombre_repo = re.sub(r"[^A-Za-z0-9._-]+", "-", proyecto.repo.name).strip(".-").lower()
+    if not nombre_repo:
+        raise ValueError("el repositorio no tiene un nombre válido para su ruta de worktrees")
+    arranque = "runner" if runner_temp else id_arranque(plataforma or sys.platform)
+    return base / nombre_repo / arranque
 
 
 LOGS = ruta_logs(os.environ)
@@ -192,7 +237,7 @@ class Proyecto:
     checks: tuple = config_proyecto.CHECKS_POR_DEFECTO
 
     @property
-    def worktrees(self) -> Path:                         # fuera del repo: ~/<repo>-worktrees
+    def worktrees(self) -> Path:                         # raíz temporal por repositorio y arranque
         return ruta_worktrees(self, os.environ)
 
 
@@ -2395,11 +2440,70 @@ def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, c
     return recuperados
 
 
+MARCA_RAIZ_WORKTREES = ".despachador-worktrees.json"
+_RAICES_WORKTREES_INICIADAS: set[tuple[str, str, str]] = set()
+
+
+def _marca_raiz_worktrees(ruta: Path, repo: Path) -> Optional[dict]:
+    marca = ruta / MARCA_RAIZ_WORKTREES
+    if marca.is_symlink() or ruta.is_symlink():
+        return None
+    try:
+        datos = json.loads(marca.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(datos, dict):
+        return None
+    if (datos.get("owner") != "agentes-lab" or datos.get("repo") != str(repo.resolve())
+            or datos.get("boot_id") != ruta.name):
+        return None
+    return datos
+
+
+def _asegurar_directorio_worktrees(ruta: Path) -> None:
+    if ruta.is_symlink():
+        raise RuntimeError(f"la ruta dedicada de worktrees es un enlace simbólico: {ruta}")
+    ruta.mkdir(mode=0o700, parents=True, exist_ok=True)
+    estado = ruta.stat()
+    if estado.st_uid != os.getuid() or estado.st_mode & 0o077:
+        raise RuntimeError(f"la ruta dedicada de worktrees debe pertenecer al usuario y tener permisos 0700: {ruta}")
+
+
+def preparar_raiz_worktrees(proyecto: "Proyecto") -> Path:
+    """Retira solo worktrees marcados de arranques anteriores y repara refs Git huérfanas."""
+    raiz = proyecto.worktrees
+    base = raiz.parent
+    repo = proyecto.repo.resolve()
+    clave = (str(repo), str(base.resolve()), raiz.name)
+    _asegurar_directorio_worktrees(raiz.parent.parent)
+    _asegurar_directorio_worktrees(base)
+    _asegurar_directorio_worktrees(raiz)
+    if clave in _RAICES_WORKTREES_INICIADAS and _marca_raiz_worktrees(raiz, repo):
+        return raiz
+    anteriores = []
+    for anterior in base.iterdir():
+        if anterior == raiz or anterior.is_symlink() or not anterior.is_dir():
+            continue
+        if _marca_raiz_worktrees(anterior, repo):
+            anteriores.append(anterior)
+    for anterior in anteriores:
+        shutil.rmtree(anterior)
+    if not _marca_raiz_worktrees(raiz, repo):
+        if any(raiz.iterdir()):
+            raise RuntimeError(f"la ruta de worktrees no está vacía ni pertenece al despachador: {raiz}")
+        temporal = raiz / f"{MARCA_RAIZ_WORKTREES}.{os.getpid()}.tmp"
+        temporal.write_text(json.dumps({"owner": "agentes-lab", "repo": str(repo), "boot_id": raiz.name}) + "\n",
+                            encoding="utf-8")
+        temporal.replace(raiz / MARCA_RAIZ_WORKTREES)
+    sh("git", "worktree", "prune", cwd=proyecto.repo, timeout=60)
+    _RAICES_WORKTREES_INICIADAS.add(clave)
+    return raiz
+
+
 def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
-    ruta = p.worktrees / t["clave"]
-    p.worktrees.mkdir(parents=True, exist_ok=True)
+    ruta = preparar_raiz_worktrees(p) / t["clave"]
     pendiente = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
     if pendiente.exists():
         try:
