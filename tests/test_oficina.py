@@ -513,6 +513,8 @@ def test_motivo_no_elegible_cada_caso():
     assert m(_p("A-1", ["talla-propuesta-s"])) == "propuesta S?, sin confirmar"
     assert m(_p("A-1")) == "sin talla"
     assert m(_p("A-1", ["talla-m"])) == ""
+    assert m(_p("A-1", ["manual", "talla-s"])) == "manual: lo hace una persona"  # ARQ-223
+    assert m(_p("A-1", ["aplazado", "talla-s"])) == "aplazado"
     assert m(_p("A-1", ["motor-opencode", "talla-m"])) == ""  # El JQL real no excluye esta etiqueta
 
 
@@ -547,6 +549,15 @@ def test_atencion_y_cola_ignoran_epicas_y_xl_divididas():
     c = oficina.cola_despachador(ts)
     assert {e["clave"] for e in c["esperando"]} == {"A-3", "A-4"} and c["siguiente"] is None
     assert {"clave": "A-3", "motivo": "XL ya dividida"} in c["esperando"]
+
+
+def test_manual_y_aplazado_no_son_avisos_pero_se_listan_en_espera():
+    """ARQ-223: no piden nada ahora; la oficina los lista aparte sin sumarlos al total."""
+    ts = oficina.parsear_tickets([_it("A-1", labels=["manual", "talla-s"]), _it("A-2", labels=["aplazado", "talla-l"]),
+                                  _it("A-3", labels=["manual", "bloqueado"])])
+    a = oficina.atencion(ts)
+    assert a["total"] == 0 and a["bloqueados"] == []
+    assert [x["clave"] for x in a["en_espera"]] == ["A-1", "A-2", "A-3"]
 
 
 def test_leer_consumo_devuelve_primera_linea_y_freno(monkeypatch):

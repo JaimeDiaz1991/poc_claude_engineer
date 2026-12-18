@@ -262,6 +262,10 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
     estados = {x["clave"]: x["estado"] for x in todos}
     pend = list(t.get("bloqueantes") or []) + [k for k in t.get("citadas") or []
                                                if estados.get(k) not in (None, "hecho") and k not in (t.get("bloqueantes") or [])]
+    if "manual" in et:
+        return "manual: lo hace una persona"
+    if "aplazado" in et:
+        return "aplazado"
     if "bloqueado" in et:
         return "bloqueado"
     if pend:
@@ -367,6 +371,9 @@ def atencion(tickets: list[dict]) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
     # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
     vivos = [t for t in tickets if t["estado"] != "hecho" and not t.get("epica")]
+    # ARQ-223: «manual» y «aplazado» no se despachan ni piden nada ahora: se listan aparte, fuera del total.
+    espera = [t for t in vivos if {"manual", "aplazado"} & set(t.get("etiquetas") or [])]
+    vivos = [t for t in vivos if t not in espera]
     bloq = [{"clave": t["clave"], "resumen": t["resumen"], "motivo": t.get("motivo_bloqueo", ""),
              "desde": t.get("bloqueado_desde", "")} for t in vivos if t["bloqueado"]]
     tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
@@ -375,7 +382,9 @@ def atencion(tickets: list[dict]) -> dict:
           if "talla-xl" in (t.get("etiquetas") or []) and "dividido" not in (t.get("etiquetas") or [])]
     humanos = [{"clave": t["clave"], "resumen": t["resumen"], "riesgo": t.get("riesgo")}
                for t in vivos if "revision-humana" in (t.get("etiquetas") or [])]
-    return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos,
+    en_espera = [{"clave": t["clave"], "resumen": t["resumen"],
+                  "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
+    return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos, "en_espera": en_espera,
             "total": len(bloq) + len(tallas) + len(xl) + len(humanos)}
 
 

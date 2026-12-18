@@ -5,8 +5,8 @@ ARQ-93: sin criterios de aceptación no se construye; se propone la spec en un c
 espera la etiqueta «spec-ok» (ver docs/despachador.md).
 
 Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proyectos de PROYECTOS
-(ARQ → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
-«bloqueado», sin enlaces «is blocked by» pendientes y que no sea una épica aunque tenga etiqueta
+(ARQ → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin las etiquetas
+«bloqueado», «manual» ni «aplazado», sin enlaces «is blocked by» pendientes y que no sea una épica aunque tenga etiqueta
 de talla; luego lo lleva hasta producción sin intervención en el repo de su proyecto:
 
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
@@ -309,6 +309,7 @@ PROYECTOS, ORIGEN_PROYECTOS, AVISO_PROYECTOS = resolver_proyectos(TODOS_LOS_PROY
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
+ETIQUETAS_EN_ESPERA = ("manual", "aplazado")               # ARQ-223: nunca se despachan, sin «bloqueado»
 ETIQUETA_SPEC_PROPUESTA = "spec-propuesta"               # ARQ-93: espera la aprobación humana
 ETIQUETA_SPEC_OK = "spec-ok"                             # ARQ-93: spec aprobada, se construye
 MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del comentario con la spec
@@ -1100,7 +1101,7 @@ def construir_jql(claves) -> str:
     return (
         f'project IN ({", ".join(claves)}) AND status = "To Do" '
         f'AND labels IN ({", ".join(TALLAS)}) '
-        f'AND labels NOT IN ({ETIQUETA_BLOQUEO}) '
+        f'AND labels NOT IN ({", ".join([ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA])}) '
         'AND issuetype != Epic '
         "ORDER BY priority DESC, created ASC"
     )
