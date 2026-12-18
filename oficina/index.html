@@ -139,6 +139,11 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <h2 id="h-salud">Salud del despachador</h2>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
 <div id="avisomotor" hidden role="status" aria-live="polite" style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #0ea5e9;border-radius:8px;font-size:13px"></div>
+<fieldset id="proyectos" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<legend>Proyectos que atiende el despachador</legend>
+<span id="proyectos-casillas"></span>
+<span id="proyectos-aviso" role="status">El cambio se aplica en el siguiente ciclo.</span>
+</fieldset>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -305,6 +310,7 @@ function pintar(){
  const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};mb.setAttribute("aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);am.hidden=!motorErr;
  if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
+ pintarProyectos(ds.proyectos);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
@@ -363,6 +369,15 @@ $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed"
   if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
  catch(e){$("estado").textContent="No se pudo cambiar el Modo Nitro"}
  b.disabled=false};
+function pintarProyectos(p){if(!p)return;
+ const c=$("proyectos-casillas");if(c.contains(document.activeElement))return; // no robar el foco al refrescar
+ c.innerHTML=p.disponibles.map(k=>`<label style="margin-right:12px"><input type="checkbox" class="proy" value="${esc(k)}"${p.activos.includes(k)?" checked":""}> ${esc(k)}</label>`).join("");
+ $("proyectos-aviso").textContent="Activos: "+p.activos.join(", ")+(p.origen==="logs/proyectos"?" (elegidos aquí)":" (todos)")+(p.valido?"":". logs/proyectos no es válido: el despachador atiende todos")+". El cambio se aplica en el siguiente ciclo."}
+$("proyectos-casillas").onchange=async()=>{
+ const proyectos=[...document.querySelectorAll("#proyectos-casillas .proy:checked")].map(i=>i.value);
+ try{const r=await fetch("/proyectos",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({proyectos})});
+  if(r.ok){huella="";document.activeElement.blur();await cargar();$("estado").textContent="Proyectos del despachador actualizados, desde el siguiente ciclo"}else $("estado").textContent="No se pudieron cambiar los proyectos"}
+ catch(e){$("estado").textContent="No se pudieron cambiar los proyectos"}};
 $("motor").onclick=async()=>{const ds=S?S.despachador:{},actual=ds.motor||"claude";
  const motores=["claude",...(ds.codex&&ds.codex.disponible?["codex"]:[]),"opencode"];
  const motor=motores[(motores.indexOf(actual)+1+motores.length)%motores.length]; // desde «invalido» vuelve a Claude

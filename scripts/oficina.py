@@ -12,6 +12,8 @@ señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-to
 (ARQ-113): con `logs/nitro` el despachador ignora el presupuesto de ritmo.
 `POST /motor` con un motor disponible (solo desde esta máquina) elige el motor de la
 siguiente pasada (ARQ-182): escribe o borra `logs/motor`.
+`POST /proyectos` con `{"proyectos": ["ARQ"]}` (solo desde esta máquina) limita los proyectos que atiende el
+despachador (ARQ-221): escribe `logs/proyectos`; lista vacía o «todos» lo borra.
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ LOG = RAIZ / "logs" / "despachador.log"
 PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
+PROYECTOS_FICHERO = RAIZ / "logs" / "proyectos"  # ARQ-221: misma señal que scripts/despachador.py
 MOTORES = motor_cola.MOTORES  # catálogo y lista blanca del contrato compartido
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
@@ -438,7 +441,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
                         "nitro": nitro > 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama, "codex": codex},
+                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos()},
         "consumo": consumo,
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
@@ -573,6 +576,52 @@ def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
     tmp = ruta.with_name(ruta.name + ".tmp")
     tmp.write_text(motor + "\n")
     os.replace(tmp, ruta)  # atómico: el despachador nunca lee un fichero a medias
+
+
+def claves_proyectos() -> list[str]:
+    """Claves de config/proyecto.json (las que puede atender el despachador)."""
+    return list(motor_cola.TODOS_LOS_PROYECTOS)
+
+
+def leer_proyectos(ruta: Optional[Path] = None) -> dict:
+    """Selección de logs/proyectos: {"disponibles": [...], "activos": [...], "origen": ..., "valido": bool}.
+
+    El DESPACHADOR_PROYECTOS del entorno de la oficina no se mira: no es el del despachador.
+    """
+    ruta = PROYECTOS_FICHERO if ruta is None else ruta
+    todos = claves_proyectos()
+    res = {"disponibles": todos, "activos": todos, "origen": "todos", "valido": True}
+    try:
+        texto = ruta.read_text()
+    except (OSError, UnicodeDecodeError):
+        return res
+    pedidos = [c.strip().upper() for c in texto.replace(",", "\n").splitlines() if c.strip()]
+    if not pedidos:
+        return res
+    if any(c not in todos for c in pedidos):
+        return {**res, "valido": False}  # el despachador avisará y atenderá todos
+    return {**res, "activos": list(dict.fromkeys(pedidos)), "origen": "logs/proyectos"}
+
+
+def cambiar_proyectos(proyectos, ruta: Optional[Path] = None) -> list[str]:
+    """Escribe logs/proyectos; lista vacía, «todos» o todas las claves lo borran. Solo claves de config."""
+    todos = claves_proyectos()
+    if proyectos == "todos":
+        proyectos = []
+    if not isinstance(proyectos, list) or not all(isinstance(c, str) for c in proyectos):
+        raise ValueError("proyectos debe ser una lista de claves")
+    claves = list(dict.fromkeys(c.strip().upper() for c in proyectos if c.strip()))
+    if len(claves) > len(todos) or any(c not in todos for c in claves):
+        raise ValueError("proyecto desconocido")
+    ruta = PROYECTOS_FICHERO if ruta is None else ruta
+    if not claves or set(claves) == set(todos):  # el defecto: sin fichero
+        ruta.unlink(missing_ok=True)
+        return todos
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_name(ruta.name + ".tmp")
+    tmp.write_text("\n".join(claves) + "\n")
+    os.replace(tmp, ruta)
+    return claves
 
 
 def ollama_responde(abrir=urllib.request.urlopen) -> bool:
@@ -771,7 +820,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/cuota", "/hoy", "/talla", "/despertar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/cuota", "/hoy", "/talla", "/despertar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -783,6 +832,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/motor":
             self._motor()
+            return
+        if ruta == "/proyectos":
+            self._proyectos()
             return
         if ruta == "/cuota":
             self._cuota()
@@ -882,6 +934,26 @@ class Manejador(BaseHTTPRequestHandler):
             return
         cambiar_nitro(datos["activo"])
         cuerpo = json.dumps({"nitro": datos["activo"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _proyectos(self) -> None:
+        """Cuerpo JSON {"proyectos": ["ARQ", ...]}; vacío o «todos» = todos. Clave desconocida: 400."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict):
+                raise ValueError
+            activos = cambiar_proyectos(datos.get("proyectos"))
+        except (ValueError, TypeError):
+            self.send_error(400)
+            return
+        cuerpo = json.dumps({"proyectos": activos}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
