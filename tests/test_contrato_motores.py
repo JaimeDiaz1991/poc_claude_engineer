@@ -12,7 +12,7 @@ def test_despachador_y_registro_comparten_catalogo():
 
     assert despachador.MOTORES is motores.MOTORES
     assert oficina.MOTORES is motores.MOTORES
-    assert oficina.MOTORES == ("claude", "opencode")
+    assert oficina.MOTORES == ("claude", "opencode", "codex")
     assert despachador.ADAPTADORES_EJECUCION["legacy-claude"].contrato is motores.CONTRATOS["claude"]
 
 
@@ -36,7 +36,7 @@ def test_preflight_rechaza_motor_no_registrado_y_motor_no_disponible():
     contrato = motores.preflight("codex", presupuesto_usd=0.3)
     assert contrato.adaptador == "codex-app-server"
     assert "codex" in motores.MOTORES_DESPACHADOR
-    assert "codex" not in motores.MOTORES  # se mantiene oculto en Oficina hasta ARQ-218
+    assert "codex" in motores.MOTORES
     with pytest.raises(motores.ErrorPreflightMotor, match="offline"):
         motores.preflight("claude", diagnostico=motores.DiagnosticoMotor(False, "offline"))
 

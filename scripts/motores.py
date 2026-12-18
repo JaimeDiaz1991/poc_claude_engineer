@@ -88,8 +88,7 @@ CONTRATOS: Mapping[str, ContratoMotor] = MappingProxyType({
     "opencode": ContratoMotor(1, "opencode", ROLES_FACTORÍA, ("XS", "S"), "cero-local", "legacy-opencode", ("highest",)),
     "codex": ContratoMotor(1, "codex", ROLES_FACTORÍA, None, "presupuesto", "codex-app-server"),
 })
-# The Oficina motor switch stays deliberately limited until ARQ-218 adds Codex diagnostics.
-MOTORES = ("claude", "opencode")
+MOTORES = ("claude", "opencode", "codex")
 MOTORES_DESPACHADOR = tuple(CONTRATOS)
 
 
