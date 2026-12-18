@@ -3149,6 +3149,23 @@ def guardar_checkpoint_codex(almacen: traspasos.AlmacenEjecuciones, estado: dict
     return almacen.guardar(estado, "completada")
 
 
+def prompt_codex_roles(prompt: str) -> str:
+    """Adapt the shared Claude delegation template to one sequential Codex turn."""
+    cambios = (
+        ("Delega en `planificador` (pásale el ticket completo).",
+         "Actúa primero como planificador: analiza el ticket completo y conserva un plan concreto."),
+        ("Delega en `programador` pasando explícitamente el plan de esta ejecución;",
+         "Actúa después como programador usando explícitamente el plan de esta ejecución;"),
+        ("Delega en `revisor` pasando el mismo plan y los hallazgos de esta ejecución.",
+         "Actúa al final como revisor: inspecciona el diff y los tests contra el plan y los hallazgos."),
+    )
+    for origen, destino in cambios:
+        if prompt.count(origen) != 1:
+            raise RuntimeError("la plantilla común de agentes cambió; no puedo adaptar sus roles para Codex")
+        prompt = prompt.replace(origen, destino, 1)
+    return prompt
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    plantilla_path: Optional[Path] = None) -> dict:
     exigir_guardarrailes(ruta)
@@ -3233,6 +3250,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                     f"hay un checkpoint Codex parcial ({estado_codex.get('phase')}); requiere recuperación manual")
         else:
             estado_codex = almacen_codex.iniciar(t["clave"], rama_codex, str(ruta))
+        prompt = prompt_codex_roles(prompt)
         prompt += ("\n\n## Salida y traspasos Codex\n"
                    "Completa secuencialmente planificador → programador → revisor. La factoría guarda los "
                    "checkpoints al recibir la salida. Devuelve únicamente el objeto JSON requerido por el "

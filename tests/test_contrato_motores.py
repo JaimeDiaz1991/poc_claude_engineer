@@ -111,6 +111,19 @@ def test_codex_persists_validated_handoff_checkpoints(tmp_path):
     assert not (almacen.raiz / "ARQ-219" / "incompleta.json").exists()
 
 
+def test_codex_prompt_uses_sequential_roles_without_claude_delegation():
+    import despachador
+
+    prompt = despachador.prompt_codex_roles(
+        "Delega en `planificador` (pásale el ticket completo). Conserva el plan.\n"
+        "Delega en `programador` pasando explícitamente el plan de esta ejecución; prueba el cambio.\n"
+        "Delega en `revisor` pasando el mismo plan y los hallazgos de esta ejecución."
+    )
+
+    assert "Delega" not in prompt
+    assert prompt.count("Actúa") == 3
+
+
 def test_coste_desconocido_exige_tope_finito(monkeypatch):
     monkeypatch.setattr(motores, "CONTRATOS", {
         **motores.CONTRATOS,
