@@ -3037,10 +3037,20 @@ ADAPTADORES_EJECUCION = {
 }
 
 
+def presupuesto_efectivo_motor(motor: str, presupuesto_usd: Optional[float]) -> Optional[float]:
+    """No concede a un motor más que su cap propio, aunque la talla permita más gasto."""
+    if motor != "codex" or presupuesto_usd is None or isinstance(presupuesto_usd, bool):
+        return presupuesto_usd
+    if not isinstance(presupuesto_usd, (int, float)) or not math.isfinite(presupuesto_usd):
+        return presupuesto_usd  # el preflight común informará del valor inválido
+    return min(float(presupuesto_usd), CodexAppServerAdapter.PRESUPUESTO_MAXIMO_USD)
+
+
 def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None,
                            presupuesto_usd: Optional[float] = None) -> contrato_motores.ContratoMotor:
     contrato = contrato_motores.preflight(motor, talla=talla, presupuesto_usd=presupuesto_usd)
     if motor == "codex":
+        presupuesto_usd = presupuesto_efectivo_motor(motor, presupuesto_usd)
         CodexAppServerAdapter.validar_presupuesto(presupuesto_usd)
     adaptador = ADAPTADORES_EJECUCION.get(contrato.adaptador)
     if adaptador is None:
@@ -3055,7 +3065,10 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     """Ejecuta el motor (claude u opencode), anota el consumo y detecta el límite de uso.
     Devuelve la salida JSON normalizada. Lo comparten la ejecución completa y las vueltas de corrección."""
     motor = t.get("motor") or motor_de(os.environ)
+    tope = presupuesto_efectivo_motor(motor, tope)
     contrato = contrato_motores.preflight(motor, talla=talla.nombre, presupuesto_usd=tope)
+    if motor == "codex":
+        CodexAppServerAdapter.validar_presupuesto(tope)
     adaptador = ADAPTADORES_EJECUCION.get(contrato.adaptador)
     if adaptador is None:
         raise contrato_motores.ErrorPreflightMotor(f"El adaptador de ejecución de {motor} aún no está implementado")
@@ -3176,11 +3189,15 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     # Copia de confianza para las vueltas de corrección: el agente podría modificar el fichero del worktree
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]
+    motor = t.get("motor") or motor_de(os.environ)
+    tope_motor = presupuesto_efectivo_motor(motor, talla.tope)
+    if tope_motor != talla.tope:
+        talla = replace(talla, tope=tope_motor)
     prompt = plantilla.format(resultado=resultado, verificacion=texto_verificacion(t["clave"]), **{k: v for k, v in t.items() if k not in ("talla", "plantilla_hallazgos", "etiquetas", "ajustes")})
     prompt += guia_factoria(t["clave"])
     estado_claude = None
-    es_opencode = t.get("motor") == "opencode" or motor_de(os.environ) == "opencode"
-    es_codex = t.get("motor") == "codex" or motor_de(os.environ) == "codex"
+    es_opencode = motor == "opencode"
+    es_codex = motor == "codex"
     estado_codex = almacen_codex = rama_codex = None
     if not es_opencode and not es_codex:
         almacen = traspasos.AlmacenEjecuciones(LOGS)

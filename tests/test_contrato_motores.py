@@ -41,7 +41,26 @@ def test_preflight_rechaza_motor_no_registrado_y_motor_no_disponible():
         motores.preflight("claude", diagnostico=motores.DiagnosticoMotor(False, "offline"))
 
 
-def test_codex_preflight_rechaza_tope_incompatible_antes_de_claim(monkeypatch, tmp_path):
+def test_codex_preflight_ajusta_talla_por_encima_de_su_cap(monkeypatch, tmp_path):
+    import despachador
+    from motor_codex import CodexAppServerAdapter
+
+    diagnostico = mock.Mock(return_value=motores.DiagnosticoMotor(True))
+    monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server",
+                        CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path,
+                                              process_factory=lambda: None))
+    monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
+
+    xs = despachador.TALLAS["talla-xs"]
+    contrato = despachador.preflight_ticket_motor("codex", talla=xs.nombre,
+                                                  presupuesto_usd=xs.tope)
+
+    assert contrato.adaptador == "codex-app-server"
+    assert despachador.presupuesto_efectivo_motor("codex", xs.tope) == 0.3
+    diagnostico.assert_called_once()
+
+
+def test_codex_preflight_rechaza_presupuesto_inferior_al_minimo_antes_de_claim(monkeypatch, tmp_path):
     import despachador
     from motor_codex import CodexAppServerAdapter, GuardError
 
@@ -51,13 +70,14 @@ def test_codex_preflight_rechaza_tope_incompatible_antes_de_claim(monkeypatch, t
                                               process_factory=lambda: None))
     monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
 
-    with pytest.raises(GuardError, match="presupuesto de Codex"):
-        despachador.preflight_ticket_motor("codex", talla="M", presupuesto_usd=0.5)
+    with pytest.raises(GuardError, match="reserva de salida"):
+        despachador.preflight_ticket_motor("codex", talla="M", presupuesto_usd=0.001)
     diagnostico.assert_not_called()
 
 
 def test_codex_dispatch_uses_worktree_and_normalizes_usage(monkeypatch, tmp_path):
     import despachador
+    from motor_codex import CodexAppServerAdapter
     from motores import ResultadoMotor
 
     observado = {}
@@ -84,12 +104,15 @@ def test_codex_dispatch_uses_worktree_and_normalizes_usage(monkeypatch, tmp_path
 
     salida = despachador._ejecutar_motor(
         {"clave": "ARQ-219", "motor": "codex"}, tmp_path, "prompt", despachador.TALLAS["talla-xs"],
-        0.3, log, tmp_path / "resultado.json",
+        despachador.TALLAS["talla-xs"].tope, log, tmp_path / "resultado.json",
     )
 
     assert salida["result"] == "hecho"
     assert observado["contexto"]["rol"] == "programador"
     assert observado["contexto"]["cwd"] == str(tmp_path)
+    assert observado["presupuesto_usd"] == CodexAppServerAdapter.PRESUPUESTO_MAXIMO_USD
+    assert observado["contexto"]["tope"] == CodexAppServerAdapter.PRESUPUESTO_MAXIMO_USD
+    assert registros[0]["tope"] == CodexAppServerAdapter.PRESUPUESTO_MAXIMO_USD
     assert registros[0]["tokens"] == 123 and registros[0]["coste_verificado"]
     assert log.read_text() == "hecho"
 
