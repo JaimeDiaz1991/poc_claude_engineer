@@ -277,7 +277,35 @@ def filtrar_proyectos(todos: dict, env: Mapping[str, str]) -> dict:
     return {c: todos[c] for c in pedidos}
 
 
-PROYECTOS = filtrar_proyectos(TODOS_LOS_PROYECTOS, os.environ)
+PROYECTOS_FICHERO = LOGS / "proyectos"  # ARQ-221: lo escribe la oficina (una clave por línea o separadas por comas)
+
+
+def resolver_proyectos(todos: dict, env: Mapping[str, str], ruta: Optional[Path] = None) -> tuple[dict, str, str]:
+    """ARQ-221: DESPACHADOR_PROYECTOS > logs/proyectos > todos. Devuelve (proyectos, origen, aviso).
+
+    Un fichero inválido (claves desconocidas, ilegible) no detiene el despachador: aviso y todos.
+    """
+    if (env.get("DESPACHADOR_PROYECTOS") or "").strip():
+        return filtrar_proyectos(todos, env), "entorno", ""
+    base = filtrar_proyectos(todos, {k: v for k, v in env.items() if k != "DESPACHADOR_PROYECTOS"})
+    ruta = PROYECTOS_FICHERO if ruta is None else ruta
+    try:
+        texto = ruta.read_text()
+    except OSError:  # no existe (lo normal): todos
+        return base, "todos", ""
+    except UnicodeDecodeError:
+        return base, "todos", "logs/proyectos ilegible; atiendo todos"
+    pedidos = [c.strip().upper() for c in texto.replace(",", "\n").splitlines() if c.strip()]
+    if not pedidos:
+        return base, "todos", ""
+    desconocidos = [c for c in pedidos if c not in base]
+    if desconocidos:
+        return base, "todos", (f"logs/proyectos inválido: proyecto desconocido {', '.join(desconocidos)[:80]} "
+                               f"(válidos: {', '.join(base)}); atiendo todos")
+    return {c: base[c] for c in dict.fromkeys(pedidos)}, "logs/proyectos", ""
+
+
+PROYECTOS, ORIGEN_PROYECTOS, AVISO_PROYECTOS = resolver_proyectos(TODOS_LOS_PROYECTOS, os.environ)
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
@@ -4511,6 +4539,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if (os.environ.get("DESPACHADOR_MOTOR") or "").strip().lower() != motor:  # lo decide el fichero
         os.environ["DESPACHADOR_MOTOR"] = motor
         log(f"Motor: {motor} (logs/motor)")
+    if AVISO_PROYECTOS:
+        log(f"Aviso: {AVISO_PROYECTOS}")
+    if ORIGEN_PROYECTOS != "todos":
+        log(f"Proyectos atendidos: {', '.join(PROYECTOS)} ({ORIGEN_PROYECTOS})")
 
     manual = horarios.pausa_manual(LOGS / "pausa-manual", momento)
     pausa = leer_pausa(PAUSA)

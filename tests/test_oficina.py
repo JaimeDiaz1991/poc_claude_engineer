@@ -685,6 +685,68 @@ def motor_aislado(tmp_path_factory, monkeypatch):
                         lambda: oficina.motor_cola.contrato_motores.DiagnosticoMotor(False, "CLI ausente"))
 
 
+@pytest.fixture(autouse=True)
+def _aislar_proyectos(monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(oficina, "PROYECTOS_FICHERO", tmp_path_factory.mktemp("proy") / "logs" / "proyectos")
+
+
+def test_cambiar_proyectos_escribe_y_borra(tmp_path):
+    f = tmp_path / "logs" / "proyectos"
+    claves = oficina.claves_proyectos()
+    assert oficina.cambiar_proyectos([claves[0]], f) == [claves[0]]
+    assert f.read_text().strip() == claves[0]
+    assert oficina.leer_proyectos(f)["activos"] == [claves[0]] or len(claves) == 1
+    for vacio in ([], "todos", claves):
+        f.write_text(claves[0])
+        oficina.cambiar_proyectos(vacio, f)
+        assert not f.exists()
+
+
+@pytest.mark.parametrize("valor", [["ZZZ"], ["../x"], [1], None, 5, {"a": 1}])
+def test_cambiar_proyectos_rechaza_invalidos(tmp_path, valor):
+    f = tmp_path / "proyectos"
+    with pytest.raises(ValueError):
+        oficina.cambiar_proyectos(valor, f)
+    assert not f.exists()
+
+
+def test_leer_proyectos_fichero_invalido(tmp_path):
+    f = tmp_path / "proyectos"
+    f.write_text("ZZZ\n")
+    r = oficina.leer_proyectos(f)
+    assert r["valido"] is False and r["activos"] == r["disponibles"]
+
+
+def test_post_proyectos(servidor):
+    import json as j
+    k = oficina.claves_proyectos()[0]
+    status, cuerpo = _post(servidor, "/proyectos", j.dumps({"proyectos": [k]}))
+    assert status == 200 and j.loads(cuerpo) == {"proyectos": [k]}
+    assert oficina.PROYECTOS_FICHERO.read_text().strip() == k
+    assert _post(servidor, "/proyectos", j.dumps({"proyectos": []}))[0] == 200
+    assert not oficina.PROYECTOS_FICHERO.exists()
+
+
+@pytest.mark.parametrize("cuerpo", ["{roto", "{}", '{"proyectos": ["ZZZ"]}', '{"proyectos": 1}', "", "[]"])
+def test_post_proyectos_invalido_es_400(servidor, cuerpo):
+    assert _post(servidor, "/proyectos", cuerpo)[0] == 400
+    assert not oficina.PROYECTOS_FICHERO.exists()
+
+
+def test_post_proyectos_sin_cabecera_o_host_ajeno_es_403(servidor):
+    cuerpo = '{"proyectos": []}'
+    assert _post(servidor, "/proyectos", cuerpo, {"Content-Type": "application/json"})[0] == 403
+    assert _post(servidor, "/proyectos", cuerpo, {"X-Oficina": "1", "Host": "malo.example:80"})[0] == 403
+
+
+def test_estado_incluye_proyectos(tmp_path, monkeypatch):
+    monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
+    monkeypatch.setattr(oficina, "PAUSA", tmp_path / "no-pausa")
+    monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
+    p = oficina.estado()["despachador"]["proyectos"]
+    assert p["origen"] == "todos" and p["activos"] == p["disponibles"]
+
+
 def test_cambiar_motor_escribe_y_borra(tmp_path):
     f = tmp_path / "logs" / "motor"
     oficina.cambiar_motor("opencode", f)
