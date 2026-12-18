@@ -37,9 +37,21 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
                                       "result": {"config": {"model_context_window": 20_000}}})
         elif method == "thread/start":
+            params = request["params"]
+            roots = params.get("runtimeWorkspaceRoots", [])
+            network_access = self.process.mode == "unsafe-sandbox"
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
-                                      "result": {"thread": {"id": "thread-1"}}})
+                                      "result": {"thread": {"id": "thread-1"},
+                                                 "runtimeWorkspaceRoots": roots,
+                                                 "sandbox": {"type": "workspaceWrite",
+                                                             "writableRoots": [],
+                                                             "networkAccess": network_access,
+                                                            }}})
         elif method == "turn/start":
+            policy = request["params"].get("sandboxPolicy")
+            if policy is not None and (policy.get("type") != "workspaceWrite"
+                                       or policy.get("networkAccess") is not False):
+                raise AssertionError("unsafe Codex sandbox policy")
             if self.process.mode == "init-events":
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "remoteControl/status/changed",
                                           "params": {"status": "disabled"}})
@@ -59,9 +71,12 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "method": "turn/started",
                                       "params": {"threadId": "thread-1",
                                                  "turn": {"id": "turn-1", "status": "inProgress"}}})
+            output = ("respuesta no estructurada" if self.process.mode == "salida-invalida" else
+                      '{"resultado":"ok","plan":"plan","resumen":"hecho",'
+                      '"veredicto":"APROBADO","hallazgos":"","skills":[]}')
             self.process.stdout.push({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
                                       "params": {"threadId": "thread-1", "turnId": "turn-1",
-                                                 "itemId": "item-1", "delta": "respuesta"}})
+                                                 "itemId": "item-1", "delta": output}})
             if self.process.mode != "sin-uso":
                 raw = None if self.process.mode == "uso-invalido" else usage(
                     output=560_000 if self.process.mode == "umbral" else 100)
@@ -133,11 +148,23 @@ def test_bounded_turn_returns_normalized_result_with_usage(tmp_path):
 
     resultado = motor.ejecutar(roles=("programador",), prompt="haz la tarea",
                                presupuesto_usd=0.30,
-                               contexto={"rol": "programador", "cwd": str(tmp_path)})
+                               contexto={"rol": "programador", "cwd": str(tmp_path),
+                                         "resultado": tmp_path / "resultado.json"})
 
-    assert (resultado.version_contrato, resultado.estado, resultado.salida["result"]) == (1, "ok", "respuesta")
+    assert (resultado.version_contrato, resultado.estado) == (1, "ok")
+    assert json.loads(resultado.salida["result"])["plan"] == "plan"
+    assert json.loads((tmp_path / "resultado.json").read_text())["resultado"] == "ok"
     assert resultado.coste_usd is not None and resultado.coste_usd < 0.30
     assert resultado.uso["contadores"]["output"] == 100
+    thread_start = procesos[0].requests[3]["params"]
+    turn_start = procesos[0].requests[4]["params"]
+    assert thread_start["sandbox"] == "workspace-write"
+    assert thread_start["runtimeWorkspaceRoots"] == [str(tmp_path.resolve())]
+    assert turn_start["sandboxPolicy"] == {
+        "type": "workspaceWrite", "writableRoots": [str(tmp_path.resolve())],
+        "networkAccess": False, "excludeTmpdirEnvVar": True, "excludeSlashTmp": True,
+    }
+    assert turn_start["approvalPolicy"] == "never"
     assert [r["method"] for r in procesos[0].requests] == [
         "initialize", "initialized", "config/read", "thread/start", "turn/start"]
     assert procesos[0].waited
@@ -148,11 +175,40 @@ def test_delayed_app_server_initialization_events_do_not_mask_turn_usage(tmp_pat
 
     resultado = motor.ejecutar(roles=("programador",), prompt="haz la tarea",
                                presupuesto_usd=0.30,
-                               contexto={"rol": "programador", "cwd": str(tmp_path)})
+                               contexto={"rol": "programador", "cwd": str(tmp_path),
+                                         "resultado": tmp_path / "resultado.json"})
 
     assert resultado.estado == "ok"
     assert resultado.uso["contadores"]["input"] == 100
     assert procesos[0].waited
+
+
+def test_codex_environment_drops_dispatcher_and_cloud_credentials():
+    from motor_codex import codex_child_environment
+
+    limpio = codex_child_environment({"PATH": "/bin", "HOME": "/tmp/home", "GH_TOKEN": "gh",
+                                     "JIRA_API_TOKEN": "jira", "CLOUDFLARE_API_TOKEN": "cf",
+                                     "AWS_SECRET_ACCESS_KEY": "aws", "CODEX_HOME": "/tmp/codex"})
+
+    assert limpio == {"PATH": "/bin", "HOME": "/tmp/home", "CODEX_HOME": "/tmp/codex"}
+
+
+def test_codex_rejects_unstructured_output_and_unsafe_effective_sandbox(tmp_path):
+    motor, procesos = adapter(tmp_path, "salida-invalida")
+    contexto = {"rol": "programador", "cwd": str(tmp_path), "resultado": tmp_path / "resultado.json"}
+
+    resultado = motor.ejecutar(roles=("programador",), prompt="haz la tarea",
+                               presupuesto_usd=0.30, contexto=contexto)
+    assert resultado.estado == "error"
+    assert "JSON válido" in resultado.error
+    assert not (tmp_path / "resultado.json").exists()
+
+    motor, procesos_inseguros = adapter(tmp_path, "unsafe-sandbox")
+    resultado = motor.ejecutar(roles=("programador",), prompt="haz la tarea",
+                               presupuesto_usd=0.30, contexto=contexto)
+    assert resultado.estado == "error"
+    assert "sandbox" in resultado.error
+    assert [r["method"] for r in procesos_inseguros[0].requests][-1] == "thread/start"
 
 
 def test_threshold_requests_interrupt_and_waits_for_ack_and_terminal(tmp_path):
@@ -160,7 +216,8 @@ def test_threshold_requests_interrupt_and_waits_for_ack_and_terminal(tmp_path):
 
     resultado = motor.ejecutar(roles=("programador",), prompt="trabaja",
                                presupuesto_usd=0.30,
-                               contexto={"rol": "programador", "cwd": str(tmp_path)})
+                               contexto={"rol": "programador", "cwd": str(tmp_path),
+                                         "resultado": tmp_path / "resultado.json"})
 
     methods = [r["method"] for r in procesos[0].requests]
     assert methods == ["initialize", "initialized", "config/read", "thread/start",
@@ -175,7 +232,8 @@ def test_missing_or_invalid_usage_fails_closed(tmp_path):
         motor, procesos = adapter(tmp_path, mode)
         resultado = motor.ejecutar(roles=("programador",), prompt="trabaja",
                                    presupuesto_usd=0.30,
-                                   contexto={"rol": "programador", "cwd": str(tmp_path)})
+                                   contexto={"rol": "programador", "cwd": str(tmp_path),
+                                             "resultado": tmp_path / "resultado.json"})
         assert resultado.estado == "error"
         assert resultado.coste_usd is None
         assert procesos[0].waited
@@ -186,7 +244,8 @@ def test_unknown_or_oversized_budget_never_starts_process(tmp_path):
     for budget in (None, float("inf"), 0.31):
         resultado = motor.ejecutar(roles=("programador",), prompt="trabaja",
                                    presupuesto_usd=budget,
-                                   contexto={"rol": "programador", "cwd": str(tmp_path)})
+                               contexto={"rol": "programador", "cwd": str(tmp_path),
+                                         "resultado": tmp_path / "resultado.json"})
         assert resultado.estado == "error"
     assert not procesos
 
@@ -197,6 +256,7 @@ def test_missing_cli_fails_diagnostic_and_execution_without_spawning(tmp_path):
     assert not motor.diagnosticar().disponible
     resultado = motor.ejecutar(roles=("programador",), prompt="trabaja",
                                presupuesto_usd=0.30,
-                               contexto={"rol": "programador", "cwd": str(tmp_path)})
+                               contexto={"rol": "programador", "cwd": str(tmp_path),
+                                         "resultado": tmp_path / "resultado.json"})
     assert resultado.estado == "error"
     assert not procesos

@@ -12,6 +12,7 @@ def test_despachador_y_registro_comparten_catalogo():
 
     assert despachador.MOTORES is motores.MOTORES
     assert oficina.MOTORES is motores.MOTORES
+    assert oficina.MOTORES == ("claude", "opencode")
     assert despachador.ADAPTADORES_EJECUCION["legacy-claude"].contrato is motores.CONTRATOS["claude"]
 
 
@@ -32,10 +33,82 @@ def test_preflight_valida_roles_talla_y_presupuesto():
 
 
 def test_preflight_rechaza_motor_no_registrado_y_motor_no_disponible():
-    with pytest.raises(motores.ErrorPreflightMotor, match="no registrado"):
-        motores.preflight("codex")
+    contrato = motores.preflight("codex", presupuesto_usd=0.3)
+    assert contrato.adaptador == "codex-app-server"
+    assert "codex" in motores.MOTORES_DESPACHADOR
+    assert "codex" not in motores.MOTORES  # se mantiene oculto en Oficina hasta ARQ-218
     with pytest.raises(motores.ErrorPreflightMotor, match="offline"):
         motores.preflight("claude", diagnostico=motores.DiagnosticoMotor(False, "offline"))
+
+
+def test_codex_preflight_rechaza_tope_incompatible_antes_de_claim(monkeypatch, tmp_path):
+    import despachador
+    from motor_codex import CodexAppServerAdapter, GuardError
+
+    diagnostico = mock.Mock(return_value=motores.DiagnosticoMotor(True))
+    monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server",
+                        CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path,
+                                              process_factory=lambda: None))
+    monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
+
+    with pytest.raises(GuardError, match="presupuesto de Codex"):
+        despachador.preflight_ticket_motor("codex", talla="M", presupuesto_usd=0.5)
+    diagnostico.assert_not_called()
+
+
+def test_codex_dispatch_uses_worktree_and_normalizes_usage(monkeypatch, tmp_path):
+    import despachador
+    from motores import ResultadoMotor
+
+    observado = {}
+
+    class Adaptador:
+        contrato = motores.CONTRATOS["codex"]
+
+        def ejecutar(self, *, roles, prompt, presupuesto_usd, contexto):
+            observado.update(roles=roles, prompt=prompt, presupuesto_usd=presupuesto_usd,
+                             contexto=contexto)
+            return ResultadoMotor(1, "ok", 0.002, {"contadores": {"total": 123}},
+                                  {"total_cost_usd": 0.002, "api_error": None, "result": "hecho",
+                                   "subagent_stats": {"by_type": {}}},
+                                  metadatos={"returncode": 0})
+
+    registros = []
+    monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server", Adaptador())
+    monkeypatch.setattr(despachador, "log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(despachador, "anotar_consumo", lambda _path, dato: registros.append(dato))
+    monkeypatch.setattr(despachador, "aviso_talla", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(despachador, "alertas_presupuesto", lambda: None)
+    monkeypatch.setattr(despachador, "leer_consumo", lambda *_args, **_kwargs: [])
+    log = tmp_path / "codex.log"
+
+    salida = despachador._ejecutar_motor(
+        {"clave": "ARQ-219", "motor": "codex"}, tmp_path, "prompt", despachador.TALLAS["talla-xs"],
+        0.3, log, tmp_path / "resultado.json",
+    )
+
+    assert salida["result"] == "hecho"
+    assert observado["contexto"]["rol"] == "programador"
+    assert observado["contexto"]["cwd"] == str(tmp_path)
+    assert registros[0]["tokens"] == 123 and registros[0]["coste_verificado"]
+    assert log.read_text() == "hecho"
+
+
+def test_codex_persists_validated_handoff_checkpoints(tmp_path):
+    import despachador
+    import traspasos
+
+    almacen = traspasos.AlmacenEjecuciones(tmp_path / "logs")
+    estado = almacen.iniciar("ARQ-219", "ARQ-219-test", str(tmp_path))
+
+    final = despachador.guardar_checkpoint_codex(
+        almacen, estado, {"plan": "plan del ticket", "hallazgos": "revisión aprobada"})
+
+    guardado = almacen.leer("ARQ-219", estado["execution_id"], "ARQ-219-test", str(tmp_path))
+    assert final["phase"] == guardado["phase"] == "completada"
+    assert guardado["plan"] == "plan del ticket"
+    assert guardado["findings"] == "revisión aprobada"
+    assert not (almacen.raiz / "ARQ-219" / "incompleta.json").exists()
 
 
 def test_coste_desconocido_exige_tope_finito(monkeypatch):

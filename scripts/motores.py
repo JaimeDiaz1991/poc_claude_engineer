@@ -1,7 +1,7 @@
-"""Contrato y preflight compartidos para los motores de la factoría.
+"""Contratos compartidos y preflight de capacidades para los motores de la factoría.
 
-Este módulo describe capacidades sin ejecutar agentes. Los adaptadores conservan sus
-rutas de ejecución existentes hasta que cada motor implemente el protocolo común.
+``MOTORES`` es la lista visible en Oficina; ``MOTORES_DESPACHADOR`` incluye
+adaptadores que requieren habilitación explícita y aún no están expuestos allí.
 """
 
 from __future__ import annotations
@@ -86,8 +86,11 @@ class ErrorPreflightMotor(ValueError):
 CONTRATOS: Mapping[str, ContratoMotor] = MappingProxyType({
     "claude": ContratoMotor(1, "claude", ROLES_FACTORÍA, None, "presupuesto", "legacy-claude"),
     "opencode": ContratoMotor(1, "opencode", ROLES_FACTORÍA, ("XS", "S"), "cero-local", "legacy-opencode", ("highest",)),
+    "codex": ContratoMotor(1, "codex", ROLES_FACTORÍA, None, "presupuesto", "codex-app-server"),
 })
-MOTORES = tuple(CONTRATOS)
+# The Oficina motor switch stays deliberately limited until ARQ-218 adds Codex diagnostics.
+MOTORES = ("claude", "opencode")
+MOTORES_DESPACHADOR = tuple(CONTRATOS)
 
 
 def preflight(nombre: str, *, roles=ROLES_FACTORÍA, talla: str | None = None,

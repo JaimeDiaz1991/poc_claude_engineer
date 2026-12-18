@@ -23,7 +23,7 @@ El uso del servidor local `codex app-server` permite observar los contadores acu
 
 ## Guardarraíl hallado
 
-El harness fija `model_context_window=20000`, contabiliza snapshots acumulados sin duplicarlos y solicita `turn/interrupt` al umbral en las pruebas simuladas. Contadores ausentes, desconocidos, incoherentes, decrecientes, eventos desconocidos o errores hacen fallar cerrado. El cálculo usa contadores reales; no estima tokens por caracteres. Todavía no se ha verificado en vivo que el servidor limite efectivamente el contexto ni que el guardarraíl pueda interrumpir un turno real.
+El harness fija `model_context_window=20000`, contabiliza snapshots acumulados sin duplicarlos y solicita `turn/interrupt` al umbral en las pruebas simuladas. Contadores ausentes, desconocidos, incoherentes, decrecientes, eventos desconocidos o errores hacen fallar cerrado. El cálculo usa contadores reales; no estima tokens por caracteres. El canario confirmó la interrupción del turno, pero no probó ejecución de herramientas ni un ticket completo.
 
 ## Resultado
 
@@ -32,8 +32,8 @@ El harness fija `model_context_window=20000`, contabiliza snapshots acumulados s
 - El esquema JSON generado por esa misma versión define `TurnInterruptResponse` como objeto. El parser acepta cualquier objeto en `result` (en lugar de exigir igualdad estricta con `{}`) y ahora distingue resultados mal formados, IDs incorrectos, errores RPC y solicitudes inesperadas, fallando cerrado. Esta corrección solo está cubierta por simulaciones; el acuse real todavía requiere validación.
 - Con autorización expresa se repitió el canario tras corregir la interpretación del acuse. `codex-cli 0.179.0` devolvió ventana efectiva 20.000; el evento `thread/tokenUsage/updated` informó 16.333 tokens de entrada (6.400 cacheados), 2.012 de salida (46 de razonamiento), 18.345 en total. `turn/interrupt` fue reconocido y el turno terminó `interrupted`. El coste API-equivalente medido fue `$0.00206330` frente al tope comparativo de `$0.021`; no es un cargo medido de la suscripción ChatGPT.
 - Para esta versión, el parser ignora notificaciones globales conocidas y valida el hilo en los avisos de inicialización (`thread/started`, estado, servidores MCP y avisos). Cualquier evento de uso desconocido o mal formado sigue fallando cerrado. Las pruebas simuladas cubren esos avisos y la ruta de interrupción.
-- Los intentos de diagnóstico que abortaron antes de leer contadores no tienen coste observable; no se repetirá el canario. Este resultado valida contadores e interrupción, pero no la ejecución de herramientas ni el flujo completo de un ticket; Codex sigue sin registrarse en el despachador.
+- Los intentos de diagnóstico que abortaron antes de leer contadores no tienen coste observable; no se repetirá ese canario. ARQ-219 conecta el adaptador al despachador con presupuesto explícito, salida JSON validada, sandbox workspace-write por worktree y checkpoints controlados por el host. Sigue pendiente el ensayo sintético hasta PR/checks para validar la ejecución de herramientas y el flujo completo del ticket.
 
 ## Valoración y decisión
 
-Valoración preliminar (1–5; 5 es más favorable en mejora/aprendizaje y más bajo en coste/esfuerzo/riesgo): mejora 3, coste 4, esfuerzo 2, riesgo 2, aprendizaje 5. Decisión provisional: `ajustar`; los siguientes pasos son integrar el adaptador al flujo con sandbox y probar un ticket sintético antes de hacerlo seleccionable.
+Valoración preliminar (1–5; 5 es más favorable en mejora/aprendizaje y más bajo en coste/esfuerzo/riesgo): mejora 3, coste 4, esfuerzo 2, riesgo 2, aprendizaje 5. Decisión provisional: `ajustar`; el adaptador ya se conecta en ARQ-219, queda probar el ticket sintético antes de habilitar Oficina.

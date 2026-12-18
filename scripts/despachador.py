@@ -125,6 +125,7 @@ import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
 import senales  # noqa: E402
 import motores as contrato_motores  # noqa: E402
+from motor_codex import CodexAppServerAdapter  # noqa: E402
 import revision_opencode  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
@@ -2555,6 +2556,7 @@ def exigir_guardarrailes(ruta: Path) -> None:
 
 
 MOTORES = contrato_motores.MOTORES
+MOTORES_DESPACHADOR = contrato_motores.MOTORES_DESPACHADOR
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"
 MODELO_OPENCODE = "ollama/nemotron-bolt-64k:latest"
 TALLAS_OPENCODE = contrato_motores.CONTRATOS["opencode"].tallas  # alias de compatibilidad
@@ -2588,8 +2590,8 @@ def fuera_de_ficheros(cambiados: list[str], permitidos: list[str]) -> list[str]:
 def motor_de(env: Mapping[str, str]) -> str:
     """Motor elegido con DESPACHADOR_MOTOR (claude por defecto)."""
     motor = (env.get("DESPACHADOR_MOTOR") or "claude").strip().lower()
-    if motor not in MOTORES:
-        raise ValueError(f"DESPACHADOR_MOTOR desconocido: {motor!r} (usa {' o '.join(MOTORES)})")
+    if motor not in MOTORES_DESPACHADOR:
+        raise ValueError(f"DESPACHADOR_MOTOR desconocido: {motor!r} (usa {' o '.join(MOTORES_DESPACHADOR)})")
     return motor
 
 
@@ -2604,8 +2606,8 @@ def resolver_motor(env: Mapping[str, str], ruta: Optional[Path] = None) -> str:
         return "claude"
     if not motor:
         return "claude"
-    if motor not in MOTORES:
-        raise ValueError(f"logs/motor desconocido: {motor[:40]!r} (usa {' o '.join(MOTORES)})")
+    if motor not in MOTORES_DESPACHADOR:
+        raise ValueError(f"logs/motor desconocido: {motor[:40]!r} (usa {' o '.join(MOTORES_DESPACHADOR)})")
     return motor
 
 
@@ -3031,12 +3033,15 @@ ADAPTADORES_EJECUCION = {
     "legacy-opencode": contrato_motores.AdaptadorCallable(
         "opencode", lambda: diagnosticar_motor("opencode"), _ejecutar_opencode_legacy,
         contrato_motores.CONTRATOS["opencode"]),
+    "codex-app-server": CodexAppServerAdapter(),
 }
 
 
 def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None,
                            presupuesto_usd: Optional[float] = None) -> contrato_motores.ContratoMotor:
     contrato = contrato_motores.preflight(motor, talla=talla, presupuesto_usd=presupuesto_usd)
+    if motor == "codex":
+        CodexAppServerAdapter.validar_presupuesto(presupuesto_usd)
     adaptador = ADAPTADORES_EJECUCION.get(contrato.adaptador)
     if adaptador is None:
         raise contrato_motores.ErrorPreflightMotor(f"El adaptador de ejecución de {motor} aún no está implementado")
@@ -3059,23 +3064,33 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         fase, f"Lanzando corrección (vuelta {vuelta})")
     log(f"{etiqueta} [{talla.nombre}, tope {tope:.2f} $eq] en {ruta} (log: {log_agente})")
     inicio = dt.datetime.now()
+    contexto = {"ticket": t, "ruta": ruta, "prompt": prompt, "talla": talla, "tope": tope,
+                "log_agente": log_agente, "resultado": resultado, "fase": fase,
+                "vuelta": vuelta, "origen": origen}
+    if motor == "codex":
+        contexto.update({"rol": "programador", "cwd": str(ruta)})
     normalizado = adaptador.ejecutar(
         roles=contrato.roles, prompt=prompt, presupuesto_usd=tope,
-        contexto={"ticket": t, "ruta": ruta, "prompt": prompt, "talla": talla, "tope": tope,
-                  "log_agente": log_agente, "resultado": resultado, "fase": fase,
-                  "vuelta": vuelta, "origen": origen},
+        contexto=contexto,
     )
     salida_json = dict(normalizado.salida)
     metadatos = normalizado.metadatos or {}
-    r = metadatos["proceso"]
+    r = metadatos.get("proceso")
     modelo, principal, extra = metadatos.get("modelo"), metadatos.get("principal", {}), metadatos.get("extra", [])
+    returncode = r.returncode if r is not None else metadatos.get("returncode", 1)
     limite = salida_json.get("api_error") == "usage_limit_reached"
     subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
     coste_contabilizado = normalizado.coste_usd if normalizado.coste_usd is not None else tope
-    try:
-        tokens = costes.ejecucion_desde_log(log_agente)["tokens"]
-    except Exception:
-        tokens = None
+    if motor == "codex":
+        uso_codex = normalizado.uso or {}
+        contadores = uso_codex.get("contadores") if isinstance(uso_codex, Mapping) else None
+        tokens = contadores.get("total") if isinstance(contadores, Mapping) else None
+        log_agente.write_text(str(salida_json.get("result") or ""), encoding="utf-8")
+    else:
+        try:
+            tokens = costes.ejecucion_desde_log(log_agente)["tokens"]
+        except Exception:
+            tokens = None
     registro = {
         "inicio": inicio.isoformat(timespec="seconds"), "clave": t["clave"], "talla": talla.nombre,
         "coste": round(coste_contabilizado, 4), "coste_verificado": normalizado.coste_usd is not None,
@@ -3109,8 +3124,12 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     if salida_json.get("subtype") == "error_max_turns":  # como el tope de gasto: se corta y se bloquea
         raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
                            f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
-    if r.returncode != 0:
-        raise RuntimeError(f"El agente terminó con código {r.returncode}. Ver {log_agente}")
+    if normalizado.estado != "ok":
+        raise RuntimeError(normalizado.error or f"El motor {motor} devolvió estado {normalizado.estado}")
+    if motor == "codex" and normalizado.coste_usd is None:
+        raise RuntimeError("Codex no devolvió un coste observable; ejecución bloqueada")
+    if returncode != 0:
+        raise RuntimeError(f"El agente terminó con código {returncode}. Ver {log_agente}")
     return salida_json
 
 
@@ -3119,6 +3138,15 @@ def texto_skills(skills) -> str:
     if not isinstance(skills, list) or not skills:
         return "ninguna declarada"
     return texto_de_tercero_para_pr(", ".join(str(s) for s in skills), 300)
+
+
+def guardar_checkpoint_codex(almacen: traspasos.AlmacenEjecuciones, estado: dict,
+                            datos: Mapping[str, object]) -> dict:
+    """Persist Codex's validated handoff from the dispatcher control plane."""
+    estado = almacen.guardar(estado, "planificada", plan=str(datos["plan"]))
+    estado = almacen.guardar(estado, "implementada")
+    estado = almacen.guardar(estado, "revisada", findings=str(datos.get("hallazgos") or ""))
+    return almacen.guardar(estado, "completada")
 
 
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
@@ -3135,7 +3163,9 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     prompt += guia_factoria(t["clave"])
     estado_claude = None
     es_opencode = t.get("motor") == "opencode" or motor_de(os.environ) == "opencode"
-    if not es_opencode:
+    es_codex = t.get("motor") == "codex" or motor_de(os.environ) == "codex"
+    estado_codex = almacen_codex = rama_codex = None
+    if not es_opencode and not es_codex:
         almacen = traspasos.AlmacenEjecuciones(LOGS)
         almacen.purgar_completadas()
         rama = t.get("rama")
@@ -3183,6 +3213,31 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
             prompt += ("\n## Evidencia del último checkpoint\n"
                        f"Pruebas: {json.dumps(estado_claude.get('tests', []), ensure_ascii=False)}\n"
                        f"Pendiente: {json.dumps(estado_claude.get('pending', []), ensure_ascii=False)}\n")
+    elif es_codex:
+        almacen_codex = traspasos.AlmacenEjecuciones(LOGS)
+        almacen_codex.purgar_completadas()
+        rama_codex = t.get("rama")
+        if not rama_codex:
+            try:
+                rama_git = subprocess.run(["git", "branch", "--show-current"], cwd=ruta, text=True,
+                                          capture_output=True, check=False)
+                rama_codex = (rama_git.stdout.strip() if rama_git.returncode == 0 and isinstance(rama_git.stdout, str)
+                              else f"{t['clave']}-interactive")
+            except OSError:
+                rama_codex = f"{t['clave']}-interactive"
+        puntero_codex = almacen_codex.raiz / t["clave"] / "incompleta.json"
+        if puntero_codex.exists():
+            estado_codex = almacen_codex.reanudar(t["clave"], rama_codex, str(ruta))
+            if estado_codex.get("phase") != "iniciada":
+                raise traspasos.ErrorRegistro(
+                    f"hay un checkpoint Codex parcial ({estado_codex.get('phase')}); requiere recuperación manual")
+        else:
+            estado_codex = almacen_codex.iniciar(t["clave"], rama_codex, str(ruta))
+        prompt += ("\n\n## Salida y traspasos Codex\n"
+                   "Completa secuencialmente planificador → programador → revisor. La factoría guarda los "
+                   "checkpoints al recibir la salida. Devuelve únicamente el objeto JSON requerido por el "
+                   "esquema, con plan, resumen, veredicto APROBADO y hallazgos del revisor. No ejecutes "
+                   "el comando de checkpoint ni escribas fuera del worktree.\n")
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
@@ -3196,6 +3251,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     if not isinstance(datos.get("plan"), str) or not datos["plan"].strip():
         raise traspasos.ErrorRegistro("el agente no devolvió el plan requerido; no se continúa con contexto vacío")
     t["plan"] = datos["plan"]
+    if estado_codex is not None:
+        guardar_checkpoint_codex(almacen_codex, estado_codex, datos)
     if estado_claude:
         estado_final = almacen.leer(t["clave"], estado_claude["execution_id"], t.get("rama") or rama, str(ruta))
         if estado_final.get("phase") != "completada":
