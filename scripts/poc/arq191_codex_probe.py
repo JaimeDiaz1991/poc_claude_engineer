@@ -260,10 +260,16 @@ class AppServerProbe:
                         raise GuardError("MCP startup status for unknown thread")
                     continue
                 if method == "thread/status/changed":
+                    status_thread_id = params.get("threadId")
                     status = params.get("status")
-                    if (params.get("threadId") != thread_id or not isinstance(status, dict)
-                            or not isinstance(status.get("type"), str)):
-                        raise GuardError("thread status for unknown thread or malformed")
+                    if (not isinstance(status_thread_id, str) or not status_thread_id
+                            or not isinstance(status, dict)
+                            or not isinstance(status.get("type"), str) or not status["type"]):
+                        raise GuardError("thread status malformed")
+                    if status_thread_id != thread_id:
+                        # App-server may emit status for other visible/background threads.
+                        # It is UI state only; turn identity and accounting stay scoped below.
+                        continue
                     continue
                 if method == "thread/readState/changed":
                     state = params.get("readState")
