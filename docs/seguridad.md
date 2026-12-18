@@ -1,5 +1,7 @@
 # Seguridad: puerta de `main`
 
+Modelo de amenazas del despachador y decisiones sobre riesgos: `docs/modelo-amenazas.md`.
+
 ## Integración continua: la puerta de `main`
 
 - `.github/workflows/ci.yml` ejecuta los tests (los del motor y, aparte, los de cada `examples/*/`) en cada PR y push a `main` (se conserva el push aunque `publicar.yml` también los pase, para que los pushes sin release tengan CI), con caché de pip (`requirements-dev.txt`), timeout de 10 min y un resumen en la pestaña *Summary* del run. Su job **`tests`** (workflow `Tests`) es el **check requerido** de la ruleset de `main`: no renombrarlo (también lo buscan el despachador, en `CHECKS_REQUERIDOS` y `WORKFLOW_CI`, y `dependabot-automerge.yml`).
