@@ -3057,17 +3057,49 @@ def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str
     principal = ajuste.get("roles", {}).get("principal", {})
     modelo = principal.get("modelo") or t.get("modelo", MODELO_AGENTE)
     extra = flags_de_ajuste(ajuste, t.get("agentes_ajustados"))
+    dirs_extra = ["--add-dir", t["carpeta_ejecucion"]] if t.get("carpeta_ejecucion") else []
     with open(log_agente, "w") as salida:
         proceso = subprocess.run(
             ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
              "--model", modelo, "--max-budget-usd", f"{tope:.2f}",
-             "--add-dir", str(resultado.parent),
+             "--add-dir", str(resultado.parent), *dirs_extra,
              "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste),
              f"Read(/{validador.dir_escenarios(LOGS)}/**)", "--output-format", "json", "--strict-mcp-config", *extra],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
             env=entorno_agente(os.environ))
     salida_json = leer_salida_claude(log_agente)
     return salida_json, {"proceso": proceso, "modelo": modelo, "principal": principal, "extra": extra}
+
+
+def aviso_delegacion(subagentes: Optional[Mapping[str, object]]) -> str:
+    """Aviso (no bloqueo) si el agente no delegó en planificador o programador. Vacío si delegó en ambos."""
+    por_tipo = subagentes if isinstance(subagentes, Mapping) else {}
+    faltan = [r for r in ("planificador", "programador") if not por_tipo.get(r)]
+    if not faltan:
+        return ""
+    return "el agente no delegó en " + " ni en ".join(faltan)
+
+
+def diagnostico_fases(estado: Mapping[str, object], ruta: Path) -> str:
+    """Qué fases faltan en el registro y si la rama tiene commits propios (para la retrospectiva)."""
+    orden = ("iniciada", "planificada", "implementada", "revisada", "completada")
+    actual = estado.get("phase")
+    hechas = orden.index(actual) if actual in orden else 0
+    faltan = ", ".join(orden[hechas + 1:]) or "ninguna"
+    try:
+        r = subprocess.run(["git", "log", "origin/main..HEAD", "--format=%h"], cwd=ruta, text=True,
+                           capture_output=True, check=False)
+        commits = r.stdout.split() if r.returncode == 0 and isinstance(r.stdout, str) else None
+    except OSError:
+        commits = None
+    if commits is None:
+        texto_commit = "no se pudo comprobar si hay commit en la rama"
+    elif commits:
+        texto_commit = f"la rama tiene {len(commits)} commit(s) (último {commits[0]})"
+    else:
+        texto_commit = "la rama no tiene commits"
+    return (f"el agente devolvió resultado ok pero faltan fases por confirmar: {faltan}; "
+            f"causa: checkpoints sin confirmar; {texto_commit}")
 
 
 ADAPTADORES_EJECUCION = {
@@ -3261,6 +3293,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         else:
             estado_claude = almacen.iniciar(t["clave"], rama, str(ruta))
         carpeta_estado = almacen.ruta(t["clave"], estado_claude["execution_id"])
+        t["carpeta_ejecucion"] = str(carpeta_estado)
         plan_path, findings_path = carpeta_estado / "plan.md", carpeta_estado / "hallazgos.md"
         evidence_path = carpeta_estado / "evidencia.json"
         if estado_claude.get("plan"):
@@ -3282,7 +3315,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    "→ `planificada --plan PLAN`; programador → `implementada`; revisor → `revisada --findings HALLAZGOS`; "
                    "solo tras veredicto APROBADO → `completada`. Confirma cada checkpoint antes de iniciar la fase siguiente. "
                    "Si se reanuda, no repitas fases ya confirmadas: sigue desde la fase posterior y conserva el mismo plan. "
-                   "No guardes estos artefactos en el checkout ni los incluyas en commits.\n")
+                   "No guardes estos artefactos en el checkout ni los incluyas en commits. "
+                   "Sin los checkpoints completos el despachador rechaza el resultado aunque el código esté aprobado.\n")
         if estado_claude.get("plan"):
             prompt += f"\n## Plan confirmado de esta ejecución\n{estado_claude['plan']}\n"
         if estado_claude.get("findings"):
@@ -3336,10 +3370,14 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         estado_final = almacen.leer(t["clave"], estado_claude["execution_id"], t.get("rama") or rama, str(ruta))
         if estado_final.get("phase") != "completada":
             raise traspasos.ErrorRegistro(f"la sesión no confirmó todas las fases (última: {estado_final.get('phase')}); "
-                                          f"registro: {estado_path}")
+                                          f"{diagnostico_fases(estado_final, ruta)}; registro: {estado_path}")
         if estado_final.get("plan") != datos["plan"]:
             raise traspasos.ErrorRegistro("el plan del resultado no coincide con el checkpoint de esta ejecución")
     coste = salida_json.get("total_cost_usd") or 0
+    aviso = aviso_delegacion((salida_json.get("subagent_stats") or {}).get("by_type")) \
+        if (t.get("motor") or motor_de(os.environ)) == "claude" else ""
+    if aviso:
+        log(f"⚠️ {t['clave']}: {aviso}")
     declaradas = datos.get("skills")
     if isinstance(declaradas, list) and t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"],
@@ -3349,7 +3387,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
                          f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
-                         f"Skills usadas: {texto_skills(datos.get('skills'))}")
+                         f"Skills usadas: {texto_skills(datos.get('skills'))}"
+                         + (f"\n\n⚠️ Aviso: {aviso}." if aviso else ""))
     return datos
 
 
