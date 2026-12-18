@@ -48,7 +48,8 @@ class TestPlantillaPlist(unittest.TestCase):
         self.assertNotIn("/usr/bin/python3", self.texto)
 
     def test_sustituida_es_xml_valido(self):
-        sustituido = self.texto.replace("__HOME__", "/h").replace("__PYTHON__", "/p/python3.12")
+        sustituido = (self.texto.replace("__HOME__", "/h").replace("__PYTHON__", "/p/python3.12")
+                      .replace("__INTERVALO__", "600"))
         ET.fromstring(sustituido.split("?>", 1)[1].replace(
             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">', ""))
         self.assertIn("agentes-lab-runtime/scripts/despachador.py", sustituido)

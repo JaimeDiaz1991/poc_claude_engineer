@@ -106,7 +106,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
@@ -319,6 +319,9 @@ class Presupuesto:
     reserva_pct: float = 40.0
     dia_dinamico: bool = False                   # ARQ-165: tope diario = lo que queda de la semana / días que quedan
     descanso_fallo: float = DESCANSO_TRAS_FALLO  # segundos
+    tope_diario_total: Optional[int] = 12
+    tope_diario_por_proyecto: dict = field(default_factory=dict)
+    pesos_proyectos: dict = field(default_factory=lambda: {"ARQ": 1, "BOLO": 1})
 
 
 CUOTA_REAL = LOGS / "cuota.json"  # lo escribe scripts/statusline-cuota.py
@@ -420,7 +423,10 @@ def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
     return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60,
                        recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana),
                        reserva_sesion_pct=c.reserva_sesion_pct, reserva_pct=c.reserva_pct,
-                       dia_dinamico=not c.dia_explicito, descanso_fallo=c.descanso_tras_fallo_minutos * 60)
+                       dia_dinamico=not c.dia_explicito, descanso_fallo=c.descanso_tras_fallo_minutos * 60,
+                       tope_diario_total=c.tope_diario_total,
+                       tope_diario_por_proyecto=c.tope_diario_por_proyecto,
+                       pesos_proyectos=c.pesos_proyectos)
 
 
 def presupuesto_desde_env(env: Mapping[str, str]) -> Presupuesto:
@@ -1167,7 +1173,7 @@ def es_transitorio(e: BaseException) -> bool:
     return False
 
 
-def con_reintentos(fn: Callable, esperas=None, dormir: Optional[Callable] = None):
+def con_reintentos(fn: Callable, esperas=None, dormir: Optional[Callable] = None, operacion: str = "Jira"):
     esperas = ESPERAS_JIRA if esperas is None else esperas
     dormir = dormir or time.sleep
     for espera in esperas:
@@ -1176,7 +1182,7 @@ def con_reintentos(fn: Callable, esperas=None, dormir: Optional[Callable] = None
         except Exception as e:
             if not es_transitorio(e):
                 raise
-            log(f"Fallo transitorio de Jira ({str(e)[:120]}); reintento en {espera} s")
+            log(f"Fallo transitorio de {operacion} ({str(e)[:120]}); reintento en {espera} s")
             dormir(espera)
     return fn()
 
@@ -1201,6 +1207,16 @@ def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None 
 
 def jira(*args: str, esperas=None, dormir: Optional[Callable] = None) -> str:
     return con_reintentos(lambda: sh("jira", *args, timeout=120), esperas, dormir)
+
+
+def git_fetch(remote_ref: str, cwd: Path, config=None) -> str:
+    """ARQ-25: reintenta solo fetch, que es idempotente y no publica cambios."""
+    config = config or config_despachador.cargar(RUTA_CONFIG, os.environ)
+    retry = config.reintentos_fetch
+    esperas = [round(retry["espera_base_s"] * retry["factor"] ** n)
+               for n in range(retry["max"])]
+    return con_reintentos(lambda: sh("git", "fetch", "origin", remote_ref, cwd=cwd),
+                          esperas, operacion="git fetch")
 
 
 def comentar(clave: str, texto: str) -> None:
@@ -1954,28 +1970,87 @@ def dependencias_textuales_pendientes(clave: str, descripcion: str) -> list[str]
     return pendientes
 
 
-def alternar_proyecto(candidatos: list[dict], registros: list[dict]) -> list[dict]:
-    """ARQ-173: dentro de la misma prioridad, el primer candidato del proyecto distinto al del último
-    ticket despachado pasa al frente de su grupo. La prioridad sigue mandando; sin registros o con
-    un solo proyecto en el grupo, el orden no cambia."""
+def tickets_iniciados_hoy(registros: list[dict], ahora: dt.datetime) -> set[str]:
+    """Claves únicas con una ejecución registrada en el día local actual."""
+    claves = set()
+    for r in registros:
+        clave, inicio = r.get("clave"), r.get("inicio")
+        if not clave or not inicio:
+            continue
+        try:
+            dia = dt.datetime.fromisoformat(inicio).date()
+        except (TypeError, ValueError):
+            continue
+        if dia == ahora.date():
+            claves.add(clave)
+    return claves
+
+
+def proyecto_de_clave(clave: str) -> str:
+    return clave.rsplit("-", 1)[0]
+
+
+def aplicar_topes_diarios(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
+                          p: Presupuesto) -> list[dict]:
+    iniciados = tickets_iniciados_hoy(registros, ahora)
+    conteo = {}
+    for clave in iniciados:
+        proyecto = proyecto_de_clave(clave)
+        conteo[proyecto] = conteo.get(proyecto, 0) + 1
+    resultado = []
+    for c in candidatos:
+        clave = c["clave"]
+        # Reintentar una clave ya iniciada hoy no consume un cupo nuevo.
+        if clave in iniciados:
+            resultado.append(c)
+            continue
+        proyecto = proyecto_de_clave(clave)
+        if p.tope_diario_total is not None and len(iniciados) >= p.tope_diario_total:
+            continue
+        limite_proyecto = p.tope_diario_por_proyecto.get(proyecto)
+        if limite_proyecto is not None and conteo.get(proyecto, 0) >= limite_proyecto:
+            continue
+        resultado.append(c)
+    return resultado
+
+
+def alternar_proyecto(candidatos: list[dict], registros: list[dict], pesos: Optional[dict] = None,
+                      ahora: Optional[dt.datetime] = None) -> list[dict]:
+    """Reparte candidatos por peso dentro de cada prioridad, sin alterar el orden de Jira entre proyectos."""
+    pesos = pesos if isinstance(pesos, dict) else {}
+    ahora = ahora or dt.datetime.now()
+    iniciados = tickets_iniciados_hoy(registros, ahora)
+    conteos = {}
+    for clave in iniciados:
+        proyecto = proyecto_de_clave(clave)
+        conteos[proyecto] = conteos.get(proyecto, 0) + 1
     con_clave = [r for r in registros if r.get("clave") and r.get("inicio")]
-    if not con_clave:
-        return list(candidatos)
-    ultimo = max(con_clave, key=lambda r: r["inicio"])["clave"].rsplit("-", 1)[0]
+    ultimo = max(con_clave, key=lambda r: r["inicio"])["clave"] if con_clave else ""
+    ultimo = proyecto_de_clave(ultimo) if ultimo else ""
     salida: list[dict] = []
     i = 0
     while i < len(candidatos):
         j = i
         while j < len(candidatos) and candidatos[j].get("prioridad") == candidatos[i].get("prioridad"):
             j += 1
-        grupo = candidatos[i:j]
-        if grupo[0]["clave"].rsplit("-", 1)[0] == ultimo:
-            otro = next((c for c in grupo if c["clave"].rsplit("-", 1)[0] != ultimo), None)
-            if otro is not None:
-                log(f"Alternancia: el último fue {ultimo}; elijo {otro['clave']} "
-                    f"(prioridad {otro.get('prioridad')}).")
-                grupo = [otro] + [c for c in grupo if c is not otro]
-        salida += grupo
+        grupos = {}
+        orden_proyectos = []
+        for c in candidatos[i:j]:
+            proyecto = proyecto_de_clave(c["clave"])
+            peso = pesos.get(proyecto, 1)
+            if peso <= 0:
+                continue
+            if proyecto not in grupos:
+                grupos[proyecto] = []
+                orden_proyectos.append(proyecto)
+            grupos[proyecto].append(c)
+        virtual = {k: conteos.get(k, 0) for k in grupos}
+        orden_desempate = [k for k in orden_proyectos if k != ultimo] + [ultimo]
+        while any(grupos.values()):
+            proyecto = min((k for k in orden_proyectos if grupos[k]),
+                           key=lambda k: (virtual[k] / pesos.get(k, 1), orden_desempate.index(k)))
+            salida.append(grupos[proyecto].pop(0))
+            virtual[proyecto] += 1
         i = j
     return salida
 
@@ -2021,7 +2096,7 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
-    for c in alternar_proyecto(candidatos, registros):
+    for c in alternar_proyecto(candidatos, registros, p.pesos_proyectos, ahora):
         talla = talla_de(c["etiquetas"])
         if talla is None:
             continue
@@ -2118,18 +2193,37 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     if exigir_spec:
         candidatos = aplicar_definicion_de_listo(
             candidatos, refina=not solo_opencode and motor_de(os.environ) != "opencode")
+    habia_candidatos = bool(candidatos)
+    candidatos = [c for c in candidatos if p.pesos_proyectos.get(proyecto_de_clave(c["clave"]), 1) > 0]
+    if habia_candidatos and not candidatos:
+        motivo = "peso de proyecto 0"
+        log("No hay proyectos habilitados por pesos_proyectos.")
+        if salida is not None:
+            salida.update(motivo=motivo, hay_candidatos=True)
+        return None
+    ahora = ahora or dt.datetime.now()
+    antes_topes = len(candidatos)
+    candidatos = aplicar_topes_diarios(candidatos, list(registros), ahora, p)
+    if antes_topes and not candidatos:
+        motivo = "tope de tickets diario"
+        log("Topes diarios de tickets alcanzados.")
+        if salida is not None:
+            salida.update(motivo=motivo, hay_candidatos=True)
+        return None
+    if len(candidatos) < antes_topes:
+        log(f"Topes diarios: {antes_topes - len(candidatos)} ticket(s) esperan al próximo día.")
     if solo_opencode:
         candidatos = [c for c in candidatos if not es_prioridad_maxima(c) and apto_opencode(c["etiquetas"], c["descripcion"])
                       and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
         if not candidatos:
             return None
-        elegido = alternar_proyecto(candidatos, list(registros))[0]
+        elegido = alternar_proyecto(candidatos, list(registros), p.pesos_proyectos, ahora)[0]
         return _detalle_ticket(elegido, registros)
     total = len(candidatos)
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
-    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora or dt.datetime.now(), p, nitro,
+    elegido, motivo = elegir_ticket(candidatos, list(registros), ahora, p, nitro,
                                     sin_cuota_claude)
     if salida is not None:
         salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
@@ -2323,7 +2417,7 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
             if isinstance(e, traspasos.ErrorRegistro):
                 raise
             raise traspasos.ErrorRegistro(f"registro de ejecución incompleto inválido: {pendiente}: {e}") from e
-    sh("git", "fetch", "origin", "main", cwd=p.repo)
+    git_fetch("main", p.repo)
     if ruta.exists():
         sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
         shutil.rmtree(ruta, ignore_errors=True)
@@ -2331,7 +2425,7 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     # para no perder commits ajenos; si no, se parte de main.
     existe_remota = sh("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=p.repo, check=False)
     if existe_remota.strip():
-        sh("git", "fetch", "origin", rama, cwd=p.repo)
+        git_fetch(rama, p.repo)
         sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
         return ruta, rama
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
@@ -3707,7 +3801,7 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     sh("git", "push", "origin", "--delete", rama, cwd=ruta, check=False)
 
     # Se publica el main fusionado; el camino lo decide lo que haya en ese main
-    sh("git", "fetch", "origin", "main", cwd=ruta)
+    git_fetch("main", ruta)
     sh("git", "checkout", "--detach", "origin/main", cwd=ruta)
     if not sha_merge:
         sha_merge = sh("git", "rev-parse", "origin/main", cwd=ruta)

@@ -28,6 +28,8 @@ Necesitas Python >= 3.11, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/
 5. Lánzalo: `python3 scripts/despachador.py` (cada 10 min en macOS con `scripts/despachador-control.sh`),
    o abre `claude` y pide que trabaje el ticket.
 
+El despachador admite un tope diario de 12 tickets (con límites opcionales por proyecto), pesos de selección ARQ/BOLO 1:1 y reintentos crecientes solo para `git fetch` transitorio (30 s, 2 min, 8 min). Cambia el intervalo local con `./scripts/despachador-control.sh intervalo 15`; el valor inicial es 10 minutos.
+
 `init-proyecto.py` añade el proyecto a `config/proyecto.json` (con `--reemplazar` descarta los ya configurados),
 copia las plantillas sin sobrescribir nada e imprime los pasos. `doctor.py` es de solo lectura.
 La prueba de humo recorre ese camino (init → doctor → ticket → PR → publicación) con un repo git real y

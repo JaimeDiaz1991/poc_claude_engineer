@@ -18,7 +18,7 @@
     <key>DESPACHADOR_PYTHON</key><string>__PYTHON__</string>
     <key>DESPACHADOR_REPO_ARQ</key><string>__HOME__/agentes-lab</string>
   </dict>
-  <key>StartInterval</key><integer>600</integer>
+  <key>StartInterval</key><integer>__INTERVALO__</integer>
   <key>StandardOutPath</key><string>__HOME__/agentes-lab/logs/despachador.log</string>
   <key>StandardErrorPath</key><string>__HOME__/agentes-lab/logs/despachador.log</string>
 </dict>

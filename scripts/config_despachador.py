@@ -30,7 +30,11 @@ PERFILES = {
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
-          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas")
+          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
+          "tope_diario", "pesos_proyectos", "reintentos")
+CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
+CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
+PESOS_PROYECTOS_POR_DEFECTO = {"ARQ": 1, "BOLO": 1}
 CLAVES_PRESUPUESTOS = ("dia", "5h", "semana")
 CLAVES_TAREA = ("horario", "tope")
 CLAVES_FRANJAS = ("permitidas", "prohibidas")
@@ -74,6 +78,10 @@ class Config:
     descanso_tras_fallo_minutos: float = 15.0
     dia_explicito: bool = False          # ARQ-165: el tope diario lo fijó el usuario (si no, es dinámico)
     tallas: dict = field(default_factory=dict)  # ARQ-27: ajustes por talla y rol (vacío = como siempre)
+    tope_diario_total: Optional[int] = 12
+    tope_diario_por_proyecto: dict = field(default_factory=dict)
+    pesos_proyectos: dict = field(default_factory=lambda: dict(PESOS_PROYECTOS_POR_DEFECTO))
+    reintentos_fetch: dict = field(default_factory=lambda: {"max": 3, "espera_base_s": 30, "factor": 4})
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -98,6 +106,50 @@ def _numero_env(texto: str, donde: str) -> float:
     except ValueError:
         valor = texto
     return _numero(valor, donde)
+
+
+def _entero_positivo(valor, donde: str, *, cero: bool = False) -> int:
+    minimo = 0 if cero else 1
+    if isinstance(valor, bool) or not isinstance(valor, int) or valor < minimo:
+        comparacion = "mayor o igual que 0" if cero else "entero mayor que 0"
+        raise ErrorConfig(f"{donde}: tiene que ser un {comparacion}, no {valor!r}")
+    return valor
+
+
+def _topes_diarios(valor, donde: str) -> tuple[Optional[int], dict]:
+    datos = _objeto(valor, donde, CLAVES_TOPE_DIARIO)
+    total = datos.get("total", 12)
+    if total is not None:
+        total = _entero_positivo(total, f"{donde}.total")
+    por_proyecto = _objeto(datos.get("por_proyecto", {}), f"{donde}.por_proyecto")
+    topes = {}
+    for proyecto, tope in por_proyecto.items():
+        if not isinstance(proyecto, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*", proyecto):
+            raise ErrorConfig(f"{donde}.por_proyecto: clave de proyecto no válida {proyecto!r}")
+        topes[proyecto] = _entero_positivo(tope, f"{donde}.por_proyecto.{proyecto}")
+    return total, topes
+
+
+def _pesos_proyectos(valor, donde: str) -> dict:
+    datos = _objeto(valor, donde)
+    pesos = {}
+    for proyecto, peso in datos.items():
+        if not isinstance(proyecto, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*", proyecto):
+            raise ErrorConfig(f"{donde}: clave de proyecto no válida {proyecto!r}")
+        pesos[proyecto] = _entero_positivo(peso, f"{donde}.{proyecto}", cero=True)
+    if pesos and not any(pesos.values()):
+        raise ErrorConfig(f"{donde}: al menos un peso debe ser mayor que 0")
+    return pesos
+
+
+def _reintentos_fetch(valor, donde: str) -> dict:
+    datos = _objeto(valor, donde, CLAVES_REINTENTOS)
+    maximo = _entero_positivo(datos.get("max", 3), f"{donde}.max", cero=True)
+    espera = _entero_positivo(datos.get("espera_base_s", 30), f"{donde}.espera_base_s")
+    factor = _numero(datos.get("factor", 4), f"{donde}.factor")
+    if factor <= 1:
+        raise ErrorConfig(f"{donde}.factor: tiene que ser mayor que 1 para aumentar la espera")
+    return {"max": maximo, "espera_base_s": espera, "factor": factor}
 
 
 def leer_reinicio(texto, donde: str) -> tuple:
@@ -251,6 +303,10 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
     tallas = _tallas(datos.get("tallas", {}), f"{ruta}: tallas")
+    tope_total, topes_proyecto = _topes_diarios(datos.get("tope_diario", {}), f"{ruta}: tope_diario")
+    pesos_proyectos = _pesos_proyectos(
+        datos.get("pesos_proyectos", PESOS_PROYECTOS_POR_DEFECTO), f"{ruta}: pesos_proyectos")
+    reintentos_fetch = _reintentos_fetch(datos.get("reintentos", {}), f"{ruta}: reintentos")
 
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
@@ -265,4 +321,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
-                  reserva_sesion, tras_fallo, dia_explicito, tallas)
+                  reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
+                  pesos_proyectos, reintentos_fetch)

@@ -1,11 +1,12 @@
 #!/bin/zsh
 # Enciende, apaga o consulta el despachador automático de tickets de Jira.
-# Uso: ./scripts/despachador-control.sh encender | apagar | estado | log | consumo | pausar <horas> | reanudar
+# Uso: ./scripts/despachador-control.sh encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar
 set -euo pipefail
 ETIQUETA="dev.agentes-lab.despachador"
 DESTINO="$HOME/Library/LaunchAgents/$ETIQUETA.plist"
 cd "$(dirname "$0")/.."
-mkdir -p logs
+LOGS="${DESPACHADOR_LOGS:-$PWD/logs}"
+mkdir -p "$LOGS"
 RUNTIME="${DESPACHADOR_RUNTIME:-$HOME/agentes-lab-runtime}"
 
 # ARQ-164: Python >= 3.11 para el despachador (nunca el /usr/bin/python3 del sistema)
@@ -21,17 +22,51 @@ resolver_python() {
   done
   return 1
 }
+intervalo_minutos() {
+  local valor
+  if [ -f "$LOGS/intervalo" ]; then valor="$(<"$LOGS/intervalo")"; else valor=10; fi
+  if [[ ! "$valor" =~ '^[0-9]+$' ]] || (( 10#$valor < 1 )); then
+    echo "Intervalo guardado no válido: $valor" >&2
+    return 1
+  fi
+  echo $(( 10#$valor ))
+}
+generar_plist() {
+  local python_runtime="$1" minutos="$2" segundos
+  segundos=$(( minutos * 60 ))
+  mkdir -p "$(dirname "$DESTINO")"
+  sed -e "s|__HOME__|$HOME|g" -e "s|__PYTHON__|$python_runtime|g" \
+      -e "s|__INTERVALO__|$segundos|g" scripts/despachador.plist > "$DESTINO"
+}
 case "${1:-estado}" in
   encender)
     PYTHON_RUNTIME="$(resolver_python)" || { echo "Hace falta Python >= 3.11 (define DESPACHADOR_PYTHON); /usr/bin/python3 no sirve." >&2; exit 1; }
+    INTERVALO="$(intervalo_minutos)" || exit 1
     # Genera el plist desde la plantilla (sin rutas personales en el repo)
-    sed -e "s|__HOME__|$HOME|g" -e "s|__PYTHON__|$PYTHON_RUNTIME|g" scripts/despachador.plist > "$DESTINO"
+    generar_plist "$PYTHON_RUNTIME" "$INTERVALO"
     # Crea (o actualiza) el runtime aislado antes del primer arranque
     DESPACHADOR_PYTHON="$PYTHON_RUNTIME" bash scripts/actualizar-runtime.sh
     echo "Python del runtime: $PYTHON_RUNTIME (necesita pytest: $PYTHON_RUNTIME -m pip install pytest)"
     launchctl bootout "gui/$(id -u)/$ETIQUETA" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$DESTINO"
-    echo "Despachador encendido: revisa Jira cada 10 minutos." ;;
+    echo "Despachador encendido: revisa Jira cada $INTERVALO minutos." ;;
+  intervalo)
+    MINUTOS="${2:-}"
+    if [[ ! "$MINUTOS" =~ '^[0-9]+$' ]] || (( 10#$MINUTOS < 1 )); then
+      echo "Intervalo no válido: usa un entero en minutos mayor o igual que 1." >&2
+      exit 1
+    fi
+    MINUTOS=$(( 10#$MINUTOS ))
+    printf '%s\n' "$MINUTOS" > "$LOGS/intervalo"
+    if launchctl print "gui/$(id -u)/$ETIQUETA" >/dev/null 2>&1; then
+      PYTHON_RUNTIME="$(resolver_python)" || { echo "Hace falta Python >= 3.11 (define DESPACHADOR_PYTHON)." >&2; exit 1; }
+      generar_plist "$PYTHON_RUNTIME" "$MINUTOS"
+      launchctl bootout "gui/$(id -u)/$ETIQUETA" 2>/dev/null || true
+      launchctl bootstrap "gui/$(id -u)" "$DESTINO"
+      echo "Despachador actualizado: revisa Jira cada $MINUTOS minutos."
+    else
+      echo "Intervalo guardado: encender usará $MINUTOS minutos."
+    fi ;;
   apagar)
     launchctl bootout "gui/$(id -u)/$ETIQUETA" 2>/dev/null || true
     rm -f "$DESTINO"
@@ -48,5 +83,5 @@ case "${1:-estado}" in
     python3 scripts/despachador.py --consumo ;;
   log)
     tail -n 40 logs/despachador.log ;;
-  *) echo "Uso: $0 encender | apagar | estado | log | consumo | pausar <horas> | reanudar"; exit 1 ;;
+  *) echo "Uso: $0 encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar"; exit 1 ;;
 esac
