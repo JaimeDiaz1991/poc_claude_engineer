@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.revision_opencode import comprobar, cuerpo_comentario, evaluar_comentarios
+from scripts.revision_opencode import comprobar, cuerpo_comentario, evaluar_comentarios, main
 
 
 _spec = importlib.util.spec_from_file_location(
@@ -78,6 +78,23 @@ def test_publica_marca_y_veredicto_atados_a_sha():
     assert "Veredicto: APROBADO" in body
 
 
+def test_acepta_revision_codex_local_para_el_sha_actual():
+    body = cuerpo_comentario("APROBADO", SHA, "Revisión Codex completada.", motor="codex")
+    assert f"<!-- revision-codex sha={SHA} -->" in body
+    assert evaluar_comentarios([{"user": {"login": OWNER}, "body": body,
+                                 "created_at": "2026-12-18T10:00:00Z"}], OWNER, SHA) == ("APROBADO", "")
+
+
+def test_main_no_atribuye_el_fallback_a_un_motor_especifico(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr("scripts.revision_opencode.comprobar", lambda *_args: ("APROBADO", ""))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+
+    assert main(["--repo", "owner/repo", "--pr", "7", "--owner", OWNER, "--sha", SHA]) == 0
+    salida = capsys.readouterr().out
+    assert "Revisión local aprobada" in salida
+    assert "OpenCode" not in salida
+
+
 def test_no_publica_veredicto_o_sha_no_validos():
     import pytest
 
@@ -85,6 +102,8 @@ def test_no_publica_veredicto_o_sha_no_validos():
         cuerpo_comentario("APROBADO CON RESERVAS", SHA, "")
     with pytest.raises(ValueError):
         cuerpo_comentario("APROBADO", "sha-viejo", "")
+    with pytest.raises(ValueError):
+        cuerpo_comentario("APROBADO", SHA, "", motor="claude")
 
 
 def test_comprobar_confirma_sha_actual_antes_de_leer_comentarios():
