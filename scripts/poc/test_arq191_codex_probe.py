@@ -245,6 +245,47 @@ def test_bounded_turn_accepts_codex_notifications_without_jsonrpc(monkeypatch, j
     assert sent[0]["method"] == "turn/start"
 
 
+def test_bounded_turn_ignores_status_updates_for_other_threads(monkeypatch):
+    p = AppServerProbe(FakeProcess())
+    p.next_id = 5
+    monkeypatch.setattr(p, "_send", lambda _message: None)
+    for event in [
+        {"jsonrpc": "2.0", "id": 5, "result": {"turn": {"id": "tu"}}},
+        {"method": "thread/status/changed", "params": {
+            "threadId": "other-thread", "status": {"type": "idle", "activeFlags": []}}},
+        {"method": "turn/started", "params": {
+            "threadId": "th", "turn": {"id": "tu", "status": "inProgress"}}},
+        {"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "th", "turnId": "tu", "tokenUsage": {"total": {
+                "inputTokens": 2, "cachedInputTokens": 0, "outputTokens": 1,
+                "reasoningOutputTokens": 0, "totalTokens": 3}}}},
+        terminal(thread="th", turn="tu", status="completed"),
+    ]:
+        p.process.stdout.add(event)
+
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+
+    assert result["status"] == "completed"
+    assert result["usage"].total == 3
+
+
+@pytest.mark.parametrize("params", [
+    {"threadId": "th", "status": "idle"},
+    {"threadId": "th", "status": {"type": ""}},
+    {"threadId": "", "status": {"type": "idle"}},
+    {"status": {"type": "idle"}},
+])
+def test_bounded_turn_rejects_malformed_thread_status(monkeypatch, params):
+    p = AppServerProbe(FakeProcess())
+    p.next_id = 5
+    monkeypatch.setattr(p, "_send", lambda _message: None)
+    p.process.stdout.add({"jsonrpc": "2.0", "id": 5, "result": {"turn": {"id": "tu"}}})
+    p.process.stdout.add({"method": "thread/status/changed", "params": params})
+
+    with pytest.raises(GuardError, match="thread status malformed"):
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+
+
 def test_bounded_turn_rejects_invalid_jsonrpc_version(monkeypatch):
     p = AppServerProbe(FakeProcess())
     monkeypatch.setattr(p, "_send", lambda _message: None)
