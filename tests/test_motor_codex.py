@@ -40,6 +40,20 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
                                       "result": {"thread": {"id": "thread-1"}}})
         elif method == "turn/start":
+            if self.process.mode == "init-events":
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "remoteControl/status/changed",
+                                          "params": {"status": "disabled"}})
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "thread/started",
+                                          "params": {"thread": {"id": "thread-1"}}})
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "mcpServer/startupStatus/updated",
+                                          "params": {"threadId": "thread-1", "name": "fixture", "status": "ready"}})
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "thread/status/changed",
+                                          "params": {"threadId": "thread-1", "status": {"type": "active"}}})
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "account/updated",
+                                          "params": {"authMode": "chatgpt", "planType": "fixture"}})
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "warning",
+                                          "params": {"threadId": "thread-1", "message": "fixture warning"}})
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "skills/changed", "params": {}})
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
                                       "result": {"turn": {"id": "turn-1", "status": "inProgress"}}})
             self.process.stdout.push({"jsonrpc": "2.0", "method": "turn/started",
@@ -126,6 +140,18 @@ def test_bounded_turn_returns_normalized_result_with_usage(tmp_path):
     assert resultado.uso["contadores"]["output"] == 100
     assert [r["method"] for r in procesos[0].requests] == [
         "initialize", "initialized", "config/read", "thread/start", "turn/start"]
+    assert procesos[0].waited
+
+
+def test_delayed_app_server_initialization_events_do_not_mask_turn_usage(tmp_path):
+    motor, procesos = adapter(tmp_path, "init-events")
+
+    resultado = motor.ejecutar(roles=("programador",), prompt="haz la tarea",
+                               presupuesto_usd=0.30,
+                               contexto={"rol": "programador", "cwd": str(tmp_path)})
+
+    assert resultado.estado == "ok"
+    assert resultado.uso["contadores"]["input"] == 100
     assert procesos[0].waited
 
 

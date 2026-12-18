@@ -29,6 +29,10 @@ KNOWN_NON_ACCOUNTING_EVENTS = {
     "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
     "item/mcpToolCall/progress", "item/reasoning/summaryPartAdded",
     "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
+    "mcpServer/startupStatus/updated",
+    "thread/status/changed",
+    "warning",
+    "account/updated", "account/rateLimits/updated",
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
 }
 
