@@ -1,0 +1,105 @@
+"""Validación del fallback de revisión local para el check revision-claude."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from typing import Callable, Iterable, Optional
+
+
+_MARCA = re.compile(r"(?m)^<!-- revision-opencode sha=([0-9a-f]{40}) -->$")
+_VEREDICTO = re.compile(r"(?m)^Veredicto: (APROBADO|CAMBIOS NECESARIOS)$")
+
+
+def cuerpo_comentario(veredicto: str, sha: str, resumen: str) -> str:
+    if veredicto not in ("APROBADO", "CAMBIOS NECESARIOS"):
+        raise ValueError("veredicto de OpenCode no reconocido")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("SHA de revisión no válido")
+    return f"<!-- revision-opencode sha={sha} -->\nVeredicto: {veredicto}\n\n{resumen.strip()}"
+
+
+def evaluar_comentarios(comentarios: Iterable[dict], propietario: str, sha_actual: str) -> tuple[str, str]:
+    """Devuelve el único veredicto del comentario del propietario para el SHA actual, o un error."""
+    candidatos = []
+    for comentario in comentarios:
+        autor = (comentario.get("user") or {}).get("login", "")
+        cuerpo = comentario.get("body") or ""
+        if autor.casefold() != propietario.casefold():
+            continue
+        marcas = list(_MARCA.finditer(cuerpo))
+        if marcas:
+            candidatos.append((marcas, cuerpo))
+    if not candidatos:
+        return "", "no hay comentario de revisión local del propietario"
+    marcas, cuerpo = candidatos[-1]
+    if len(marcas) != 1 or marcas[0].group(1) != sha_actual:
+        return "", "el comentario local no corresponde al SHA actual"
+    veredictos = _VEREDICTO.findall(cuerpo)
+    if len(veredictos) != 1:
+        return "", "el comentario local no contiene un veredicto único"
+    return veredictos[0], ""
+
+
+def _gh_json(endpoint: str, *, paginar: bool = False,
+             ejecutar: Callable = subprocess.run):
+    args = ["gh", "api"]
+    if paginar:
+        args += ["--paginate", "--slurp"]
+    args.append(endpoint)
+    resultado = ejecutar(args, check=True, capture_output=True, text=True)
+    datos = json.loads(resultado.stdout)
+    if paginar:
+        if datos and isinstance(datos[0], list):
+            return [item for pagina in datos for item in pagina]
+    return datos
+
+
+def comprobar(repo: str, pr: str, propietario: str, sha_evento: str,
+              gh_json: Callable = _gh_json) -> tuple[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return "", "repositorio no válido"
+    if not pr.isdigit() or not re.fullmatch(r"[0-9a-f]{40}", sha_evento):
+        return "", "pull request o SHA no válido"
+    base = f"repos/{repo}"
+    try:
+        pull = gh_json(f"{base}/pulls/{pr}")
+        if (pull.get("head") or {}).get("sha") != sha_evento:
+            return "", "el SHA del evento ya no es la cabeza actual del PR"
+        comentarios = gh_json(f"{base}/issues/{pr}/comments?per_page=100", paginar=True)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+        return "", f"no se pudieron consultar los comentarios del PR: {error}"
+    return evaluar_comentarios(comentarios, propietario, sha_evento)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--pr", required=True)
+    parser.add_argument("--owner", required=True)
+    parser.add_argument("--sha", required=True)
+    args = parser.parse_args(argv)
+    veredicto, motivo = comprobar(args.repo, args.pr, args.owner, args.sha)
+    if veredicto == "APROBADO":
+        mensaje = f"Revisión local OpenCode aprobada por {args.owner} para el SHA actual {args.sha}."
+        print(f"::notice::{mensaje}")
+        titulo = "## Fallback de revisión local: APROBADO"
+        codigo = 0
+    else:
+        mensaje = motivo or f"Revisión local OpenCode: {veredicto}."
+        print(f"::error::{mensaje}")
+        titulo = f"## Fallback de revisión local: {veredicto or 'RECHAZADO'}"
+        codigo = 1
+    resumen = os.environ.get("GITHUB_STEP_SUMMARY")
+    if resumen:
+        with open(resumen, "a", encoding="utf-8") as salida:
+            salida.write(f"{titulo}\n\n{mensaje}\n")
+    return codigo
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
