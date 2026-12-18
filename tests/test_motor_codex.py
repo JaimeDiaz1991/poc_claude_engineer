@@ -53,6 +53,8 @@ class FakeStdin:
                                        or policy.get("networkAccess") is not False):
                 raise AssertionError("unsafe Codex sandbox policy")
             if self.process.mode == "init-events":
+                self.process.stdout.push({"jsonrpc": "2.0", "method": "item/plan/delta",
+                                          "params": {"delta": "plan de inicialización"}})
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "remoteControl/status/changed",
                                           "params": {"status": "disabled"}})
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "thread/started",

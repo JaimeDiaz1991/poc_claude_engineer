@@ -13,11 +13,13 @@ from typing import Any, Callable
 
 try:  # Funciona como script y como módulo importado desde la raíz del repo.
     from .arq191_codex_guard import (
-        AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, codex_command, start_local_app_server,
+        AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
+        codex_command, start_local_app_server,
     )
 except ImportError:  # pragma: no cover - ruta del CLI directo
     from arq191_codex_guard import (
-        AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, codex_command, start_local_app_server,
+        AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
+        codex_command, start_local_app_server,
     )
 
 RESPONSE_TIMEOUT_SECONDS = 10.0
@@ -289,7 +291,15 @@ class AppServerProbe:
                         raise GuardError("token usage for unknown thread")
                     bind_turn(params.get("turnId"))
                 if protocol is None:
-                    raise GuardError("app-server event arrived before turn identity")
+                    # The server may flush known, non-accounting notifications between
+                    # turn/start and the first event that identifies the turn. Keep
+                    # rejecting usage and output events without an identity.
+                    if (method in KNOWN_NON_ACCOUNTING_EVENTS
+                            and method != "item/agentMessage/delta"):
+                        if params.get("threadId") not in (None, thread_id):
+                            raise GuardError(f"{method} for unknown thread")
+                        continue
+                    raise GuardError(f"app-server event {method!r} arrived before turn identity")
                 interrupt = protocol.consume(message)
                 if interrupt is not None:
                     interrupt_id = interrupt["id"]
