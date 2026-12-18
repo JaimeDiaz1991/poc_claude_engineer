@@ -673,6 +673,7 @@ import urllib.error  # noqa: E402
 from unittest import mock  # noqa: E402
 
 _ollama_cacheado_real = oficina.ollama_cacheado
+_diagnostico_codex_cacheado_real = oficina.diagnostico_codex_cacheado
 
 
 @pytest.fixture(autouse=True)
@@ -680,6 +681,8 @@ def motor_aislado(tmp_path_factory, monkeypatch):
     """Ningún test lee el logs/motor real ni consulta Ollama de verdad."""
     monkeypatch.setattr(oficina, "MOTOR", tmp_path_factory.mktemp("motor") / "logs" / "motor")
     monkeypatch.setattr(oficina, "ollama_cacheado", lambda: False)
+    monkeypatch.setattr(oficina, "diagnostico_codex_cacheado",
+                        lambda: oficina.motor_cola.contrato_motores.DiagnosticoMotor(False, "CLI ausente"))
 
 
 def test_cambiar_motor_escribe_y_borra(tmp_path):
@@ -690,6 +693,12 @@ def test_cambiar_motor_escribe_y_borra(tmp_path):
     oficina.cambiar_motor("claude", f)
     assert not f.exists()
     oficina.cambiar_motor("claude", f)  # borrar lo inexistente no falla
+
+
+def test_cambiar_motor_persiste_codex(tmp_path):
+    f = tmp_path / "logs" / "motor"
+    oficina.cambiar_motor("codex", f)
+    assert f.read_text().strip() == "codex"
 
 
 @pytest.mark.parametrize("valor", ["gpt", "", "../x", None, 1, "OpenCode "])
@@ -730,6 +739,24 @@ def test_ollama_cacheado_no_consulta_en_cada_peticion(monkeypatch):
     assert len(llamadas) == 1
 
 
+def test_diagnostico_codex_cacheado_preflight_sin_repetir(monkeypatch):
+    diagnostico = oficina.motor_cola.contrato_motores.DiagnosticoMotor(True, "app-server listo")
+    llamadas = []
+
+    class Adaptador:
+        def diagnosticar(self):
+            llamadas.append(1)
+            return diagnostico
+
+    monkeypatch.setitem(oficina.motor_cola.ADAPTADORES_EJECUCION, "codex-app-server", Adaptador())
+    monkeypatch.setitem(oficina._cache_codex, "t", 0.0)
+    monkeypatch.setitem(oficina._cache_codex, "diagnostico", None)
+    monkeypatch.setattr(oficina, "diagnostico_codex_cacheado", _diagnostico_codex_cacheado_real)
+    assert _diagnostico_codex_cacheado_real() == diagnostico
+    assert _diagnostico_codex_cacheado_real() == diagnostico
+    assert llamadas == [1]
+
+
 def test_post_motor_cambia_el_fichero(servidor):
     import json as j
     status, cuerpo = _post(servidor, "/motor", j.dumps({"motor": "opencode"}))
@@ -737,6 +764,28 @@ def test_post_motor_cambia_el_fichero(servidor):
     assert oficina.MOTOR.read_text().strip() == "opencode"
     status, cuerpo = _post(servidor, "/motor", j.dumps({"motor": "claude"}))
     assert status == 200 and j.loads(cuerpo)["motor"] == "claude" and not oficina.MOTOR.exists()
+
+
+def test_post_motor_codex_exige_preflight_disponible(servidor, monkeypatch):
+    import json as j
+    diagnostico = oficina.motor_cola.contrato_motores.DiagnosticoMotor(False, "app-server offline")
+    monkeypatch.setattr(oficina, "diagnostico_codex_cacheado", lambda: diagnostico)
+    status, cuerpo = _post(servidor, "/motor", j.dumps({"motor": "codex"}))
+    assert status == 503
+    assert j.loads(cuerpo) == {"motor": "codex", "codex": {
+        "disponible": False, "detalle": "app-server offline"}}
+    assert not oficina.MOTOR.exists()
+
+
+def test_post_motor_codex_persiste_solo_con_preflight_disponible(servidor, monkeypatch):
+    import json as j
+    diagnostico = oficina.motor_cola.contrato_motores.DiagnosticoMotor(True, "app-server listo")
+    monkeypatch.setattr(oficina, "diagnostico_codex_cacheado", lambda: diagnostico)
+    status, cuerpo = _post(servidor, "/motor", j.dumps({"motor": "codex"}))
+    assert status == 200
+    assert j.loads(cuerpo) == {"motor": "codex", "ollama": False,
+                               "codex": {"disponible": True, "detalle": "app-server listo"}}
+    assert oficina.MOTOR.read_text().strip() == "codex"
 
 
 @pytest.mark.parametrize("cuerpo", ["{roto", "{}", '{"motor": "x"}', '{"motor": 1}', "", "[]", "null",
@@ -763,10 +812,18 @@ def test_estado_incluye_motor_y_ollama(tmp_path, monkeypatch):
     monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
     ds = oficina.estado()["despachador"]
     assert ds["motor"] == "claude" and ds["ollama"] is False
+    assert ds["codex"] == {"disponible": False, "detalle": "CLI ausente"}
     oficina.cambiar_motor("opencode")
     monkeypatch.setattr(oficina, "ollama_cacheado", lambda: True)
     ds = oficina.estado()["despachador"]
     assert ds["motor"] == "opencode" and ds["ollama"] is True
+
+
+def test_prevision_bloquea_codex_si_falla_diagnostico():
+    diag = {"disponible": False, "detalle": "app-server offline"}
+    cola = oficina._prevision([], dt.datetime.now(), "codex", False, False, set(), False, diag)
+    assert cola["siguiente"] is None
+    assert "Codex no disponible: app-server offline" in cola["motivo"]
 
 
 def test_pagina_tiene_boton_motor_accesible():
@@ -776,6 +833,8 @@ def test_pagina_tiene_boton_motor_accesible():
     assert "#motor:focus-visible" in h
     i = h.index('id="motor"')
     assert "aria-pressed" in h[i:i + 200]
+    assert 'id="avisomotor" hidden role="status"' in h
+    assert 'codex:"Codex"' in h and 'ds.codex.disponible' in h
 
 
 def test_prioridad_operativa_y_nombres_de_regiones():

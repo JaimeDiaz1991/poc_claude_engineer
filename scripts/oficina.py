@@ -10,7 +10,7 @@ señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-to
 `POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
 `POST /nitro` con `{"activo": true|false}` (solo desde esta máquina) activa o desactiva el Modo Nitro
 (ARQ-113): con `logs/nitro` el despachador ignora el presupuesto de ritmo.
-`POST /motor` con `{"motor": "claude"|"opencode"}` (solo desde esta máquina) elige el motor de la
+`POST /motor` con un motor disponible (solo desde esta máquina) elige el motor de la
 siguiente pasada (ARQ-182): escribe o borra `logs/motor`.
 """
 from __future__ import annotations
@@ -332,7 +332,7 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     return {"siguiente": siguiente, "esperando": esperando, "motivo": motivo}
 
 
-def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto):
+def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=None):
     d = motor_cola
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ)
@@ -346,6 +346,9 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto):
             pausa = "Motor no válido"
         elif not pausa and motor == "opencode" and not ollama:
             pausa = "Ollama no responde"
+        elif not pausa and motor == "codex" and not (codex or {}).get("disponible"):
+            detalle = (codex or {}).get("detalle") or "preflight no disponible"
+            pausa = f"Codex no disponible: {detalle}"
         return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
                                 motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
                                 limite=limite, ollama=ollama)
@@ -425,6 +428,8 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     except ValueError:
         pausa = ""
     motor, ollama, nitro = leer_motor(), ollama_cacheado(), nitro_restante()
+    diagnostico_codex = diagnostico_codex_cacheado()
+    codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
     return {
         "ahora": ahora.isoformat(timespec="seconds"),
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
@@ -433,10 +438,10 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
                         "nitro": nitro > 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama},
+                        "motor": motor, "ollama": ollama, "codex": codex},
         "consumo": consumo,
         "freno": freno,
-        "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto),
+        "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
         "atencion": atencion(tickets),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
@@ -586,6 +591,28 @@ def ollama_cacheado() -> bool:
     if time.time() - _cache_ollama["t"] > 30:
         _cache_ollama.update(t=time.time(), ok=ollama_responde())
     return _cache_ollama["ok"]
+
+
+_cache_codex: dict = {"t": 0.0, "diagnostico": None}
+_cache_codex_lock = threading.Lock()
+
+
+def diagnostico_codex_cacheado():
+    """Preflight de Codex sin turno, limitado a una comprobación cada 30 segundos."""
+    with _cache_codex_lock:
+        if time.monotonic() - _cache_codex["t"] > 30 or _cache_codex["diagnostico"] is None:
+            contrato = motor_cola.contrato_motores
+            adaptador = motor_cola.ADAPTADORES_EJECUCION.get("codex-app-server")
+            try:
+                if adaptador is None:
+                    diagnostico = contrato.DiagnosticoMotor(False, "adaptador Codex no registrado")
+                else:
+                    diagnostico = adaptador.diagnosticar()
+                    contrato.preflight("codex", diagnostico=diagnostico)
+            except Exception as exc:  # noqa: BLE001 - cualquier error de preflight bloquea Codex
+                diagnostico = contrato.DiagnosticoMotor(False, str(exc))
+            _cache_codex.update(t=time.monotonic(), diagnostico=diagnostico)
+    return _cache_codex["diagnostico"]
 
 
 def _porcentaje(v) -> Optional[float]:
@@ -862,7 +889,7 @@ class Manejador(BaseHTTPRequestHandler):
         self.wfile.write(cuerpo)
 
     def _motor(self) -> None:
-        """Cuerpo JSON {"motor": "claude"|"opencode"}; cualquier otra cosa es 400. La ruta es fija."""
+        """Selecciona un motor permitido; Codex requiere preflight disponible antes de persistir."""
         try:
             largo = int(self.headers.get("Content-Length", "0"))
             if not 0 < largo <= MAX_CUERPO:
@@ -873,8 +900,24 @@ class Manejador(BaseHTTPRequestHandler):
         except (ValueError, TypeError):  # incluye JSON roto, UnicodeDecodeError y valores no hashables
             self.send_error(400)
             return
+        diagnostico = None
+        if datos["motor"] == "codex":
+            diagnostico = diagnostico_codex_cacheado()
+            if not diagnostico.disponible:
+                cuerpo = json.dumps({"motor": "codex", "codex": {
+                    "disponible": False, "detalle": diagnostico.detalle,
+                }}).encode()
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+                return
         cambiar_motor(datos["motor"])
-        cuerpo = json.dumps({"motor": datos["motor"], "ollama": ollama_cacheado()}).encode()
+        respuesta = {"motor": datos["motor"], "ollama": ollama_cacheado()}
+        if diagnostico is not None:
+            respuesta["codex"] = {"disponible": True, "detalle": diagnostico.detalle}
+        cuerpo = json.dumps(respuesta).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))

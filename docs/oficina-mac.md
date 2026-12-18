@@ -29,6 +29,14 @@ python3.12 scripts/oficina-control.py instalar
 python3.12 scripts/oficina-control.py estado
 ```
 
+El selector de motor incluye Codex solo cuando la CLI está disponible y el
+diagnóstico local del app-server confirma una sesión y un sandbox válidos. El
+diagnóstico no inicia turnos. Si falla, `/estado.json` muestra el motivo y la
+Oficina bloquea la selección; el despachador también falla cerrado antes de
+reclamar tickets. La selección se guarda en `logs/motor`; si
+`DESPACHADOR_MOTOR` está definido para el servicio del despachador, ese valor
+mantiene la precedencia.
+
 El primer arranque puede tardar mientras se consulta Jira. El comando de
 estado comprueba la respuesta y muestra el número de tickets. Si Jira no
 responde, comprueba `jira issue list --paginate 1` y las credenciales de tu
