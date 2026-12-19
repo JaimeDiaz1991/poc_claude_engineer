@@ -64,12 +64,12 @@ def preparar_copia(ruta: Path, sha: str, destino: Path = None) -> Path:
 
 def instalar_dependencias(copia: Path, env: dict, registrar=lambda mensaje: None) -> bool:
     """ARQ-232: la copia sale de git, sin node_modules; sin ellos no se puede comprobar la interfaz ni `npm test`.
-    `--ignore-scripts`: la rama no ejecuta código antes de que se la valide. `env` debe venir de una lista de
+    `--ignore-scripts` y `--git=git` (manda sobre su .npmrc): la rama no ejecuta código al instalar. `env` debe venir de una lista de
     variables permitidas, porque npm expande las del entorno desde el .npmrc de la rama. False si no hay lock."""
     if not (copia / "package.json").exists() or not (copia / "package-lock.json").exists():
         return False
-    r = subprocess.run(["npm", "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], cwd=copia,
-                       env=env, capture_output=True, text=True, timeout=900)
+    r = subprocess.run(["npm", "ci", "--ignore-scripts", "--git=git", "--prefer-offline", "--no-audit", "--no-fund"],
+                       cwd=copia, env=env, capture_output=True, text=True, timeout=900)
     if r.returncode != 0:
         # El motivo acaba en un PR público: sin la salida de npm, que incluye rutas del Mac
         registrar(f"npm ci falló al preparar la validación: {(r.stderr or r.stdout)[:1500]}")

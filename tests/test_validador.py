@@ -117,7 +117,7 @@ def test_instala_dependencias_en_la_copia_antes_de_validar(entorno, monkeypatch)
     (npm, kw_npm), (claude, kw_claude) = llamadas
     assert npm[1] == "ci" and kw_npm["cwd"] == kw_claude["cwd"] != entorno  # en la copia, nunca en el worktree
     assert "valor-secreto" not in kw_npm["env"].values() and "PATH" in kw_npm["env"]
-    assert "--ignore-scripts" in npm  # la rama no ejecuta código antes de que se la valide
+    assert "--ignore-scripts" in npm and "--git=git" in npm  # la rama no ejecuta código antes de que se la valide
     assert "node_modules" in claude[2]
 
 
