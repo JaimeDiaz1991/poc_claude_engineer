@@ -35,7 +35,12 @@ def _carpeta(logs: Path) -> Path:
 def _ruta(logs: Path, ticket: str) -> Path:
     if not isinstance(ticket, str) or not _TICKET.fullmatch(ticket):
         raise ErrorTraza(f"clave de ticket inválida: {ticket!r}")
-    return _carpeta(logs) / f"{ticket}.json"
+    # Segunda barrera: la Oficina recibe la clave por URL y nunca debe salir de trazas/
+    base = os.path.realpath(_carpeta(logs))
+    ruta = os.path.realpath(os.path.join(base, f"{ticket}.json"))
+    if not ruta.startswith(base + os.sep):
+        raise ErrorTraza(f"la traza de {ticket} queda fuera de {base}")
+    return Path(ruta)
 
 
 def _recortar(v):

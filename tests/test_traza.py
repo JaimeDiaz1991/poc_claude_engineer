@@ -40,6 +40,15 @@ def test_clave_invalida(tmp_path):
     assert not list(tmp_path.rglob("*.json"))
 
 
+def test_una_traza_que_apunta_fuera_de_la_carpeta_no_se_lee(tmp_path):
+    fuera = tmp_path / "secreto.json"
+    fuera.write_text('{"etapa": "refinado"}')
+    (tmp_path / "trazas").mkdir()
+    (tmp_path / "trazas" / f"{T}.json").symlink_to(fuera)
+    with pytest.raises(traza.ErrorTraza):
+        traza.cargar(tmp_path, T)
+
+
 def test_fusion_de_datos_sin_pisar_con_none_ni_campos_ajenos(tmp_path):
     traza.avanzar(tmp_path, T, "refinado", spec="s", pr_url=None, token="x")
     r = traza.avanzar(tmp_path, T, "refinado", coste=1.5, spec=None)
