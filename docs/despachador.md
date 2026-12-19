@@ -108,6 +108,20 @@ Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real
 
 Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES` (solo subruta temporal dedicada de `/tmp` o `RUNNER_TEMP`), `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
 
+## Integrar `main` antes del PR (ARQ-124)
+GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`.
+
+## Checkpoints del agente Claude (ARQ-222)
+
+- `claude -p` recibe `--add-dir` de `logs/ejecuciones/CLAVE/<id>` (plan, hallazgos, evidencia y `estado.json`), además de la carpeta del resultado, para poder confirmar los checkpoints.
+- `prompt-agente.md` pide el checkpoint justo tras cada fase; sin checkpoints completos el resultado se rechaza (no se relaja).
+- Los checkpoints son fases del trabajo, no delegaciones: en XS y S, donde la talla manda trabajar sin (todos los) subagentes, el agente hace la fase y la confirma él mismo (`NORMA_CHECKPOINTS`).
+- Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero. Si existe en otra ruta, se sigue bloqueando.
+- Antes de borrar una rama local con commits sin fusionar, se guarda en `rescate/<rama>-<sha>`.
+- Si el resultado es `ok` pero el registro no está en «completada», el bloqueo indica las fases que faltan y si la rama tiene commits (causa: checkpoints sin confirmar).
+- Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
+- Prueba manual pendiente: un ticket XS con motor claude debe llegar a «completada» (caso de referencia: ARQ-221, PR #153).
+
 ## Worktrees temporales (ARQ-217)
 
 En macOS los worktrees viven bajo `/tmp/agentes-lab-worktrees/<repo>-<huella>/<boot-session-uuid>`. La huella de 12 caracteres de SHA-256 sobre la ruta resuelta del checkout evita colisiones entre repos con igual nombre. El identificador viene del kernel (`kern.bootsessionuuid`), no del reloj, por lo que reiniciar el servicio dentro del mismo arranque conserva el trabajo. Las carpetas dedicadas son privadas (`0700`). Al iniciar tras reiniciar el sistema se eliminan únicamente raíces antiguas con el marcador del despachador y se ejecuta `git worktree prune`; las ramas y commits locales/remotos se conservan. Los cambios sin commit pueden perderse al reiniciar. En GitHub Actions se usa `RUNNER_TEMP`, efímero al job. Si una raíz tiene contenido sin marcador válido, el despachador falla cerrado y la conserva.
@@ -160,6 +174,7 @@ Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `
 ## Validación de aceptación (ARQ-94)
 
 Antes de abrir el PR, un validador independiente del motor elegido comprueba la spec sobre una copia `git archive` de la rama, sin `.git` ni `notas/`. No recibe plan, comentarios ni historial.
+- Con Claude, si el repo tiene `package-lock.json`, el despachador ejecuta `npm ci --ignore-scripts` en la copia antes de validar (ARQ-232). Solo pasa las variables permitidas, sin ningún token, y la rama no ejecuta scripts de instalación. Si la instalación falla, el resultado es «error» (sin veredicto), no «fallo» del código.
 
 - Con OpenCode el despachador sustituye la configuración de agentes de la copia temporal y ejecuta el validador local con servidor propio. Exige un JSON final de escenarios. En macOS el proceso solo puede conectar por IP a localhost, donde se ejecutan Ollama y el servidor de OpenCode. En otros sistemas se desactivan los comandos del agente de validación. Si la validación requiere una URL de preview, se detiene con error.
 - Los escenarios los propone el refinado (campo `escenarios`) o, si no hay, el propio validador; se guardan en `logs/escenarios/CLAVE.json`, fuera del worktree y vetados al programador.

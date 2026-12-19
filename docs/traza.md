@@ -6,6 +6,7 @@ Cada ticket tiene `LOGS/trazas/<CLAVE>.json`, escrito de forma atómica por `scr
 
 `refinado → planificado → construyendo → validando → en_pr → desplegado`. Avanzan de una en una; repetir la
 actual no hace nada; retroceder o saltar se rechaza. Un reintento completo reinicia la traza en `refinado`.
+Un PR que espera a una persona queda en `en_pr` con `pr_url` y sin `despliegue`.
 
 ## Esquema
 
@@ -21,16 +22,21 @@ Los textos se truncan; no se guardan secretos ni salidas crudas.
 
 ## Reanudación
 
-Si el despachador se cae, la traza queda en la última etapa alcanzada. Al reintentar, una traza válida del mismo
-ticket y no `desplegado` se conserva (no se reinicia) y el log dice «reanudando en la etapa X»; una traza nueva
-o ya desplegada empieza en `refinado`. `_traza` no retrocede: si la etapa ya está superada, no hace nada.
+Si el despachador se cae, la traza queda en la última etapa alcanzada. El ticket sigue «En curso» hasta que el
+recolector lo devuelve a «Por hacer» con `bloqueado` (3 h); al quitar la etiqueta, el reintento mira la traza.
+Si no puede reutilizar el trabajo, la traza vuelve a `refinado`.
 
 Alcance real del salto:
 - `en_pr` (con `pr_url` y la versión en `despliegue`): se omiten agente, verificación y publicación y se va directo
   a `cerrar_en_jira`, sin duplicar PR ni coste.
 - `construyendo` o `validando`: si el worktree sigue ahí (la caída impidió limpiarlo) y el resultado del agente es
-  `ok` con plan, se reutiliza: no se relanza el agente (y en `validando` tampoco la verificación). Si la rama ya
+  `ok` con plan, se reutiliza: no se relanza el agente, pero la verificación se repite siempre. Si la rama ya
   está en origin se bloquea con aviso, como siempre. Sin worktree o resultado válido, se repite el trabajo.
+- Con un registro de checkpoints incompleto (`ejecuciones/<CLAVE>/incompleta.json`) nunca se reutiliza el resultado:
+  el revisor no llegó a aprobar. Lo retoma el agente desde la última fase confirmada.
+- Tras reiniciar el Mac, los worktrees (en `/tmp`) ya no existen: se repite el trabajo.
+- Si se devuelve a «Por hacer» un ticket que quedó en `en_pr` con `despliegue`, solo se cierra en Jira. Para pedir
+  más trabajo sobre él, abre otro ticket o borra antes su traza.
 
 ## Qué rellena el despachador
 

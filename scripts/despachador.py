@@ -5,8 +5,8 @@ ARQ-93: sin criterios de aceptación no se construye; se propone la spec en un c
 espera la etiqueta «spec-ok» (ver docs/despachador.md).
 
 Cada ejecución toma UN ticket en «Tareas por hacer» de cualquiera de los proyectos de PROYECTOS
-(ARQ → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin la etiqueta
-«bloqueado», sin enlaces «is blocked by» pendientes y que no sea una épica aunque tenga etiqueta
+(ARQ → este repo, BOLO → ~/bolometro), el de más prioridad y más antiguo sin las etiquetas
+«bloqueado», «manual» ni «aplazado», sin enlaces «is blocked by» pendientes y que no sea una épica aunque tenga etiqueta
 de talla; luego lo lleva hasta producción sin intervención en el repo de su proyecto:
 
   1. Lo reclama: se lo asigna y lo mueve a «En curso».
@@ -310,6 +310,7 @@ PROYECTOS, ORIGEN_PROYECTOS, AVISO_PROYECTOS = resolver_proyectos(TODOS_LOS_PROY
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
+ETIQUETAS_EN_ESPERA = ("manual", "aplazado")               # ARQ-223: nunca se despachan, sin «bloqueado»
 ETIQUETA_SPEC_PROPUESTA = "spec-propuesta"               # ARQ-93: espera la aprobación humana
 ETIQUETA_SPEC_OK = "spec-ok"                             # ARQ-93: spec aprobada, se construye
 MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del comentario con la spec
@@ -1101,7 +1102,7 @@ def construir_jql(claves) -> str:
     return (
         f'project IN ({", ".join(claves)}) AND status = "To Do" '
         f'AND labels IN ({", ".join(TALLAS)}) '
-        f'AND labels NOT IN ({ETIQUETA_BLOQUEO}) '
+        f'AND labels NOT IN ({", ".join([ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA])}) '
         'AND issuetype != Epic '
         "ORDER BY priority DESC, created ASC"
     )
@@ -1493,6 +1494,24 @@ def id_de_run(link: str) -> str:
     return m.group(1) if m else ""
 
 
+def _recuperar_check_ausente(url_pr: str, cwd: Path, ejecutar: Callable) -> str:
+    """ARQ-124: el check requerido no aparece. Si el PR no tiene conflictos, lo cierra y lo reabre (evento
+    `reopened`) para que Actions lo vuelva a evaluar. Devuelve "" si lo reabrió o el motivo por el que no.
+    Nunca fusiona: la espera de checks sigue siendo la misma."""
+    datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", "mergeable", cwd=cwd), "mergeable")
+    if isinstance(datos, dict) and datos.get("mergeable") == "CONFLICTING":
+        return "el PR tiene conflictos con main y GitHub no lanza el CI así"
+    codigo, _, error = ejecutar("gh", "pr", "close", url_pr, cwd=cwd)
+    if codigo != 0:
+        return f"no pude cerrar el PR para relanzar el CI: {error[-200:]}"
+    for _ in range(2):  # un fallo puntual no debe dejar cerrado un PR que estaba abierto
+        codigo, _, error = ejecutar("gh", "pr", "reopen", url_pr, cwd=cwd)
+        if codigo == 0:
+            log(f"El check no aparecía en {url_pr}: PR cerrado y reabierto una vez para relanzar el CI.")
+            return ""
+    return f"cerré el PR para relanzar el CI y no pude reabrirlo: {error[-200:]}"
+
+
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
                    dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                    requeridos=CHECKS_REQUERIDOS,
@@ -1505,7 +1524,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
       relanza UNA vez (`gh run rerun --failed`); si vuelve a fallar: ErrorFusion «la revisión externa falló
       sin revisar» (no ErrorCI, no es culpa del código).
     - Una review CHANGES_REQUESTED sobre el commit actual lanza ErrorCambiosPedidos (ver cambios_pedidos).
-    - Si el check requerido no aparece en ESPERA_APARICION_CHECKS: «el CI no arrancó».
+    - Si el check requerido no aparece en ESPERA_APARICION_CHECKS, cierra y reabre el PR una vez por llamada
+      (ARQ-124); si sigue sin aparecer, o el PR tiene conflictos: «el CI no arrancó».
     - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
     - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
       devuelve True (ha fusionado). Lo usa el despachador para fusionar él mismo cuando no hay
@@ -1518,6 +1538,9 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     inicio = reloj()
     fusionado_por_mi = False
     relanzado = False       # ¿ya se relanzó revision-claude?
+    recuperado = False      # ARQ-124: ¿ya se intentó recuperar el check ausente?
+    sin_recuperar = ""      # motivo por el que no se pudo reabrir el PR
+    inicio_recuperacion = 0.0
     inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
@@ -1562,9 +1585,17 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
             if resultado == "ok" and al_pasar_checks and not fusionado_por_mi:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
-            if ausentes and transcurrido > ESPERA_APARICION_CHECKS:
+            if ausentes and transcurrido - inicio_recuperacion > ESPERA_APARICION_CHECKS:
+                if not recuperado:
+                    # ARQ-124: un único intento de recuperación antes de bloquear (nunca fusiona sin tests)
+                    recuperado, inicio_recuperacion = True, transcurrido
+                    sin_recuperar = _recuperar_check_ausente(url_pr, cwd, ejecutar)
+                    if not sin_recuperar:
+                        dormir(INTERVALO_SONDEO)
+                        continue
                 raise ErrorFusion(f"El CI no arrancó: no aparece el check {', '.join(ausentes)} "
-                                  f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min.")
+                                  f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min"
+                                  f"{f' ({sin_recuperar})' if sin_recuperar else ' y un intento de recuperación'}.")
         if transcurrido > TIEMPO_MAX_FUSION:
             raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando a que "
                               f"se fusione {url_pr}.")
@@ -2547,6 +2578,30 @@ def preparar_raiz_worktrees(proyecto: "Proyecto") -> Path:
     return raiz
 
 
+def archivar_registro_huerfano(pendiente: Path) -> None:
+    """ARQ-222: el worktree del registro ya no existe (p. ej. /tmp tras reiniciar el Mac): no hay nada que
+    reanudar. El registro se conserva para diagnóstico y solo se aparta el puntero que bloqueaba el reintento."""
+    destino = pendiente.with_name(f"huerfana-{dt.datetime.now():%Y%m%d-%H%M%S}.json")
+    pendiente.replace(destino)
+    log(f"Registro sin worktree: lo archivo en {destino} y empiezo de cero.")
+
+
+def rescatar_rama(rama: str, repo: Path) -> bool:
+    """Antes de borrar o mover una rama local, guarda en rescate/ los commits que no están en main (ARQ-222).
+    Devuelve False si había commits y no se pudieron guardar: entonces la rama no se debe borrar."""
+    sha = sh("git", "branch", "--list", rama, "--no-merged", "origin/main", "--format=%(objectname)",
+             cwd=repo, check=False)
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return True
+    destino = f"rescate/{rama}-{sha[:7]}"
+    sh("git", "branch", "-f", destino, sha, cwd=repo, check=False)
+    if sh("git", "branch", "--list", destino, "--format=%(objectname)", cwd=repo, check=False) != sha:
+        log(f"No pude guardar los commits de {rama} ({sha[:7]}) en {destino}: conservo la rama.")
+        return False
+    log(f"Guardo los commits sin fusionar de {rama} en {destino}.")
+    return True
+
+
 def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
@@ -2556,15 +2611,17 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
         try:
             puntero = json.loads(pendiente.read_text(encoding="utf-8"))
             estado = json.loads((pendiente.parent / puntero["execution_id"] / "estado.json").read_text(encoding="utf-8"))
-            if estado.get("worktree") != str(ruta.resolve()) or estado.get("ticket") != t["clave"]:
+            if estado.get("ticket") != t["clave"]:
+                raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este ticket: {pendiente}")
+            if not Path(estado["worktree"]).exists():
+                archivar_registro_huerfano(pendiente)
+            elif estado["worktree"] != str(ruta.resolve()):
                 raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este worktree: {pendiente}")
-            if not ruta.exists():
-                raise traspasos.ErrorRegistro(f"falta el worktree de la ejecución incompleta; diagnóstico: restaura {ruta} "
-                                                f"o inspecciona {pendiente}")
-            actual = sh("git", "branch", "--show-current", cwd=ruta)
-            if actual != estado.get("branch"):
-                raise traspasos.ErrorRegistro(f"la rama del worktree no coincide con el registro {pendiente}")
-            return ruta, actual
+            else:
+                actual = sh("git", "branch", "--show-current", cwd=ruta)
+                if actual != estado.get("branch"):
+                    raise traspasos.ErrorRegistro(f"la rama del worktree no coincide con el registro {pendiente}")
+                return ruta, actual
         except (OSError, ValueError, KeyError, TypeError) as e:
             if isinstance(e, traspasos.ErrorRegistro):
                 raise
@@ -2578,8 +2635,12 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     existe_remota = sh("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=p.repo, check=False)
     if existe_remota.strip():
         git_fetch(rama, p.repo)
+        if not rescatar_rama(rama, p.repo):
+            raise RuntimeError(f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/")
         sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
         return ruta, rama
+    if not rescatar_rama(rama, p.repo):
+        raise RuntimeError(f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/")
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
     sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=p.repo)
     return ruta, rama
@@ -3057,17 +3118,52 @@ def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str
     principal = ajuste.get("roles", {}).get("principal", {})
     modelo = principal.get("modelo") or t.get("modelo", MODELO_AGENTE)
     extra = flags_de_ajuste(ajuste, t.get("agentes_ajustados"))
+    dirs_extra = ["--add-dir", t["carpeta_ejecucion"]] if t.get("carpeta_ejecucion") else []
     with open(log_agente, "w") as salida:
         proceso = subprocess.run(
             ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
              "--model", modelo, "--max-budget-usd", f"{tope:.2f}",
-             "--add-dir", str(resultado.parent),
+             "--add-dir", str(resultado.parent), *dirs_extra,
              "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste),
              f"Read(/{validador.dir_escenarios(LOGS)}/**)", "--output-format", "json", "--strict-mcp-config", *extra],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
             env=entorno_agente(os.environ))
     salida_json = leer_salida_claude(log_agente)
     return salida_json, {"proceso": proceso, "modelo": modelo, "principal": principal, "extra": extra}
+
+
+def aviso_delegacion(subagentes: Optional[Mapping[str, object]], talla: str = "M") -> str:
+    """Aviso (no bloqueo) si el agente no delegó en planificador o programador. Vacío si delegó en ambos
+    o si su talla (XS, S) le manda trabajar sin ellos."""
+    if talla in ("XS", "S"):
+        return ""
+    por_tipo = subagentes if isinstance(subagentes, Mapping) else {}
+    faltan = [r for r in ("planificador", "programador") if not por_tipo.get(r)]
+    if not faltan:
+        return ""
+    return "el agente no delegó en " + " ni en ".join(faltan)
+
+
+def diagnostico_fases(estado: Mapping[str, object], ruta: Path) -> str:
+    """Qué fases faltan en el registro y si la rama tiene commits propios (para la retrospectiva)."""
+    orden = ("iniciada", "planificada", "implementada", "revisada", "completada")
+    actual = estado.get("phase")
+    hechas = orden.index(actual) if actual in orden else 0
+    faltan = ", ".join(orden[hechas + 1:]) or "ninguna"
+    try:
+        r = subprocess.run(["git", "log", "origin/main..HEAD", "--format=%h"], cwd=ruta, text=True,
+                           capture_output=True, check=False)
+        commits = r.stdout.split() if r.returncode == 0 and isinstance(r.stdout, str) else None
+    except OSError:
+        commits = None
+    if commits is None:
+        texto_commit = "no se pudo comprobar si hay commit en la rama"
+    elif commits:
+        texto_commit = f"la rama tiene {len(commits)} commit(s) (último {commits[0]})"
+    else:
+        texto_commit = "la rama no tiene commits"
+    return (f"el agente devolvió resultado ok pero faltan fases por confirmar: {faltan}; "
+            f"causa: checkpoints sin confirmar; {texto_commit}")
 
 
 ADAPTADORES_EJECUCION = {
@@ -3223,6 +3319,21 @@ def prompt_codex_roles(prompt: str) -> str:
     return prompt
 
 
+# ARQ-222: va tras las normas de consumo, que en XS y S mandan trabajar sin subagentes
+NORMA_CHECKPOINTS = (
+    "- Los checkpoints son obligatorios en TODAS las tallas, también sin subagentes: son fases del trabajo, no "
+    "delegaciones. Si tu talla te manda hacer una fase tú mismo, hazla tú y confírmala igual: `planificada` con un plan "
+    "de 3-5 líneas antes de tocar código, `implementada` al acabar el código, `revisada` con los hallazgos de la "
+    "revisión (en XS, la tuya del diff) y `completada` solo si el veredicto es APROBADO. Si corriges tras la revisión, "
+    "vuelve a `implementada` y confirma otra `revisada` de lo corregido; con CAMBIOS NECESARIOS nunca confirmes "
+    "`completada`, tampoco al reanudar. Haz el commit ANTES de `completada`: después ya no se conserva el worktree.\n"
+    "- Cada checkpoint acredita una fase que acaba de ocurrir: confírmalo en su momento, en su propio comando. No "
+    "confirmes fases en bloque ni a posteriori, ni escribas una revisión que no has hecho; los tests van antes de "
+    "`revisada`. El commit, también en un comando aparte. Si no puedes completar el ticket, no confirmes más fases: haz "
+    "commit de lo útil y termina con resultado `bloqueado`.\n"
+)
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    plantilla_path: Optional[Path] = None) -> dict:
     exigir_guardarrailes(ruta)
@@ -3261,6 +3372,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         else:
             estado_claude = almacen.iniciar(t["clave"], rama, str(ruta))
         carpeta_estado = almacen.ruta(t["clave"], estado_claude["execution_id"])
+        t["carpeta_ejecucion"] = str(carpeta_estado)
         plan_path, findings_path = carpeta_estado / "plan.md", carpeta_estado / "hallazgos.md"
         evidence_path = carpeta_estado / "evidencia.json"
         if estado_claude.get("plan"):
@@ -3282,7 +3394,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    "→ `planificada --plan PLAN`; programador → `implementada`; revisor → `revisada --findings HALLAZGOS`; "
                    "solo tras veredicto APROBADO → `completada`. Confirma cada checkpoint antes de iniciar la fase siguiente. "
                    "Si se reanuda, no repitas fases ya confirmadas: sigue desde la fase posterior y conserva el mismo plan. "
-                   "No guardes estos artefactos en el checkout ni los incluyas en commits.\n")
+                   "No guardes estos artefactos en el checkout ni los incluyas en commits. "
+                   "Sin los checkpoints completos el despachador rechaza el resultado aunque el código esté aprobado.\n")
         if estado_claude.get("plan"):
             prompt += f"\n## Plan confirmado de esta ejecución\n{estado_claude['plan']}\n"
         if estado_claude.get("findings"):
@@ -3321,6 +3434,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
     prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste, t["clave"])
+    if estado_claude:
+        prompt += NORMA_CHECKPOINTS
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -3336,10 +3451,15 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         estado_final = almacen.leer(t["clave"], estado_claude["execution_id"], t.get("rama") or rama, str(ruta))
         if estado_final.get("phase") != "completada":
             raise traspasos.ErrorRegistro(f"la sesión no confirmó todas las fases (última: {estado_final.get('phase')}); "
-                                          f"registro: {estado_path}")
-        if estado_final.get("plan") != datos["plan"]:
-            raise traspasos.ErrorRegistro("el plan del resultado no coincide con el checkpoint de esta ejecución")
+                                          f"{diagnostico_fases(estado_final, ruta)}; registro: {estado_path}")
+        if " ".join(str(estado_final.get("plan")).split()) != " ".join(datos["plan"].split()):
+            log(f"{t['clave']}: el plan del resultado difiere del confirmado; uso el del checkpoint.")
+        t["plan"] = datos["plan"] = estado_final["plan"]
     coste = salida_json.get("total_cost_usd") or 0
+    aviso = aviso_delegacion((salida_json.get("subagent_stats") or {}).get("by_type"), talla.nombre) \
+        if (t.get("motor") or motor_de(os.environ)) == "claude" else ""
+    if aviso:
+        log(f"⚠️ {t['clave']}: {aviso}")
     declaradas = datos.get("skills")
     if isinstance(declaradas, list) and t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"],
@@ -3349,7 +3469,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
                          f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
-                         f"Skills usadas: {texto_skills(datos.get('skills'))}")
+                         f"Skills usadas: {texto_skills(datos.get('skills'))}"
+                         + (f"\n\n⚠️ Aviso: {aviso}." if aviso else ""))
     return datos
 
 
@@ -3462,10 +3583,40 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
         log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
 
 
+def integrar_main(ruta: Path) -> None:
+    """ARQ-124: antes de abrir el PR, la rama debe contener main (un PR con conflicto no lanza el CI).
+    Si ya lo contiene no hace nada; si no, fusiona origin/main. Si solo choca VERSION (número que puso
+    un intento anterior) se queda el de main, porque justo después se calcula el siguiente. Con cualquier
+    otro conflicto aborta y lanza RuntimeError: se bloquea sin abrir un PR que nunca tendría CI."""
+    git_fetch("main", ruta)
+    try:
+        sh("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=ruta)
+        return
+    except RuntimeError:
+        pass  # main ha avanzado desde que se creó la rama
+    try:
+        sh("git", "merge", "--no-edit", "origin/main", cwd=ruta)
+        log(f"Integro main en la rama de {ruta.name} antes de publicar.")
+        return
+    except RuntimeError as e:
+        error = e
+    chocan = sh("git", "diff", "--name-only", "--diff-filter=U", cwd=ruta, check=False).split()
+    if chocan == ["VERSION"]:
+        sh("git", "checkout", "--theirs", "--", "VERSION", cwd=ruta)
+        sh("git", "add", "VERSION", cwd=ruta)
+        sh("git", "commit", "--no-edit", cwd=ruta)
+        log(f"Integro main en la rama de {ruta.name}: solo chocaba VERSION y uso la de main.")
+        return
+    sh("git", "merge", "--abort", cwd=ruta, check=False)
+    raise RuntimeError(f"la rama no integra con main (conflicto en {', '.join(chocan) or 'el merge'}): "
+                       f"{str(error)[-300:]}") from error
+
+
 def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     """Camino de opencode: publica el PR y ata el fallback de revisión a su SHA actual."""
     if datos.get("veredicto") != "APROBADO":
         raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
+    integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
@@ -3785,12 +3936,17 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             tope = TOPE_VALIDACION
         temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
         copia = validador.preparar_copia(ruta, sha, temporales[0])
+        # opencode valida en su propia caja, sin red ni aviso de dependencias: allí no se instala nada
+        con_npm = not con_opencode and validador.instalar_dependencias(copia, entorno_opencode(os.environ), log)
         resultado = temporales[1] / "resultado.json"
         escenarios = validador.leer_escenarios(LOGS, t["clave"])
         datos = json.dumps({"resumen": t.get("resumen"), "spec": texto_de_descripcion(t.get("descripcion")),
                             "escenarios": escenarios}, ensure_ascii=False)
         prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
                   + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")
+        if con_npm:
+            prompt += ("\n## Dependencias\n\n`node_modules` ya está instalado: puedes ejecutar `npm test` y, si el repo "
+                       "tiene e2e locales, el fichero que cubra el escenario (solo ese).\n")
         if t.get("preview_url"):
             prompt += f"\n## Preview\n\n{t['preview_url']}\n"
         log_agente = LOGS / f"{t['clave']}-validacion-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
@@ -3974,6 +4130,7 @@ def esperar_humano(t: dict, aviso: str) -> None:
 
 
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
+    integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
@@ -4247,7 +4404,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
         log(f"Además falló al actualizar Jira: {e}")
 
 
-def limpiar(t: dict, ruta: Path, rama: str) -> None:
+def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
     puntero = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
     if puntero.exists():
         try:
@@ -4262,6 +4419,8 @@ def limpiar(t: dict, ruta: Path, rama: str) -> None:
             return
     repo = proyecto_de(t["clave"]).repo
     sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
+    if rescatar and not rescatar_rama(rama, repo):
+        return
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
 
 
@@ -4296,7 +4455,10 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
-        actualizar_consumo(CONSUMO, t["clave"], t["inicio"], {"resultado": resultado, "verde_primera": verde})
+        campos = {"resultado": resultado, "verde_primera": verde}
+        if resultado == "ok":
+            campos["revision_humana"] = bool(t.get("revision_humana"))
+        actualizar_consumo(CONSUMO, t["clave"], t["inicio"], campos)
     except Exception as e:
         log(f"No pude anotar el resultado de {t['clave']}: {e}")
 
@@ -4692,7 +4854,6 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
                 log(f"No pude anotar el resultado de {clave}: {e}")
         anotar_coste_real(t, log_agente)
         if final == "fallo":
-            _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
@@ -4751,6 +4912,10 @@ def _reanudar_trabajo(t: dict, previa: Optional[dict], resultado: Path):
     siguen ahí, devuelve (ruta, rama, datos) para no repetir el trabajo; si no, None."""
     if not previa or previa.get("ticket") != t["clave"] or previa.get("etapa") not in ("construyendo", "validando"):
         return None
+    # Sin la fase «completada» el revisor no aprobó, aunque el resultado diga «ok»: lo retoma lanzar_agente,
+    # que es quien exige los checkpoints.
+    if (LOGS / "ejecuciones" / t["clave"] / "incompleta.json").exists():
+        return None
     try:
         ruta = preparar_raiz_worktrees(proyecto_de(t["clave"])) / t["clave"]
         if not ruta.is_dir() or not resultado.exists():
@@ -4767,13 +4932,13 @@ def _reanudar_trabajo(t: dict, previa: Optional[dict], resultado: Path):
         return None
 
 
-def _traza_iniciar(t: dict) -> Optional[dict]:
-    """Conserva la traza previa si es válida y no está desplegada (reanudación); si no, la reinicia.
-    Devuelve la traza previa conservada o None."""
+def _traza_iniciar(t: dict, repetir: bool = False) -> Optional[dict]:
+    """Conserva la traza previa si es válida y no está desplegada (reanudación); si no, o si se va a
+    `repetir` el trabajo, la reinicia. Devuelve la traza previa conservada o None."""
     try:
         previa = traza_ticket.cargar(LOGS, t["clave"])
-        if previa and previa.get("ticket") == t["clave"] and previa["etapa"] != "desplegado":
-            log(f"{t['clave']}: reanudando en la etapa {previa['etapa']}")
+        if not repetir and previa and previa.get("ticket") == t["clave"] and previa["etapa"] != "desplegado":
+            log(f"{t['clave']}: hay una traza previa en la etapa {previa['etapa']}")
             return previa
         traza_ticket.avanzar(LOGS, t["clave"], "refinado", reiniciar=True, execution_id=t.get("execution_id"),
                              spec=texto_de_descripcion(t.get("descripcion")) or None)
@@ -4826,12 +4991,13 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 ruta, rama = preparar_worktree(t)
                 t["rama"] = rama
                 exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
+                if previa:  # no hay trabajo que reutilizar: la traza no puede seguir en una etapa ya perdida
+                    _traza_iniciar(t, repetir=True)
                 _traza(t, "planificado")
                 _traza(t, "construyendo")
                 datos = lanzar_agente(t, ruta, resultado, log_agente)
             _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
-            if not (hecho and previa["etapa"] == "validando"):
-                verificar_con_correccion(t, ruta)
+            verificar_con_correccion(t, ruta)  # también al reanudar: la caída pudo dejar una corrección a medias
             verificado = True
             _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
             validar_con_correccion(t, ruta)
@@ -4844,6 +5010,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorRevisionHumana as e:
         final = "ok"
+        t["revision_humana"] = True
+        pr = re.search(r"https://\S+/pull/\d+", str(e))
+        if pr:  # sin «despliegue»: está a la espera de una persona, no publicado
+            _traza(t, "en_pr", pr_url=pr.group(), **_traza_datos_publicados(t, ruta))
         _marca("hecho", "PR a la espera de revisión humana", t["clave"])
         esperar_humano(t, str(e))
     except ErrorLimiteUso as e:
@@ -4860,9 +5030,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         anotar_resultado(t, final, verificado, registros)
         anotar_coste_real(t, log_agente)
         if final == "fallo":
+            _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
-            limpiar(t, ruta, rama)
+            limpiar(t, ruta, rama, rescatar=final != "ok")
     return 0, True
 
 

@@ -1,0 +1,12 @@
+{
+  "id": "dorado-6",
+  "slug": "readme-uso",
+  "tipo": "Task",
+  "talla": "XS",
+  "resumen": "Documentar el uso en el README del conversor",
+  "descripcion": "Documentar el uso en el README del conversor (ticket dorado, sobre el conversor).",
+  "esperado": "README con sección de uso",
+  "rutas": [
+    "examples/conversor-temperaturas/README.md"
+  ]
+}

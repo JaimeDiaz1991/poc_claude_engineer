@@ -96,23 +96,25 @@ def test_etapa_en_oficina_y_ruta(tmp_path):
         assert oficina._etapa_traza(T) == "refinado"
 
 
-def _procesar(tmp_path, previa_hasta, reanudar=None, **datos):
+def _procesar(tmp_path, previa_hasta, reanudar=None, efectos=None, **datos):
     """Ejecuta procesar_ticket con todo simulado y una traza previa en la etapa dada."""
     import despachador as d
     from config_despachador import Config  # noqa: F401
-    etapas = traza.ETAPAS[:traza.ETAPAS.index(previa_hasta) + 1]
+    etapas = traza.ETAPAS[:traza.ETAPAS.index(previa_hasta) + 1] if previa_hasta else ()  # None: la que haya
     for e in etapas:
         traza.avanzar(tmp_path, T, e, **(datos if e == previa_hasta else {}))
     t = {"clave": T, "resumen": "r", "talla": d.TALLAS["talla-s"]}
     nombres = ("reclamar_seguro", "anotar_presupuesto", "_marca", "preparar_worktree", "exigir_sin_rama_previa",
                "lanzar_agente", "verificar_con_correccion", "validar_con_correccion", "publicar",
                "cerrar_en_jira", "anotar_resultado", "anotar_coste_real", "limpiar", "log",
-               "preflight_ticket_motor", "retrospectiva_de_fallo")
+               "preflight_ticket_motor", "retrospectiva_de_fallo", "esperar_humano", "bloquear")
     with mock.patch.multiple(d, **{n: mock.DEFAULT for n in nombres}) as m, mock.patch.object(d, "LOGS", tmp_path):
         m["reclamar_seguro"].return_value = True
         m["preparar_worktree"].return_value = (tmp_path, "rama")
         m["publicar"].return_value = ("1.2.3", "https://pr/1")
         m["lanzar_agente"].return_value = {"plan": "p", "veredicto": "APROBADO"}
+        for nombre, efecto in (efectos or {}).items():
+            m[nombre].side_effect = efecto
         with mock.patch.object(d, "_reanudar_trabajo", return_value=reanudar), \
                 mock.patch.object(d, "_traza_commits", return_value=["abc1234 ARQ-100: x"]):
             d.procesar_ticket(t, mock.Mock(modelo="m", tallas={}), [])
@@ -153,11 +155,12 @@ def test_reanuda_en_construyendo_con_trabajo_hecho_no_relanza_agente(tmp_path):
     assert traza.etapa_actual(traza.cargar(tmp_path, T)) == "desplegado"
 
 
-def test_reanuda_en_validando_con_trabajo_hecho_salta_agente_y_verificacion(tmp_path):
+def test_reanuda_en_validando_con_trabajo_hecho_salta_agente_pero_verifica(tmp_path):
     hecho = (tmp_path, "ARQ-100-rama", {"plan": "plan previo"})
     m = _procesar(tmp_path, "validando", reanudar=hecho)
-    for n in ("preparar_worktree", "lanzar_agente", "verificar_con_correccion"):
+    for n in ("preparar_worktree", "lanzar_agente"):
         m[n].assert_not_called()
+    m["verificar_con_correccion"].assert_called_once()
     m["validar_con_correccion"].assert_called_once()
     m["publicar"].assert_called_once()
 
@@ -187,3 +190,47 @@ def test_reanudar_trabajo_requiere_worktree_y_resultado(tmp_path):
         assert d._reanudar_trabajo(t, previa, res) == (wt, "ARQ-100-rama", {"resultado": "ok", "plan": "p"})
         res.write_text(json.dumps({"resultado": "bloqueado"}))
         assert d._reanudar_trabajo(t, previa, res) is None
+
+
+def test_no_se_reutiliza_un_resultado_sin_aprobacion_del_revisor(tmp_path):
+    """El agente dijo «ok» sin confirmar todas las fases: el reintento no puede saltarse ese control."""
+    import despachador as d
+    (tmp_path / T).mkdir()
+    res = tmp_path / "r.json"
+    res.write_text(json.dumps({"resultado": "ok", "plan": "p"}))
+    puntero = tmp_path / "ejecuciones" / T / "incompleta.json"
+    puntero.parent.mkdir(parents=True)
+    puntero.write_text("{}")
+    with mock.patch.object(d, "LOGS", tmp_path), mock.patch.object(d, "preparar_raiz_worktrees", return_value=tmp_path), \
+            mock.patch.object(d, "proyecto_de"), mock.patch.object(d, "sh", return_value="ARQ-100-rama"):
+        previa = {"ticket": T, "etapa": "construyendo"}
+        assert d._reanudar_trabajo({"clave": T}, previa, res) is None
+        puntero.unlink()
+        assert d._reanudar_trabajo({"clave": T}, previa, res) is not None
+
+
+def test_si_se_repite_el_trabajo_la_traza_no_sigue_adelantada(tmp_path):
+    vistas = []
+
+    def agente(*a, **k):
+        vistas.append(traza.etapa_actual(traza.cargar(tmp_path, T)))
+        return {"plan": "p"}
+
+    _procesar(tmp_path, "validando", efectos={"lanzar_agente": agente})
+    assert vistas == ["construyendo"]
+
+
+def test_pr_a_la_espera_de_una_persona_queda_en_pr_sin_despliegue(tmp_path):
+    import despachador as d
+    e = d.ErrorRevisionHumana("👤 Revisión humana necesaria: https://github.com/o/r/pull/7\nriesgo alto.")
+    _procesar(tmp_path, "refinado", efectos={"publicar": e})
+    r = traza.cargar(tmp_path, T)
+    assert r["etapa"] == "en_pr" and r["pr_url"] == "https://github.com/o/r/pull/7" and "despliegue" not in r
+    m = _procesar(tmp_path, None)  # si una persona lo devuelve a la cola, se rehace: no se cierra sin publicar
+    m["lanzar_agente"].assert_called_once()
+
+
+def test_el_fallo_queda_en_la_traza(tmp_path):
+    _procesar(tmp_path, "refinado", efectos={"publicar": RuntimeError("falló el push")})
+    r = traza.cargar(tmp_path, T)
+    assert r["retrospectiva"] == "falló el push" and r["etapa"] == "validando"

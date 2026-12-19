@@ -1,0 +1,12 @@
+{
+  "id": "dorado-4",
+  "slug": "bug-signo-negativo",
+  "tipo": "Bug",
+  "talla": "S",
+  "resumen": "Corregir entrada con signo menos unicode",
+  "descripcion": "Corregir entrada con signo menos unicode (ticket dorado, sobre el conversor).",
+  "esperado": "se acepta '−5' como -5 con test",
+  "rutas": [
+    "examples/conversor-temperaturas/src"
+  ]
+}

@@ -401,8 +401,9 @@ def test_pagina_pinta_los_avisos_del_latido():
 import json as _json  # noqa: E402
 
 
-def _it(k, est="Tareas por hacer", labels=(), prio="Medium", links=(), comentarios=(), desc=""):
+def _it(k, est="Tareas por hacer", labels=(), prio="Medium", links=(), comentarios=(), desc="", tipo="Tarea"):
     return {"key": k, "fields": {"summary": "s " + k, "status": {"name": est}, "labels": list(labels),
+                                 "issuetype": {"name": tipo},
                                  "priority": {"name": prio}, "issuelinks": list(links), "description": desc,
                                  "comment": {"comments": [{"body": b, "created": c} for b, c in comentarios]}}}
 
@@ -437,6 +438,20 @@ def test_bloqueantes_de_enlaces_sin_terminar():
                 "inwardIssue": {"key": k, "fields": {"status": {"statusCategory": {"key": cat}}}}}
     t = oficina.parsear_tickets([_it("A-1", links=[enl("A-8", "new"), enl("A-9", "done")], desc="depende de AB-7")])[0]
     assert t["bloqueantes"] == ["A-8"] and t["citadas"] == ["AB-7"]
+
+
+def test_formato_de_jira_cli_issue_type_e_issue_links():
+    """ARQ-223: `jira issue list --raw` usa camelCase y el estado anidado trae solo el nombre."""
+    def enl(k, estado):
+        return {"type": {"inward": "is blocked by", "outward": "blocks"},
+                "inwardIssue": {"key": k, "fields": {"status": {"name": estado}}}}
+    it = _it("A-1", labels=["talla-s"])
+    f = it["fields"]
+    del f["issuetype"], f["issuelinks"]
+    f["issueType"] = {"name": "Epic"}
+    f["issueLinks"] = [enl("A-8", "Tareas por hacer"), enl("A-9", "Finalizada")]
+    t = oficina.parsear_tickets([it])[0]
+    assert t["epica"] and t["bloqueantes"] == ["A-8"]
 
 
 def test_tope_de_finalizadas():
@@ -498,6 +513,8 @@ def test_motivo_no_elegible_cada_caso():
     assert m(_p("A-1", ["talla-propuesta-s"])) == "propuesta S?, sin confirmar"
     assert m(_p("A-1")) == "sin talla"
     assert m(_p("A-1", ["talla-m"])) == ""
+    assert m(_p("A-1", ["manual", "talla-s"])) == "manual: lo hace una persona"  # ARQ-223
+    assert m(_p("A-1", ["aplazado", "talla-s"])) == "aplazado"
     assert m(_p("A-1", ["motor-opencode", "talla-m"])) == ""  # El JQL real no excluye esta etiqueta
 
 
@@ -520,6 +537,27 @@ def test_atencion_agrupa_bloqueados_tallas_y_xl():
     assert [x["clave"] for x in a["bloqueados"]] == ["A-1"] and a["bloqueados"][0]["motivo"] == "⛔ roto"
     assert a["tallas"] == [{"clave": "A-2", "talla": "S", "resumen": "s A-2"}]
     assert [x["clave"] for x in a["xl"]] == ["A-3"] and a["total"] == 3
+
+
+def test_atencion_y_cola_ignoran_epicas_y_xl_divididas():
+    """ARQ-223: el despachador nunca coge épicas (ARQ-174); una XL con «dividido» ya está partida."""
+    ts = oficina.parsear_tickets([
+        _it("A-1", labels=["talla-xl", "bloqueado"], tipo="Epic"), _it("A-2", labels=["talla-s"], tipo="Epic"),
+        _it("A-3", labels=["talla-xl", "dividido"]), _it("A-4", labels=["talla-xl"])])
+    a = oficina.atencion(ts)
+    assert a["bloqueados"] == [] and [x["clave"] for x in a["xl"]] == ["A-4"] and a["total"] == 1
+    c = oficina.cola_despachador(ts)
+    assert {e["clave"] for e in c["esperando"]} == {"A-3", "A-4"} and c["siguiente"] is None
+    assert {"clave": "A-3", "motivo": "XL ya dividida"} in c["esperando"]
+
+
+def test_manual_y_aplazado_no_son_avisos_pero_se_listan_en_espera():
+    """ARQ-223: no piden nada ahora; la oficina los lista aparte sin sumarlos al total."""
+    ts = oficina.parsear_tickets([_it("A-1", labels=["manual", "talla-s"]), _it("A-2", labels=["aplazado", "talla-l"]),
+                                  _it("A-3", labels=["manual", "bloqueado"])])
+    a = oficina.atencion(ts)
+    assert a["total"] == 0 and a["bloqueados"] == []
+    assert [x["clave"] for x in a["en_espera"]] == ["A-1", "A-2", "A-3"]
 
 
 def test_leer_consumo_devuelve_primera_linea_y_freno(monkeypatch):

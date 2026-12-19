@@ -59,3 +59,20 @@ def motores_disponibles_sin_instalacion(request, monkeypatch):
                    getattr(request.module, "despachador", None)):
         if hasattr(modulo, "diagnosticar_motor"):
             monkeypatch.setattr(modulo, "diagnosticar_motor", lambda _nombre: diagnostico())
+
+
+@pytest.fixture(autouse=True)
+def sin_red(tmp_path_factory, monkeypatch):
+    """ARQ-222: ningún test habla con Jira ni con otra red. Con un ticket real «En curso», main() lo recogía
+    como huérfano: la suite fallaba según el tablero y el runtime dejaba de actualizarse."""
+    import urllib.request
+
+    def bloqueada(*_a, **_k):
+        raise AssertionError("red desactivada en los tests")  # no es transitorio: sin reintentos con espera
+    monkeypatch.setattr(urllib.request, "urlopen", bloqueada)
+    falsos = tmp_path_factory.mktemp("sin-red")
+    for nombre in ("jira", "gh"):  # las CLI también: fallan al momento en vez de consultar el estado real
+        binario = falsos / nombre
+        binario.write_text("#!/bin/sh\necho 'red desactivada en los tests' >&2\nexit 1\n")
+        binario.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{falsos}{os.pathsep}{os.environ.get('PATH', '')}")
