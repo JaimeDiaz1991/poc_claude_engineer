@@ -62,6 +62,18 @@ def preparar_copia(ruta: Path, sha: str, destino: Path = None) -> Path:
     return destino
 
 
+def instalar_dependencias(copia: Path, env: dict) -> bool:
+    """ARQ-232: la copia sale de git, sin node_modules; sin ellos no se puede comprobar la interfaz ni `npm test`.
+    Instala desde el lock, con el entorno sin credenciales del agente. False si el repo no usa npm."""
+    if not (copia / "package.json").exists() or not (copia / "package-lock.json").exists():
+        return False
+    r = subprocess.run(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=copia, env=env,
+                       capture_output=True, text=True, timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError(f"no pude instalar las dependencias para validar: {(r.stderr or r.stdout)[-300:]}")
+    return True
+
+
 def interpretar(texto: str, esperados=()) -> tuple[str, list[dict], list[dict]]:
     """(estado, fallidos, escenarios). Ante cualquier duda es «error», nunca «ok»."""
     try:
