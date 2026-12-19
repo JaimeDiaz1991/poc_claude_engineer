@@ -1,0 +1,12 @@
+{
+  "id": "dorado-3",
+  "slug": "web-etiqueta-accesible",
+  "tipo": "Task",
+  "talla": "S",
+  "resumen": "Etiquetar el campo de entrada para lectores de pantalla",
+  "descripcion": "Etiquetar el campo de entrada para lectores de pantalla (ticket dorado, sobre el conversor).",
+  "esperado": "label asociado al input en web/",
+  "rutas": [
+    "examples/conversor-temperaturas/web"
+  ]
+}

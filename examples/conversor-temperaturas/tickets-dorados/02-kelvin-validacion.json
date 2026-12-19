@@ -1,0 +1,12 @@
+{
+  "id": "dorado-2",
+  "slug": "kelvin-validacion",
+  "tipo": "Task",
+  "talla": "S",
+  "resumen": "Rechazar Kelvin por debajo de 0",
+  "descripcion": "Rechazar Kelvin por debajo de 0 (ticket dorado, sobre el conversor).",
+  "esperado": "ValueError con K<0 y test que lo cubre",
+  "rutas": [
+    "examples/conversor-temperaturas/src"
+  ]
+}

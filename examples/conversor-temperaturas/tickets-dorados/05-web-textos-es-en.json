@@ -1,0 +1,13 @@
+{
+  "id": "dorado-5",
+  "slug": "web-textos-es-en",
+  "tipo": "Task",
+  "talla": "M",
+  "resumen": "Añadir clave de texto en los locales es/en",
+  "descripcion": "Añadir clave de texto en los locales es/en (ticket dorado, sobre el conversor).",
+  "esperado": "la clave existe en es y en con test JS",
+  "rutas": [
+    "examples/conversor-temperaturas/web",
+    "examples/conversor-temperaturas/tests-js"
+  ]
+}
