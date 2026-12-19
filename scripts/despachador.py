@@ -123,6 +123,7 @@ import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
+import gasto  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
 import senales  # noqa: E402
@@ -870,6 +871,23 @@ def leer_consumo(ruta: Path) -> list[dict]:
 def anotar_consumo(ruta: Path, registro: dict) -> None:
     with open(ruta, "a") as f:
         f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+
+def a_micro_gasto(valor):
+    return gasto.a_micro(valor)
+
+
+def _apuntar_gasto(t: dict, construir=None, **campos) -> None:
+    """ARQ-247: apunta el evento en el libro de gasto. Un fallo solo va al log.
+    `construir` (opcional) es una función que calcula los campos: así también sus errores quedan dentro del try."""
+    try:
+        if construir is not None:
+            campos = {**construir(), **campos}
+        gasto.apuntar({"proyecto": str(t.get("clave", "")).split("-")[0], "ticket": t.get("clave"),
+                       "motor_ticket": t.get("motor") or motor_de(os.environ),
+                       "departamentos": t.get("etiquetas") or [], **campos}, raiz=LOGS / "gasto")
+    except Exception as e:
+        log(f"No se pudo apuntar el gasto de {t.get('clave')}: {e}")
 
 
 def actualizar_consumo(ruta: Path, clave: str, inicio: str, campos: dict) -> None:
@@ -3310,6 +3328,37 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         if fase == "refinado":
             t["inicio_refinado"] = registro["inicio"]
     anotar_consumo(CONSUMO, registro)
+    def _campos_gasto() -> dict:
+        if limite:
+            res_gasto, causa_gasto = "limite", "usage_limit_reached"
+        elif salida_json.get("subtype") == "error_max_turns":
+            res_gasto, causa_gasto = "tope", "error_max_turns"
+        elif salida_json.get("api_error") == "error_max_budget_usd" or salida_json.get("subtype") == "error_max_budget_usd":
+            res_gasto, causa_gasto = "tope", "error_max_budget_usd"
+        elif returncode in (124, -9) or "timeout" in str(normalizado.error or "").lower():
+            res_gasto, causa_gasto = "timeout", normalizado.error
+        elif normalizado.estado != "ok" or returncode != 0:
+            res_gasto, causa_gasto = "error", normalizado.error
+        else:
+            res_gasto, causa_gasto = "ok", None
+        contad = (normalizado.uso or {}).get("contadores") if isinstance(normalizado.uso, Mapping) else None
+        contad = (contad or {}).get("total") if isinstance((contad or {}).get("total"), Mapping) else (contad or {})
+        tokens_gasto = {"entrada": contad.get("inputTokens"), "salida": contad.get("outputTokens"),
+                        "cache_lectura": contad.get("cachedInputTokens"),
+                        "cache_creacion": contad.get("cacheWriteInputTokens"),
+                        "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else {}
+        if normalizado.coste_usd is None:
+            fuente_gasto, coste_gasto = "tope_supuesto", a_micro_gasto(tope)
+        else:
+            fuente_gasto, coste_gasto = ("tokens_x_precio" if motor == "codex" else "total_cost_usd",
+                                         a_micro_gasto(normalizado.coste_usd))
+        return {"origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
+                "fase": fase, "vuelta": vuelta, "intento": 1, "tokens": tokens_gasto,
+                "coste_nativo_micro": coste_gasto, "unidad": "usd" if motor == "codex" else "eq_usd",
+                "fuente": fuente_gasto, "minutos": registro["minutos"], "resultado": res_gasto,
+                "causa": causa_gasto, "ts": registro["inicio"]}
+
+    _apuntar_gasto(t, _campos_gasto)
     aviso_talla(leer_consumo(CONSUMO), talla)
     alertas_presupuesto()
     if limite:
@@ -3974,6 +4023,9 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                 "fase": "validacion", "vuelta": t.get("vuelta_validacion", 0), "coste": 0, "motor": motor}
     if not tiene_criterios(t.get("descripcion")):
         anotar_consumo(CONSUMO, {**registro, "validacion": "sin_criterios"})
+        _apuntar_gasto(t, origen="validacion", motor_pagador=motor, fase="validacion", vuelta=registro["vuelta"],
+                       coste_nativo_micro=0, unidad="eq_usd" if motor == "claude" else "usd",
+                       fuente="total_cost_usd", resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
     temporales, salida_json = [], {}
@@ -4038,6 +4090,14 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     limite = salida_json.get("api_error") == "usage_limit_reached"
     anotar_consumo(CONSUMO, {**registro, "validacion": estado, "limite": limite,
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
+    _apuntar_gasto(t, lambda: {
+        "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
+        "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else 0,
+        "unidad": "eq_usd" if motor == "claude" else "usd",
+        "fuente": "total_cost_usd" if salida_json.get("total_cost_usd") is not None or con_opencode else None,
+        "minutos": round((dt.datetime.now() - dt.datetime.fromisoformat(registro["inicio"])).total_seconds() / 60, 1),
+        "resultado": "limite" if limite else ("ok" if estado != "error" else "error"),
+        "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
     if limite:
         texto, ahora_l = salida_json.get("result", ""), dt.datetime.now()
         raise ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora_l), clasificar_limite(texto),
@@ -4598,8 +4658,15 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
             anotar_consumo(CONSUMO, {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": clave,
                                      "fase": "retrospectiva", "talla": (t.get("talla") or TALLAS["talla-s"]).nombre,
                                      "coste": round(float(salida.get("total_cost_usd") or 0), 4), "limite": False})
+            _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
+                           talla=(t.get("talla") or TALLAS["talla-s"]).nombre,
+                           coste_nativo_micro=gasto.a_micro(salida.get("total_cost_usd")), unidad="eq_usd",
+                           fuente="total_cost_usd", resultado="ok")
             analisis = retrospectiva.interpretar(str(salida.get("result") or ""))
         except Exception as e:
+            _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
+                           coste_nativo_micro=None, unidad="eq_usd", fuente="total_cost_usd",
+                           resultado="error", causa=str(e)[:200])
             log(f"La retrospectiva de {clave} no se pudo generar: {e}")
             comentar_info(clave, "🔁 Retrospectiva\n\nNo se pudo generar el análisis automático; revisar a mano.")
             return

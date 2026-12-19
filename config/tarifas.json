@@ -1,0 +1,24 @@
+{
+  "version": "2026-12-1",
+  "motores": {
+    "claude": {
+      "plan": "Claude Pro",
+      "unidad": "eq_usd",
+      "eur_mes": 18,
+      "iva": 0.21,
+      "capacidad_eq_semana": 120
+    },
+    "codex": {
+      "plan": "Codex Plus",
+      "unidad": "usd",
+      "eur_mes": 23,
+      "usd_eur": 0.92,
+      "precio_usd_por_millon": {"input": 0.10, "cached": 0.01, "cache_write": 0.25, "output": 0.50}
+    },
+    "opencode": {
+      "plan": "opencode local",
+      "unidad": "min",
+      "eur_hora_maquina": 0
+    }
+  }
+}
