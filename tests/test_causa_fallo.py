@@ -12,7 +12,7 @@ import informe_consumo as ic  # noqa: E402
 
 class CausaDeFallo(unittest.TestCase):
     def test_causas(self):
-        casos = [(d.ErrorLimiteUso("x"), "limite_uso"), (d.ErrorCI("check tests falló"), "ci"),
+        casos = [(d.ErrorLimiteUso("x", d.dt.datetime.now()), "limite_uso"), (d.ErrorCI("check tests falló"), "ci"),
                  (d.ErrorCI("fallo en e2e"), "e2e"), (d.ErrorFusion("Tiempo agotado (30 min)"), "tiempo"),
                  (subprocess.TimeoutExpired("c", 1), "tiempo"), (d.ErrorPublicacion("x"), "publicacion"),
                  (RuntimeError("Los tests fallan"), "verificacion"), (RuntimeError("raro"), "otro")]
