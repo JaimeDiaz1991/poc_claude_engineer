@@ -174,6 +174,7 @@ Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `
 ## Validación de aceptación (ARQ-94)
 
 Antes de abrir el PR, un validador independiente del motor elegido comprueba la spec sobre una copia `git archive` de la rama, sin `.git` ni `notas/`. No recibe plan, comentarios ni historial.
+- Con Claude, si el repo tiene `package-lock.json`, el despachador ejecuta `npm ci --ignore-scripts` en la copia antes de validar (ARQ-232). Solo pasa las variables permitidas, sin ningún token, y la rama no ejecuta scripts de instalación. Si la instalación falla, el resultado es «error» (sin veredicto), no «fallo» del código.
 
 - Con OpenCode el despachador sustituye la configuración de agentes de la copia temporal y ejecuta el validador local con servidor propio. Exige un JSON final de escenarios. En macOS el proceso solo puede conectar por IP a localhost, donde se ejecutan Ollama y el servidor de OpenCode. En otros sistemas se desactivan los comandos del agente de validación. Si la validación requiere una URL de preview, se detiene con error.
 - Los escenarios los propone el refinado (campo `escenarios`) o, si no hay, el propio validador; se guardan en `logs/escenarios/CLAVE.json`, fuera del worktree y vetados al programador.

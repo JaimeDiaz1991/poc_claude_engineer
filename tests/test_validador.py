@@ -78,6 +78,95 @@ def test_validar_aislado_y_guarda_escenarios(entorno):
     assert d.leer_consumo(d.CONSUMO)[-1]["validacion"] == "ok"
 
 
+def _repo_con_npm(repo):
+    for nombre in ("package.json", "package-lock.json"):
+        (repo / nombre).write_text("{}")
+    for orden in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
+                                  "-c", "commit.gpgsign=false", "commit", "-qm", "npm"]):
+        subprocess.run(["git", *orden], cwd=repo, check=True)
+
+
+def _validar_registrando(entorno, codigo_npm=0):
+    """Ejecuta validar() con npm y claude falsos. Devuelve (resultado, llamadas a npm y claude en orden)."""
+    llamadas, real = [], subprocess.run
+
+    def correr(args, **kw):
+        if args[0] not in ("claude", "npm"):
+            return real(args, **kw)
+        llamadas.append((args, kw))
+        if args[0] == "npm":
+            return subprocess.CompletedProcess(args, codigo_npm, "", "ENOTFOUND registro")
+        resultado = Path(args[args.index("--add-dir") + 1]) / "resultado.json"
+        resultado.write_text(json.dumps({"escenarios": [{**ESC, "pasa": True}]}))
+        return subprocess.CompletedProcess(args, 0)
+
+    with mock.patch.object(d.subprocess, "run", side_effect=correr), \
+            mock.patch.object(d, "opciones_cli", return_value=set()):
+        return d.validar(ticket(), entorno, "HEAD"), llamadas
+
+
+def test_instala_dependencias_en_la_copia_antes_de_validar(entorno, monkeypatch):  # ARQ-232
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    secretos = ("JIRA_API_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OTRA_CLAVE")  # la última no la reconoce ningún filtro
+    for nombre in secretos:
+        monkeypatch.setenv(nombre, "valor-secreto")
+    _repo_con_npm(entorno)
+    resultado, llamadas = _validar_registrando(entorno)
+    assert resultado == ("ok", [])
+    assert [args[0] for args, _ in llamadas] == ["npm", "claude"]
+    (npm, kw_npm), (claude, kw_claude) = llamadas
+    assert npm[1] == "ci" and kw_npm["cwd"] == kw_claude["cwd"] != entorno  # en la copia, nunca en el worktree
+    assert "valor-secreto" not in kw_npm["env"].values() and "PATH" in kw_npm["env"]
+    assert "--ignore-scripts" in npm and "--git=git" in npm  # la rama no ejecuta código antes de que se la valide
+    assert "node_modules" in claude[2]
+
+
+def test_sin_npm_no_instala_ni_lo_anuncia(entorno, monkeypatch):  # ARQ-232
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    _, llamadas = _validar_registrando(entorno)
+    assert [args[0] for args, _ in llamadas] == ["claude"]
+    assert "node_modules" not in llamadas[0][0][2]
+
+
+def test_si_falla_la_instalacion_es_error_y_no_fallo_del_codigo(entorno, monkeypatch):  # ARQ-232
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    _repo_con_npm(entorno)
+    t = ticket()
+    with mock.patch.object(validador, "instalar_dependencias", side_effect=RuntimeError("sin registro")):
+        assert d.validar(t, entorno, "HEAD") == ("error", [])
+    assert "sin registro" in t["validacion_nota"]
+    with mock.patch.object(d, "log") as registro:
+        resultado, llamadas = _validar_registrando(entorno, codigo_npm=1)
+    assert resultado == ("error", []) and [args[0] for args, _ in llamadas] == ["npm"]
+    assert "ENOTFOUND" in " ".join(str(c) for c in registro.call_args_list)  # el detalle, solo en el log local
+
+
+def test_el_motivo_publico_no_lleva_la_salida_de_npm(entorno, tmp_path):  # ARQ-232
+    _repo_con_npm(entorno)
+    fallo = subprocess.CompletedProcess([], 1, "", "log en /Users/alguien/.npm/_logs/x.log")
+    with mock.patch.object(validador.subprocess, "run", return_value=fallo), \
+            pytest.raises(RuntimeError) as e:
+        validador.instalar_dependencias(entorno, {})
+    assert "código 1" in str(e.value) and "/Users/" not in str(e.value)
+
+
+def test_sin_lock_no_instala(entorno):  # ARQ-232: sin lock la instalación no sería reproducible
+    (entorno / "package.json").write_text("{}")
+    with mock.patch.object(validador.subprocess, "run") as run:
+        assert validador.instalar_dependencias(entorno, {}) is False
+    run.assert_not_called()
+
+
+def test_opencode_no_instala(entorno, monkeypatch):  # ARQ-232
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "opencode")
+    _repo_con_npm(entorno)
+    veredicto = json.dumps({"escenarios": [{**ESC, "pasa": True}]})
+    with mock.patch.object(validador, "instalar_dependencias") as instalar, \
+            mock.patch.object(d, "validar_con_opencode", return_value=veredicto):
+        assert d.validar(ticket(), entorno, "HEAD") == ("ok", [])
+    instalar.assert_not_called()
+
+
 def test_tope_del_validador_es_independiente_del_restante_del_ticket(entorno, monkeypatch):
     monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
     visto = {}
