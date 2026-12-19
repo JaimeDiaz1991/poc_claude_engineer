@@ -3463,6 +3463,10 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     if isinstance(declaradas, list) and t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"],
                            {"skills": [s for s in config_despachador.SKILLS if s in declaradas]})
+    if e2e_sin_ejecutar(datos):
+        t["e2e_sin_ejecutar"] = True
+        log(f"⚠️ {t['clave']}: el agente declara tests e2e sin ejecutar")
+        aviso = (aviso + "; " if aviso else "") + "hay pruebas e2e escritas SIN EJECUTAR (no se marca como éxito)"
     if datos.get("plan"):
         comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}")
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
@@ -4442,7 +4446,44 @@ def anotar_coste_real(t: dict, log_agente: Path) -> None:
         log(f"No pude anotar el coste de {t['clave']}: {e}")
 
 
-def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict]) -> None:
+def causa_de_fallo(e: BaseException) -> str:
+    """ARQ-125: causa estructurada de un fallo, para contarlas en informe_consumo."""
+    texto = str(e).lower()
+    if isinstance(e, ErrorLimiteUso):
+        return "limite_uso"
+    if isinstance(e, ErrorTope):
+        return "tope"
+    if isinstance(e, (subprocess.TimeoutExpired, TimeoutError)) or "tiempo agotado" in texto or "timeout" in texto:
+        return "tiempo"
+    if isinstance(e, ErrorCI):
+        return "e2e" if "e2e" in texto else "ci"
+    if isinstance(e, (ErrorRevisionRechaza, ErrorCambiosPedidos)):
+        return "revision"
+    if isinstance(e, ErrorPublicacion):
+        return "publicacion"
+    if isinstance(e, traspasos.ErrorRegistro):
+        return "registro"
+    if "e2e" in texto:
+        return "e2e"
+    if "test" in texto or "verific" in texto:
+        return "verificacion"
+    return "otro"
+
+
+_E2E_SIN_EJECUTAR = re.compile(r"e2e[^.\n]{0,80}(sin ejecutar|no (se )?ejecut|not[ _]run)|"
+                               r"(sin ejecutar|no (se )?ejecut|not[ _]run)[^.\n]{0,80}e2e", re.I)
+
+
+def e2e_sin_ejecutar(datos: dict) -> bool:
+    """ARQ-125: el agente declara pruebas e2e escritas pero sin ejecutar (tests not_run o en el resumen)."""
+    for prueba in datos.get("tests") or []:
+        if isinstance(prueba, dict) and "e2e" in str(prueba.get("name", "")).lower() \
+                and prueba.get("status") == "not_run":
+            return True
+    return bool(_E2E_SIN_EJECUTAR.search(str(datos.get("resumen") or "")))
+
+
+def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict], causa: str = "") -> None:
     if "inicio" not in t:  # el agente no dejó registro
         return
     try:
@@ -4452,7 +4493,13 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
+        if resultado == "ok" and t.get("e2e_sin_ejecutar"):  # ARQ-125: con e2e sin ejecutar no hay éxito
+            resultado = "aviso_e2e"
         campos = {"resultado": resultado, "verde_primera": verde}
+        if t.get("e2e_sin_ejecutar"):
+            campos["e2e_sin_ejecutar"] = True
+        if resultado == "fallo":
+            campos["causa_fallo"] = causa or "otro"
         if resultado == "ok":
             campos["revision_humana"] = bool(t.get("revision_humana"))
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"], campos)
@@ -4878,7 +4925,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         return 1, False
     anotar_presupuesto(t)
     _marca("bloqueado", "", t["clave"])
-    final, verificado, fallo = "fallo", False, ""
+    final, verificado, fallo, causa = "fallo", False, "", ""
     try:
         if t.get("sin_spec"):
             raise RuntimeError(f"Tiene «{ETIQUETA_SPEC_OK}» pero no hay criterios de aceptación ni en la "
@@ -4907,11 +4954,12 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         return 0, False
     except Exception as e:
         fallo = str(e)
+        causa = causa_de_fallo(e)
         _marca("bloqueado", str(e), t["clave"])
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:
-        anotar_resultado(t, final, verificado, registros)
+        anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
         if final == "fallo":
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
