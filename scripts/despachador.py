@@ -2555,15 +2555,20 @@ def archivar_registro_huerfano(pendiente: Path) -> None:
     log(f"Registro sin worktree: lo archivo en {destino} y empiezo de cero.")
 
 
-def rescatar_rama(rama: str, repo: Path) -> None:
-    """Antes de borrar una rama local, guarda en rescate/ los commits que no están en main (ARQ-222)."""
+def rescatar_rama(rama: str, repo: Path) -> bool:
+    """Antes de borrar o mover una rama local, guarda en rescate/ los commits que no están en main (ARQ-222).
+    Devuelve False si había commits y no se pudieron guardar: entonces la rama no se debe borrar."""
     sha = sh("git", "branch", "--list", rama, "--no-merged", "origin/main", "--format=%(objectname)",
              cwd=repo, check=False)
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
-        return
+        return True
     destino = f"rescate/{rama}-{sha[:7]}"
     sh("git", "branch", "-f", destino, sha, cwd=repo, check=False)
+    if sh("git", "branch", "--list", destino, "--format=%(objectname)", cwd=repo, check=False) != sha:
+        log(f"No pude guardar los commits de {rama} ({sha[:7]}) en {destino}: conservo la rama.")
+        return False
     log(f"Guardo los commits sin fusionar de {rama} en {destino}.")
+    return True
 
 
 def preparar_worktree(t: dict) -> tuple[Path, str]:
@@ -2599,9 +2604,12 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     existe_remota = sh("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=p.repo, check=False)
     if existe_remota.strip():
         git_fetch(rama, p.repo)
+        if not rescatar_rama(rama, p.repo):
+            raise RuntimeError(f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/")
         sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
         return ruta, rama
-    rescatar_rama(rama, p.repo)
+    if not rescatar_rama(rama, p.repo):
+        raise RuntimeError(f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/")
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
     sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=p.repo)
     return ruta, rama
@@ -3286,7 +3294,8 @@ NORMA_CHECKPOINTS = (
     "delegaciones. Si tu talla te manda hacer una fase tú mismo, hazla tú y confírmala igual: `planificada` con un plan "
     "de 3-5 líneas antes de tocar código, `implementada` al acabar el código, `revisada` con los hallazgos de la "
     "revisión (en XS, la tuya del diff) y `completada` solo si el veredicto es APROBADO. Si corriges tras la revisión, "
-    "vuelve a `implementada` y confirma otra `revisada` de lo corregido.\n"
+    "vuelve a `implementada` y confirma otra `revisada` de lo corregido; con CAMBIOS NECESARIOS nunca confirmes "
+    "`completada`, tampoco al reanudar. Haz el commit ANTES de `completada`: después ya no se conserva el worktree.\n"
 )
 
 
@@ -4337,8 +4346,8 @@ def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
             return
     repo = proyecto_de(t["clave"]).repo
     sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
-    if rescatar:
-        rescatar_rama(rama, repo)
+    if rescatar and not rescatar_rama(rama, repo):
+        return
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
 
 
@@ -4833,7 +4842,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         if final == "fallo":
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
-            limpiar(t, ruta, rama, rescatar=final == "fallo")
+            limpiar(t, ruta, rama, rescatar=final != "ok")
     return 0, True
 
 

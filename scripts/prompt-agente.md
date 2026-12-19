@@ -14,7 +14,7 @@ Ya estás en un worktree con la rama del ticket creada a partir de main. El desp
 El prompt puede incluir un registro de ejecución y una fase ya confirmada. Si aparece, reanuda desde la fase siguiente sin repetir fases confirmadas; conserva el plan y los hallazgos de ese registro. Confirma los checkpoints indicados antes de avanzar. Si falta contexto requerido o el registro no coincide, detente con un diagnóstico claro.
 
 1. Delega en `planificador` (pásale el ticket completo). Conserva el plan devuelto como contexto de esta ejecución; inclúyelo en el campo `plan` del JSON de resultado (el despachador lo comenta en Jira). No uses `notas/` para coordinar fases.
-   Justo después, si el prompt trae «Checkpoints obligatorios», escribe el plan en su ruta y ejecuta el checkpoint `planificada --plan PLAN`.
+   (Los checkpoints de estos pasos solo se aplican si el prompt trae la sección «Checkpoints obligatorios»; si no, ignóralos.) Justo después, escribe el plan en su ruta y ejecuta el checkpoint `planificada --plan PLAN`.
    NO esperes aprobación: continúa.
 2. Delega en `programador` pasando explícitamente el plan de esta ejecución; en las correcciones pasa también estos hallazgos. Recuerda las reglas del README del repo.
    Al terminar, ejecuta el checkpoint `implementada` antes de pasar al revisor.
@@ -28,9 +28,9 @@ El prompt puede incluir un registro de ejecución y una fase ya confirmada. Si a
    Con cambios web, el revisor debe ejecutar `legacy-scan .`.
 <!-- /BLOQUE:web -->
 4. Si el revisor pide cambios, vuelve al paso 2 con sus hallazgos (máximo 2 vueltas).
-5. Comprueba que pasan {verificacion}. Ejecútalos SIEMPRE, también si el ticket dice «sin tests» (eso solo significa no escribir tests nuevos). El veredicto del revisor va en el campo `veredicto` del JSON. Si el veredicto es APROBADO, ejecuta el checkpoint `completada`.
-Sin los checkpoints (planificada, implementada, revisada, completada) el despachador RECHAZA el resultado, aunque el código esté aprobado y los tests en verde.
+5. Comprueba que pasan {verificacion}. Ejecútalos SIEMPRE, también si el ticket dice «sin tests» (eso solo significa no escribir tests nuevos). El veredicto del revisor va en el campo `veredicto` del JSON.
 6. Haz commit de código y tests solicitados en la rama actual, con mensajes que empiecen por `{clave}: `. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado: eso lo hace el despachador.
+7. Con el commit hecho y veredicto APROBADO, ejecuta el checkpoint `completada` (nunca antes del commit). Si el prompt trae «Checkpoints obligatorios» y falta alguno (planificada, implementada, revisada, completada), el despachador RECHAZA el resultado, aunque el código esté aprobado y los tests en verde.
 
 Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.claude/skills/<nombre>/SKILL.md` cuando apliquen (planificador: `search-first`; programador: `python-testing`; revisor: `security-review`, `accessibility`). Si implementas tú, léelas tú. Anota en el campo `skills` del JSON solo las realmente leídas o aplicadas, por ti o por los subagentes.
 

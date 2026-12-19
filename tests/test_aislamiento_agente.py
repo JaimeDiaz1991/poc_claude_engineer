@@ -1,6 +1,7 @@
 """ARQ-166: el agente no puede publicar, fusionar ni tocar Jira/Cloudflare."""
 import sys
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,20 +130,69 @@ class TestRegistrosHuerfanos(unittest.TestCase):
 
 
 class TestRescatarRama(unittest.TestCase):
-    def test_commits_sin_fusionar_se_guardan(self):
-        sha, llamadas = "c" * 40, []
-        with mock.patch.object(d, "sh", lambda *a, **k: llamadas.append(a) or (sha if "--list" in a else "")):
-            d.rescatar_rama("ARQ-9-algo", Path("."))
-        self.assertIn(("git", "branch", "-f", "rescate/ARQ-9-algo-ccccccc", sha), llamadas)
+    """Con git real: un commit sin fusionar nunca se queda sin referencia."""
 
-    def test_sin_commits_no_crea_nada(self):
-        llamadas = []
-        with mock.patch.object(d, "sh", lambda *a, **k: llamadas.append(a) or ""):
-            d.rescatar_rama("ARQ-9-algo", Path("."))
-        self.assertEqual(len(llamadas), 1)
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "r"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.commit("base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-qc", "ARQ-9-algo")
+        self.sha = self.commit("trabajo")
+        self.git("switch", "-q", "main")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, texto):
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", texto)
+        return self.git("rev-parse", "HEAD")
+
+    def limpiar(self, **kw):
+        with mock.patch.object(d, "LOGS", self.repo / "logs"), \
+                mock.patch.object(d, "proyecto_de", return_value=mock.Mock(repo=self.repo)):
+            d.limpiar({"clave": "ARQ-9"}, self.repo.parent / "wt", "ARQ-9-algo", **kw)
+        return self.git("branch", "--contains", self.sha, "--format=%(refname:short)").split()
+
+    def test_si_no_acaba_bien_se_guardan_los_commits(self):
+        self.assertEqual(self.limpiar(rescatar=True), [f"rescate/ARQ-9-algo-{self.sha[:7]}"])
+
+    def test_si_acaba_bien_no_se_crea_rescate(self):
+        self.assertEqual(self.limpiar(), [])
+
+    def test_si_no_se_puede_guardar_se_conserva_la_rama(self):
+        self.git("branch", "rescate", "main")  # impide crear rescate/...
+        self.assertEqual(self.limpiar(rescatar=True), ["ARQ-9-algo"])
+
+    def test_sin_commits_propios_no_hay_nada_que_guardar(self):
+        self.git("branch", "limpia", "main")
+        self.assertTrue(d.rescatar_rama("limpia", self.repo))
+        self.assertNotIn("rescate/", self.git("branch", "--format=%(refname:short)"))
+
+    def test_procesar_ticket_rescata_tambien_con_limite_de_uso(self):
+        for error, esperado in ((d.ErrorLimiteUso("límite", d.dt.datetime.now()), True), (RuntimeError("fallo"), True)):
+            nombres = ("preflight_ticket_motor", "reclamar_seguro", "anotar_presupuesto", "_marca", "log", "bloquear",
+                       "soltar_por_limite", "exigir_sin_rama_previa", "anotar_resultado", "anotar_coste_real",
+                       "retrospectiva_de_fallo", "limpiar")
+            with mock.patch.multiple(d, **{n: mock.DEFAULT for n in nombres}) as m, \
+                    mock.patch.object(d, "LOGS", self.repo / "logs"), \
+                    mock.patch.object(d, "preparar_worktree", return_value=(self.repo, "rama")), \
+                    mock.patch.object(d, "lanzar_agente", side_effect=error):
+                d.procesar_ticket({"clave": "ARQ-9", "talla": d.TALLAS["talla-s"]}, mock.Mock(), [])
+            self.assertEqual(m["limpiar"].call_args.kwargs["rescatar"], esperado)
 
 
 class TestPromptCheckpoints(unittest.TestCase):
+    def test_el_commit_va_antes_de_completada(self):
+        """`completada` quita el puntero que conserva el worktree: confirmarla sin commit puede perder el trabajo."""
+        txt = (Path(__file__).resolve().parent.parent / "scripts" / "prompt-agente.md").read_text()
+        txt = txt.split("<!-- MODO:hallazgos -->")[0]
+        self.assertLess(txt.index("Haz commit"), txt.index("ejecuta el checkpoint `completada`"))
+        self.assertIn("ANTES de `completada`", d.NORMA_CHECKPOINTS)
+
     def test_norma_cubre_el_trabajo_sin_subagentes(self):
         for trozo in ("TODAS las tallas", "sin subagentes", "`planificada`", "`implementada`", "`revisada`", "`completada`"):
             self.assertIn(trozo, d.NORMA_CHECKPOINTS)
