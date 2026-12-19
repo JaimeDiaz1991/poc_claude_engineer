@@ -36,6 +36,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
+import metricas_factoria  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
@@ -458,6 +459,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos()},
         "consumo": consumo,
+        "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
         "atencion": atencion(tickets),

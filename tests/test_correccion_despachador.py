@@ -114,6 +114,15 @@ class TestCosteAcumulado(unittest.TestCase):
                 d.anotar_resultado({"clave": "ARQ-1", "inicio": "i"}, "ok", True, [])
                 self.assertTrue(d.leer_consumo(consumo)[0]["verde_primera"])
 
+    def test_anota_si_el_pr_quedo_para_una_persona(self):
+        for ticket, resultado, esperado in (({"revision_humana": True}, "ok", True), ({}, "ok", False), ({}, "fallo", None)):
+            with self.subTest(resultado=resultado, ticket=ticket), tempfile.TemporaryDirectory() as tmp:
+                consumo = Path(tmp) / "c.jsonl"
+                d.anotar_consumo(consumo, {"clave": "ARQ-1", "inicio": "i", "coste": 0.1, "rondas_revisor": 0})
+                with mock.patch.object(d, "CONSUMO", consumo):
+                    d.anotar_resultado({"clave": "ARQ-1", "inicio": "i", **ticket}, resultado, True, [])
+                    self.assertIs(d.leer_consumo(consumo)[0].get("revision_humana"), esperado)
+
     def test_anotar_coste_real_incluye_logs_extra(self):
         with tempfile.TemporaryDirectory() as tmp:
             a, b = Path(tmp) / "a.log", Path(tmp) / "b.log"

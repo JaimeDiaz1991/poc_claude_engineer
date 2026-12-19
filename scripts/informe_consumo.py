@@ -24,6 +24,7 @@ AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 import config_despachador  # noqa: E402
 import costes  # noqa: E402
+import metricas_factoria  # noqa: E402
 
 UMBRALES = (80, 100)  # % del presupuesto semanal en que se avisa
 FALLOS_SEGUIDOS = 3   # nº de ejecuciones seguidas fallidas que disparan una notificación
@@ -232,6 +233,7 @@ def informe(registros: list, config: config_despachador.Config, ahora: dt.dateti
         "semanas": semanas(registros, config.reinicio, 4, ahora),
         "fallidas": fallidas(en_semana, estados_log),
         "ejecuciones": len(en_semana),
+        "factoria": metricas_factoria.calcular(en_semana),
     }
 
 
@@ -255,6 +257,7 @@ def a_texto(inf: dict) -> str:
     l.append("Topes superados: " + (", ".join(f"{t['clave']} ({t['coste']:.2f}>={t['tope']:.2f})" for t in ts) or "ninguno"))
     l.append("Fallidas/cortadas: " + (", ".join(f"{f['clave']} [{f['estado']}]" for f in inf["fallidas"]) or "ninguna"))
     l.append("Sin dato: " + (", ".join(inf["sin_dato"]) or "ninguno"))
+    l.append("Factoría: " + ", ".join(f"{k}={v}" for k, v in inf.get("factoria", {}).items()))
     return "\n".join(l)
 
 

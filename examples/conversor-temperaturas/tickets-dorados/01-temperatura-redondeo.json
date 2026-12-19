@@ -1,0 +1,12 @@
+{
+  "id": "dorado-1",
+  "slug": "temperatura-redondeo",
+  "tipo": "Task",
+  "talla": "S",
+  "resumen": "Mostrar el resultado con 1 decimal",
+  "descripcion": "Mostrar el resultado con 1 decimal (ticket dorado, sobre el conversor).",
+  "esperado": "tests de src/temperatura pasan con redondeo a 1 decimal",
+  "rutas": [
+    "examples/conversor-temperaturas/src"
+  ]
+}

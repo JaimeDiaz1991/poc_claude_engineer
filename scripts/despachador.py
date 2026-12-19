@@ -4452,7 +4452,10 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
-        actualizar_consumo(CONSUMO, t["clave"], t["inicio"], {"resultado": resultado, "verde_primera": verde})
+        campos = {"resultado": resultado, "verde_primera": verde}
+        if resultado == "ok":
+            campos["revision_humana"] = bool(t.get("revision_humana"))
+        actualizar_consumo(CONSUMO, t["clave"], t["inicio"], campos)
     except Exception as e:
         log(f"No pude anotar el resultado de {t['clave']}: {e}")
 
@@ -4894,6 +4897,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorRevisionHumana as e:
         final = "ok"
+        t["revision_humana"] = True
         _marca("hecho", "PR a la espera de revisión humana", t["clave"])
         esperar_humano(t, str(e))
     except ErrorLimiteUso as e:
