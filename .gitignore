@@ -19,3 +19,7 @@ logs/
 # Local: evitar que el Mac se duerma (no se versiona)
 scripts/insomnio.plist
 scripts/insomnio-control.sh
+
+# Generado localmente para Codex (no se versiona)
+.agents/
+.codex/
