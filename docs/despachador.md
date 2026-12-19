@@ -108,6 +108,17 @@ Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real
 
 Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES` (solo subruta temporal dedicada de `/tmp` o `RUNNER_TEMP`), `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
 
+## Checkpoints del agente Claude (ARQ-222)
+
+- `claude -p` recibe `--add-dir` de `logs/ejecuciones/CLAVE/<id>` (plan, hallazgos, evidencia y `estado.json`), además de la carpeta del resultado, para poder confirmar los checkpoints.
+- `prompt-agente.md` pide el checkpoint justo tras cada fase; sin checkpoints completos el resultado se rechaza (no se relaja).
+- Los checkpoints son fases del trabajo, no delegaciones: en XS y S, donde la talla manda trabajar sin (todos los) subagentes, el agente hace la fase y la confirma él mismo (`NORMA_CHECKPOINTS`).
+- Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero. Si existe en otra ruta, se sigue bloqueando.
+- Antes de borrar una rama local con commits sin fusionar, se guarda en `rescate/<rama>-<sha>`.
+- Si el resultado es `ok` pero el registro no está en «completada», el bloqueo indica las fases que faltan y si la rama tiene commits (causa: checkpoints sin confirmar).
+- Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
+- Prueba manual pendiente: un ticket XS con motor claude debe llegar a «completada» (caso de referencia: ARQ-221, PR #153).
+
 ## Worktrees temporales (ARQ-217)
 
 En macOS los worktrees viven bajo `/tmp/agentes-lab-worktrees/<repo>-<huella>/<boot-session-uuid>`. La huella de 12 caracteres de SHA-256 sobre la ruta resuelta del checkout evita colisiones entre repos con igual nombre. El identificador viene del kernel (`kern.bootsessionuuid`), no del reloj, por lo que reiniciar el servicio dentro del mismo arranque conserva el trabajo. Las carpetas dedicadas son privadas (`0700`). Al iniciar tras reiniciar el sistema se eliminan únicamente raíces antiguas con el marcador del despachador y se ejecuta `git worktree prune`; las ramas y commits locales/remotos se conservan. Los cambios sin commit pueden perderse al reiniciar. En GitHub Actions se usa `RUNNER_TEMP`, efímero al job. Si una raíz tiene contenido sin marcador válido, el despachador falla cerrado y la conserva.
