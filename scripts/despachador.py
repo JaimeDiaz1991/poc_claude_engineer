@@ -3464,6 +3464,10 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     if isinstance(declaradas, list) and t.get("inicio") and CONSUMO.exists():  # para medir el efecto de cada skill (--consumo)
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"],
                            {"skills": [s for s in config_despachador.SKILLS if s in declaradas]})
+    if e2e_sin_ejecutar(datos):
+        t["e2e_sin_ejecutar"] = True
+        log(f"⚠️ {t['clave']}: el agente declara tests e2e sin ejecutar")
+        aviso = (aviso + "; " if aviso else "") + "hay pruebas e2e escritas SIN EJECUTAR (no se marca como éxito)"
     if datos.get("plan"):
         comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}")
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
@@ -4445,7 +4449,67 @@ def anotar_coste_real(t: dict, log_agente: Path) -> None:
         log(f"No pude anotar el coste de {t['clave']}: {e}")
 
 
-def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict]) -> None:
+# Mensajes que escribe el propio despachador: se mira cómo EMPIEZAN. Buscar palabras sueltas en todo el texto
+# confunde, porque detrás va lo que dijo el agente o la salida de los tests.
+CAUSAS_POR_MENSAJE = tuple((re.compile(patron, re.I), causa) for patron, causa in (
+    (r"tiempo agotado|timed out waiting", "tiempo"),
+    (r"el agente no pudo completar|el programador no pudo corregir|el programador dijo haber corregido", "agente"),
+    (r"la rama no integra con main", "conflicto"),
+    (r"fall[óo] el ci|el ci no arranc[óo]", "ci"),
+    (r"la sesión no confirmó|(el )?registro in|el agente no escribió", "registro"),
+    (r"(el agente|opencode|codex)[^.]{0,40} terminó con código", "motor"),
+    (r"(el revisor|bloqueado por el revisor)", "revision"),
+    (r"la validación de aceptación", "validacion"),
+    (r"falló la publicación", "publicacion"),
+    (r"falló `[^`]*\be2e\b", "e2e"),
+    (r"falló `(npm|npx|python3? -m pytest)\b|los tests\b|el agente no (hizo|dejó)", "verificacion"),
+    (r"falló `(gh|git|jira)\b", "herramienta"),
+))
+
+
+def causa_de_fallo(e: BaseException) -> str:
+    """ARQ-125: causa estructurada de un fallo, para contarlas en informe_consumo."""
+    texto = str(e).strip()
+    if isinstance(e, ErrorLimiteUso):
+        return "limite_uso"
+    if isinstance(e, ErrorTope):
+        return "tope"
+    if isinstance(e, (subprocess.TimeoutExpired, TimeoutError)):
+        return "tiempo"
+    if isinstance(e, ErrorCI):
+        return "e2e" if re.search(r"\be2e\b", texto, re.I) else "ci"
+    if isinstance(e, ErrorValidacionRechaza):
+        return "validacion"
+    if isinstance(e, (ErrorRevisionRechaza, ErrorCambiosPedidos)):
+        return "revision"
+    if isinstance(e, ErrorPublicacion):
+        return "publicacion"
+    if isinstance(e, traspasos.ErrorRegistro):
+        return "registro"
+    return next((causa for patron, causa in CAUSAS_POR_MENSAJE if patron.match(texto)), "otro")
+
+
+_E2E = re.compile(r"\be2e\b", re.I)
+_SIN_EJECUTAR = re.compile(r"sin ejecutar|\bno (se )?(ha |han )?(podido )?ejecuta(d[oa]s?|r(se)?)\b|\bnot[ _]run\b", re.I)
+# Nada que ejecutar («sin cambios en web/») o una frase condicional no son pruebas pendientes
+_NO_ES_AVISO = re.compile(r"^\W*si\b|sin cambios|no aplica", re.I)
+
+
+def e2e_sin_ejecutar(datos: dict) -> bool:
+    """ARQ-125: el agente declara pruebas e2e escritas pero sin ejecutar (tests not_run o en el resumen)."""
+    for prueba in datos.get("tests") or []:
+        if isinstance(prueba, dict) and _E2E.search(str(prueba.get("name", ""))) \
+                and prueba.get("status") == "not_run":
+            return True
+    # Frase a frase: «e2e correctos; no se ejecutó Lighthouse» habla de dos cosas distintas
+    for frase in re.split(r"[.;:]\s|\n", str(datos.get("resumen") or "")):
+        e2e = _E2E.search(frase)
+        if e2e and _SIN_EJECUTAR.search(frase) and not _NO_ES_AVISO.search(frase):
+            return True
+    return False
+
+
+def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict], causa: str = "") -> None:
     if "inicio" not in t:  # el agente no dejó registro
         return
     try:
@@ -4455,8 +4519,15 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
+        entregado = resultado == "ok"
+        if entregado and t.get("e2e_sin_ejecutar"):  # ARQ-125: con e2e sin ejecutar no hay éxito
+            resultado = "aviso_e2e"
         campos = {"resultado": resultado, "verde_primera": verde}
-        if resultado == "ok":
+        if t.get("e2e_sin_ejecutar"):
+            campos["e2e_sin_ejecutar"] = True
+        if resultado == "fallo":
+            campos["causa_fallo"] = causa or "otro"
+        if entregado:
             campos["revision_humana"] = bool(t.get("revision_humana"))
         actualizar_consumo(CONSUMO, t["clave"], t["inicio"], campos)
     except Exception as e:
@@ -4968,7 +5039,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     anotar_presupuesto(t)
     _marca("bloqueado", "", t["clave"])
     previa = _traza_iniciar(t)
-    final, verificado, fallo = "fallo", False, ""
+    final, verificado, fallo, causa = "fallo", False, "", ""
     try:
         if t.get("sin_spec"):
             raise RuntimeError(f"Tiene «{ETIQUETA_SPEC_OK}» pero no hay criterios de aceptación ni en la "
@@ -5023,11 +5094,12 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         return 0, False
     except Exception as e:
         fallo = str(e)
+        causa = causa_de_fallo(e)
         _marca("bloqueado", str(e), t["clave"])
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:
-        anotar_resultado(t, final, verificado, registros)
+        anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
         if final == "fallo":
             _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))

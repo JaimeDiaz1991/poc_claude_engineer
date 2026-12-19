@@ -130,6 +130,21 @@ def fallidas(registros: list, estados_log: Optional[dict] = None) -> list:
     return out
 
 
+def causas_de_fallo(registros: list) -> dict:
+    """ARQ-125: {causa: nº} de las ejecuciones fallidas; los registros viejos sin causa cuentan «sin_dato»."""
+    cuenta: dict = {}
+    for r in registros:
+        if r.get("resultado") == "fallo":
+            c = r.get("causa_fallo") or "sin_dato"
+            cuenta[c] = cuenta.get(c, 0) + 1
+    return cuenta
+
+
+def avisos_e2e(registros: list) -> list:
+    """ARQ-125: tickets cuyo agente declaró e2e escritos sin ejecutar."""
+    return sorted({r.get("clave") for r in registros if r.get("e2e_sin_ejecutar") and r.get("clave")})
+
+
 def umbrales(gastado: float, semana: float, previo: list) -> list:
     """Umbrales (80, 100) alcanzados y aún no avisados."""
     if semana <= 0:
@@ -233,6 +248,8 @@ def informe(registros: list, config: config_despachador.Config, ahora: dt.dateti
         "semanas": semanas(registros, config.reinicio, 4, ahora),
         "fallidas": fallidas(en_semana, estados_log),
         "ejecuciones": len(en_semana),
+        "causas_fallo": causas_de_fallo(en_semana),
+        "avisos_e2e": avisos_e2e(en_semana),
         "factoria": metricas_factoria.calcular(en_semana),
     }
 
@@ -256,6 +273,8 @@ def a_texto(inf: dict) -> str:
     ts = inf["topes_superados"]["superados"]
     l.append("Topes superados: " + (", ".join(f"{t['clave']} ({t['coste']:.2f}>={t['tope']:.2f})" for t in ts) or "ninguno"))
     l.append("Fallidas/cortadas: " + (", ".join(f"{f['clave']} [{f['estado']}]" for f in inf["fallidas"]) or "ninguna"))
+    l.append("Causas de fallo: " + (", ".join(f"{k}={v}" for k, v in sorted(inf.get("causas_fallo", {}).items())) or "ninguna"))
+    l.append("⚠️ e2e sin ejecutar: " + (", ".join(inf.get("avisos_e2e", [])) or "ninguno"))
     l.append("Sin dato: " + (", ".join(inf["sin_dato"]) or "ninguno"))
     l.append("Factoría: " + ", ".join(f"{k}={v}" for k, v in inf.get("factoria", {}).items()))
     return "\n".join(l)
