@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -47,6 +50,46 @@ def coste_maximo(dorados: list) -> float:
 
 def simulado(dorado: dict) -> dict:
     return {"resultado": "ok", "verde_primera": True, "rondas_revisor": 0, "minutos": 0.0, "coste": 0.0}
+
+
+def prompt_dorado(d: dict) -> str:
+    return (f"Ticket dorado {d['id']} ({d['tipo']}): {d['resumen']}\n{d['descripcion']}\n"
+            f"Resultado esperado: {d['esperado']}\nToca solo: {', '.join(d['rutas'])}.\n"
+            "Implementa con tests y haz commit en esta rama. No hagas push ni uses Jira.")
+
+
+def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.time) -> Callable[[dict], dict]:
+    """Ejecutor real: rama desechable `dorado/<id>-<hora>` en un worktree temporal que se borra siempre."""
+    def run(d: dict) -> dict:
+        rama = f"dorado/{d['id']}-{time.strftime('%Y%m%d%H%M%S')}"
+        base = Path(tempfile.mkdtemp(prefix="dorado-"))
+        ruta = base / d["id"]
+        correr(["git", "worktree", "add", "-b", rama, str(ruta), "HEAD"], cwd=raiz, check=True, capture_output=True)
+        t0 = reloj()
+        try:
+            r = correr(["claude", "-p", prompt_dorado(d), "--output-format", "json", "--max-budget-usd",
+                        str(TOPE_TALLA[d["talla"]]), "--permission-mode", "acceptEdits"],
+                       cwd=ruta, capture_output=True, text=True, timeout=1800)
+            try:
+                coste = float(json.loads(r.stdout).get("total_cost_usd") or 0.0)
+            except (ValueError, TypeError, AttributeError):
+                coste = 0.0
+            t = correr(["python3", "-m", "pytest", "-q", "examples/conversor-temperaturas"], cwd=ruta,
+                       capture_output=True, text=True, timeout=600)
+            ok = r.returncode == 0 and t.returncode == 0
+            return {"resultado": "ok" if ok else "fallo", "verde_primera": ok, "rondas_revisor": 0,
+                    "minutos": round((reloj() - t0) / 60, 2), "coste": coste, "rama": rama}
+        except subprocess.TimeoutExpired:
+            return {"resultado": "fallo", "verde_primera": False, "rondas_revisor": 0,
+                    "minutos": round((reloj() - t0) / 60, 2), "coste": TOPE_TALLA[d["talla"]], "rama": rama}
+        finally:
+            correr(["git", "worktree", "remove", "--force", str(ruta)], cwd=raiz, capture_output=True)
+            correr(["git", "branch", "-D", rama], cwd=raiz, capture_output=True)
+            try:
+                base.rmdir()
+            except OSError:
+                pass
+    return run
 
 
 def ejecutar(dorados: list, ejecutor: Callable[[dict], dict], max_coste: float, etiqueta: str = "") -> list:
@@ -92,10 +135,7 @@ def main(argv: Optional[list] = None) -> int:
         print(f"coste máximo declarado: {coste_maximo(dorados)} $eq")
         return 0
     if a.cmd == "ejecutar":
-        if a.real:
-            print("La ejecución real aún no está cableada al despachador; usa la simulación.", file=sys.stderr)
-            return 2
-        regs = ejecutar(dorados, simulado, a.max_coste, a.etiqueta)
+        regs = ejecutar(dorados, ejecutor_real() if a.real else simulado, a.max_coste, a.etiqueta)
         Path(a.salida).write_text("".join(json.dumps(r) + "\n" for r in regs), encoding="utf-8")
         return 0
     print(informe(metricas_factoria.leer_registros(Path(a.antes)), metricas_factoria.leer_registros(Path(a.despues))))
