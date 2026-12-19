@@ -1493,26 +1493,22 @@ def id_de_run(link: str) -> str:
     return m.group(1) if m else ""
 
 
-def _recuperar_check_ausente(url_pr: str, cwd: Path, ejecutar: Callable) -> bool:
-    """ARQ-124: el check requerido no aparece. Comprueba `mergeable` y, si no hay conflicto, cierra y
-    reabre el PR (evento `reopened`) para que Actions lo vuelva a evaluar. Devuelve True si lo reabrió.
-    Con conflicto (GitHub no lanza workflows) o si falla algo, devuelve False y se bloquea como antes.
+def _recuperar_check_ausente(url_pr: str, cwd: Path, ejecutar: Callable) -> str:
+    """ARQ-124: el check requerido no aparece. Si el PR no tiene conflictos, lo cierra y lo reabre (evento
+    `reopened`) para que Actions lo vuelva a evaluar. Devuelve "" si lo reabrió o el motivo por el que no.
     Nunca fusiona: la espera de checks sigue siendo la misma."""
-    c, salida, error = ejecutar("gh", "pr", "view", url_pr, "--json", "mergeable", cwd=cwd)
-    datos = _leer_json(c, salida, error, "mergeable")
+    datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", "mergeable", cwd=cwd), "mergeable")
     if isinstance(datos, dict) and datos.get("mergeable") == "CONFLICTING":
-        log(f"{url_pr} tiene conflicto con main: GitHub no lanza los workflows; no se reintenta.")
-        return False
+        return "el PR tiene conflictos con main y GitHub no lanza el CI así"
     codigo, _, error = ejecutar("gh", "pr", "close", url_pr, cwd=cwd)
     if codigo != 0:
-        log(f"No pude cerrar {url_pr} para recuperar el CI: {error[-200:]}")
-        return False
-    codigo, _, error = ejecutar("gh", "pr", "reopen", url_pr, cwd=cwd)
-    if codigo != 0:
-        log(f"No pude reabrir {url_pr}: {error[-200:]}")
-        return False
-    log(f"El check no aparecía en {url_pr}: PR cerrado y reabierto una vez para relanzar el CI.")
-    return True
+        return f"no pude cerrar el PR para relanzar el CI: {error[-200:]}"
+    for _ in range(2):  # un fallo puntual no debe dejar cerrado un PR que estaba abierto
+        codigo, _, error = ejecutar("gh", "pr", "reopen", url_pr, cwd=cwd)
+        if codigo == 0:
+            log(f"El check no aparecía en {url_pr}: PR cerrado y reabierto una vez para relanzar el CI.")
+            return ""
+    return f"cerré el PR para relanzar el CI y no pude reabrirlo: {error[-200:]}"
 
 
 def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = None,
@@ -1527,7 +1523,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
       relanza UNA vez (`gh run rerun --failed`); si vuelve a fallar: ErrorFusion «la revisión externa falló
       sin revisar» (no ErrorCI, no es culpa del código).
     - Una review CHANGES_REQUESTED sobre el commit actual lanza ErrorCambiosPedidos (ver cambios_pedidos).
-    - Si el check requerido no aparece en ESPERA_APARICION_CHECKS: «el CI no arrancó».
+    - Si el check requerido no aparece en ESPERA_APARICION_CHECKS, cierra y reabre el PR una vez por llamada
+      (ARQ-124); si sigue sin aparecer, o el PR tiene conflictos: «el CI no arrancó».
     - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
     - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
       devuelve True (ha fusionado). Lo usa el despachador para fusionar él mismo cuando no hay
@@ -1540,7 +1537,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     inicio = reloj()
     fusionado_por_mi = False
     relanzado = False       # ¿ya se relanzó revision-claude?
-    recuperado = reabierto = False  # ARQ-124: ¿ya se intentó recuperar el check ausente? ¿se reabrió el PR?
+    recuperado = False      # ARQ-124: ¿ya se intentó recuperar el check ausente?
+    sin_recuperar = ""      # motivo por el que no se pudo reabrir el PR
     inicio_recuperacion = 0.0
     inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
@@ -1590,13 +1588,13 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 if not recuperado:
                     # ARQ-124: un único intento de recuperación antes de bloquear (nunca fusiona sin tests)
                     recuperado, inicio_recuperacion = True, transcurrido
-                    reabierto = _recuperar_check_ausente(url_pr, cwd, ejecutar)
-                    if reabierto:
+                    sin_recuperar = _recuperar_check_ausente(url_pr, cwd, ejecutar)
+                    if not sin_recuperar:
                         dormir(INTERVALO_SONDEO)
                         continue
                 raise ErrorFusion(f"El CI no arrancó: no aparece el check {', '.join(ausentes)} "
                                   f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min"
-                                  f"{' y un intento de recuperación' if reabierto else ''}.")
+                                  f"{f' ({sin_recuperar})' if sin_recuperar else ' y un intento de recuperación'}.")
         if transcurrido > TIEMPO_MAX_FUSION:
             raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando a que "
                               f"se fusione {url_pr}.")

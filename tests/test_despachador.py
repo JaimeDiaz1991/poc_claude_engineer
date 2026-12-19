@@ -305,33 +305,72 @@ class TestEsperarFusion(unittest.TestCase):
         self.assertGreater(reloj.t, d.ESPERA_APARICION_CHECKS)
         self.assertLess(reloj.t, d.TIEMPO_MAX_FUSION)
 
-    def _ejecutor_ci(self, mergeable="MERGEABLE", aparece_tras_reabrir=False):  # ARQ-124
+    def _ejecutor_ci(self, mergeable="MERGEABLE", fallos_reopen=0):  # ARQ-124
+        """`gh` con estado: cerrar el PR quita el auto-merge; tras reabrirlo `tests` sale pendiente y luego verde."""
         base = EjecutorFalso(["OPEN"], [SIN_CHECKS])
-        estado = {"reabierto": False}
+        estado = {"pr": "OPEN", "auto": False, "checks": [SIN_CHECKS], "fallos": fallos_reopen}
 
         def ej(*args, cwd=None, timeout=None):
-            if args[:3] == ("gh", "pr", "view") and args[-1] == "mergeable":
-                base.llamadas.append(args)
+            base.llamadas.append(args)
+            accion = args[:3]
+            if accion == ("gh", "pr", "view") and args[-1] == "mergeable":
                 return 0, json.dumps({"mergeable": mergeable}), ""
-            if args[:3] == ("gh", "pr", "reopen"):
-                estado["reabierto"] = True
-            if args[:3] == ("gh", "pr", "view") and estado["reabierto"] and aparece_tras_reabrir:
-                base.llamadas.append(args)
-                return 0, json.dumps({"state": "MERGED", "mergedAt": "2026-12-01T10:05:00Z",
-                                      "mergeCommit": {"oid": SHA_MERGE}}), ""
-            return base(*args, cwd=cwd, timeout=timeout)
+            if accion == ("gh", "pr", "view"):
+                return 0, json.dumps({
+                    "state": estado["pr"], "headRefOid": SHA_HEAD,
+                    "autoMergeRequest": {"mergeMethod": "SQUASH"} if estado["auto"] else None,
+                    "mergedAt": "2026-12-01T10:05:00Z" if estado["pr"] == "MERGED" else None,
+                    "mergeCommit": {"oid": SHA_MERGE} if estado["pr"] == "MERGED" else None}), ""
+            if accion == ("gh", "pr", "checks"):
+                cola = estado["checks"]
+                return cola.pop(0) if len(cola) > 1 else cola[0]
+            if accion == ("gh", "pr", "close"):
+                estado.update(pr="CLOSED", auto=False)
+            elif accion == ("gh", "pr", "reopen"):
+                if estado["fallos"]:
+                    estado["fallos"] -= 1
+                    return 1, "", "HTTP 502"
+                estado.update(pr="OPEN", checks=[checks_json(check("pending"), codigo=8), checks_json(check("pass"))])
+            elif accion == ("gh", "pr", "merge") and "--auto" in args:
+                estado["auto"] = True
+            elif accion == ("gh", "pr", "merge") and "--disable-auto" not in args:
+                estado["pr"] = "MERGED"
+            elif args[:2] == ("gh", "api") and "/rules/branches/" in args[-1]:
+                return REGLAS_CON_TESTS
+            return 0, "", ""
         ej.llamadas = base.llamadas
         return ej
 
-    def test_sin_check_se_recupera_una_vez_cerrando_y_reabriendo(self):  # ARQ-124
-        ej = self._ejecutor_ci(aparece_tras_reabrir=True)
-        sha, _ = self.esperar(ej)
-        self.assertEqual(sha, SHA_MERGE)
-        self.assertEqual(sum(1 for a in ej.llamadas if a[:3] == ("gh", "pr", "close")), 1)
-        self.assertEqual(sum(1 for a in ej.llamadas if a[:3] == ("gh", "pr", "reopen")), 1)
+    def _fusionar(self, ej):
+        reloj = Reloj()
+        with mock.patch.object(d, "sh_resultado", ej), mock.patch.object(d, "log"), \
+                mock.patch.object(d.time, "sleep", reloj.dormir), mock.patch.object(d.time, "monotonic", reloj):
+            return d.fusionar_con_puerta(URL_PR, Path("/x"), SHA_HEAD, "ARQ-9-algo", checks_requeridos=("tests",))
+
+    def test_recuperado_fusiona_solo_tras_el_verde_aunque_pierda_el_auto_merge(self):  # ARQ-124
+        for fallos in (0, 1):  # un fallo puntual al reabrir se reintenta
+            with self.subTest(fallos_reopen=fallos):
+                ej = self._ejecutor_ci(fallos_reopen=fallos)
+                self.assertEqual(self._fusionar(ej), SHA_MERGE)
+                acciones = [a[:3] for a in ej.llamadas]
+                self.assertEqual(acciones.count(("gh", "pr", "close")), 1)
+                self.assertEqual(acciones.count(("gh", "pr", "reopen")), 1 + fallos)
+                merges = [i for i, a in enumerate(ej.llamadas) if a[:3] == ("gh", "pr", "merge") and "--auto" not in a]
+                self.assertEqual(len(merges), 1)
+                self.assertIn("--match-head-commit", ej.llamadas[merges[0]])
+                reabierto = max(i for i, a in enumerate(acciones) if a == ("gh", "pr", "reopen"))
+                # tras reabrir: un sondeo pendiente (no fusiona) y otro en verde (fusiona)
+                self.assertEqual(acciones[reabierto:merges[0]].count(("gh", "pr", "checks")), 2)
+
+    def test_si_no_se_puede_reabrir_bloquea_sin_fusionar(self):  # ARQ-124
+        ej = self._ejecutor_ci(fallos_reopen=2)
+        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó.*no pude reabrirlo"):
+            self._fusionar(ej)
+        self.assertFalse([a for a in ej.llamadas if a[:3] == ("gh", "pr", "merge")
+                          and "--auto" not in a and "--disable-auto" not in a])
 
     def test_sin_check_tras_recuperar_bloquea_sin_fusionar(self):  # ARQ-124
-        ej = self._ejecutor_ci()
+        ej = EjecutorFalso(["OPEN"], [SIN_CHECKS])
         with self.assertRaisesRegex(d.ErrorFusion, "no arrancó.*recuperación"):
             self.esperar(ej)
         self.assertEqual(sum(1 for a in ej.llamadas if a[:3] == ("gh", "pr", "reopen")), 1)
@@ -339,7 +378,7 @@ class TestEsperarFusion(unittest.TestCase):
 
     def test_sin_check_con_conflicto_no_reabre(self):  # ARQ-124
         ej = self._ejecutor_ci(mergeable="CONFLICTING")
-        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó"):
+        with self.assertRaisesRegex(d.ErrorFusion, "no arrancó.*conflictos con main"):
             self.esperar(ej)
         self.assertFalse([a for a in ej.llamadas if a[:3] in (("gh", "pr", "close"), ("gh", "pr", "reopen"))])
 
@@ -596,6 +635,36 @@ class TestPublicar(BasePublicar, unittest.TestCase):
                 self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
                 self.assertFalse(self.cierres())
                 self.assertFalse(d.debe_devolver(ctx.exception))
+
+    def test_integra_main_antes_de_version_y_pr(self):  # ARQ-124
+        """En los dos caminos: primero main, luego VERSION (sobre la de main) y al final push y PR."""
+        datos = {"resumen": "r", "veredicto": "APROBADO"}
+        for camino in ("claude", "opencode"):
+            for choca in (False, True):
+                with self.subTest(camino=camino, choca=choca):
+                    self.orden.clear()
+                    (self.ruta / "VERSION").write_text("1.1.0\n")
+
+                    def integrar(ruta):
+                        self.assertFalse(self.orden)  # nada antes de integrar
+                        if choca:
+                            raise RuntimeError("la rama no integra con main")
+                        (ruta / "VERSION").write_text("1.5.0\n")  # la que trae main
+
+                    def ejecutar():
+                        if camino == "claude":
+                            return self.publicar(EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))]))
+                        with mock.patch.object(d, "sh", self.sh_falso):
+                            return d.publicar_pr_abierto(self.ticket, self.ruta, "ARQ-9-algo", datos)
+
+                    with mock.patch.object(d, "integrar_main", integrar):
+                        if choca:
+                            with self.assertRaisesRegex(RuntimeError, "no integra"):
+                                ejecutar()
+                            self.assertEqual(self.orden, [])  # ni push ni PR
+                        else:
+                            self.assertEqual(ejecutar()[0], "1.6.0")
+                            self.assertTrue(any(a[:3] == ("gh", "pr", "create") for a in self.orden))
 
     def test_fallo_antes_de_fusionar_no_es_error_publicacion(self):
         self.fallar_en = ("git", "push", "-u")
