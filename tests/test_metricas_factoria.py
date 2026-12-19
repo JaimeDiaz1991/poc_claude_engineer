@@ -9,7 +9,8 @@ import evaluar_factoria as ev  # noqa: E402
 import metricas_factoria as mf  # noqa: E402
 
 REGS = [
-    {"clave": "A-1", "resultado": "ok", "verde_primera": True, "rondas_revisor": 0, "minutos": 4, "coste": 1.0},
+    {"clave": "A-1", "resultado": "ok", "verde_primera": True, "rondas_revisor": 0, "minutos": 4, "coste": 1.0,
+     "revision_humana": False, "rollback": False},
     {"clave": "A-2", "resultado": "ok", "verde_primera": False, "rondas_revisor": 2, "minutos": 8, "coste": 2.0,
      "revision_humana": True},
     {"clave": "A-3", "resultado": "bloqueado", "verde_primera": False, "coste": 0.5},
@@ -31,6 +32,11 @@ def test_calcular():
 def test_sin_datos_no_es_cero():
     m = mf.calcular([])
     assert all(m[k] is None for k in mf.METRICAS)
+
+
+def test_campo_que_nadie_registra_es_sin_dato():
+    m = mf.calcular([{"clave": "A-1", "resultado": "ok"}, {"clave": "A-2", "resultado": "ok"}])
+    assert m["tasa_rollback"] is None and m["pct_sin_humano"] is None
 
 
 def test_comparar_sentido():

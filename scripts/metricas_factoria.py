@@ -2,8 +2,9 @@
 """Métricas de la factoría (ARQ-99): fuente única para el informe semanal y la Oficina.
 
 Funciones puras sobre los registros de `logs/consumo.jsonl`. Un dato ausente nunca cuenta como 0:
-la métrica devuelve None (sin dato). Campos usados (todos opcionales): `resultado` (ok = PR fusionado),
-`verde_primera`, `rondas_revisor`, `minutos` (ciclo), `coste`, `rollback`, `revision_humana`.
+la métrica devuelve None (sin dato). Campos usados (todos opcionales): `resultado` (ok = PR fusionado o
+entregado a una persona para que lo fusione), `minutos` (duración del agente, no de spec-ok a desplegado),
+`verde_primera`, `rondas_revisor`, `coste`, `rollback`, `revision_humana`.
 Registros con `fase` (validación, correcciones) no son tickets: se ignoran salvo para sumar coste.
 """
 from __future__ import annotations
@@ -40,8 +41,9 @@ def calcular(registros: list) -> dict:
     rondas = [_num(r.get("rondas_revisor")) for r in tickets]
     ciclos = [_num(r.get("minutos")) for r in fusionados]
     coste_total = sum(_num(r.get("coste")) or 0.0 for r in registros if isinstance(r, dict))
-    con_rollback = [r for r in fusionados if r.get("rollback") is True]
-    con_humano = [r for r in fusionados if r.get("revision_humana") is True]
+    # Solo cuentan los registros que traen el campo: sin él no se sabe, y no es ni 0 % ni 100 %.
+    rollback = [r["rollback"] for r in fusionados if isinstance(r.get("rollback"), bool)]
+    humano = [r["revision_humana"] for r in fusionados if isinstance(r.get("revision_humana"), bool)]
     return {
         "n": len(tickets),
         "fusionados": len(fusionados),
@@ -49,8 +51,8 @@ def calcular(registros: list) -> dict:
         "vueltas_revision": _media([x for x in rondas if x is not None]),
         "tiempo_ciclo_min": _media([x for x in ciclos if x is not None]),
         "coste_por_pr": round(coste_total / len(fusionados), 4) if fusionados else None,
-        "tasa_rollback": _pct(len(con_rollback), len(fusionados)),
-        "pct_sin_humano": _pct(len(fusionados) - len(con_humano), len(fusionados)),
+        "tasa_rollback": _pct(sum(rollback), len(rollback)),
+        "pct_sin_humano": _pct(len(humano) - sum(humano), len(humano)),
     }
 
 
