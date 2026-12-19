@@ -3942,6 +3942,7 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
     validado = t.get("validacion") == "ok" and not str(t.get("validacion_nota", "")).startswith("sin criterios")
     auto, por_que = riesgo.decidir(nivel, proyecto.autonomia if proyecto else 0, validado)
     log(f"Riesgo de {t['clave']}: {nivel} ({'; '.join(motivos)}) → {por_que}")
+    t["riesgo"] = {"nivel": nivel, "motivos": list(motivos), "decision": por_que}
 
     poner = [f"riesgo-{nivel}"] + ([] if auto else [riesgo.ETIQUETA_HUMANO])
     quitar = [f"riesgo-{n}" for n in riesgo.NIVELES if n != nivel]
@@ -4691,6 +4692,7 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
                 log(f"No pude anotar el resultado de {clave}: {e}")
         anotar_coste_real(t, log_agente)
         if final == "fallo":
+            _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:
             limpiar(t, ruta, rama)
@@ -4709,6 +4711,62 @@ def _traza(t: dict, etapa: str, **datos) -> None:
         log(f"Traza de {t.get('clave')} no actualizada ({etapa}): {e}")
 
 
+def _traza_datos(t: dict, **datos) -> None:
+    """ARQ-100: añade datos a la traza sin cambiar de etapa."""
+    try:
+        previa = traza_ticket.cargar(LOGS, t["clave"])
+        if previa:
+            traza_ticket.avanzar(LOGS, t["clave"], previa["etapa"], **datos)
+    except Exception as e:  # noqa: BLE001
+        log(f"Traza de {t.get('clave')} sin datos {sorted(datos)}: {e}")
+
+
+def _traza_commits(t: dict, ruta: Path) -> list[str]:
+    try:
+        salida = sh("git", "log", "--format=%h %s", "origin/main..HEAD", cwd=ruta)
+        return [x for x in salida.splitlines() if x.strip()][:50]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _traza_coste(t: dict) -> Optional[float]:
+    try:
+        if not t.get("inicio") or not CONSUMO.exists():
+            return None
+        return round(sum(float(r.get("coste") or 0) for r in leer_consumo(CONSUMO)
+                         if r.get("clave") == t["clave"] and r.get("inicio") == t["inicio"]), 4)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _traza_datos_publicados(t: dict, ruta: Optional[Path] = None) -> dict:
+    return {"commits": _traza_commits(t, ruta) if ruta is not None else None,
+            "validacion": ({"estado": t["validacion"], "nota": str(t.get("validacion_nota", ""))}
+                           if "validacion" in t else None),
+            "riesgo": t.get("riesgo"), "coste": _traza_coste(t)}
+
+
+def _reanudar_trabajo(t: dict, previa: Optional[dict], resultado: Path):
+    """ARQ-100: si el despachador cayó en construyendo/validando y el worktree y el resultado del agente
+    siguen ahí, devuelve (ruta, rama, datos) para no repetir el trabajo; si no, None."""
+    if not previa or previa.get("ticket") != t["clave"] or previa.get("etapa") not in ("construyendo", "validando"):
+        return None
+    try:
+        ruta = preparar_raiz_worktrees(proyecto_de(t["clave"])) / t["clave"]
+        if not ruta.is_dir() or not resultado.exists():
+            return None
+        datos = json.loads(resultado.read_text())
+        if datos.get("resultado") != "ok" or not str(datos.get("plan") or "").strip():
+            return None
+        rama = sh("git", "branch", "--show-current", cwd=ruta)
+        if not rama.startswith(f"{t['clave']}-"):
+            return None
+        return ruta, rama, datos
+    except Exception as e:  # noqa: BLE001
+        log(f"{t['clave']}: no puedo reanudar el trabajo ({e}); se repite")
+        return None
+
+
 def _traza_iniciar(t: dict) -> Optional[dict]:
     """Conserva la traza previa si es válida y no está desplegada (reanudación); si no, la reinicia.
     Devuelve la traza previa conservada o None."""
@@ -4717,7 +4775,8 @@ def _traza_iniciar(t: dict) -> Optional[dict]:
         if previa and previa.get("ticket") == t["clave"] and previa["etapa"] != "desplegado":
             log(f"{t['clave']}: reanudando en la etapa {previa['etapa']}")
             return previa
-        traza_ticket.avanzar(LOGS, t["clave"], "refinado", reiniciar=True, execution_id=t.get("execution_id"))
+        traza_ticket.avanzar(LOGS, t["clave"], "refinado", reiniciar=True, execution_id=t.get("execution_id"),
+                             spec=texto_de_descripcion(t.get("descripcion")) or None)
     except Exception as e:  # noqa: BLE001
         log(f"Traza de {t['clave']} no iniciada: {e}")
     return None
@@ -4756,20 +4815,30 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             log(f"{t['clave']}: PR ya publicado en la traza; salto agente, verificación y publicación")
             verificado = True
         else:
-            ruta, rama = preparar_worktree(t)
-            t["rama"] = rama
-            exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
-            _traza(t, "planificado")
-            _traza(t, "construyendo")
-            datos = lanzar_agente(t, ruta, resultado, log_agente)
-            verificar_con_correccion(t, ruta)
+            hecho = _reanudar_trabajo(t, previa, resultado)
+            if hecho:
+                ruta, rama, datos = hecho
+                t["rama"], t["plan"] = rama, datos["plan"]
+                exigir_sin_rama_previa(rama, ruta)
+                log(f"{t['clave']}: reanudo con el worktree y el resultado del agente ya hechos "
+                    f"(etapa {previa['etapa']}); no se relanza el agente")
+            else:
+                ruta, rama = preparar_worktree(t)
+                t["rama"] = rama
+                exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
+                _traza(t, "planificado")
+                _traza(t, "construyendo")
+                datos = lanzar_agente(t, ruta, resultado, log_agente)
+            _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
+            if not (hecho and previa["etapa"] == "validando"):
+                verificar_con_correccion(t, ruta)
             verificado = True
-            _traza(t, "validando")
+            _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
             validar_con_correccion(t, ruta)
             version, url_pr = publicar(t, ruta, rama, datos)
-            _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}")
+            _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}", **_traza_datos_publicados(t, ruta))
         cerrar_en_jira(t, version, url_pr)
-        _traza(t, "desplegado", despliegue=f"v{version}")
+        _traza(t, "desplegado", despliegue=f"v{version}", coste=_traza_coste(t))
         final = "ok"
         _marca("hecho", f"v{version} {url_pr}", t["clave"])
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")

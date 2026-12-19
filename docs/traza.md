@@ -25,12 +25,20 @@ Si el despachador se cae, la traza queda en la última etapa alcanzada. Al reint
 ticket y no `desplegado` se conserva (no se reinicia) y el log dice «reanudando en la etapa X»; una traza nueva
 o ya desplegada empieza en `refinado`. `_traza` no retrocede: si la etapa ya está superada, no hace nada.
 
-Alcance real del salto: solo si la traza está en `en_pr` (con `pr_url` y la versión en `despliegue`) se omiten
-agente, verificación y publicación y se va directo a `cerrar_en_jira`, sin duplicar PR ni coste. `en_pr` se
-anota tras publicar (PR fusionado y desplegado). Si cae antes (`construyendo`, `validando`), el reintento repite
-el trabajo desde el worktree, igual que antes; no se reutiliza lo construido.
+Alcance real del salto:
+- `en_pr` (con `pr_url` y la versión en `despliegue`): se omiten agente, verificación y publicación y se va directo
+  a `cerrar_en_jira`, sin duplicar PR ni coste.
+- `construyendo` o `validando`: si el worktree sigue ahí (la caída impidió limpiarlo) y el resultado del agente es
+  `ok` con plan, se reutiliza: no se relanza el agente (y en `validando` tampoco la verificación). Si la rama ya
+  está en origin se bloquea con aviso, como siempre. Sin worktree o resultado válido, se repite el trabajo.
 
-## Paralelismo (pendiente)
+## Qué rellena el despachador
 
-Para varios bucles (uno por proyecto) falta: cerrojo por proyecto en lugar del global, presupuesto compartido
-con reparto entre bucles y trazas/logs separados por bucle.
+`spec` (descripción del ticket) al iniciar; `plan` y `commits` tras el agente; `checks` al validar; `validacion`,
+`riesgo`, `coste` y `commits` al abrir el PR; `pr_url` y `despliegue`; `retrospectiva` si el ticket falla.
+
+## Paralelismo (base preparada)
+
+`scripts/bucles.py` aporta el cerrojo por proyecto (`tomar_cerrojo`), el reparto del presupuesto compartido
+(`repartir_presupuesto`) y el log separado por bucle (`ruta_log`). El despachador aún usa su cerrojo global:
+el cambio a un bucle por proyecto queda como siguiente paso.

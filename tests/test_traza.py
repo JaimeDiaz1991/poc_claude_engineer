@@ -96,7 +96,7 @@ def test_etapa_en_oficina_y_ruta(tmp_path):
         assert oficina._etapa_traza(T) == "refinado"
 
 
-def _procesar(tmp_path, previa_hasta, **datos):
+def _procesar(tmp_path, previa_hasta, reanudar=None, **datos):
     """Ejecuta procesar_ticket con todo simulado y una traza previa en la etapa dada."""
     import despachador as d
     from config_despachador import Config  # noqa: F401
@@ -112,7 +112,10 @@ def _procesar(tmp_path, previa_hasta, **datos):
         m["reclamar_seguro"].return_value = True
         m["preparar_worktree"].return_value = (tmp_path, "rama")
         m["publicar"].return_value = ("1.2.3", "https://pr/1")
-        d.procesar_ticket(t, mock.Mock(modelo="m", tallas={}), [])
+        m["lanzar_agente"].return_value = {"plan": "p", "veredicto": "APROBADO"}
+        with mock.patch.object(d, "_reanudar_trabajo", return_value=reanudar), \
+                mock.patch.object(d, "_traza_commits", return_value=["abc1234 ARQ-100: x"]):
+            d.procesar_ticket(t, mock.Mock(modelo="m", tallas={}), [])
     return m
 
 
@@ -137,3 +140,50 @@ def test_traza_desplegada_se_reinicia(tmp_path):
     _procesar(tmp_path, "desplegado")
     assert [h["etapa"] for h in traza.cargar(tmp_path, T)["historial"]][0] == "refinado"
     assert len(traza.cargar(tmp_path, T)["historial"]) == 6
+
+
+def test_reanuda_en_construyendo_con_trabajo_hecho_no_relanza_agente(tmp_path):
+    hecho = (tmp_path, "ARQ-100-rama", {"plan": "plan previo", "veredicto": "APROBADO"})
+    m = _procesar(tmp_path, "construyendo", reanudar=hecho)
+    for n in ("preparar_worktree", "lanzar_agente"):
+        m[n].assert_not_called()
+    m["verificar_con_correccion"].assert_called_once()  # construyendo: aún no se había verificado
+    m["publicar"].assert_called_once()
+    assert traza.cargar(tmp_path, T)["plan"] == "plan previo"
+    assert traza.etapa_actual(traza.cargar(tmp_path, T)) == "desplegado"
+
+
+def test_reanuda_en_validando_con_trabajo_hecho_salta_agente_y_verificacion(tmp_path):
+    hecho = (tmp_path, "ARQ-100-rama", {"plan": "plan previo"})
+    m = _procesar(tmp_path, "validando", reanudar=hecho)
+    for n in ("preparar_worktree", "lanzar_agente", "verificar_con_correccion"):
+        m[n].assert_not_called()
+    m["validar_con_correccion"].assert_called_once()
+    m["publicar"].assert_called_once()
+
+
+def test_la_traza_se_rellena_con_los_datos_del_flujo(tmp_path):
+    _procesar(tmp_path, "refinado")
+    r = traza.cargar(tmp_path, T)
+    assert r["plan"] == "p" and r["commits"] == ["abc1234 ARQ-100: x"]
+    assert r["checks"]["tests"] == "ok" and r["pr_url"] == "https://pr/1"
+    assert r["despliegue"] == "v1.2.3"
+
+
+def test_reanudar_trabajo_requiere_worktree_y_resultado(tmp_path):
+    import despachador as d
+    t = {"clave": T}
+    previa = {"ticket": T, "etapa": "construyendo"}
+    assert d._reanudar_trabajo(t, None, tmp_path / "r.json") is None
+    assert d._reanudar_trabajo(t, {"ticket": T, "etapa": "refinado"}, tmp_path / "r.json") is None
+    wt = tmp_path / T
+    wt.mkdir()
+    res = tmp_path / "r.json"
+    with mock.patch.object(d, "preparar_raiz_worktrees", return_value=tmp_path), \
+            mock.patch.object(d, "proyecto_de"), mock.patch.object(d, "log"), \
+            mock.patch.object(d, "sh", return_value="ARQ-100-rama"):
+        assert d._reanudar_trabajo(t, previa, res) is None  # sin resultado
+        res.write_text(json.dumps({"resultado": "ok", "plan": "p"}))
+        assert d._reanudar_trabajo(t, previa, res) == (wt, "ARQ-100-rama", {"resultado": "ok", "plan": "p"})
+        res.write_text(json.dumps({"resultado": "bloqueado"}))
+        assert d._reanudar_trabajo(t, previa, res) is None
