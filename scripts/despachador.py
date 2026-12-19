@@ -3935,7 +3935,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             tope = TOPE_VALIDACION
         temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
         copia = validador.preparar_copia(ruta, sha, temporales[0])
-        con_npm = validador.instalar_dependencias(copia, entorno_agente(os.environ))
+        # opencode valida en su propia caja, sin red ni aviso de dependencias: allí no se instala nada
+        con_npm = not con_opencode and validador.instalar_dependencias(copia, entorno_opencode(os.environ), log)
         resultado = temporales[1] / "resultado.json"
         escenarios = validador.leer_escenarios(LOGS, t["clave"])
         datos = json.dumps({"resumen": t.get("resumen"), "spec": texto_de_descripcion(t.get("descripcion")),

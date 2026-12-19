@@ -107,14 +107,17 @@ def _validar_registrando(entorno, codigo_npm=0):
 
 def test_instala_dependencias_en_la_copia_antes_de_validar(entorno, monkeypatch):  # ARQ-232
     monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
-    monkeypatch.setenv("JIRA_API_TOKEN", "secreto")
+    secretos = ("JIRA_API_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OTRA_CLAVE")  # la última no la reconoce ningún filtro
+    for nombre in secretos:
+        monkeypatch.setenv(nombre, "valor-secreto")
     _repo_con_npm(entorno)
     resultado, llamadas = _validar_registrando(entorno)
     assert resultado == ("ok", [])
     assert [args[0] for args, _ in llamadas] == ["npm", "claude"]
     (npm, kw_npm), (claude, kw_claude) = llamadas
     assert npm[1] == "ci" and kw_npm["cwd"] == kw_claude["cwd"] != entorno  # en la copia, nunca en el worktree
-    assert "JIRA_API_TOKEN" not in kw_npm["env"]
+    assert "valor-secreto" not in kw_npm["env"].values() and "PATH" in kw_npm["env"]
+    assert "--ignore-scripts" in npm  # la rama no ejecuta código antes de que se la valide
     assert "node_modules" in claude[2]
 
 
@@ -132,8 +135,36 @@ def test_si_falla_la_instalacion_es_error_y_no_fallo_del_codigo(entorno, monkeyp
     with mock.patch.object(validador, "instalar_dependencias", side_effect=RuntimeError("sin registro")):
         assert d.validar(t, entorno, "HEAD") == ("error", [])
     assert "sin registro" in t["validacion_nota"]
-    resultado, llamadas = _validar_registrando(entorno, codigo_npm=1)
+    with mock.patch.object(d, "log") as registro:
+        resultado, llamadas = _validar_registrando(entorno, codigo_npm=1)
     assert resultado == ("error", []) and [args[0] for args, _ in llamadas] == ["npm"]
+    assert "ENOTFOUND" in " ".join(str(c) for c in registro.call_args_list)  # el detalle, solo en el log local
+
+
+def test_el_motivo_publico_no_lleva_la_salida_de_npm(entorno, tmp_path):  # ARQ-232
+    _repo_con_npm(entorno)
+    fallo = subprocess.CompletedProcess([], 1, "", "log en /Users/alguien/.npm/_logs/x.log")
+    with mock.patch.object(validador.subprocess, "run", return_value=fallo), \
+            pytest.raises(RuntimeError) as e:
+        validador.instalar_dependencias(entorno, {})
+    assert "código 1" in str(e.value) and "/Users/" not in str(e.value)
+
+
+def test_sin_lock_no_instala(entorno):  # ARQ-232: sin lock la instalación no sería reproducible
+    (entorno / "package.json").write_text("{}")
+    with mock.patch.object(validador.subprocess, "run") as run:
+        assert validador.instalar_dependencias(entorno, {}) is False
+    run.assert_not_called()
+
+
+def test_opencode_no_instala(entorno, monkeypatch):  # ARQ-232
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "opencode")
+    _repo_con_npm(entorno)
+    veredicto = json.dumps({"escenarios": [{**ESC, "pasa": True}]})
+    with mock.patch.object(validador, "instalar_dependencias") as instalar, \
+            mock.patch.object(d, "validar_con_opencode", return_value=veredicto):
+        assert d.validar(ticket(), entorno, "HEAD") == ("ok", [])
+    instalar.assert_not_called()
 
 
 def test_tope_del_validador_es_independiente_del_restante_del_ticket(entorno, monkeypatch):
