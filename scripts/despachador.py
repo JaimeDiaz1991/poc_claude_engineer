@@ -1540,7 +1540,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     inicio = reloj()
     fusionado_por_mi = False
     relanzado = False       # ¿ya se relanzó revision-claude?
-    recuperado = False      # ARQ-124: ¿ya se intentó recuperar el check ausente?
+    recuperado = reabierto = False  # ARQ-124: ¿ya se intentó recuperar el check ausente? ¿se reabrió el PR?
     inicio_recuperacion = 0.0
     inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
@@ -1590,13 +1590,13 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 if not recuperado:
                     # ARQ-124: un único intento de recuperación antes de bloquear (nunca fusiona sin tests)
                     recuperado, inicio_recuperacion = True, transcurrido
-                    if _recuperar_check_ausente(url_pr, cwd, ejecutar):
+                    reabierto = _recuperar_check_ausente(url_pr, cwd, ejecutar)
+                    if reabierto:
                         dormir(INTERVALO_SONDEO)
                         continue
                 raise ErrorFusion(f"El CI no arrancó: no aparece el check {', '.join(ausentes)} "
                                   f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min"
-                                  f"{' y un intento de recuperación' if recuperado else ''}"
-                                  f".")
+                                  f"{' y un intento de recuperación' if reabierto else ''}.")
         if transcurrido > TIEMPO_MAX_FUSION:
             raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando a que "
                               f"se fusione {url_pr}.")
@@ -3586,21 +3586,31 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
 
 def integrar_main(ruta: Path) -> None:
     """ARQ-124: antes de abrir el PR, la rama debe contener main (un PR con conflicto no lanza el CI).
-    Si ya lo contiene no hace nada; si no, fusiona origin/main; con conflicto aborta y lanza RuntimeError."""
-    sh("git", "-c", "gc.auto=0", "fetch", "origin", "main", cwd=ruta, timeout=300)
+    Si ya lo contiene no hace nada; si no, fusiona origin/main. Si solo choca VERSION (número que puso
+    un intento anterior) se queda el de main, porque justo después se calcula el siguiente. Con cualquier
+    otro conflicto aborta y lanza RuntimeError: se bloquea sin abrir un PR que nunca tendría CI."""
+    git_fetch("main", ruta)
     try:
         sh("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=ruta)
         return
-    except Exception:
-        pass
+    except RuntimeError:
+        pass  # main ha avanzado desde que se creó la rama
     try:
         sh("git", "merge", "--no-edit", "origin/main", cwd=ruta)
-    except Exception as error:
-        try:
-            sh("git", "merge", "--abort", cwd=ruta)
-        except Exception:
-            pass
-        raise RuntimeError(f"la rama no integra con main (conflicto de merge): {error}") from error
+        log(f"Integro main en la rama de {ruta.name} antes de publicar.")
+        return
+    except RuntimeError as e:
+        error = e
+    chocan = sh("git", "diff", "--name-only", "--diff-filter=U", cwd=ruta, check=False).split()
+    if chocan == ["VERSION"]:
+        sh("git", "checkout", "--theirs", "--", "VERSION", cwd=ruta)
+        sh("git", "add", "VERSION", cwd=ruta)
+        sh("git", "commit", "--no-edit", cwd=ruta)
+        log(f"Integro main en la rama de {ruta.name}: solo chocaba VERSION y uso la de main.")
+        return
+    sh("git", "merge", "--abort", cwd=ruta, check=False)
+    raise RuntimeError(f"la rama no integra con main (conflicto en {', '.join(chocan) or 'el merge'}): "
+                       f"{str(error)[-300:]}") from error
 
 
 def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:

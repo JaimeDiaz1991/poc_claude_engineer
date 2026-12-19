@@ -581,6 +581,7 @@ class TestPublicar(BasePublicar, unittest.TestCase):
         self.assertFalse(any(a[:2] == ("git", "tag") for a in self.orden))
         self.assertFalse(any(str(a[0]).endswith("publicar.sh") for a in self.orden))
 
+    @mock.patch.object(d, "integrar_main", lambda ruta: None)  # su fetch es anterior a la fusión (ARQ-124)
     def test_fallo_tras_fusionar_es_error_publicacion(self):
         """Camino antiguo: si algo falla con el PR ya fusionado, el código está en main:
         ErrorPublicacion con el mensaje original, sin cerrar el PR ni devolver el ticket."""
@@ -654,6 +655,7 @@ class TestPublicarConActions(BasePublicar, unittest.TestCase):
                 self.assertFalse(self.cierres())
                 self.assertFalse(any("--disable-auto" in m for m in self.merges()))
 
+    @mock.patch.object(d, "integrar_main", lambda ruta: None)  # su fetch es anterior a la fusión (ARQ-124)
     def test_fallo_de_git_tras_fusionar_es_error_publicacion(self):
         for prefijo in (("git", "fetch"), ("git", "checkout", "--detach")):
             with self.subTest(prefijo=prefijo):
