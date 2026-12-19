@@ -207,5 +207,68 @@ class TestPromptCheckpoints(unittest.TestCase):
             self.assertIn(fase, txt)
 
 
+class TestIntegrarMain(unittest.TestCase):  # ARQ-124
+    """Con git de verdad: un PR en conflicto con main no lanza el CI, así que se integra antes de abrirlo."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        base = Path(self._tmp.name)
+        self.origen, self.rama = base / "origen", base / "rama"
+        self.git(base, "init", "-q", "-b", "main", str(self.origen))
+        self.identidad(self.origen)
+        self.cambiar(self.origen, "VERSION", "1.0.0\n", "base")
+        self.git(base, "clone", "-q", str(self.origen), str(self.rama))
+        self.identidad(self.rama)
+        self.git(self.rama, "switch", "-q", "-c", "ARQ-9-algo")
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def identidad(self, repo):
+        self.git(repo, "config", "user.name", "t")
+        self.git(repo, "config", "user.email", "t@localhost")
+
+    def cambiar(self, repo, fichero, texto, mensaje):
+        (repo / fichero).write_text(texto)
+        self.git(repo, "add", fichero)
+        self.git(repo, "commit", "-qm", mensaje)
+
+    def contiene_main(self):
+        return d.sh_resultado("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=self.rama)[0] == 0
+
+    def test_al_dia_no_crea_commits(self):
+        self.cambiar(self.rama, "a.txt", "a", "trabajo")
+        antes = self.git(self.rama, "rev-parse", "HEAD")
+        d.integrar_main(self.rama)
+        self.assertEqual(self.git(self.rama, "rev-parse", "HEAD"), antes)
+
+    def test_desfasada_toma_la_version_de_main(self):
+        self.cambiar(self.rama, "a.txt", "a", "trabajo")
+        self.cambiar(self.origen, "VERSION", "1.1.0\n", "otra versión")
+        d.integrar_main(self.rama)
+        self.assertTrue(self.contiene_main())
+        self.assertEqual((self.rama / "VERSION").read_text(), "1.1.0\n")
+        self.assertEqual((self.rama / "a.txt").read_text(), "a")
+
+    def test_si_solo_choca_version_gana_main(self):
+        self.cambiar(self.rama, "a.txt", "a", "trabajo")
+        self.cambiar(self.rama, "VERSION", "1.0.1\n", "versión del intento anterior")
+        self.cambiar(self.origen, "VERSION", "1.1.0\n", "otra versión")
+        d.integrar_main(self.rama)
+        self.assertTrue(self.contiene_main())
+        self.assertEqual((self.rama / "VERSION").read_text(), "1.1.0\n")
+        self.assertEqual(self.git(self.rama, "status", "--porcelain"), "")
+
+    def test_otro_conflicto_aborta_sin_tocar_la_rama(self):
+        self.cambiar(self.rama, "a.txt", "mío", "trabajo")
+        self.cambiar(self.origen, "a.txt", "de otro", "cambio ajeno")
+        antes = self.git(self.rama, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(RuntimeError, "no integra con main.*a.txt"):
+            d.integrar_main(self.rama)
+        self.assertEqual(self.git(self.rama, "rev-parse", "HEAD"), antes)
+        self.assertEqual(self.git(self.rama, "status", "--porcelain"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

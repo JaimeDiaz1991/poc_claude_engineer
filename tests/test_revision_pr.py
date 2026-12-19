@@ -354,6 +354,7 @@ class TestPublicarConRevision(td.BasePublicar, unittest.TestCase):
         self.assertEqual(len(self.cierres()), 1)  # aquí sí se cierra: ya no hay vueltas que dar
         self.assertNotIn("pr_abierto", self.ticket)
 
+    @mock.patch.object(d, "integrar_main", lambda ruta: None)  # su fetch es anterior a la fusión (ARQ-124)
     def test_errores_de_publicacion_no_se_mezclan(self):
         vistas = [vista(), vista("MERGED", decision="APPROVED", head=SHA_N1)]
         self.fallar_en = ("git", "fetch")

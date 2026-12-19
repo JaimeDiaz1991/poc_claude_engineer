@@ -108,6 +108,9 @@ Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real
 
 Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES` (solo subruta temporal dedicada de `/tmp` o `RUNNER_TEMP`), `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
 
+## Integrar `main` antes del PR (ARQ-124)
+GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`.
+
 ## Checkpoints del agente Claude (ARQ-222)
 
 - `claude -p` recibe `--add-dir` de `logs/ejecuciones/CLAVE/<id>` (plan, hallazgos, evidencia y `estado.json`), además de la carpeta del resultado, para poder confirmar los checkpoints.
