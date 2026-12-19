@@ -193,6 +193,10 @@ class TestPromptCheckpoints(unittest.TestCase):
         self.assertLess(txt.index("Haz commit"), txt.index("ejecuta el checkpoint `completada`"))
         self.assertIn("ANTES de `completada`", d.NORMA_CHECKPOINTS)
 
+    def test_cada_fase_se_confirma_en_su_momento(self):
+        for trozo in ("en su propio comando", "en bloque ni a posteriori", "los tests van antes de `revisada`", "`bloqueado`"):
+            self.assertIn(trozo, d.NORMA_CHECKPOINTS)
+
     def test_norma_cubre_el_trabajo_sin_subagentes(self):
         for trozo in ("TODAS las tallas", "sin subagentes", "`planificada`", "`implementada`", "`revisada`", "`completada`"):
             self.assertIn(trozo, d.NORMA_CHECKPOINTS)
