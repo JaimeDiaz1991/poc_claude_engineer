@@ -10,5 +10,6 @@ Una fila por PoC terminada, la más reciente arriba. La ficha de cada una (hipó
 
 | Fecha | PoC | Hipótesis | Total | Gasto / tope ($eq) | Decisión | Ficha |
 |---|---|---|---|---|---|---|
+| 2026-12-19 | ARQ-126 contexto reducido en tallas M/L | Plan corto y contexto recortado bajan el coste de un M sin bajar el CI verde a la primera | 18 (provisional) | 0,60 tope (ficha sin ejecutar) | ajustar | [ficha](poc/ARQ-126-contexto-reducido-tallas-m.md) |
 | 2026-12-13 | ARQ-40 vigilancia de versiones | Una comprobación sin modelo cubre lo que Dependabot no ve | 21 | ver `consumo-agentes` / 0,60 | adoptar (sin modelo; sin agente dedicado) | [ficha](poc/ARQ-40-vigilancia-versiones.md) |
 | 2026-12-10 | ARQ-38 radar de novedades | Un agente de solo lectura da ≤5 propuestas por <0,10 $eq | 20 | 0,14 / 0,60 | ajustar | [ficha](poc/ARQ-38-agente-radar.md) |
