@@ -332,7 +332,7 @@ class TestMain(ConTmp):
             "cargar_token": mock.Mock(), "proponer_tallas": mock.Mock(), "siguiente_ticket": mock.Mock(side_effect=[ticket, None]),
             "reclamar": mock.Mock(), "preparar_worktree": mock.Mock(return_value=(ruta, "rama")),
             "verificar": mock.Mock(), "limpiar": mock.Mock(), "exigir_sin_rama_previa": mock.Mock(),
-            "exigir_guardarrailes": mock.Mock(),
+            "exigir_guardarrailes": mock.Mock(), "_traza_commits": mock.Mock(return_value=[]),
             "publicar": publicar or mock.Mock(return_value=("1.0.0", "url")), "cerrar_en_jira": mock.Mock(),
             "bloquear": mock.Mock(), "jira": mock.Mock(),
             "comentar": mock.Mock(side_effect=lambda clave, texto: self.comentarios.append(texto)),
