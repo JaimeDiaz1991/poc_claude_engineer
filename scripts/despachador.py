@@ -3296,6 +3296,10 @@ NORMA_CHECKPOINTS = (
     "revisión (en XS, la tuya del diff) y `completada` solo si el veredicto es APROBADO. Si corriges tras la revisión, "
     "vuelve a `implementada` y confirma otra `revisada` de lo corregido; con CAMBIOS NECESARIOS nunca confirmes "
     "`completada`, tampoco al reanudar. Haz el commit ANTES de `completada`: después ya no se conserva el worktree.\n"
+    "- Cada checkpoint acredita una fase que acaba de ocurrir: confírmalo en su momento, en su propio comando. No "
+    "confirmes fases en bloque ni a posteriori, ni escribas una revisión que no has hecho; los tests van antes de "
+    "`revisada`. El commit, también en un comando aparte. Si no puedes completar el ticket, no confirmes más fases: haz "
+    "commit de lo útil y termina con resultado `bloqueado`.\n"
 )
 
 
