@@ -31,7 +31,7 @@ PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
-          "tope_diario", "pesos_proyectos", "reintentos")
+          "tope_diario", "pesos_proyectos", "reintentos", "enfoque")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
 PESOS_PROYECTOS_POR_DEFECTO = {"ARQ": 1, "BOLO": 1}
@@ -82,6 +82,7 @@ class Config:
     tope_diario_por_proyecto: dict = field(default_factory=dict)
     pesos_proyectos: dict = field(default_factory=lambda: dict(PESOS_PROYECTOS_POR_DEFECTO))
     reintentos_fetch: dict = field(default_factory=lambda: {"max": 3, "espera_base_s": 30, "factor": 4})
+    enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -243,6 +244,19 @@ def _tallas(valor, donde: str) -> dict:
     return salida
 
 
+ETIQUETA = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+def _enfoque(valor, donde: str) -> tuple:
+    """Lista de etiquetas de Jira (p. ej. ["innovacion", "investigacion"]); [] o null = sin enfoque."""
+    if valor is None:
+        return ()
+    if not isinstance(valor, list) or any(not isinstance(e, str) or not ETIQUETA.fullmatch(e) for e in valor):
+        raise ErrorConfig(f"{donde}: usa una lista de etiquetas de Jira en minúsculas, p. ej. "
+                          f"[\"innovacion\", \"investigacion\"] ([] = todas), no {valor!r}")
+    return tuple(valor)
+
+
 def _leer_fichero(ruta: Optional[Path]) -> dict:
     if ruta is None:
         return {}
@@ -307,6 +321,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     pesos_proyectos = _pesos_proyectos(
         datos.get("pesos_proyectos", PESOS_PROYECTOS_POR_DEFECTO), f"{ruta}: pesos_proyectos")
     reintentos_fetch = _reintentos_fetch(datos.get("reintentos", {}), f"{ruta}: reintentos")
+    enfoque = _enfoque(datos.get("enfoque", []), f"{ruta}: enfoque")
 
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
@@ -317,9 +332,12 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     texto = (env.get("DESPACHADOR_REINICIO") or "").strip()
     if texto:
         valores["reinicio"] = leer_reinicio(texto, "DESPACHADOR_REINICIO")
+    if "DESPACHADOR_ENFOQUE" in env:  # «innovacion,investigacion»; vacía = sin enfoque
+        texto = env["DESPACHADOR_ENFOQUE"].strip()
+        enfoque = _enfoque([e.strip() for e in texto.split(",") if e.strip()], "DESPACHADOR_ENFOQUE")
 
     return Config(plan, valores["dia"], valores["5h"], valores["semana"], valores["reinicio"],
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
-                  pesos_proyectos, reintentos_fetch)
+                  pesos_proyectos, reintentos_fetch, enfoque)

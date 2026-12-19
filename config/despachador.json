@@ -14,6 +14,7 @@
   "reserva_pct": 40,
   "pausa_sesion_interactiva": false,
   "aceptar_talla_auto": false,
+  "enfoque": ["innovacion", "investigacion"],
   "tallas": {
     "xs": {"skills": [], "skills_web": [], "turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},
     "s": {"skills": ["python-testing"], "skills_web": ["modern-web-guidance", "accessibility"], "turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},

@@ -2274,6 +2274,44 @@ def filtrar_main_en_rojo(candidatos: list[dict], ejecutar: Optional[Callable] = 
             or ETIQUETA_ARREGLA_MAIN in (c["etiquetas"] or [])]
 
 
+def aplicar_enfoque(candidatos: list[dict], enfoque) -> list[dict]:
+    """Con un enfoque (config «enfoque»), Claude solo coge tickets con alguna de esas etiquetas.
+    La prioridad Highest y los arreglos de main en rojo pasan siempre."""
+    if not enfoque:
+        return candidatos
+    return [c for c in candidatos if set(c["etiquetas"] or []) & set(enfoque)
+            or es_prioridad_maxima(c) or ETIQUETA_ARREGLA_MAIN in (c["etiquetas"] or [])]
+
+
+ENFOQUE_FICHERO = LOGS / "enfoque"  # lo escribe la oficina: etiquetas separadas por comas o líneas; «todos» = sin enfoque
+
+
+def enfoque_de_fichero(ruta: Optional[Path] = None) -> Optional[tuple]:
+    """None si no hay fichero (vale config/despachador.json); () si dice «todos»; si no, las etiquetas."""
+    try:
+        texto = (ENFOQUE_FICHERO if ruta is None else ruta).read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    etiquetas = [e.strip().lower() for e in texto.replace(",", "\n").splitlines() if e.strip()]
+    if not etiquetas:
+        return None
+    if etiquetas == ["todos"]:
+        return ()
+    return tuple(dict.fromkeys(etiquetas)) if all(config_despachador.ETIQUETA.fullmatch(e) for e in etiquetas) else None
+
+
+def enfoque_configurado() -> tuple:
+    """DESPACHADOR_ENFOQUE > logs/enfoque (oficina) > «enfoque» de config/despachador.json."""
+    try:
+        cfg = config_despachador.cargar(RUTA_CONFIG, os.environ).enfoque
+    except config_despachador.ErrorConfig:
+        return ()  # el arranque ya avisa de la configuración rota
+    if "DESPACHADOR_ENFOQUE" in os.environ:
+        return cfg
+    delfichero = enfoque_de_fichero()
+    return cfg if delfichero is None else delfichero
+
+
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
@@ -2329,6 +2367,11 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
             return None
         elegido = alternar_proyecto(candidatos, list(registros), p.pesos_proyectos, ahora)[0]
         return _detalle_ticket(elegido, registros)
+    enfoque = enfoque_configurado()
+    antes = len(candidatos)
+    candidatos = aplicar_enfoque(candidatos, enfoque)
+    if len(candidatos) < antes:
+        log(f"Enfoque en {', '.join(enfoque)}: {antes - len(candidatos)} ticket(s) quedan fuera esta vez.")
     total = len(candidatos)
     candidatos = elegibles_para_motor(candidatos, motor_de(os.environ))
     if len(candidatos) < total:
