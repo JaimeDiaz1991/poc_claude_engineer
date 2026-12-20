@@ -3199,6 +3199,8 @@ def aviso_delegacion(subagentes: Optional[Mapping[str, object]], talla: str = "M
     if talla in ("XS", "S"):
         return ""
     por_tipo = subagentes if isinstance(subagentes, Mapping) else {}
+    if por_tipo.get("constructor"):  # esquema fusionado (ARQ-176): planifica e implementa
+        return ""
     faltan = [r for r in ("planificador", "programador") if not por_tipo.get(r)]
     if not faltan:
         return ""
@@ -3390,6 +3392,30 @@ def guardar_checkpoint_codex(almacen: traspasos.AlmacenEjecuciones, estado: dict
     return almacen.guardar(estado, "completada")
 
 
+def prompt_constructor(prompt: str) -> str:
+    """ARQ-176: esquema fusionado. Un solo `constructor` planifica e implementa; el revisor sigue aparte."""
+    cambios = (
+        ("Delega en `planificador` (pásale el ticket completo). Conserva el plan devuelto como contexto",
+         "Delega en `constructor` (pásale el ticket completo): planifica e implementa en el mismo contexto. "
+         "Conserva su plan como contexto"),
+        ("Delega en `programador` pasando explícitamente el plan de esta ejecución; en las correcciones pasa también estos hallazgos.",
+         "El `constructor` ya implementa con el plan de esta ejecución; en las correcciones relánzalo pasando también estos hallazgos."),
+    )
+    for origen, destino in cambios:
+        if prompt.count(origen) != 1:
+            raise RuntimeError("la plantilla común de agentes cambió; no puedo adaptarla al esquema constructor")
+        prompt = prompt.replace(origen, destino, 1)
+    return prompt
+
+
+def esquema_efectivo(esquema: str, motor: str) -> str:
+    """ARQ-176: `constructor` solo lo soporta el motor claude; en opencode/codex se usa tres_agentes con aviso."""
+    if esquema == "constructor" and motor != "claude":
+        log(f"Aviso: esquema_agentes=constructor no está soportado por el motor {motor}; uso tres_agentes")
+        return "tres_agentes"
+    return esquema
+
+
 def prompt_codex_roles(prompt: str) -> str:
     """Adapt the shared Claude delegation template to one sequential Codex turn."""
     cambios = (
@@ -3429,6 +3455,10 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     texto_plantilla = aplicar_bloques(texto_plantilla, proyecto.bloques if proyecto else ())
     plantilla = plantilla_de(texto_plantilla, "completo")
+    esquema = esquema_efectivo(config_despachador.cargar(RUTA_CONFIG, os.environ).esquema_agentes,
+                               t.get("motor") or motor_de(os.environ))
+    if esquema == "constructor":
+        plantilla = prompt_constructor(plantilla)
     # Copia de confianza para las vueltas de corrección: el agente podría modificar el fichero del worktree
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]

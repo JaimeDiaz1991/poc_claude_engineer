@@ -10,6 +10,7 @@ Una fila por PoC terminada, la más reciente arriba. La ficha de cada una (hipó
 
 | Fecha | PoC | Hipótesis | Total | Gasto / tope ($eq) | Decisión | Ficha |
 |---|---|---|---|---|---|---|
+| 2026-12-20 | ARQ-176 fusionar planificador y programador | Un solo bucle con pauta integrada baja coste y vueltas sin bajar el éxito a la primera | 18 (provisional) | 0,00 / 1,80 (brazos no ejecutados: ~9 $eq > tope) | ajustar: `constructor` disponible como opt-in, NO activado; pendiente de la medición A/B en ARQ-258 | [ficha](poc/ARQ-176-fusionar-planificador-programador.md) · [informe](poc/ARQ-176-informe-comparativo.md) |
 | 2026-12-19 | ARQ-126 contexto reducido en tallas M/L | Plan corto y contexto recortado bajan el coste de un M sin bajar el CI verde a la primera | 18 (provisional) | 0,60 tope (ficha sin ejecutar) | ajustar | [ficha](poc/ARQ-126-contexto-reducido-tallas-m.md) |
 | 2026-12-13 | ARQ-40 vigilancia de versiones | Una comprobación sin modelo cubre lo que Dependabot no ve | 21 | ver `consumo-agentes` / 0,60 | adoptar (sin modelo; sin agente dedicado) | [ficha](poc/ARQ-40-vigilancia-versiones.md) |
 | 2026-12-10 | ARQ-38 radar de novedades | Un agente de solo lectura da ≤5 propuestas por <0,10 $eq | 20 | 0,14 / 0,60 | ajustar | [ficha](poc/ARQ-38-agente-radar.md) |
