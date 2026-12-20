@@ -58,7 +58,7 @@ Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac
 Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) eres el ORQUESTADOR. Para cada ticket `CLAVE-N`:
 
 1. Lee el ticket. Muévelo a `En curso`.
-2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → captura el plan devuelto como contenido estructurado del orquestador; no lo guardes en `notas/`. Con el esquema fusionado (`esquema_agentes`, ARQ-176) el subagente `constructor` hace los pasos 2 y 5 en un solo contexto (planifica con la skill `planificar` e implementa); el revisor sigue separado.
+2. Delega en el subagente `planificador` (pásale el resumen y la descripción del ticket) → captura el plan devuelto como contenido estructurado del orquestador; no lo guardes en `notas/`. Con el esquema fusionado opcional (`esquema_agentes: constructor`, ARQ-176; no activado por defecto) el subagente `constructor` hace los pasos 2 y 5 en un solo contexto (planifica con la skill `planificar` e implementa); el revisor sigue separado.
 3. Comenta el plan en el ticket, muéstraselo al usuario y espera su visto bueno. Conserva exactamente ese contenido para las fases siguientes.
 4. Actualiza las referencias con `git fetch origin` y crea `CLAVE-N-descripcion-corta` explícitamente desde la principal actualizada, por ejemplo `git switch -c CLAVE-N-descripcion-corta origin/main` (o `git worktree add -b CLAVE-N-descripcion-corta <ruta> origin/main`). Nunca partas de una rama local potencialmente desfasada.
 5. Delega en el subagente `programador` pasando explícitamente el plan aprobado y los hallazgos de esta ejecución → implementa con tests.

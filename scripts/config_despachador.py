@@ -48,7 +48,7 @@ CLAVES_TALLA = ("turnos", "contexto", "roles", "skills", "skills_web")
 # ARQ-28: las vendorizadas en .claude/skills (ARQ-16); «skills_web» solo valen si se toca web/ o web-pyodide/
 SKILLS = ("search-first", "python-testing", "security-review", "accessibility", "modern-web-guidance")
 CLAVES_CONTEXTO = ("max_skills", "max_tokens")
-ROLES = ("principal", "planificador", "programador", "revisor")  # principal = la sesión de `claude -p`
+ROLES = ("principal", "planificador", "constructor", "programador", "revisor")  # principal = la sesión de `claude -p`
 CLAVES_ROL = ("modelo", "esfuerzo")
 ESFUERZOS = ("low", "medium", "high", "xhigh", "max")  # los que lista `claude --help` en --effort
 

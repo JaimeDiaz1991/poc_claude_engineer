@@ -3357,8 +3357,18 @@ def prompt_constructor(prompt: str) -> str:
          "El `constructor` ya implementa con el plan de esta ejecución; en las correcciones relánzalo pasando también estos hallazgos."),
     )
     for origen, destino in cambios:
+        if prompt.count(origen) != 1:
+            raise RuntimeError("la plantilla común de agentes cambió; no puedo adaptarla al esquema constructor")
         prompt = prompt.replace(origen, destino, 1)
     return prompt
+
+
+def esquema_efectivo(esquema: str, motor: str) -> str:
+    """ARQ-176: `constructor` solo lo soporta el motor claude; en opencode/codex se usa tres_agentes con aviso."""
+    if esquema == "constructor" and motor != "claude":
+        log(f"Aviso: esquema_agentes=constructor no está soportado por el motor {motor}; uso tres_agentes")
+        return "tres_agentes"
+    return esquema
 
 
 def prompt_codex_roles(prompt: str) -> str:
@@ -3400,7 +3410,9 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     texto_plantilla = aplicar_bloques(texto_plantilla, proyecto.bloques if proyecto else ())
     plantilla = plantilla_de(texto_plantilla, "completo")
-    if config_despachador.cargar(RUTA_CONFIG, os.environ).esquema_agentes == "constructor":
+    esquema = esquema_efectivo(config_despachador.cargar(RUTA_CONFIG, os.environ).esquema_agentes,
+                               t.get("motor") or motor_de(os.environ))
+    if esquema == "constructor":
         plantilla = prompt_constructor(plantilla)
     # Copia de confianza para las vueltas de corrección: el agente podría modificar el fichero del worktree
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")

@@ -10,7 +10,7 @@
 | **Tope de gasto** | 1,80 $eq este ticket; la ejecución de los brazos, hasta 4,5 $eq por brazo con los 6 dorados |
 | **Resultado** | Sin cifras A/B: ejecutar los brazos (6 dorados × ≥3 repeticiones × 2) cuesta ~9 $eq, por encima del tope de 1,80 $eq del ticket; no se inventan cifras. Ver el informe. Entregado: agente `constructor` y su sincronización a opencode. Limitación: `evaluar_factoria.py ejecutar --real` no pasa por planificador ni revisor (vueltas = 0), así que no mide por sí solo este cambio |
 | **Valoración** | Provisional: Mejora 4, Coste 4, Esfuerzo 3, Riesgo 3, Aprendizaje 4. **Total 18** |
-| **Decisión** | `adoptar a prueba` (esquema `constructor` activo, reversible; sustituye al `ajustar` provisional). Pendiente: (1) hacer que la eval real use los roles de la factoría, (2) ejecutar brazos A (actual) y B (`constructor` + revisor) con varias repeticiones, (3) solo si B no empeora la calidad, cambiar el despachador para ARQ y BOLO |
+| **Decisión** | `ajustar`: esquema `constructor` disponible como opt-in, NO activado (por defecto `tres_agentes`). Pendiente de la medición A/B en ARQ-258: (1) hacer que la eval real use los roles de la factoría, (2) ejecutar brazos A (actual) y B (`constructor` + revisor) con varias repeticiones, (3) solo si B no empeora la calidad, activarlo para ARQ y BOLO |
 
 ## Diseño
 Brazo B = `constructor` + `revisor` separado. Se mantienen separados revisor y validador (ARQ-94). Mismos 6 dorados, ≥3 repeticiones por brazo, un solo cambio entre brazos. Informe comparativo con `evaluar_factoria.py comparar antes.jsonl despues.jsonl`, adjunto al ticket al terminar.

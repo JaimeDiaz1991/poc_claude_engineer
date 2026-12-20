@@ -5,7 +5,7 @@
 
 ## Qué se entrega
 - Agente `constructor` (`.claude/agents/`, sincronizado a `.opencode/agent/`).
-- El despachador lo usa con `"esquema_agentes": "constructor"` en `config/despachador.json` (ARQ y BOLO comparten config). `revisor` y validador (ARQ-94) siguen separados.
+- El despachador puede usarlo con `"esquema_agentes": "constructor"` en `config/despachador.json`, pero NO está activado (por defecto `tres_agentes`; pendiente de la medición A/B en ARQ-258). `revisor` y validador (ARQ-94) siguen separados.
 - Reversible con una línea: `"esquema_agentes": "tres_agentes"`.
 
 ## Decisión
