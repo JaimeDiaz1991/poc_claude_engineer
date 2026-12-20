@@ -45,3 +45,19 @@ El despachador clasifica cada PR antes de fusionar (`scripts/riesgo.py`) y lo et
 - `proyectos[].rutas_riesgo_alto` en `config/proyecto.json` añade patrones; no puede quitar los fijos.
 - Si espera a una persona: etiqueta `revision-humana`, PR abierto, ticket en «En revisión» con aviso. Se fusiona (o cierra) y se cierra el ticket a mano; puede haber que resolver el conflicto de `VERSION`.
 - Con esto la autonomía deja de ser declarativa para la fusión: con nivel 0 o 1 nunca se fusiona solo.
+
+## Lecciones de la factoría
+
+- Confirma cada checkpoint (planificada, implementada, revisada, completada) en una llamada propia y en orden, y confirma «revisada» solo después de ejecutar la revisión del diff por separado; nunca agrupes dos checkpoints en un mismo comando. (ARQ-178)
+
+- Antes de confirmar el checkpoint final, integra origin/main en la rama, resuelve en la propia sesión los conflictos que aparezcan y vuelve a pasar los tests, para que el bloqueo por conflicto no llegue a la fase de publicación. (ARQ-100)
+
+- Antes de entregar, rebasa la rama sobre la base actual de main y confirma que el diff solo contiene cambios del ticket, sin revertir trabajo ajeno ni dejar el PR en conflicto, porque un PR en conflicto no lanza el CI. (ARQ-46)
+
+- Aunque la talla sea XS y se omitan los subagentes, escribe siempre en estado.json el checkpoint de cada fase (planificador, programador, revisor) antes de terminar; sin ellos el despachador bloquea el ticket. (ARQ-124)
+
+- Si el revisor pide cambios, tras la corrección se debe repetir la revisión una vez más antes de cerrar, y si el criterio de aceptación exige una prueba real (p. ej. matar el proceso), el ticket no se da por completo hasta ejecutarla o dejarla anotada como pendiente explícito. (ARQ-100)
+
+- Si el criterio de «hecho» exige crear tickets u otras acciones que el agente no puede hacer, lista esos tickets en el resultado estructurado para que el orquestador los cree, y confirma todas las fases de la sesión igualmente. (ARQ-46)
+
+- Si al empezar el trabajo ya está commiteado por una ejecución anterior, no lo repitas, pero registra igualmente cada checkpoint de fase (implementación, revisión, cierre) antes de terminar; y comprueba que el diff no borre código ni docs ajenos al ticket. (ARQ-221)
