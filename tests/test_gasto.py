@@ -1,0 +1,173 @@
+import ast
+import datetime as dt
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+RAIZ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RAIZ / "scripts"))
+import gasto  # noqa: E402
+
+BASE = {"origen": "ejecucion", "motor_pagador": "claude", "motor_ticket": "codex", "modelo": "m",
+        "proyecto": "ARQ", "ticket": "ARQ-1", "departamentos": ["arq"], "talla": "M", "fase": "completa",
+        "vuelta": 0, "intento": 1, "coste_nativo_micro": 1_500_000, "unidad": "eq_usd",
+        "fuente": "total_cost_usd", "minutos": 2.0, "resultado": "ok", "causa": None,
+        "ts": "2026-12-16T10:00:00"}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.raiz = Path(self.tmp.name) / "gasto"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class TestSemanaYMicro(unittest.TestCase):
+    def test_semana_cambia_en_el_reinicio(self):
+        # viernes 2026-12-18: antes y después de las 16h
+        antes = gasto.semana_cuota(dt.datetime(2026, 12, 18, 15, 59))
+        despues = gasto.semana_cuota(dt.datetime(2026, 12, 18, 16, 0))
+        self.assertNotEqual(antes, despues)
+        self.assertRegex(antes, r"^\d{4}-W\d{2}$")
+        self.assertEqual(despues, gasto.semana_cuota(dt.datetime(2026, 12, 24, 9, 0)))
+
+    def test_micro_enteros_y_null(self):
+        self.assertEqual(gasto.a_micro(1.234567), 1_234_567)
+        self.assertIsInstance(gasto.a_micro("0.1"), int)
+        self.assertEqual(gasto.a_micro(0), 0)
+        self.assertIsNone(gasto.a_micro(None))
+        self.assertIsNone(gasto.a_micro("x"))
+
+    def test_codex_tokens_por_precio(self):
+        t = gasto.cargar_tarifas()
+        tokens = {"entrada": 1_000_000, "cache_lectura": 200_000, "cache_creacion": 100_000,
+                  "salida": 100_000}
+        # 700k*0.10 + 200k*0.01 + 100k*0.25 + 100k*0.50 = 0.07+0.002+0.025+0.05
+        self.assertEqual(gasto.coste_codex_micro(tokens, t), 147_000)
+        self.assertIsNone(gasto.coste_codex_micro({}, t))
+
+    def test_tarifas_versionadas(self):
+        t = gasto.cargar_tarifas()
+        self.assertTrue(t["version"])
+        self.assertEqual(t["motores"]["claude"]["capacidad_eq_semana"], 120)
+        self.assertEqual(t["motores"]["opencode"]["eur_hora_maquina"], 0)
+        self.assertEqual(gasto.eur_micro("opencode", None, 30, t), 0)
+        self.assertIsNone(gasto.eur_micro("claude", None, 1, t))
+
+
+class TestApuntar(Base):
+    def test_campos_obligatorios_y_version(self):
+        e = gasto.apuntar(BASE, raiz=self.raiz)
+        for campo in ("id", "origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket",
+                      "departamentos", "talla", "fase", "vuelta", "intento", "tokens", "coste_nativo_micro",
+                      "unidad", "fuente", "eur_micro", "version_tarifa", "minutos", "resultado", "causa"):
+            self.assertIn(campo, e)
+        self.assertEqual(set(e["tokens"]), set(gasto.CLAVES_TOKENS))
+        self.assertEqual(e["version_tarifa"], gasto.cargar_tarifas()["version"])
+        self.assertIsInstance(e["eur_micro"], int)
+        ficheros = list(self.raiz.glob("*.jsonl"))
+        self.assertEqual(len(ficheros), 1)
+        self.assertRegex(ficheros[0].name, r"^\d{4}-W\d{2}\.jsonl$")
+
+    def test_coste_desconocido_es_null(self):
+        e = gasto.apuntar({**BASE, "coste_nativo_micro": None, "resultado": "error"}, raiz=self.raiz)
+        self.assertIsNone(e["coste_nativo_micro"])
+        self.assertIsNone(e["eur_micro"])
+
+    def test_codex_calcula_con_tokens(self):
+        e = gasto.apuntar({**BASE, "motor_pagador": "codex", "coste_nativo_micro": None,
+                           "fuente": "tokens_x_precio", "unidad": "usd",
+                           "tokens": {"entrada": 1000, "salida": 1000}}, raiz=self.raiz)
+        self.assertEqual(e["coste_nativo_micro"], 600)
+
+    def test_idempotente(self):
+        gasto.apuntar({**BASE, "id": "x1"}, raiz=self.raiz)
+        gasto.apuntar({**BASE, "id": "x1"}, raiz=self.raiz)
+        self.assertEqual(len(gasto.leer_libro(self.raiz)), 1)
+
+    def test_solo_anadir_y_correccion(self):
+        e1 = gasto.apuntar(BASE, raiz=self.raiz)
+        fichero = next(self.raiz.glob("*.jsonl"))
+        antes = fichero.read_text()
+        e2 = gasto.apuntar({**BASE, "corrige": e1["id"], "coste_nativo_micro": 2_000_000}, raiz=self.raiz)
+        despues = fichero.read_text()
+        self.assertTrue(despues.startswith(antes))
+        self.assertNotEqual(e1["id"], e2["id"])
+        self.assertEqual(e2["corrige"], e1["id"])
+        self.assertEqual(len(gasto.leer_libro(self.raiz)), 2)
+
+    def test_fallo_de_escritura_no_lanza(self):
+        fichero = Path(self.tmp.name) / "ocupado"
+        fichero.write_text("x")  # un fichero donde debería haber carpeta
+        with mock.patch("sys.stderr"):
+            self.assertIsNone(gasto.apuntar(BASE, raiz=fichero / "gasto"))
+            self.assertIsNone(gasto.apuntar(BASE))  # sin raíz
+
+    def test_no_importa_el_despachador(self):
+        arbol = ast.parse((RAIZ / "scripts" / "gasto.py").read_text())
+        nombres = set()
+        for n in ast.walk(arbol):
+            if isinstance(n, ast.Import):
+                nombres |= {a.name for a in n.names}
+            elif isinstance(n, ast.ImportFrom):
+                nombres.add(n.module)
+        self.assertNotIn("despachador", nombres)
+
+
+class TestImportar(Base):
+    def test_suma_igual_y_sin_duplicar(self):
+        consumo = Path(self.tmp.name) / "consumo.jsonl"
+        lineas = [
+            {"inicio": "2026-12-14T10:00:00", "clave": "ARQ-1", "coste": 0.123457, "talla": "M", "motor": "claude"},
+            {"inicio": "2026-12-14T10:00:00", "clave": "ARQ-1", "fase": "validacion", "coste": 0.0000004},
+            {"inicio": "2026-12-19T10:00:00", "clave": "ARQ-2", "coste": 0.3333335, "motor": "codex"},
+            {"inicio": "2026-12-19T11:00:00", "clave": "ARQ-3", "coste": 0, "motor": "opencode"},
+        ]
+        consumo.write_text("\n".join(json.dumps(r) for r in lineas) + "\nbasura\n")
+        self.assertEqual(gasto.importar_historico(consumo, self.raiz), 4)
+        self.assertEqual(gasto.suma_libro_micro(self.raiz), gasto.suma_micro(consumo))
+        self.assertEqual(gasto.importar_historico(consumo, self.raiz), 0)
+        self.assertEqual(len(gasto.leer_libro(self.raiz)), 4)
+        self.assertEqual(len(list(self.raiz.glob("*.jsonl"))), 2)  # cruza el reinicio del viernes
+
+
+class TestIntegracion(Base):
+    def test_apuntar_gasto_del_despachador_no_lanza(self):
+        import despachador
+        t = {"clave": "ARQ-9", "motor": "codex", "etiquetas": ["arq"]}
+        with mock.patch.object(despachador, "LOGS", Path(self.tmp.name)):
+            despachador._apuntar_gasto(t, motor_pagador="claude", fase="validacion", origen="validacion",
+                                       coste_nativo_micro=5, unidad="eq_usd", fuente="total_cost_usd",
+                                       resultado="ok")
+            ev = gasto.leer_libro(Path(self.tmp.name) / "gasto")
+        self.assertEqual((ev[0]["motor_pagador"], ev[0]["motor_ticket"]), ("claude", "codex"))
+        with mock.patch.object(despachador.gasto, "apuntar", side_effect=RuntimeError("x")):
+            despachador._apuntar_gasto(t, motor_pagador="claude")  # no lanza
+        def malo():
+            raise AttributeError("uso malformado")
+        despachador._apuntar_gasto(t, malo)  # el cálculo de campos también queda dentro del try
+
+    def test_opencode_apunta_minutos_y_coste_desconocido(self):
+        import despachador
+        self.assertEqual(despachador._coste_gasto("opencode", None, 1.8), ("min", None, None))
+        self.assertEqual(despachador._coste_gasto("opencode", 0.5, 1.8), ("min", None, None))
+        self.assertEqual(despachador._coste_gasto("claude", None, 1.8), ("eq_usd", "tope_supuesto", 1_800_000))
+        self.assertEqual(despachador._coste_gasto("claude", 0.5, 1.8), ("eq_usd", "total_cost_usd", 500_000))
+        self.assertEqual(despachador._coste_gasto("codex", 0.5, 1.8), ("usd", "tokens_x_precio", 500_000))
+
+    def test_opencode_en_el_libro_no_hereda_el_tope_de_claude(self):
+        import despachador
+        u, f, c = despachador._coste_gasto("opencode", None, 1.8)
+        e = gasto.normalizar({"motor_pagador": "opencode", "ticket": "ARQ-9", "coste_nativo_micro": c,
+                              "unidad": u, "fuente": f, "minutos": 30}, gasto.cargar_tarifas())
+        self.assertIsNone(e["coste_nativo_micro"])
+        self.assertEqual((e["unidad"], e["eur_micro"]), ("min", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
