@@ -69,6 +69,57 @@ def anotar_desde_cuota_json(ruta_cuota=None, raiz=None) -> Optional[dict]:
         return None
 
 
+def extraer_pct_codex(resultado) -> Optional[float]:
+    """% usado de la ventana semanal en la respuesta de `account/rateLimits/read` (None si no está)."""
+    try:
+        limites = resultado["rateLimits"]
+        ventanas = [v for v in (limites.get("secondary"), limites.get("primary")) if isinstance(v, dict)]
+        # La ventana semanal dura 10080 min; si no se indica, la secundaria es la semanal.
+        for v in ventanas:
+            if v.get("windowDurationMins") == 10080 and isinstance(v.get("usedPercent"), (int, float)):
+                return float(v["usedPercent"])
+        sec = limites.get("secondary")
+        if isinstance(sec, dict) and isinstance(sec.get("usedPercent"), (int, float)):
+            return float(sec["usedPercent"])
+    except (KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def leer_codex_app_server(lanzar: Optional[Callable] = None, timeout: float = 15.0) -> Optional[float]:
+    """Lee el % semanal de Codex Plus del app-server (`codex app-server`, JSON-RPC por stdio).
+    Devuelve None si no hay codex, no responde o no expone el %. Nunca lanza."""
+    try:
+        if lanzar is None:
+            def lanzar():
+                return subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True)
+        proc = lanzar()
+        try:
+            def pedir(id_, metodo, params):
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": id_, "method": metodo, "params": params}) + "\n")
+                proc.stdin.flush()
+                while True:
+                    linea = proc.stdout.readline()
+                    if not linea:
+                        return None
+                    msg = json.loads(linea)
+                    if isinstance(msg, dict) and msg.get("id") == id_:
+                        return msg.get("result") if "error" not in msg else None
+            if pedir(1, "initialize", {"clientInfo": {"name": "cuadre", "title": "cuadre", "version": "1"}}) is None:
+                return None
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
+            proc.stdin.flush()
+            return extraer_pct_codex(pedir(2, "account/rateLimits/read", {}))
+        finally:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001 - la lectura automática es best-effort
+        return None
+
+
 def leer_lecturas(raiz) -> list:
     ruta = _ruta_lecturas(raiz)
     salida = []
@@ -185,12 +236,17 @@ def main(argv=None) -> int:
     p.add_argument("--semana", help="semana de cuota AAAA-Wnn (por defecto, la anterior)")
     p.add_argument("--actual", action="store_true", help="la semana en curso")
     p.add_argument("--codex-pct", type=float, help="anota el %% semanal usado de Codex Plus ahora")
+    p.add_argument("--sin-app-server", action="store_true", help="no intenta leer el %% de Codex del app-server")
     p.add_argument("--ticket-tracker", help="ticket donde comentar las alertas")
     a = p.parse_args(argv)
     ahora = dt.datetime.now()
     if a.codex_pct is not None:
         if anotar_lectura("codex", a.codex_pct, ahora, "manual") is None:
             print("Lectura de Codex no válida o repetida (0-100)", file=sys.stderr)
+    elif not a.sin_app_server:
+        pct = leer_codex_app_server()
+        if pct is not None:
+            anotar_lectura("codex", pct, ahora, "app-server")
     anotar_desde_cuota_json()
     semana = a.semana or gasto.semana_cuota(ahora if a.actual else ahora - dt.timedelta(days=7))
     res = cuadrar(semana)

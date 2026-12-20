@@ -109,3 +109,40 @@ class TestLecturas(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _Proc:
+    def __init__(self, respuestas):
+        import io
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO("".join(json.dumps(r) + "\n" for r in respuestas))
+        self.killed = False
+
+    def kill(self):
+        self.killed = True
+
+
+class TestCodexAppServer(unittest.TestCase):
+    def test_extrae_la_ventana_semanal(self):
+        r = {"rateLimits": {"primary": {"usedPercent": 5, "windowDurationMins": 300},
+                            "secondary": {"usedPercent": 42.5, "windowDurationMins": 10080}}}
+        self.assertEqual(cuadre.extraer_pct_codex(r), 42.5)
+
+    def test_sin_pct_es_none(self):
+        self.assertIsNone(cuadre.extraer_pct_codex({"rateLimits": {}}))
+        self.assertIsNone(cuadre.extraer_pct_codex(None))
+
+    def test_lee_del_app_server(self):
+        proc = _Proc([{"id": 1, "result": {}},
+                      {"id": 2, "result": {"rateLimits": {"secondary": {"usedPercent": 30}}}}])
+        self.assertEqual(cuadre.leer_codex_app_server(lambda: proc), 30.0)
+        self.assertTrue(proc.killed)
+
+    def test_si_no_lo_expone_es_none(self):
+        proc = _Proc([{"id": 1, "result": {}}, {"id": 2, "error": {"message": "x"}}])
+        self.assertIsNone(cuadre.leer_codex_app_server(lambda: proc))
+
+    def test_sin_codex_no_lanza(self):
+        def falla():
+            raise FileNotFoundError("codex")
+        self.assertIsNone(cuadre.leer_codex_app_server(falla))
