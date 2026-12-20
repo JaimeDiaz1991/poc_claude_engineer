@@ -40,7 +40,7 @@ flowchart LR
 
 Solo el orquestador y el despachador usan `jira`; los subagentes no.
 
-**Esquema fusionado (ARQ-176, a prueba).** El agente `constructor` hace de `planificador` + `programador` en un solo contexto (lo específico de planificar va en su prompt: una skill nueva rompería los guardarraíles de `docs/skills.md`), según la guía de Anthropic «When to fold subagents into your main agent loop»: roles muy acoplados y en serie pierden información en el traspaso. `revisor` (y el validador) siguen separados porque verificar sin el contexto del constructor es el caso donde los subagentes sí compensan. El despachador aún lanza el esquema de tres agentes: no pasa a `constructor` hasta que la medición con tickets dorados lo justifique (ver la ficha `docs/innovacion/poc/ARQ-176-fusionar-planificador-programador.md`).
+**Esquema fusionado (ARQ-176, a prueba).** El agente `constructor` hace de `planificador` + `programador` en un solo contexto (lo específico de planificar va en su prompt: una skill nueva rompería los guardarraíles de `docs/skills.md`), según la guía de Anthropic «When to fold subagents into your main agent loop»: roles muy acoplados y en serie pierden información en el traspaso. `revisor` (y el validador) siguen separados porque verificar sin el contexto del constructor es el caso donde los subagentes sí compensan. El despachador lanza `constructor` + `revisor` en ARQ y BOLO (`"esquema_agentes": "constructor"` en `config/despachador.json`; volver a `"tres_agentes"` restaura planificador → programador → revisor). Decisión a prueba y reversible: ver el informe `docs/innovacion/poc/ARQ-176-informe-comparativo.md`.
 
 ## 3. Flujo entre agentes
 

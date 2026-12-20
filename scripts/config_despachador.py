@@ -31,7 +31,8 @@ PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
-          "tope_diario", "pesos_proyectos", "reintentos", "enfoque")
+          "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes")
+ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
 PESOS_PROYECTOS_POR_DEFECTO = {"ARQ": 1, "BOLO": 1}
@@ -83,6 +84,7 @@ class Config:
     pesos_proyectos: dict = field(default_factory=lambda: dict(PESOS_PROYECTOS_POR_DEFECTO))
     reintentos_fetch: dict = field(default_factory=lambda: {"max": 3, "espera_base_s": 30, "factor": 4})
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
+    esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -323,6 +325,10 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
     reintentos_fetch = _reintentos_fetch(datos.get("reintentos", {}), f"{ruta}: reintentos")
     enfoque = _enfoque(datos.get("enfoque", []), f"{ruta}: enfoque")
 
+    esquema = datos.get("esquema_agentes", "tres_agentes")
+    if esquema not in ESQUEMAS_AGENTES:
+        raise ErrorConfig(f"{ruta}: esquema_agentes {esquema!r} no válido (usa {', '.join(ESQUEMAS_AGENTES)})")
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -340,4 +346,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
-                  pesos_proyectos, reintentos_fetch, enfoque)
+                  pesos_proyectos, reintentos_fetch, enfoque, esquema)
