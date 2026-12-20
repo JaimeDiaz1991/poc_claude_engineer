@@ -152,6 +152,22 @@ class TestIntegracion(Base):
             raise AttributeError("uso malformado")
         despachador._apuntar_gasto(t, malo)  # el cálculo de campos también queda dentro del try
 
+    def test_opencode_apunta_minutos_y_coste_desconocido(self):
+        import despachador
+        self.assertEqual(despachador._coste_gasto("opencode", None, 1.8), ("min", None, None))
+        self.assertEqual(despachador._coste_gasto("opencode", 0.5, 1.8), ("min", None, None))
+        self.assertEqual(despachador._coste_gasto("claude", None, 1.8), ("eq_usd", "tope_supuesto", 1_800_000))
+        self.assertEqual(despachador._coste_gasto("claude", 0.5, 1.8), ("eq_usd", "total_cost_usd", 500_000))
+        self.assertEqual(despachador._coste_gasto("codex", 0.5, 1.8), ("usd", "tokens_x_precio", 500_000))
+
+    def test_opencode_en_el_libro_no_hereda_el_tope_de_claude(self):
+        import despachador
+        u, f, c = despachador._coste_gasto("opencode", None, 1.8)
+        e = gasto.normalizar({"motor_pagador": "opencode", "ticket": "ARQ-9", "coste_nativo_micro": c,
+                              "unidad": u, "fuente": f, "minutos": 30}, gasto.cargar_tarifas())
+        self.assertIsNone(e["coste_nativo_micro"])
+        self.assertEqual((e["unidad"], e["eur_micro"]), ("min", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

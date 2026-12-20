@@ -3347,14 +3347,10 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                         "cache_lectura": contad.get("cachedInputTokens"),
                         "cache_creacion": contad.get("cacheWriteInputTokens"),
                         "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else {}
-        if normalizado.coste_usd is None:
-            fuente_gasto, coste_gasto = "tope_supuesto", a_micro_gasto(tope)
-        else:
-            fuente_gasto, coste_gasto = ("tokens_x_precio" if motor == "codex" else "total_cost_usd",
-                                         a_micro_gasto(normalizado.coste_usd))
+        unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope)
         return {"origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
                 "fase": fase, "vuelta": vuelta, "intento": 1, "tokens": tokens_gasto,
-                "coste_nativo_micro": coste_gasto, "unidad": "usd" if motor == "codex" else "eq_usd",
+                "coste_nativo_micro": coste_gasto, "unidad": unidad_gasto,
                 "fuente": fuente_gasto, "minutos": registro["minutos"], "resultado": res_gasto,
                 "causa": causa_gasto, "ts": registro["inicio"]}
 
@@ -4014,6 +4010,17 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     return texto
 
 
+def _coste_gasto(motor: str, coste_usd, tope) -> tuple:
+    """(unidad, fuente, coste_nativo_micro) del libro de gasto. opencode es local: se apuntan minutos
+    y el coste queda desconocido (None), nunca el tope de otro motor."""
+    if motor == "opencode":
+        return "min", None, None
+    unidad = "usd" if motor == "codex" else "eq_usd"
+    if coste_usd is None:
+        return unidad, "tope_supuesto", gasto.a_micro(tope)
+    return unidad, "tokens_x_precio" if motor == "codex" else "total_cost_usd", gasto.a_micro(coste_usd)
+
+
 def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     """ARQ-94: un agente aparte comprueba la spec sobre una copia limpia de `sha`.
     ARQ-183: con motor opencode lo hace opencode y nunca se llama a claude."""
@@ -4024,8 +4031,9 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     if not tiene_criterios(t.get("descripcion")):
         anotar_consumo(CONSUMO, {**registro, "validacion": "sin_criterios"})
         _apuntar_gasto(t, origen="validacion", motor_pagador=motor, fase="validacion", vuelta=registro["vuelta"],
-                       coste_nativo_micro=0, unidad="eq_usd" if motor == "claude" else "usd",
-                       fuente="total_cost_usd", resultado="ok", causa="sin_criterios", ts=registro["inicio"])
+                       coste_nativo_micro=None if motor == "opencode" else 0,
+                       unidad="min" if motor == "opencode" else "eq_usd",
+                       fuente=None if motor == "opencode" else "total_cost_usd", resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
     temporales, salida_json = [], {}
@@ -4092,9 +4100,9 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
-        "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else 0,
-        "unidad": "eq_usd" if motor == "claude" else "usd",
-        "fuente": "total_cost_usd" if salida_json.get("total_cost_usd") is not None or con_opencode else None,
+        "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
+        "unidad": "min" if con_opencode else "eq_usd",
+        "fuente": "total_cost_usd" if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
         "minutos": round((dt.datetime.now() - dt.datetime.fromisoformat(registro["inicio"])).total_seconds() / 60, 1),
         "resultado": "limite" if limite else ("ok" if estado != "error" else "error"),
         "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
