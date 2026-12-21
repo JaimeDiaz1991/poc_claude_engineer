@@ -37,6 +37,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
+import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 
@@ -485,6 +486,28 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
+
+
+def calendario_mes(mes: str) -> dict:
+    """ARQ-70: datos reales (tags, log, consumo, cuota, franjas, config/hitos.json) para la cuadrícula."""
+    try:
+        salida = subprocess.run(["git", "for-each-ref", "--format=%(refname:short) %(creatordate:short)", "refs/tags"],
+                                cwd=RAIZ, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        salida = ""
+    versiones = [tuple(l.split()) for l in salida.splitlines() if len(l.split()) == 2]
+    try:
+        eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
+    except OSError:
+        eventos = []
+    try:
+        registros = [json.loads(l) for l in CONSUMO.read_text().splitlines() if l.strip()]
+    except (OSError, ValueError):
+        registros = []
+    registros = [r for r in registros if isinstance(r, dict)]
+    franjas = getattr(config_proyecto.cargar(), "franjas", None)
+    return hitos.calendario(mes, versiones, eventos, registros, leer_cuota(), franjas,
+                            hitos.leer_hitos_propios(RAIZ / "config" / "hitos.json"))
 
 
 HOSTS_LOCALES = {"127.0.0.1", "localhost"}
@@ -1094,6 +1117,12 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo, tipo = json.dumps(estado()).encode(), "application/json"
         elif ruta in ("/", "/index.html"):
             cuerpo, tipo = PAGINA.read_bytes(), "text/html; charset=utf-8"
+        elif ruta == "/calendario.json":
+            mes = (re.search(r"[?&]mes=([^&]*)", self.path) or [None, ""])[1] or dt.date.today().strftime("%Y-%m")
+            if not hitos.mes_valido(mes):
+                self.send_error(400)
+                return
+            cuerpo, tipo = json.dumps(calendario_mes(mes)).encode(), "application/json"
         elif ruta == "/manifest.webmanifest":
             cuerpo, tipo = PAGINA.with_name("manifest.webmanifest").read_bytes(), "application/manifest+json"
         elif ruta in ("/icon-192.png", "/icon-512.png"):
