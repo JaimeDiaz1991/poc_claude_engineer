@@ -1,0 +1,100 @@
+# Documentación viva
+
+La documentación cambia con el código, en el mismo PR. Aquí está qué se genera, qué se comprueba y qué debe hacer quien cambia algo, sea persona o agente, con cualquier motor.
+
+```mermaid
+flowchart LR
+    c["Cambio en la rama"] --> i["impacto<br/>diff contra las áreas"]
+    i -->|"área afectada"| e(["Revisar la explicación"])
+    i -->|"sin impacto"| k
+    c --> g["generar<br/>SVG e inventario"]
+    e --> k{"comprobar<br/>en el check tests"}
+    g --> k
+    k -->|"al día"| pr["Mismo PR"]
+    k -->|"desfasado o enlace roto"| c
+```
+
+Solo «revisar la explicación» puede necesitar IA. El resto son reglas deterministas y no gasta tokens.
+
+## Órdenes
+
+| Orden | Qué hace |
+|---|---|
+| `python3 scripts/documentacion.py generar` | Reescribe solo los diagramas y el inventario que hayan cambiado |
+| `python3 scripts/documentacion.py comprobar` | Lo mismo que exige el CI |
+| `python3 scripts/documentacion.py impacto` | Qué documentos hay que revisar según el diff con `origin/main` |
+| `python3 scripts/documentacion.py vista` | El README en HTML, renderizado por la API de GitHub (`gh`) |
+| `python3 scripts/documentacion.py consumo` | Refresca la instantánea de costes desde `logs/`, solo en local |
+
+No hay Makefile ni dependencias: el repo ya funciona con scripts de Python y el CI ya los prueba.
+
+## Obligaciones al cambiar algo
+
+Antes de dar un trabajo por terminado:
+
+1. Ejecuta `impacto`. Por cada área en `REVISAR`, abre el documento y pregúntate si sigue siendo cierto.
+2. Si no lo es, corrígelo en el mismo PR. Un contrato, una opción de configuración o un comportamiento nuevos se explican donde se consultan.
+3. Una decisión cara de revertir lleva un [ADR](adr).
+4. Ejecuta `generar`.
+5. Si no hace falta cambiar nada, dilo en un commit: `Docs: no aplica — <motivo>`.
+
+Las áreas y sus documentos están en `IMPACTO`, dentro de [`scripts/documentacion.py`](../scripts/documentacion.py). Es el único mapa: si añades un documento de referencia, añádelo ahí.
+
+## Qué se genera y qué se escribe
+
+| | Generado, no se edita | Escrito a mano |
+|---|---|---|
+| **Qué** | `docs/assets/*.svg`, `docs/generado/inventario.md`, `docs/datos/consumo.json` | Todo lo demás |
+| **Sale de** | Contratos, tallas, agentes, workflows, configuración y registros de consumo | Alguien que entiende el porqué |
+| **Se queda viejo cuando** | Nunca sin que falle el CI | Cambia el significado de algo: lo señala `impacto`, lo decide quien revisa |
+
+Los diagramas de componentes son un dibujo hecho a mano en código: el generador toma de las fuentes los motores, tallas e importes, pero **una pieza nueva del núcleo hay que añadirla en [`diagramas.py`](../scripts/diagramas.py)**.
+
+La instantánea de consumo se actualiza cuando interesa publicar cifras nuevas. Al hacerlo, el test señala qué números del texto han cambiado.
+
+## Qué comprueba el CI
+
+`tests/test_documentacion.py`, dentro del check `tests` que ya era obligatorio. Tarda alrededor de un segundo.
+
+- Lo generado coincide, byte a byte, con sus fuentes.
+- Enlaces y anclas internos válidos; todo documento figura en el [índice](README.md).
+- Imágenes con texto alternativo; Mermaid de un tipo admitido; bloques de código cerrados.
+- SVG sin código activo ni referencias externas, con soporte de «reducir movimiento» y dentro de su presupuesto (40 kB cada uno, 400 kB en total).
+- Sin tokens ni rutas personales.
+- Las cifras de [costes](costes.md) y del [caso real](ejemplos/ARQ-249.md) coinciden con la instantánea.
+
+`impacto` **avisa, pero no bloquea**: un diff no sabe si un texto sigue siendo cierto. Los enlaces externos no se comprueban, para que un sitio caído no pare el CI. La sintaxis interna de Mermaid tampoco: compruébala viendo la rama en GitHub.
+
+## Gramática visual
+
+Cada pieza se reconoce por su forma y su rótulo, además del color.
+
+| Significado | En los SVG | En Mermaid |
+|---|---|---|
+| Orquestador o panel | Doble borde | `[[ ]]` |
+| Agente o llamada a un modelo | Bordes muy redondeados, azul | `([ ])` |
+| Persona | Bordes muy redondeados, violeta | `([ ])` con su nombre |
+| Motor de IA | Rectángulo de esquinas vivas, naranja | `{{ }}` |
+| Registro o almacenamiento | Cilindro | `[( )]` |
+| Puerta, validación o decisión | Esquinas cortadas, verde | `{ }` |
+| Sistema externo | Borde discontinuo | `[/ /]` |
+| Control | Línea continua | `-->` |
+| Información | Línea discontinua | `-.->` |
+| Ejecución en curso | Halo en la pieza y testigo que viaja | — |
+| Coste | Barra acumulada, siempre con su cifra | Texto en la pieza |
+
+### Cómo se mueven
+
+GitHub elimina JavaScript y estilos del Markdown, pero un SVG incluido como imagen conserva su CSS y se anima en el navegador. Por eso los diagramas son SVG con `@keyframes`: pesan unos 20 kB, se leen a cualquier tamaño y tienen versión clara y oscura mediante `<picture>`.
+
+- **El dibujo sin animar ya está completo.** La animación solo lo recorre, así que quien pide «reducir movimiento» ve el diagrama entero.
+- Cada animación tiene su gemelo `*-estatico-*.svg`.
+- Al abrir el fichero SVG directamente en GitHub puede verse quieto: su visor no garantiza las animaciones.
+
+## A quién pertenece cada documento
+
+La documentación de la factoría se queda en la factoría. Los proyectos consumidores solo reciben lo que forma parte del [contrato](config-proyecto.md): ni prompts, ni catálogos de agentes, ni esta herramienta. Si un producto necesita explicar algo de la factoría, lo enlaza.
+
+## ¿Un portal?
+
+Todavía no. El Markdown se lee en GitHub, la [Oficina](despachador.md) ya muestra datos en vivo, y mantener un sitio aparte no resuelve ningún problema que tengamos. Tendría sentido si hiciera falta filtrar trazas o comparar ejecuciones sin estar en la máquina de la factoría. Como todo es Markdown estándar con enlaces relativos, migrar a MkDocs no exigiría reescribirlo. La decisión está en [ADR-268](adr/ADR-268-documentacion-viva.md).

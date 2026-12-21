@@ -10,7 +10,7 @@ El porqué de estas decisiones, con sus fuentes: [buenas prácticas agénticas](
 flowchart LR
     J[Jira<br/>proyecto ARQ] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
     D -->|crea| W[Worktree temporal<br/>/tmp/agentes-lab-worktrees/repo-huella/arranque/ARQ-N]
-    D -->|lanza| M[Motor de IA<br/>claude o opencode]
+    D -->|lanza| M[Motor de IA<br/>claude, opencode o codex]
     M -->|commits en la rama| W
     D -->|push + PR| G[GitHub]
     G -->|check tests| A[Actions<br/>ci.yml / publicar.yml]
@@ -24,7 +24,7 @@ flowchart LR
 | Jira | Fuente de las demandas (tablero configurado en `jira.board` de `config/proyecto.json`) |
 | Despachador | `scripts/despachador.py`, lanzado por launchd cada 10 min |
 | Worktree | Copia aislada del repo para cada ticket |
-| Motor de IA | `claude -p` (por defecto) u `opencode` con Ollama local |
+| Motor de IA | `claude -p` (por defecto), `opencode` con Ollama local o Codex (experimental). Ver [motores](arquitectura/motores-y-recuperacion.md) |
 | GitHub / Actions | PR, check `tests`, publicación |
 | Cloudflare | Hosting de la web publicada |
 
@@ -102,7 +102,9 @@ flowchart TD
     B --> C[Push + PR]
     C --> D{Check tests<br/>ruleset de main}
     D -->|falla| X[Cierra PR, borra rama,<br/>ticket bloqueado con enlace]
-    D -->|pasa| E[Auto-merge a main]
+    D -->|pasa| R{Riesgo y autonomía}
+    R -->|puede fusionarse solo| E[Auto-merge a main]
+    R -->|no| P[Espera a una persona] --> E
     E --> F[publicar.yml]
     F --> G[tests] --> H[Cloudflare] --> I[tag y release vX.Y.Z]
     I --> J[fixVersion en Jira + Finalizada]
@@ -143,7 +145,7 @@ El nivel `autonomia` de `config/proyecto.json` se valida al cargar (ARQ: 2, BOLO
 | 2 | Auto-merge si el riesgo es bajo |
 | 3 | Auto-merge salvo riesgo alto |
 
-**Por ahora el nivel es declarativo**: el despachador lo comunica a los agentes, pero sigue fusionando como describe la sección 5. Aplicarlo (y clasificar el riesgo) queda para un ticket posterior.
+El nivel **decide quién fusiona**: el despachador clasifica el riesgo de cada PR y, si no puede fusionarse solo, lo deja abierto con la etiqueta `revision-humana` y el ticket en «En revisión». La tabla completa está en [`FACTORY_RULES.md`](../FACTORY_RULES.md#puerta-de-revisión-por-riesgo).
 
 ## 7. Prerrequisitos y puesta en marcha
 
@@ -156,7 +158,7 @@ El nivel `autonomia` de `config/proyecto.json` se valida al cargar (ARQ: 2, BOLO
 | Secretos de Cloudflare | `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` en el environment `produccion` |
 | Ruleset de `main` | Exige el check `tests` |
 
-Guías en el [README](../README.md): «Puesta en marcha de la publicación», «Puesta en marcha de la puerta» y «Desarrollo autónomo desde Jira».
+Guías: [publicación](publicacion.md#puesta-en-marcha-de-la-publicación-antes-de-fusionar), [puerta de `main`](seguridad.md#puesta-en-marcha-de-la-puerta-orden) y [desarrollo autónomo](despachador.md#desarrollo-autónomo-desde-jira).
 
 ## 8. Otros motores de IA
 

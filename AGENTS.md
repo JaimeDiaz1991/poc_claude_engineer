@@ -71,6 +71,16 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 
 `MISSION.md` (alcance) y `FACTORY_RULES.md` (límites con autonomía) los leen planificador y revisor. Si el planificador responde `RECHAZADO`, comenta el motivo en el ticket, ponle `bloqueado` y para (en autónomo: resultado `bloqueado`).
 
+## Documentación viva
+
+La documentación forma parte del trabajo: si un cambio la deja obsoleta, el ticket no está terminado. Detalle y excepciones: `docs/documentacion-viva.md` (léelo solo si vas a tocar documentación).
+
+- Antes de entregar: `python3 scripts/documentacion.py impacto` y revisa los documentos que marque `REVISAR`. Si ninguno cambia, añade al commit `Docs: no aplica — <motivo>`.
+- Si tocas agentes, skills, motores, tallas, fases, riesgo, workflows o `config/proyecto.json`: `python3 scripts/documentacion.py generar`. El check `tests` falla si lo generado queda atrás.
+- No edites a mano `docs/assets/`, `docs/generado/` ni `docs/datos/`. No inventes cifras: salen de `docs/datos/consumo.json`.
+- El `revisor` trata como hallazgo un comportamiento, contrato o configuración nuevos sin documentar.
+- Esto es solo de este repo: nada de ello se copia a los proyectos consumidores.
+
 ## Skills en el flujo
 
 Los agentes leen las skills de `.claude/skills/` sin pedir aprobación (planificador/constructor: `search-first` y ADRs en `docs/adr/`; programador: `python-testing` y bucle de verificación; revisor: `security-review`, `accessibility` y su checklist, sin haber visto la implementación). El agente declara las usadas en `skills` del resultado y el despachador las publica en el comentario final de Jira. `tdd-workflow`, `verification-loop`, `planner`, `code-reviewer`, `architecture-decision-records` y `context-budget` no se vendorizan: sus pautas útiles están resumidas en los agentes.
@@ -94,4 +104,5 @@ Las ideas nuevas (herramientas, skills, modelos, cambios en el despachador) se p
 - `scripts/` motor (despachador)
 - `tests/` tests del motor
 - `examples/` productos de ejemplo, cada uno con sus tests
+- `docs/` documentación (índice en `docs/README.md`)
 - `notas/` notas de trabajo no compartidas entre fases

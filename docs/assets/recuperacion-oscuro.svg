@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 432" width="960" height="432" role="img" aria-labelledby="t d">
+<!-- GENERADO por scripts/documentacion.py: no lo edites a mano. -->
+<title id="t">Qué pasa cuando un motor agota su cuota</title>
+<desc id="d">Con cuota, el ticket va al motor principal. Si llega el límite de uso, el ticket vuelve a la cola sin bloquearse, se conservan worktree y checkpoints, y el despachador pausa hasta el reinicio. Mientras tanto solo avanzan en opencode local los tickets que una persona etiquetó. Tras el reinicio se retoma desde el último checkpoint.</desc>
+<style>text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}@keyframes a1{0%{opacity:1}23.44%{opacity:1}25%{opacity:0}100%{opacity:0}}.a1{animation:a1 16s linear infinite}@keyframes a2{0%{transform:translate(192px,194px);opacity:0}0.06%{transform:translate(192px,194px);opacity:0}1.88%{transform:translate(192px,194px);opacity:1}4.62%{transform:translate(260px,194px);opacity:1}12.47%{transform:translate(438px,178px);opacity:1}14.49%{transform:translate(488px,178px);opacity:1}16.27%{transform:translate(488px,134px);opacity:1}18.12%{transform:translate(534px,134px);opacity:1}22.5%{transform:translate(534px,134px);opacity:1}24.38%{transform:translate(534px,134px);opacity:0}100%{transform:translate(534px,134px);opacity:0}}.a2{animation:a2 16s linear infinite}@keyframes a3{0%{opacity:0}25%{opacity:0}26.56%{opacity:1}48.44%{opacity:1}50%{opacity:0}100%{opacity:0}}.a3{animation:a3 16s linear infinite}@keyframes a4{0%{transform:translate(626px,92px);opacity:0}25%{transform:translate(626px,92px);opacity:0}26.88%{transform:translate(626px,92px);opacity:1}27.15%{transform:translate(626px,82px);opacity:1}41.31%{transform:translate(112px,82px);opacity:1}43.12%{transform:translate(112px,148px);opacity:1}47.5%{transform:translate(112px,148px);opacity:1}49.38%{transform:translate(112px,148px);opacity:0}100%{transform:translate(112px,148px);opacity:0}}.a4{animation:a4 16s linear infinite}@keyframes a5{0%{opacity:0}50%{opacity:0}51.56%{opacity:1}73.44%{opacity:1}75%{opacity:0}100%{opacity:0}}.a5{animation:a5 16s linear infinite}@keyframes a6{0%{transform:translate(192px,194px);opacity:0}50%{transform:translate(192px,194px);opacity:0}51.88%{transform:translate(192px,194px);opacity:1}54.53%{transform:translate(260px,194px);opacity:1}62.19%{transform:translate(438px,212px);opacity:1}64.14%{transform:translate(488px,212px);opacity:1}66.33%{transform:translate(488px,268px);opacity:1}68.12%{transform:translate(534px,268px);opacity:1}72.5%{transform:translate(534px,268px);opacity:1}74.38%{transform:translate(534px,268px);opacity:0}100%{transform:translate(534px,268px);opacity:0}}.a6{animation:a6 16s linear infinite}@keyframes a7{0%{opacity:0}75%{opacity:0}76.56%{opacity:1}98.44%{opacity:1}100%{opacity:0}}.a7{animation:a7 16s linear infinite}@keyframes a8{0%{transform:translate(192px,194px);opacity:0}75%{transform:translate(192px,194px);opacity:0}76.88%{transform:translate(192px,194px);opacity:1}79.62%{transform:translate(260px,194px);opacity:1}87.47%{transform:translate(438px,178px);opacity:1}89.49%{transform:translate(488px,178px);opacity:1}91.27%{transform:translate(488px,134px);opacity:1}93.12%{transform:translate(534px,134px);opacity:1}97.5%{transform:translate(534px,134px);opacity:1}99.38%{transform:translate(534px,134px);opacity:0}100%{transform:translate(534px,134px);opacity:0}}.a8{animation:a8 16s linear infinite}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<rect width="960" height="432" rx="14" fill="#1d1c22"/>
+<text x="32" y="42" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="start">Cuando un motor agota su cuota</text>
+<text x="32" y="63" font-size="13" fill="#b0adbb" font-weight="400" text-anchor="start">El trabajo confirmado se conserva. Pasar a otro motor exige que una persona marque el ticket.</text>
+<circle r="8" fill="#a5a0f5" stroke="#1d1c22" stroke-width="2" opacity="0" class="a8"/>
+<circle r="8" fill="#f08a4f" stroke="#1d1c22" stroke-width="2" opacity="0" class="a6"/>
+<circle r="8" fill="#f27a7b" stroke="#1d1c22" stroke-width="2" opacity="0" class="a4"/>
+<circle r="8" fill="#a5a0f5" stroke="#1d1c22" stroke-width="2" opacity="0" class="a2"/>
+<rect x="32" y="150" width="160" height="88" rx="4" fill="#2a2931" stroke="#a9a5b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="112" y="180" font-size="10.5" fill="#a9a5b8" font-weight="700" text-anchor="middle" letter-spacing=".8">EXTERNO</text>
+<text x="112" y="199" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Cola</text>
+<text x="112" y="216" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">Jira: Tareas por hacer</text>
+<path d="M274 150H426L438 162V226L426 238H274L262 226V162z" fill="#2a2931" stroke="#2cc4a8" stroke-width="1.5"/>
+<text x="350" y="180" font-size="10.5" fill="#2cc4a8" font-weight="700" text-anchor="middle" letter-spacing=".8">DECISIÓN</text>
+<text x="350" y="199" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">¿Hay cuota?</text>
+<text x="350" y="216" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">cuota real y topes</text>
+<rect x="536" y="92" width="180" height="84" rx="4" fill="#2a2931" stroke="#f08a4f" stroke-width="1.5"/>
+<text x="626" y="120" font-size="10.5" fill="#f08a4f" font-weight="700" text-anchor="middle" letter-spacing=".8">MOTOR IA</text>
+<text x="626" y="139" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Claude</text>
+<text x="626" y="156" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">motor por defecto</text>
+<rect x="536" y="226" width="180" height="84" rx="4" fill="#2a2931" stroke="#f08a4f" stroke-width="1.5"/>
+<text x="626" y="254" font-size="10.5" fill="#f08a4f" font-weight="700" text-anchor="middle" letter-spacing=".8">MOTOR IA</text>
+<text x="626" y="273" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">opencode + Ollama</text>
+<text x="626" y="290" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">local · tallas XS, S</text>
+<path d="M786 99a71 7 0 0 1 142 0v70a71 7 0 0 1 -142 0z" fill="#2a2931" stroke="#a9a5b8" stroke-width="1.5"/>
+<path d="M786 99a71 7 0 0 0 142 0" fill="none" stroke="#a9a5b8" stroke-width="1.5"/>
+<text x="857" y="124" font-size="10.5" fill="#a9a5b8" font-weight="700" text-anchor="middle" letter-spacing=".8">REGISTRO</text>
+<text x="857" y="143" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Checkpoints</text>
+<text x="857" y="160" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">y worktree</text>
+<path d="M798 226H916L928 238V298L916 310H798L786 298V238z" fill="#2a2931" stroke="#2cc4a8" stroke-width="1.5"/>
+<text x="857" y="254" font-size="10.5" fill="#2cc4a8" font-weight="700" text-anchor="middle" letter-spacing=".8">PUERTA</text>
+<text x="857" y="273" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">PR + CI</text>
+<text x="857" y="290" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">revisión y tests</text>
+<path d="M192 194L260 194" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M260 194L253 189.8L253 198.2z" fill="#8f8a9e"/>
+<path d="M438 178L488 178L488 134L534 134" fill="none" stroke="#3fc455" stroke-width="2" stroke-linejoin="round"/>
+<path d="M534 134L527 129.8L527 138.2z" fill="#3fc455"/>
+<path d="M438 212L488 212L488 268L534 268" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M534 268L527 263.8L527 272.2z" fill="#8f8a9e"/>
+<path d="M716 134L784 134" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M784 134L777 129.8L777 138.2z" fill="#8f8a9e"/>
+<path d="M716 268L784 268" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M784 268L777 263.8L777 272.2z" fill="#8f8a9e"/>
+<path d="M626 92L626 82L112 82L112 148" fill="none" stroke="#f27a7b" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M112 148L107.8 141L116.2 141z" fill="#f27a7b"/>
+<text x="330" y="100" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">límite de uso: vuelve a la cola, sin «bloqueado»</text>
+<text x="484" y="126" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="end" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">sí</text>
+<text x="484" y="262" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="end" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">no</text>
+<text x="626" y="330" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">solo con la etiqueta «motor-opencode»</text>
+<rect x="32" y="344" width="215" height="72" rx="8" fill="#24232a" stroke="#4a4756" stroke-width="1"/>
+<rect x="32" y="344" width="215" height="72" rx="8" fill="none" stroke="#a5a0f5" stroke-width="2.5" opacity="0" class="a1"/>
+<text x="44" y="363" font-size="13" fill="#ecebf0" font-weight="700" text-anchor="start">1 · Con cuota</text>
+<text x="44" y="380" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">El ticket va a Claude y confirma</text>
+<text x="44" y="394" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">cada fase en un checkpoint.</text>
+<rect x="259" y="344" width="215" height="72" rx="8" fill="#24232a" stroke="#4a4756" stroke-width="1"/>
+<rect x="259" y="344" width="215" height="72" rx="8" fill="none" stroke="#a5a0f5" stroke-width="2.5" opacity="0" class="a3"/>
+<text x="271" y="363" font-size="13" fill="#ecebf0" font-weight="700" text-anchor="start">2 · Límite de uso</text>
+<text x="271" y="380" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">Vuelve a la cola; se guardan</text>
+<text x="271" y="394" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">worktree, plan y fase. Pausa hasta</text>
+<text x="271" y="408" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">el reinicio.</text>
+<rect x="486" y="344" width="215" height="72" rx="8" fill="#24232a" stroke="#4a4756" stroke-width="1"/>
+<rect x="486" y="344" width="215" height="72" rx="8" fill="none" stroke="#a5a0f5" stroke-width="2.5" opacity="0" class="a5"/>
+<text x="498" y="363" font-size="13" fill="#ecebf0" font-weight="700" text-anchor="start">3 · Durante la pausa</text>
+<text x="498" y="380" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">Solo avanza en local lo que una</text>
+<text x="498" y="394" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">persona marcó como apto.</text>
+<rect x="713" y="344" width="215" height="72" rx="8" fill="#24232a" stroke="#4a4756" stroke-width="1"/>
+<rect x="713" y="344" width="215" height="72" rx="8" fill="none" stroke="#a5a0f5" stroke-width="2.5" opacity="0" class="a7"/>
+<text x="725" y="363" font-size="13" fill="#ecebf0" font-weight="700" text-anchor="start">4 · Tras el reinicio</text>
+<text x="725" y="380" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">Claude retoma el ticket desde la</text>
+<text x="725" y="394" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="start">última fase confirmada.</text>
+</svg>

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 304" width="960" height="304" role="img" aria-labelledby="t d">
+<!-- GENERADO por scripts/documentacion.py: no lo edites a mano. -->
+<title id="t">Coste registrado por fase</title>
+<desc id="d">Construcción: 98,0 $eq en 167 llamadas; Validación: 5,2 $eq en 36 llamadas; Corrección: 3,2 $eq en 15 llamadas; Refinado de la spec: 2,6 $eq en 22 llamadas; Retrospectiva: 1,1 $eq en 35 llamadas</desc>
+<style>text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}</style>
+<rect width="960" height="304" rx="14" fill="#faf8f3"/>
+<text x="32" y="42" font-size="21" fill="#2b2a33" font-weight="700" text-anchor="start">En qué fase se va el gasto</text>
+<text x="32" y="63" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">110,0 $eq registrados en 275 llamadas · 2026-12-05 a 2026-12-21</text>
+<text x="230" y="105" font-size="14" fill="#2b2a33" font-weight="400" text-anchor="end">Construcción</text>
+<rect x="244" y="90" width="470" height="22" rx="4" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="726" y="106" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">98,0 $eq · 89 % · 167 llamadas</text>
+<text x="230" y="145" font-size="14" fill="#2b2a33" font-weight="400" text-anchor="end">Validación</text>
+<rect x="244" y="130" width="24.95" height="22" rx="4" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="280.95" y="146" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">5,2 $eq · 5 % · 36 llamadas</text>
+<text x="230" y="185" font-size="14" fill="#2b2a33" font-weight="400" text-anchor="end">Corrección</text>
+<rect x="244" y="170" width="15.4" height="22" rx="4" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="271.4" y="186" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">3,2 $eq · 3 % · 15 llamadas</text>
+<text x="230" y="225" font-size="14" fill="#2b2a33" font-weight="400" text-anchor="end">Refinado de la spec</text>
+<rect x="244" y="210" width="12.33" height="22" rx="4" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="268.33" y="226" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">2,6 $eq · 2 % · 22 llamadas</text>
+<text x="230" y="265" font-size="14" fill="#2b2a33" font-weight="400" text-anchor="end">Retrospectiva</text>
+<rect x="244" y="250" width="5.13" height="22" rx="4" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="261.13" y="266" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">1,1 $eq · 1 % · 35 llamadas</text>
+</svg>
