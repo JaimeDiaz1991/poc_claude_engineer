@@ -562,6 +562,23 @@ def test_atencion_agrupa_bloqueados_tallas_y_xl():
     assert [x["clave"] for x in a["xl"]] == ["A-3"] and a["total"] == 3
 
 
+def test_atencion_cuenta_cada_ticket_una_vez():
+    """ARQ-282: un ticket bloqueado y XL sale en sus dos grupos, pero suma un solo aviso."""
+    ts = oficina.parsear_tickets([
+        _it("A-1", labels=["bloqueado", "talla-xl"], comentarios=[("⛔ roto", "2026-12-03T10:00:00.000+0000")])])
+    a = oficina.atencion(ts)
+    assert len(a["bloqueados"]) == 1 and len(a["xl"]) == 1 and a["total"] == 1
+    # La lista «en espera» queda vacía en la página: el motivo no puede decir que están todos ahí.
+    assert oficina.cola_despachador(ts)["motivo"] == "Ningún ticket se puede coger ahora"
+
+
+def test_en_espera_no_repite_lo_que_ya_sale_en_atencion():
+    """ARQ-282: el contador y la lista usan la cola sin los tickets de Atención."""
+    h = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    assert "enEspera=c.esperando.filter(x=>!enAtencion.has(x.clave))" in h
+    assert "${enEspera.length} en espera" in h and '"Tickets en espera",enEspera.map(' in h
+
+
 def test_atencion_y_cola_ignoran_epicas_y_xl_divididas():
     """ARQ-223: el despachador nunca coge épicas (ARQ-174); una XL con «dividido» ya está partida."""
     ts = oficina.parsear_tickets([

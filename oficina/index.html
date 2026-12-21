@@ -342,8 +342,11 @@ function incidencia(x){
 }
 function paneles(){
  const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
+ // Lo que ya está en Atención no se repite como «en espera»
+ const enAtencion=new Set([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[])].map(x=>x.clave)),
+  enEspera=c.esperando.filter(x=>!enAtencion.has(x.clave));
  $("prevision").innerHTML=`<span>Próximo ticket</span><strong>${esc(c.siguiente||"Ninguno elegible")}</strong>
-  <a id="prevision-atencion" href="#atencion">${a.total} avisos</a><a id="prevision-cola" href="#cola">${c.esperando.length} en espera</a>
+  <a id="prevision-atencion" href="#atencion">${a.total} avisos</a><a id="prevision-cola" href="#cola">${enEspera.length} en espera</a>
   <span class="mut">${esc(c.motivo||"Previsión actual")}</span>`;
  $("atencion").innerHTML=`<h2 id="h-atencion">Necesita tu atención</h2>`+
   lista("bloqueos","Bloqueados",[...a.bloqueados].sort((a,b)=>falloCI(b.motivo||"")-falloCI(a.motivo||"")).map(incidencia))+
@@ -352,7 +355,7 @@ function paneles(){
   lista("humanos","PR a la espera de una persona",(a.humanos||[]).map(x=>`<li><b>${esc(x.clave)}</b> ${x.riesgo?`[riesgo ${esc(x.riesgo)}] `:""}${esc(x.resumen)}</li>`));
  $("cola").innerHTML=`<h2 id="h-cola">Cola del despachador</h2>`+(S.despachador.motor==="opencode"?"<p>El presupuesto de Claude no limita a opencode. Se mantienen los descansos por fallo.</p>":S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
   `<p>Siguiente: <strong style="font-size:1.25em">${esc(c.siguiente||"ninguno elegible")}</strong></p>`+
-  lista("esperas","Tickets en espera",c.esperando.map(x=>`<li><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+
+  lista("esperas","Tickets en espera",enEspera.map(x=>`<li><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+
   `<p class="mut" style="margin:0;font-size:12px">${esc(c.motivo||"Previsión con los datos actuales. Puede cambiar antes de la siguiente pasada.")}</p>`;
  document.title=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";
 }
