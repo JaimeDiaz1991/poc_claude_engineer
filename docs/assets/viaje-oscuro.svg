@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img" aria-labelledby="t d">
+<!-- GENERADO por scripts/documentacion.py: no lo edites a mano. -->
+<title id="t">El viaje de un ticket: ARQ-249, caso real</title>
+<desc id="d">El ticket sale de Jira, el despachador lo elige y el agente planifica, implementa y revisa. La validación falla, vuelve a implementar, se valida de nuevo, abre un PR con CI, lo fusiona una persona y se publica. Coste registrado: 1,11 $eq.</desc>
+<style>text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}@keyframes a1{0%{opacity:1}5.48%{opacity:1}6.51%{opacity:0}100%{opacity:0}}.a1{animation:a1 29.2s linear infinite}@keyframes a2{0%{opacity:0}7.36%{opacity:0}7.88%{opacity:1}14.73%{opacity:1}15.75%{opacity:0}100%{opacity:0}}.a2{animation:a2 29.2s linear infinite}@keyframes a3{0%{opacity:0}16.61%{opacity:0}17.12%{opacity:1}22.6%{opacity:1}23.63%{opacity:0}100%{opacity:0}}.a3{animation:a3 29.2s linear infinite}@keyframes a4{0%{opacity:0}24.49%{opacity:0}25%{opacity:1}31.16%{opacity:1}32.19%{opacity:0}51.54%{opacity:0}52.05%{opacity:1}59.59%{opacity:1}60.62%{opacity:0}100%{opacity:0}}.a4{animation:a4 29.2s linear infinite}@keyframes a5{0%{opacity:0}33.05%{opacity:0}33.56%{opacity:1}39.73%{opacity:1}40.75%{opacity:0}100%{opacity:0}}.a5{animation:a5 29.2s linear infinite}@keyframes a6{0%{opacity:0}41.61%{opacity:0}42.12%{opacity:1}49.66%{opacity:1}50.68%{opacity:0}61.47%{opacity:0}61.99%{opacity:1}68.84%{opacity:1}69.86%{opacity:0}100%{opacity:0}}.a6{animation:a6 29.2s linear infinite}@keyframes a7{0%{opacity:0}70.72%{opacity:0}71.23%{opacity:1}77.4%{opacity:1}78.42%{opacity:0}100%{opacity:0}}.a7{animation:a7 29.2s linear infinite}@keyframes a8{0%{opacity:0}79.28%{opacity:0}79.79%{opacity:1}86.64%{opacity:1}87.67%{opacity:0}100%{opacity:0}}.a8{animation:a8 29.2s linear infinite}@keyframes a9{0%{opacity:0}88.53%{opacity:0}89.04%{opacity:1}97.26%{opacity:1}98.29%{opacity:0}100%{opacity:0}}.a9{animation:a9 29.2s linear infinite}@keyframes a10{0%{transform:translate(112px,88px);opacity:1}5.48%{transform:translate(112px,88px);opacity:1}7.88%{transform:translate(296px,88px);opacity:1}14.73%{transform:translate(296px,88px);opacity:1}17.12%{transform:translate(480px,88px);opacity:1}22.6%{transform:translate(480px,88px);opacity:1}25%{transform:translate(664px,88px);opacity:1}31.16%{transform:translate(664px,88px);opacity:1}33.56%{transform:translate(848px,88px);opacity:1}39.73%{transform:translate(848px,88px);opacity:1}40.53%{transform:translate(878px,176px);opacity:1}41.32%{transform:translate(878px,246px);opacity:1}42.12%{transform:translate(848px,246px);opacity:1}49.66%{transform:translate(848px,246px);opacity:1}50.14%{transform:translate(808px,246px);opacity:1}50.62%{transform:translate(808px,211px);opacity:1}51.1%{transform:translate(664px,211px);opacity:1}51.58%{transform:translate(664px,176px);opacity:1}52.05%{transform:translate(664px,88px);opacity:1}59.59%{transform:translate(664px,88px);opacity:1}60.07%{transform:translate(664px,176px);opacity:1}60.55%{transform:translate(664px,211px);opacity:1}61.03%{transform:translate(808px,211px);opacity:1}61.51%{transform:translate(808px,246px);opacity:1}61.99%{transform:translate(848px,246px);opacity:1}68.84%{transform:translate(848px,246px);opacity:1}71.23%{transform:translate(664px,246px);opacity:1}77.4%{transform:translate(664px,246px);opacity:1}79.79%{transform:translate(480px,246px);opacity:1}86.64%{transform:translate(480px,246px);opacity:1}89.04%{transform:translate(296px,246px);opacity:1}97.26%{transform:translate(296px,246px);opacity:1}100%{transform:translate(296px,246px);opacity:0}}.a10{animation:a10 29.2s ease-in-out infinite}@keyframes a11{0%{opacity:0}100%{opacity:0}}.a11{animation:a11 29.2s linear infinite}@keyframes a12{0%{opacity:1}7.02%{opacity:1}7.88%{opacity:0}100%{opacity:0}}.a12{animation:a12 29.2s linear infinite}@keyframes a13{0%{opacity:0}7.88%{opacity:0}8.73%{opacity:1}16.27%{opacity:1}17.12%{opacity:0}100%{opacity:0}}.a13{animation:a13 29.2s linear infinite}@keyframes a14{0%{opacity:0}17.12%{opacity:0}17.98%{opacity:1}24.14%{opacity:1}25%{opacity:0}100%{opacity:0}}.a14{animation:a14 29.2s linear infinite}@keyframes a15{0%{opacity:0}25%{opacity:0}25.86%{opacity:1}32.71%{opacity:1}33.56%{opacity:0}100%{opacity:0}}.a15{animation:a15 29.2s linear infinite}@keyframes a16{0%{opacity:0}33.56%{opacity:0}34.42%{opacity:1}41.27%{opacity:1}42.12%{opacity:0}100%{opacity:0}}.a16{animation:a16 29.2s linear infinite}@keyframes a17{0%{opacity:0}42.12%{opacity:0}42.98%{opacity:1}51.2%{opacity:1}52.05%{opacity:0}100%{opacity:0}}.a17{animation:a17 29.2s linear infinite}@keyframes a18{0%{opacity:0}52.05%{opacity:0}52.91%{opacity:1}61.13%{opacity:1}61.99%{opacity:0}100%{opacity:0}}.a18{animation:a18 29.2s linear infinite}@keyframes a19{0%{opacity:0}61.99%{opacity:0}62.84%{opacity:1}70.38%{opacity:1}71.23%{opacity:0}100%{opacity:0}}.a19{animation:a19 29.2s linear infinite}@keyframes a20{0%{opacity:0}71.23%{opacity:0}72.09%{opacity:1}78.94%{opacity:1}79.79%{opacity:0}100%{opacity:0}}.a20{animation:a20 29.2s linear infinite}@keyframes a21{0%{opacity:0}79.79%{opacity:0}80.65%{opacity:1}88.18%{opacity:1}89.04%{opacity:0}100%{opacity:0}}.a21{animation:a21 29.2s linear infinite}@keyframes a22{0%{opacity:0}89.04%{opacity:0}89.9%{opacity:1}98.8%{opacity:1}99.66%{opacity:0}100%{opacity:0}}.a22{animation:a22 29.2s linear infinite}@keyframes a23{0%{transform:scaleX(0)}33.56%{transform:scaleX(0)}36.99%{transform:scaleX(1)}98.97%{transform:scaleX(1)}100%{transform:scaleX(0)}}.a23{animation:a23 29.2s linear infinite}@keyframes a24{0%{transform:scaleX(0)}42.12%{transform:scaleX(0)}45.55%{transform:scaleX(1)}98.97%{transform:scaleX(1)}100%{transform:scaleX(0)}}.a24{animation:a24 29.2s linear infinite}@keyframes a25{0%{transform:scaleX(0)}52.05%{transform:scaleX(0)}55.48%{transform:scaleX(1)}98.97%{transform:scaleX(1)}100%{transform:scaleX(0)}}.a25{animation:a25 29.2s linear infinite}@keyframes a26{0%{transform:scaleX(0)}61.99%{transform:scaleX(0)}65.41%{transform:scaleX(1)}98.97%{transform:scaleX(1)}100%{transform:scaleX(0)}}.a26{animation:a26 29.2s linear infinite}@keyframes a27{0%{opacity:1}34.42%{opacity:1}35.27%{opacity:0}100%{opacity:0}}.a27{animation:a27 29.2s linear infinite}@keyframes a28{0%{opacity:0}35.27%{opacity:0}36.13%{opacity:1}42.98%{opacity:1}43.84%{opacity:0}100%{opacity:0}}.a28{animation:a28 29.2s linear infinite}@keyframes a29{0%{opacity:0}43.84%{opacity:0}44.69%{opacity:1}52.91%{opacity:1}53.77%{opacity:0}100%{opacity:0}}.a29{animation:a29 29.2s linear infinite}@keyframes a30{0%{opacity:0}53.77%{opacity:0}54.62%{opacity:1}62.84%{opacity:1}63.7%{opacity:0}100%{opacity:0}}.a30{animation:a30 29.2s linear infinite}@keyframes a31{0%{opacity:0}63.7%{opacity:0}64.55%{opacity:1}99.14%{opacity:1}100%{opacity:0}}.a31{animation:a31 29.2s linear infinite}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<rect width="960" height="500" rx="14" fill="#1d1c22"/>
+<text x="32" y="42" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="start">El viaje de un ticket</text>
+<text x="32" y="63" font-size="13" fill="#b0adbb" font-weight="400" text-anchor="start">ARQ-249 · ejecución real · talla S · motor claude (sonnet)</text>
+<path d="M192 132L214 132" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M214 132L207 127.8L207 136.2z" fill="#8f8a9e"/>
+<path d="M376 132L398 132" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M398 132L391 127.8L391 136.2z" fill="#8f8a9e"/>
+<path d="M560 132L582 132" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M582 132L575 127.8L575 136.2z" fill="#8f8a9e"/>
+<path d="M744 132L766 132" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M766 132L759 127.8L759 136.2z" fill="#8f8a9e"/>
+<path d="M878 176L878 244" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M878 244L873.8 237L882.2 237z" fill="#8f8a9e"/>
+<path d="M768 290L746 290" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M746 290L753 294.2L753 285.8z" fill="#8f8a9e"/>
+<path d="M584 290L562 290" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M562 290L569 294.2L569 285.8z" fill="#8f8a9e"/>
+<path d="M400 290L378 290" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M378 290L385 294.2L385 285.8z" fill="#8f8a9e"/>
+<path d="M216 290L112 290L112 178" fill="none" stroke="#8f8a9e" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M112 178L116.2 185L107.8 185z" fill="#8f8a9e"/>
+<path d="M808 246L808 211L664 211L664 178" fill="none" stroke="#f27a7b" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M664 178L668.2 185L659.8 185z" fill="#f27a7b"/>
+<text x="736" y="203" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">✗ falla: corrige</text>
+<text x="886" y="215" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="start" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">valida</text>
+<text x="122" y="235" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="start" paint-order="stroke" stroke="#1d1c22" stroke-width="5" stroke-linejoin="round">cierra el ticket</text>
+<rect x="32" y="88" width="160" height="88" rx="4" fill="#2a2931" stroke="#a9a5b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="112" y="118" font-size="10.5" fill="#a9a5b8" font-weight="700" text-anchor="middle" letter-spacing=".8">1 · EXTERNO</text>
+<text x="112" y="137" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Ticket</text>
+<text x="112" y="154" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">Jira, con criterios</text>
+<rect x="216" y="88" width="160" height="88" rx="10" fill="#2a2931" stroke="#a5a0f5" stroke-width="1.5"/>
+<rect x="220" y="92" width="152" height="80" rx="7" fill="none" stroke="#a5a0f5" stroke-width="1"/>
+<text x="296" y="118" font-size="10.5" fill="#a5a0f5" font-weight="700" text-anchor="middle" letter-spacing=".8">2 · ORQUESTADOR</text>
+<text x="296" y="137" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Despachador</text>
+<text x="296" y="154" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">elige y reclama</text>
+<rect x="400" y="88" width="160" height="88" rx="33.85" fill="#2a2931" stroke="#5aa5f5" stroke-width="1.5"/>
+<text x="480" y="118" font-size="10.5" fill="#5aa5f5" font-weight="700" text-anchor="middle" letter-spacing=".8">3 · AGENTE</text>
+<text x="480" y="137" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Planifica</text>
+<text x="480" y="154" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">checkpoint 1</text>
+<rect x="584" y="88" width="160" height="88" rx="33.85" fill="#2a2931" stroke="#5aa5f5" stroke-width="1.5"/>
+<text x="664" y="118" font-size="10.5" fill="#5aa5f5" font-weight="700" text-anchor="middle" letter-spacing=".8">4 · AGENTE</text>
+<text x="664" y="137" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Implementa</text>
+<text x="664" y="154" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">código y tests</text>
+<rect x="768" y="88" width="160" height="88" rx="33.85" fill="#2a2931" stroke="#5aa5f5" stroke-width="1.5"/>
+<text x="848" y="118" font-size="10.5" fill="#5aa5f5" font-weight="700" text-anchor="middle" letter-spacing=".8">5 · AGENTE</text>
+<text x="848" y="137" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Revisa</text>
+<text x="848" y="154" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">contexto separado</text>
+<path d="M780 246H916L928 258V322L916 334H780L768 322V258z" fill="#2a2931" stroke="#2cc4a8" stroke-width="1.5"/>
+<text x="848" y="276" font-size="10.5" fill="#2cc4a8" font-weight="700" text-anchor="middle" letter-spacing=".8">6 · PUERTA</text>
+<text x="848" y="295" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Validación</text>
+<text x="848" y="312" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">criterios, copia limpia</text>
+<path d="M596 246H732L744 258V322L732 334H596L584 322V258z" fill="#2a2931" stroke="#2cc4a8" stroke-width="1.5"/>
+<text x="664" y="276" font-size="10.5" fill="#2cc4a8" font-weight="700" text-anchor="middle" letter-spacing=".8">7 · PUERTA</text>
+<text x="664" y="295" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">PR + CI</text>
+<text x="664" y="312" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">tests y revisión</text>
+<rect x="400" y="246" width="160" height="88" rx="33.85" fill="#2a2931" stroke="#ab9df5" stroke-width="1.5"/>
+<text x="480" y="276" font-size="10.5" fill="#ab9df5" font-weight="700" text-anchor="middle" letter-spacing=".8">8 · PERSONA</text>
+<text x="480" y="295" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Fusión</text>
+<text x="480" y="312" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">riesgo alto</text>
+<rect x="216" y="246" width="160" height="88" rx="4" fill="#2a2931" stroke="#a9a5b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="296" y="276" font-size="10.5" fill="#a9a5b8" font-weight="700" text-anchor="middle" letter-spacing=".8">9 · EXTERNO</text>
+<text x="296" y="295" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Publicación</text>
+<text x="296" y="312" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">release v1.90.0</text>
+<rect x="27" y="83" width="170" height="98" rx="16" fill="none" stroke="#a9a5b8" stroke-width="3" opacity="0" class="a1"/>
+<rect x="211" y="83" width="170" height="98" rx="16" fill="none" stroke="#a5a0f5" stroke-width="3" opacity="0" class="a2"/>
+<rect x="395" y="83" width="170" height="98" rx="16" fill="none" stroke="#5aa5f5" stroke-width="3" opacity="0" class="a3"/>
+<rect x="579" y="83" width="170" height="98" rx="16" fill="none" stroke="#5aa5f5" stroke-width="3" opacity="0" class="a4"/>
+<rect x="763" y="83" width="170" height="98" rx="16" fill="none" stroke="#5aa5f5" stroke-width="3" opacity="0" class="a5"/>
+<rect x="763" y="241" width="170" height="98" rx="16" fill="none" stroke="#2cc4a8" stroke-width="3" opacity="0" class="a6"/>
+<rect x="579" y="241" width="170" height="98" rx="16" fill="none" stroke="#2cc4a8" stroke-width="3" opacity="0" class="a7"/>
+<rect x="395" y="241" width="170" height="98" rx="16" fill="none" stroke="#ab9df5" stroke-width="3" opacity="0" class="a8"/>
+<rect x="211" y="241" width="170" height="98" rx="16" fill="none" stroke="#a9a5b8" stroke-width="3" opacity="0" class="a9"/>
+<g opacity="0" class="a10"><circle r="11" fill="#1d1c22" stroke="#a5a0f5" stroke-width="3"/><path d="M-4 -3h8M-4 0h8M-4 3h5" stroke="#a5a0f5" stroke-width="1.5"/></g>
+<rect x="32" y="366" width="896" height="108" rx="10" fill="#24232a" stroke="#4a4756" stroke-width="1"/>
+<text x="52" y="396" font-size="14.5" fill="#ecebf0" font-weight="600" text-anchor="start" class="a11">4 llamadas al motor · una validación fallida y corregida · la revisión del PR en GitHub no está incluida</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a12">1 · Una persona escribe la necesidad con criterios de aceptación</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a13">2 · El despachador la elige: cabe en el presupuesto (tope 1,10 $eq)</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a14">3 · El agente fija un plan y lo guarda como checkpoint</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a15">4 · Implementa con tests en un worktree aislado</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a16">5 · Un revisor con contexto separado aprueba: 0,57 $eq en 5 min</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a17">6 · Un validador independiente comprueba los criterios… y uno falla</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a18">4 · Vuelve al agente solo con los escenarios fallidos</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a19">6 · Segunda validación: todos los escenarios pasan</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a20">7 · Pull request: CI y revisión externa</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a21">8 · Toca el motor, así que el riesgo es alto: fusiona una persona</text>
+<text x="52" y="396" font-size="15.5" fill="#ecebf0" font-weight="600" text-anchor="start" opacity="0" class="a22">9 · Publicado en v1.90.0 y ticket cerrado</text>
+<rect x="52" y="412" width="700" height="14" rx="3" fill="#2a2931" stroke="#4a4756" stroke-width="1"/>
+<rect x="53" y="413" width="354.43" height="12" rx="2" fill="#5aa5f5" stroke="none" stroke-width="1.5" class="a23" style="transform-box:fill-box;transform-origin:left"/>
+<text x="230.21" y="444" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle">Construcción</text>
+<text x="230.21" y="460" font-size="12" fill="#ecebf0" font-weight="600" text-anchor="middle" class="m">0,57</text>
+<rect x="409.43" y="413" width="103.22" height="12" rx="2" fill="#2cc4a8" stroke="none" stroke-width="1.5" class="a24" style="transform-box:fill-box;transform-origin:left"/>
+<text x="461.04" y="444" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle">Validación 1</text>
+<text x="461.04" y="460" font-size="12" fill="#ecebf0" font-weight="600" text-anchor="middle" class="m">0,17</text>
+<rect x="514.65" y="413" width="141.84" height="12" rx="2" fill="#5aa5f5" stroke="none" stroke-width="1.5" class="a25" style="transform-box:fill-box;transform-origin:left"/>
+<text x="585.57" y="444" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle">Corrección</text>
+<text x="585.57" y="460" font-size="12" fill="#ecebf0" font-weight="600" text-anchor="middle" class="m">0,23</text>
+<rect x="658.49" y="413" width="92.51" height="12" rx="2" fill="#2cc4a8" stroke="none" stroke-width="1.5" class="a26" style="transform-box:fill-box;transform-origin:left"/>
+<text x="704.75" y="444" font-size="12" fill="#b0adbb" font-weight="400" text-anchor="middle">Validación 2</text>
+<text x="704.75" y="460" font-size="12" fill="#ecebf0" font-weight="600" text-anchor="middle" class="m">0,15</text>
+<text x="906" y="411" font-size="10.5" fill="#b0adbb" font-weight="700" text-anchor="end" letter-spacing=".6">COSTE ACUMULADO</text>
+<text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" opacity="0" class="a27" x="906" y="436" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="end">0,00 $eq</text>
+<text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" opacity="0" class="a28" x="906" y="436" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="end">0,57 $eq</text>
+<text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" opacity="0" class="a29" x="906" y="436" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="end">0,73 $eq</text>
+<text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" opacity="0" class="a30" x="906" y="436" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="end">0,96 $eq</text>
+<text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" opacity="0" class="a31" x="906" y="436" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="end">1,11 $eq</text>
+<g class="a11">
+<text x="906" y="436" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="end" class="m">1,11 $eq</text>
+</g>
+<text x="906" y="458" font-size="11.5" fill="#b0adbb" font-weight="400" text-anchor="end">cuota, no factura</text>
+</svg>

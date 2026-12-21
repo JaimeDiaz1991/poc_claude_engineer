@@ -1,0 +1,146 @@
+{
+  "nota": "Instantánea agregada de logs/consumo.jsonl. Se refresca con: python3 scripts/documentacion.py consumo",
+  "desde": "2026-12-05",
+  "hasta": "2026-12-21",
+  "registros": 300,
+  "limites_de_uso": 3,
+  "claude": {
+    "fases": [
+      {
+        "nombre": "Construcción",
+        "llamadas": 167,
+        "coste": 97.97
+      },
+      {
+        "nombre": "Validación",
+        "llamadas": 36,
+        "coste": 5.2
+      },
+      {
+        "nombre": "Corrección",
+        "llamadas": 15,
+        "coste": 3.21
+      },
+      {
+        "nombre": "Refinado de la spec",
+        "llamadas": 22,
+        "coste": 2.57
+      },
+      {
+        "nombre": "Retrospectiva",
+        "llamadas": 35,
+        "coste": 1.07
+      }
+    ],
+    "tallas": [
+      {
+        "talla": "XS",
+        "n": 34,
+        "ok": 24,
+        "p25": 0.16,
+        "mediana": 0.25,
+        "p75": 0.34,
+        "coste_total": 8.64,
+        "coste_fallido": 2.1,
+        "minutos": 1.6
+      },
+      {
+        "talla": "S",
+        "n": 41,
+        "ok": 29,
+        "p25": 0.23,
+        "mediana": 0.4,
+        "p75": 0.49,
+        "coste_total": 15.71,
+        "coste_fallido": 3.92,
+        "minutos": 2.4
+      },
+      {
+        "talla": "M",
+        "n": 49,
+        "ok": 28,
+        "p25": 0.62,
+        "mediana": 0.97,
+        "p75": 1.18,
+        "coste_total": 43.56,
+        "coste_fallido": 18.32,
+        "minutos": 5.5
+      }
+    ],
+    "tokens": {
+      "llamadas": 167,
+      "entrada": 113530,
+      "salida": 2496846,
+      "cache_lectura": 126439005,
+      "cache_creacion": 13725934
+    }
+  },
+  "otros_motores": [
+    {
+      "motor": "codex",
+      "llamadas": 4,
+      "coste": 0.035
+    },
+    {
+      "motor": "opencode",
+      "llamadas": 21,
+      "coste": 0
+    }
+  ],
+  "caso": {
+    "clave": "ARQ-249",
+    "talla": "S",
+    "motor": "claude",
+    "modelo": "sonnet",
+    "tope": 1.1,
+    "version": "v1.90.0",
+    "pasos": [
+      {
+        "id": "construccion",
+        "tipo": "construccion",
+        "etiqueta": "Construcción",
+        "coste": 0.5657,
+        "minutos": 5.1,
+        "tokens": {
+          "entrada": 44,
+          "salida": 17682,
+          "cache_lectura": 1036417,
+          "cache_creacion": 79464
+        },
+        "resultado": "ok"
+      },
+      {
+        "id": "validacion",
+        "tipo": "validacion",
+        "etiqueta": "Validación 1",
+        "coste": 0.167,
+        "minutos": null,
+        "tokens": null,
+        "resultado": "fallo"
+      },
+      {
+        "id": "correccion",
+        "tipo": "correccion",
+        "etiqueta": "Corrección",
+        "coste": 0.2283,
+        "minutos": 1.4,
+        "tokens": {
+          "entrada": 18,
+          "salida": 4967,
+          "cache_lectura": 320223,
+          "cache_creacion": 36647
+        },
+        "resultado": "ok"
+      },
+      {
+        "id": "validacion-2",
+        "tipo": "validacion",
+        "etiqueta": "Validación 2",
+        "coste": 0.15,
+        "minutos": null,
+        "tokens": null,
+        "resultado": "ok"
+      }
+    ]
+  }
+}

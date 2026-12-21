@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img" aria-labelledby="t d">
+<!-- GENERADO por scripts/documentacion.py: no lo edites a mano. -->
+<title id="t">El viaje de un ticket: ARQ-249, caso real</title>
+<desc id="d">El ticket sale de Jira, el despachador lo elige y el agente planifica, implementa y revisa. La validación falla, vuelve a implementar, se valida de nuevo, abre un PR con CI, lo fusiona una persona y se publica. Coste registrado: 1,11 $eq.</desc>
+<style>text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}</style>
+<rect width="960" height="500" rx="14" fill="#faf8f3"/>
+<text x="32" y="42" font-size="21" fill="#2b2a33" font-weight="700" text-anchor="start">El viaje de un ticket</text>
+<text x="32" y="63" font-size="13" fill="#5f5c69" font-weight="400" text-anchor="start">ARQ-249 · ejecución real · talla S · motor claude (sonnet)</text>
+<path d="M192 132L214 132" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M214 132L207 127.8L207 136.2z" fill="#8b8699"/>
+<path d="M376 132L398 132" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M398 132L391 127.8L391 136.2z" fill="#8b8699"/>
+<path d="M560 132L582 132" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M582 132L575 127.8L575 136.2z" fill="#8b8699"/>
+<path d="M744 132L766 132" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M766 132L759 127.8L759 136.2z" fill="#8b8699"/>
+<path d="M878 176L878 244" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M878 244L873.8 237L882.2 237z" fill="#8b8699"/>
+<path d="M768 290L746 290" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M746 290L753 294.2L753 285.8z" fill="#8b8699"/>
+<path d="M584 290L562 290" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M562 290L569 294.2L569 285.8z" fill="#8b8699"/>
+<path d="M400 290L378 290" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round"/>
+<path d="M378 290L385 294.2L385 285.8z" fill="#8b8699"/>
+<path d="M216 290L112 290L112 178" fill="none" stroke="#8b8699" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M112 178L116.2 185L107.8 185z" fill="#8b8699"/>
+<path d="M808 246L808 211L664 211L664 178" fill="none" stroke="#c22f30" stroke-width="2" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M664 178L668.2 185L659.8 185z" fill="#c22f30"/>
+<text x="736" y="203" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="#faf8f3" stroke-width="5" stroke-linejoin="round">✗ falla: corrige</text>
+<text x="886" y="215" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="start" paint-order="stroke" stroke="#faf8f3" stroke-width="5" stroke-linejoin="round">valida</text>
+<text x="122" y="235" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="start" paint-order="stroke" stroke="#faf8f3" stroke-width="5" stroke-linejoin="round">cierra el ticket</text>
+<rect x="32" y="88" width="160" height="88" rx="4" fill="#ffffff" stroke="#6b6878" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="112" y="118" font-size="10.5" fill="#6b6878" font-weight="700" text-anchor="middle" letter-spacing=".8">1 · EXTERNO</text>
+<text x="112" y="137" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Ticket</text>
+<text x="112" y="154" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">Jira, con criterios</text>
+<rect x="216" y="88" width="160" height="88" rx="10" fill="#ffffff" stroke="#4b44a8" stroke-width="1.5"/>
+<rect x="220" y="92" width="152" height="80" rx="7" fill="none" stroke="#4b44a8" stroke-width="1"/>
+<text x="296" y="118" font-size="10.5" fill="#4b44a8" font-weight="700" text-anchor="middle" letter-spacing=".8">2 · ORQUESTADOR</text>
+<text x="296" y="137" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Despachador</text>
+<text x="296" y="154" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">elige y reclama</text>
+<rect x="400" y="88" width="160" height="88" rx="33.85" fill="#ffffff" stroke="#1c68c4" stroke-width="1.5"/>
+<text x="480" y="118" font-size="10.5" fill="#1c68c4" font-weight="700" text-anchor="middle" letter-spacing=".8">3 · AGENTE</text>
+<text x="480" y="137" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Planifica</text>
+<text x="480" y="154" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">checkpoint 1</text>
+<rect x="584" y="88" width="160" height="88" rx="33.85" fill="#ffffff" stroke="#1c68c4" stroke-width="1.5"/>
+<text x="664" y="118" font-size="10.5" fill="#1c68c4" font-weight="700" text-anchor="middle" letter-spacing=".8">4 · AGENTE</text>
+<text x="664" y="137" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Implementa</text>
+<text x="664" y="154" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">código y tests</text>
+<rect x="768" y="88" width="160" height="88" rx="33.85" fill="#ffffff" stroke="#1c68c4" stroke-width="1.5"/>
+<text x="848" y="118" font-size="10.5" fill="#1c68c4" font-weight="700" text-anchor="middle" letter-spacing=".8">5 · AGENTE</text>
+<text x="848" y="137" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Revisa</text>
+<text x="848" y="154" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">contexto separado</text>
+<path d="M780 246H916L928 258V322L916 334H780L768 322V258z" fill="#ffffff" stroke="#006e5a" stroke-width="1.5"/>
+<text x="848" y="276" font-size="10.5" fill="#006e5a" font-weight="700" text-anchor="middle" letter-spacing=".8">6 · PUERTA</text>
+<text x="848" y="295" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Validación</text>
+<text x="848" y="312" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">criterios, copia limpia</text>
+<path d="M596 246H732L744 258V322L732 334H596L584 322V258z" fill="#ffffff" stroke="#006e5a" stroke-width="1.5"/>
+<text x="664" y="276" font-size="10.5" fill="#006e5a" font-weight="700" text-anchor="middle" letter-spacing=".8">7 · PUERTA</text>
+<text x="664" y="295" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">PR + CI</text>
+<text x="664" y="312" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">tests y revisión</text>
+<rect x="400" y="246" width="160" height="88" rx="33.85" fill="#ffffff" stroke="#6a4ce2" stroke-width="1.5"/>
+<text x="480" y="276" font-size="10.5" fill="#6a4ce2" font-weight="700" text-anchor="middle" letter-spacing=".8">8 · PERSONA</text>
+<text x="480" y="295" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Fusión</text>
+<text x="480" y="312" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">riesgo alto</text>
+<rect x="216" y="246" width="160" height="88" rx="4" fill="#ffffff" stroke="#6b6878" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="296" y="276" font-size="10.5" fill="#6b6878" font-weight="700" text-anchor="middle" letter-spacing=".8">9 · EXTERNO</text>
+<text x="296" y="295" font-size="15" fill="#2b2a33" font-weight="650" text-anchor="middle">Publicación</text>
+<text x="296" y="312" font-size="12.5" fill="#5f5c69" font-weight="400" text-anchor="middle">release v1.90.0</text>
+<rect x="32" y="366" width="896" height="108" rx="10" fill="#f1ede3" stroke="#d9d3c4" stroke-width="1"/>
+<text x="52" y="396" font-size="14.5" fill="#2b2a33" font-weight="600" text-anchor="start">4 llamadas al motor · una validación fallida y corregida · la revisión del PR en GitHub no está incluida</text>
+<rect x="52" y="412" width="700" height="14" rx="3" fill="#ffffff" stroke="#d9d3c4" stroke-width="1"/>
+<rect x="53" y="413" width="354.43" height="12" rx="2" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="230.21" y="444" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="middle">Construcción</text>
+<text x="230.21" y="460" font-size="12" fill="#2b2a33" font-weight="600" text-anchor="middle" class="m">0,57</text>
+<rect x="409.43" y="413" width="103.22" height="12" rx="2" fill="#006e5a" stroke="none" stroke-width="1.5"/>
+<text x="461.04" y="444" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="middle">Validación 1</text>
+<text x="461.04" y="460" font-size="12" fill="#2b2a33" font-weight="600" text-anchor="middle" class="m">0,17</text>
+<rect x="514.65" y="413" width="141.84" height="12" rx="2" fill="#1c68c4" stroke="none" stroke-width="1.5"/>
+<text x="585.57" y="444" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="middle">Corrección</text>
+<text x="585.57" y="460" font-size="12" fill="#2b2a33" font-weight="600" text-anchor="middle" class="m">0,23</text>
+<rect x="658.49" y="413" width="92.51" height="12" rx="2" fill="#006e5a" stroke="none" stroke-width="1.5"/>
+<text x="704.75" y="444" font-size="12" fill="#5f5c69" font-weight="400" text-anchor="middle">Validación 2</text>
+<text x="704.75" y="460" font-size="12" fill="#2b2a33" font-weight="600" text-anchor="middle" class="m">0,15</text>
+<text x="906" y="411" font-size="10.5" fill="#5f5c69" font-weight="700" text-anchor="end" letter-spacing=".6">COSTE ACUMULADO</text>
+<text x="906" y="436" font-size="21" fill="#2b2a33" font-weight="700" text-anchor="end" class="m">1,11 $eq</text>
+<text x="906" y="458" font-size="11.5" fill="#5f5c69" font-weight="400" text-anchor="end">cuota, no factura</text>
+</svg>

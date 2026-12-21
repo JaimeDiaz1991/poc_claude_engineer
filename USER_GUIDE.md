@@ -1,10 +1,10 @@
 # Guía de usuario y contribución
 
-Para quien llega nuevo al proyecto. Resume cómo se trabaja; el detalle está en [README.md](README.md) (referencia completa) y [CLAUDE.md](CLAUDE.md) (reglas que siguen los agentes).
+Para quien llega nuevo al proyecto. Resume cómo se trabaja; el detalle está en el [mapa de documentación](docs/README.md) y en [CLAUDE.md](CLAUDE.md) (reglas que siguen los agentes).
 
 ## Qué es este proyecto
 
-Un laboratorio para aprender desarrollo de software agéntico con Claude Code. Como producto de prueba incluye un conversor de temperaturas: biblioteca Python (`src/`) y PWA estática (`web/`).
+Un laboratorio para aprender desarrollo de software agéntico con Claude Code. Como producto de prueba incluye un conversor de temperaturas en `examples/conversor-temperaturas/`: biblioteca Python (`src/`) y PWA estática (`web/`).
 
 Todo trabajo sale de un ticket del proyecto Jira `ARQ`. Si no tienes acceso a ese Jira, puedes usar la biblioteca, la web y los tests, y proponer cambios con un PR. Las partes que usan Jira o el despachador necesitan sus propias credenciales y configuración (ver [docs/config-proyecto.md](docs/config-proyecto.md)).
 
@@ -14,19 +14,20 @@ Necesitas Python 3.11 o superior (lo exige el despachador), Node 22 o superior y
 
 ```bash
 python3 -m pip install -r requirements-dev.txt    # pytest
-python3 -m pytest -q                              # tests de Python
-npm test                                          # tests de JavaScript
+python3 -m pytest -q                              # tests del motor
+
+cd examples/conversor-temperaturas                # el ejemplo es un proyecto aparte
+python3 -m pytest -q && npm test                  # sus tests de Python y JavaScript
 python3 -m http.server 8000 --directory web       # la web en http://localhost:8000/
 ```
 
 | Ruta | Contenido |
 |---|---|
-| `scripts/`, `tests/` | Motor (despachador) y sus tests |
+| `scripts/`, `tests/` | Motor (despachador), utilidades y sus tests |
 | `examples/conversor-temperaturas/` | Ejemplo: conversor (Python, PWA y sus tests) |
-| `scripts/` | Despachador y utilidades |
 | `config/` | Configuración del despachador y del proyecto |
 | `.claude/` | Subagentes y skills |
-| `notas/`, `docs/` | Planes de los agentes y documentación |
+| `docs/`, `notas/` | [Documentación](docs/README.md) y notas de trabajo |
 
 ## Los agentes
 
@@ -34,7 +35,7 @@ La sesión principal de Claude Code (el orquestador) coordina:
 
 | Agente | Qué hace |
 |---|---|
-| `planificador` | Convierte el ticket en un plan (`notas/plan.md`) |
+| `planificador` | Convierte el ticket en un plan, que el orquestador pasa a los demás |
 | `programador` | Implementa, con tests primero |
 | `revisor` | Revisa sin haber visto la implementación y da un veredicto |
 
@@ -64,9 +65,10 @@ Para trabajar un ticket a mano. Si vas a hacerlo sobre un ticket pendiente, **po
 1. Reclama el ticket y crea un worktree con su rama.
 2. Lanza los agentes con `scripts/prompt-agente.md`, sin esperar aprobaciones.
 3. Verifica los tests y sube `VERSION` (error: parche; el resto: menor).
-4. Abre el PR, que se fusiona cuando pasan los checks requeridos (entre ellos `tests`). Nunca fusiona a ciegas.
-5. Publica (en este repo, con `.github/workflows/publicar.yml`: tests, despliegue y release `vX.Y.Z`).
-6. Anota la versión en Jira y cierra el ticket.
+4. Un validador independiente comprueba los criterios de aceptación.
+5. Abre el PR y clasifica su riesgo. Si es bajo puede fusionarse solo cuando pasan los checks requeridos (entre ellos `tests`); si es alto, espera a una persona. Nunca fusiona a ciegas.
+6. Publica (en este repo, con `.github/workflows/publicar.yml`: tests, despliegue y release `vX.Y.Z`).
+7. Anota la versión en Jira y cierra el ticket.
 
 **Si algo falla:**
 
@@ -113,11 +115,12 @@ Cada ticket necesita una etiqueta de talla. La talla fija el coste estimado, el 
 
 - Parte de un ticket y trabaja en una rama propia. Los commits empiezan por `ARQ-N: `. Sin acceso a Jira, explica el cambio en el PR.
 - Todo entra en `main` por PR con el check `tests` en verde; no hay push directo.
-- Acompaña los cambios de código con tests y ejecuta `pytest` y `npm test` antes de abrir el PR.
+- Acompaña los cambios de código con tests y ejecuta `pytest` (y `npm test` en los ejemplos) antes de abrir el PR.
 - Si cambias algo en `web/`, sube la versión de `web/sw.js` y ejecuta `npm run sellar-sw` (desde `examples/conversor-temperaturas/`).
 - El archivo `VERSION` lo actualiza el despachador en sus tickets.
 - El repo es público: nada de correos, credenciales, datos personales ni rutas de tu equipo.
 - Las ideas nuevas (herramientas, skills, modelos) se prueban primero con una PoC: [docs/laboratorio-innovacion.md](docs/laboratorio-innovacion.md).
-- Las skills de terceros tienen reglas propias: ver «Skills de terceros» en el [README](README.md).
+- Las skills de terceros tienen reglas propias: ver [docs/skills.md](docs/skills.md).
+- Actualiza la documentación en el mismo PR: `python3 scripts/documentacion.py impacto` te dice cuál ([cómo](docs/documentacion-viva.md)).
 
 Más diagramas del flujo en [docs/flujo-de-trabajo.md](docs/flujo-de-trabajo.md).

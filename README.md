@@ -1,69 +1,125 @@
-# Laboratorio de agentes
+<h1 align="center">Laboratorio de agentes</h1>
 
-Motor de desarrollo de software agéntico con Claude Code: los tickets de Jira se convierten en pull requests
-probados, revisados y publicados. Sirve también para aprender cómo se monta un flujo así.
+<p align="center">
+  <strong>Una factoría de software agéntica: entra un ticket de Jira, sale una versión publicada.</strong><br>
+  Planificada, programada, revisada y validada por agentes de IA, con puertas que ningún agente puede saltarse.
+</p>
 
-## Flujo
+<p align="center">
+  <a href="https://github.com/JaimeDiaz1991/poc_claude_engineer/actions/workflows/ci.yml"><img alt="Estado de los tests en main" src="https://github.com/JaimeDiaz1991/poc_claude_engineer/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/JaimeDiaz1991/poc_claude_engineer/releases"><img alt="Última versión publicada" src="https://img.shields.io/github/v/release/JaimeDiaz1991/poc_claude_engineer?label=versi%C3%B3n&color=4b44a8"></a>
+</p>
 
-```
-ticket en Jira → plan → implementación con tests → revisión → PR → CI (`tests`) → fusión → publicación → ticket cerrado
-```
+<p align="center">
+  <a href="#en-60-segundos">En 60 segundos</a> ·
+  <a href="#arquitectura">Arquitectura</a> ·
+  <a href="#motores">Motores</a> ·
+  <a href="#cuánto-cuesta">Coste</a> ·
+  <a href="#inicio-rápido">Inicio rápido</a> ·
+  <a href="docs/README.md">Documentación</a>
+</p>
 
-Hay dos modos: **autónomo** (el despachador coge los tickets pendientes) e **interactivo** (la sesión de Claude Code
-orquesta a `planificador`, `programador` y `revisor`, con tu visto bueno al plan).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/viaje-oscuro.svg">
+  <img alt="Animación: el ticket ARQ-249 pasa por despachador, plan, implementación y revisión; la validación falla, se corrige, y acaba en PR, fusión por una persona y publicación. Coste acumulado: 1,11 $eq." src="docs/assets/viaje-claro.svg" width="100%">
+</picture>
+
+<p align="center"><sub>
+  Ejecución real, no una maqueta: <a href="docs/ejemplos/ARQ-249.md">así fue ARQ-249, paso a paso</a> ·
+  <a href="docs/assets/viaje-estatico-claro.svg">versión estática</a>
+</sub></p>
+
+## En 60 segundos
+
+| Pregunta | Respuesta |
+|---|---|
+| **Qué problema resuelve** | Convertir una petición en software probado exige muchos pasos repetitivos. La factoría los hace sola y deja rastro de cada uno. |
+| **Qué pones tú** | Un ticket que diga qué quieres y cómo se sabrá que está bien. |
+| **Qué hace la IA** | Planifica, escribe el código y sus tests, y revisa. Otro agente que no ha visto ese trabajo comprueba el resultado contra lo que pediste. |
+| **Qué hace un programa normal** | Elegir el ticket, controlar el gasto, ejecutar los tests, fusionar y publicar. Esas decisiones no se le dejan a la IA. |
+| **Cuándo intervienes** | Al pedir, y cuando el cambio es delicado: los de riesgo alto [los fusiona una persona](FACTORY_RULES.md#puerta-de-revisión-por-riesgo). |
+| **Qué obtienes** | Un pull request con sus tests y, al fusionarse, una versión publicada. El ticket se cierra solo, salvo que lo haya fusionado una persona. |
+
+## Arquitectura
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arquitectura-oscuro.svg">
+  <img alt="Arquitectura: Jira alimenta la selección del núcleo, que llama a Claude, opencode o Codex mediante un contrato común; el código vive en el repo del producto, pasa validación, PR con CI y puerta de riesgo, y se publica." src="docs/assets/arquitectura-claro.svg" width="100%">
+</picture>
+
+Tres ideas sostienen el diseño:
+
+- **El orquestador es determinista.** [`despachador.py`](scripts/despachador.py) decide y publica; el modelo solo trabaja dentro de un worktree, sin los tokens de Jira, GitHub ni Cloudflare en su entorno.
+- **Quien construye no se aprueba.** Un validador independiente prueba los criterios de aceptación sobre una copia limpia, sin ver el plan ni el historial. La vía automática de opencode [aún no tiene esta puerta ni la de riesgo](docs/arquitectura/motores-y-recuperacion.md#límites-conocidos).
+- **El motor es una pieza.** Claude, opencode y Codex cumplen el [mismo contrato](docs/arquitectura/motores-y-recuperacion.md).
+
+Para profundizar: [componentes y fronteras](docs/arquitectura/README.md) · [agentes y contexto](docs/arquitectura/agentes-y-contexto.md) · [motores y recuperación](docs/arquitectura/motores-y-recuperacion.md) · [cómo extenderla](docs/arquitectura/extender.md)
+
+## Motores
+
+| Motor | Estado | Dónde corre | Para qué se usa |
+|---|---|---|---|
+| **Claude Code** | Implementado, por defecto | Suscripción | Todas las tallas |
+| **opencode + Ollama** | Implementado | Tu máquina, sin cuota | Tallas XS y S |
+| **Codex** | Experimental, elección explícita | Suscripción | Tope propio de 0,30 $ por ejecución |
+
+Si Claude agota su cuota, el ticket **vuelve a la cola y, si el agente estaba a medias, se retoma tras el reinicio desde la última fase confirmada**. Solo cambia de motor a medias si una persona lo ha marcado para ello; **no hay un relevo general entre los tres motores**: [qué ocurre exactamente](docs/arquitectura/motores-y-recuperacion.md#cuando-se-agota-la-cuota).
+
+## Cuánto cuesta
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/coste-tallas-oscuro.svg">
+  <img alt="Coste por ejecución según la talla del ticket, con mediana, mitad central y tope. Los valores están en la tabla de docs/costes.md." src="docs/assets/coste-tallas-claro.svg" width="100%">
+</picture>
+
+Datos del propio laboratorio, fallos incluidos. **`$eq` mide cuánta cuota de la suscripción consume una ejecución; no es una factura.** Cada ticket lleva una talla que fija su tope, y hay límites por día, por ventana de 5 horas y por semana. [En qué se va el gasto y cómo reducirlo](docs/costes.md).
 
 ## Inicio rápido
 
-Necesitas Python >= 3.11, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/jira-cli) y Claude Code, ya autenticados.
+Necesitas Python 3.11 o superior, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/jira-cli) y Claude Code, ya autenticados.
 
-1. Clona el repo y entra en él: `pip install -r requirements-dev.txt`.
-2. Configura tu repo y tu proyecto de Jira:
-   ```sh
-   python3 scripts/init-proyecto.py --sitio https://tu-sitio.atlassian.net --clave ABC --repo ../mi-repo \
-     --reemplazar --publicacion ninguna --test "python3 -m pytest -q"   # o cloudflare | script
-   ```
-3. Haz los pasos manuales que imprime (transiciones, plantillas en `main`, secretos, ruleset).
-4. Crea un ticket con su talla (sin ella no se despacha): `jira issue create --no-input -tTask -p ABC -l talla-xs -s "<resumen>" -b "<descripción>"`
-   y comprueba: `python3 scripts/doctor.py --clave ABC`.
-5. Lánzalo: `python3 scripts/despachador.py` (cada 10 min en macOS con `scripts/despachador-control.sh`),
-   o abre `claude` y pide que trabaje el ticket.
+```sh
+git clone https://github.com/JaimeDiaz1991/poc_claude_engineer.git && cd poc_claude_engineer
+python3 -m pip install -r requirements-dev.txt
 
-El despachador admite un tope diario de 12 tickets (con límites opcionales por proyecto), pesos de selección ARQ/BOLO 1:1 y reintentos crecientes solo para `git fetch` transitorio (30 s, 2 min, 8 min). Cambia el intervalo local con `./scripts/despachador-control.sh intervalo 15`; el valor inicial es 10 minutos.
+# 1. Conecta tu Jira y tu repo (no sobrescribe nada; imprime los pasos manuales que falten)
+python3 scripts/init-proyecto.py --sitio https://tu-sitio.atlassian.net --clave ABC --repo ../mi-repo \
+  --reemplazar --publicacion ninguna --test "python3 -m pytest -q"
 
-`init-proyecto.py` añade el proyecto a `config/proyecto.json` (con `--reemplazar` descarta los ya configurados),
-copia las plantillas sin sobrescribir nada e imprime los pasos. `doctor.py` es de solo lectura.
-La prueba de humo recorre ese camino (init → doctor → ticket → PR → publicación) con un repo git real y
-Jira, GitHub y el agente simulados: `python3 -m pytest -q tests/test_humo_producto.py`.
-Para un proyecto que ya funciona, sigue [docs/adoptar-en-un-proyecto.md](docs/adoptar-en-un-proyecto.md).
+# 2. Comprueba qué falta (solo lectura)
+python3 scripts/doctor.py --clave ABC
 
-## Referencia de `config/proyecto.json`
+# 3. Crea un ticket con talla y criterios de aceptación
+jira issue create --no-input -tTask -p ABC -l talla-xs -s "Mi primer ticket" \
+  -b "HECHO CUANDO: el README explica cómo ejecutar los tests"
 
-| Campo | Para qué |
-|---|---|
-| `jira.sitio`, `jira.board` | Sitio de Jira y tablero del proyecto principal (obligatorios) |
-| `proyectos[].clave`, `.repo` | Clave en Jira y ruta del repo (obligatorios; el primero es el principal) |
-| `proyectos[].tests` | Comandos que verifica el despachador |
-| `proyectos[].publicacion` | `auto`, `ninguna`, `cloudflare`, `script`, `actions` o `deploy-ci` |
-| `proyectos[].cloudflare` | Worker, directorio, carpeta y nombres de los secretos |
-| `proyectos[].bloques` | Bloques opcionales del prompt del agente |
-| `proyectos[].web`, `.en_actions` | URL publicada; si lo atiende el despachador en GitHub Actions |
+# 4. Mira qué haría y, si te convence, lánzalo
+python3 scripts/despachador.py --simular
+python3 scripts/despachador.py
+```
 
-Detalle completo y plantilla del prompt: [docs/config-proyecto.md](docs/config-proyecto.md).
+¿Tu repo ya tiene CI y despliegue? Sigue [Adoptar en un proyecto existente](docs/adoptar-en-un-proyecto.md). Para que trabaje solo cada 10 minutos en macOS: `./scripts/despachador-control.sh encender`.
+
+¿Sin Jira? Ensaya el recorrido completo con Jira, GitHub y el agente simulados: `python3 -m pytest -q tests/test_humo_producto.py`.
+
+## Configuración
+
+| Fichero | Qué decides ahí | Referencia |
+|---|---|---|
+| [`config/proyecto.json`](config/proyecto.json) | Jira, repos, tests, publicación y autonomía | [Contrato de proyecto](docs/config-proyecto.md) |
+| [`config/despachador.json`](config/despachador.json) | Plan, presupuestos, franjas, modelo y ajustes por talla | [Ritmo y presupuesto](docs/ritmo-y-presupuesto.md) |
+| [`MISSION.md`](MISSION.md) · [`FACTORY_RULES.md`](FACTORY_RULES.md) | Qué se construye y qué no puede hacer un agente solo | [Reglas](FACTORY_RULES.md) |
 
 ## Documentación
 
-| Documento | Contenido |
+| Quiero… | Empieza por |
 |---|---|
-| [Guía de usuario y contribución](USER_GUIDE.md) | Primeros pasos, agentes, flujos y cómo contribuir |
-| [Flujo de trabajo](docs/flujo-de-trabajo.md) | Diagramas del recorrido completo |
-| [Buenas prácticas agénticas](docs/buenas-practicas.md) | Reglas, fuentes y estado en ARQ |
-| [Despachador](docs/despachador.md) | Modo autónomo, oficina, runtime, nube y sprint |
-| [Ritmo y presupuesto](docs/ritmo-y-presupuesto.md) | Tallas, horarios, costes, consumo y modelos |
-| [Publicación](docs/publicacion.md) | Despliegue y releases |
-| [Seguridad](docs/seguridad.md) y [privacidad en git](docs/privacidad-git.md) | Puerta de CI, revisión y datos personales |
-| [Skills](docs/skills.md) | Política de skills de terceros |
-| [Laboratorio de innovación](docs/laboratorio-innovacion.md) | PoC, [ficha](docs/innovacion/ficha-poc.md) y [registro de decisiones](docs/innovacion/registro-decisiones.md) |
+| Usarla | [Guía de usuario](USER_GUIDE.md) |
+| Entender el recorrido completo | [Flujo de trabajo](docs/flujo-de-trabajo.md) |
+| Operarla y resolver bloqueos | [Despachador](docs/despachador.md) |
+| Saber por qué está hecha así | [Buenas prácticas agénticas](docs/buenas-practicas.md) y [ADR](docs/adr) |
+| Ver agentes, motores, tallas y workflows | [Inventario generado](docs/generado/inventario.md) |
+| Proponer una idea nueva | [Laboratorio de innovación](docs/laboratorio-innovacion.md) |
+| Todo lo demás | [Mapa de documentación](docs/README.md) |
 
-## Ejemplo
-
-[`examples/conversor-temperaturas/`](examples/conversor-temperaturas/README.md): biblioteca Python y PWA con sus tests.
+Lee [CONTRIBUTING.md](CONTRIBUTING.md) antes de abrir un PR. Los diagramas y el inventario se generan desde el código, y el CI falla si se quedan atrás: [así funciona](docs/documentacion-viva.md).
