@@ -125,3 +125,12 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 - **Codex Plus**: el % de uso del plan entra en el mismo cuadre (USD y EUR del libro por 1 % de plan). Cada ejecución intenta leerlo sola del app-server de Codex (`codex app-server`, petición `account/rateLimits/read`, ventana semanal de 10080 min; si no hay `codex` o no lo expone, se omite sin error). A mano: `./scripts/despachador-control.sh codex-pct N` (o `cuadre.py --codex-pct N`); `./scripts/despachador-control.sh cuadre` lanza el cuadre.
 - **Sin dato**: con menos de 2 lecturas en la semana (o si el % no avanza) el cuadre dice «sin dato», nunca 0.
 - No está enlazado al despachador (riesgo alto): se lanza a mano o desde launchd tras el reinicio (vie 16:00). Tests: `python3 -m unittest tests.test_cuadre`.
+
+### Coste por rol dentro de la ejecución (ARQ-252, fase 5a)
+
+Comprobación en la CLI instalada (claude 2.1.353): `-p --output-format json` da `modelUsage` y `subagent_stats` (nº por tipo), **sin coste ni tokens por subagente**. Sí quedan tokens medidos por subagente en los transcripts `~/.claude/projects/<cwd codificado>/<sesión>/subagents/agent-*.jsonl` (con `agent-*.meta.json` y su `agentType`), pero ningún coste.
+
+- Evento con `roles`: lista de `{rol, coste_nativo_micro, fuente, tokens}`. La suma de `coste_nativo_micro` por roles es **exactamente** el del evento (reparto por mayor resto; `apuntar` rechaza lo que no cuadre).
+- **Claude**: el coste se reparte en proporción a los tokens de cada subagente (`gasto.uso_subagentes` + `gasto.desglose_claude`) y se marca `reparto_estimado`. Nunca `medido`. El orquestador solo aparece si se pasan los tokens totales.
+- **Codex**: el rol sale de su turno (`gasto.desglose_codex`), sin estimar: fuente `medido` (el redondeo al micro se absorbe para que la suma cuadre). Requiere una lista de turnos con `rol` y `tokens` en el uso del motor; hoy Codex solo expone `num_turns` (un entero), así que mientras no haya esa fuente `roles` queda `null`.
+- Sin transcripts o sin coste conocido, `roles` es `null`.

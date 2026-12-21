@@ -19,10 +19,11 @@ RAIZ_REPO = Path(__file__).resolve().parent.parent
 RUTA_TARIFAS = RAIZ_REPO / "config" / "tarifas.json"
 REINICIO = (4, 16)  # viernes 16:00, como Config.reinicio del despachador
 FUENTES = ("total_cost_usd", "tokens_x_precio", "tope_supuesto")
+FUENTES_ROL = ("medido", "reparto_estimado")  # ARQ-252: fuente del coste de cada rol
 CLAVES_TOKENS = ("entrada", "salida", "cache_lectura", "cache_creacion", "razonamiento")
 CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket", "departamentos",
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
-          "resultado", "causa")
+          "resultado", "causa", "roles")
 logger = logging.getLogger("gasto")
 
 
@@ -97,6 +98,140 @@ def eur_micro(motor: str, coste_nativo_micro: Optional[int], minutos, tarifas: d
     return None
 
 
+# --- ARQ-252: coste por rol dentro de una ejecución -------------------------------------------
+# La CLI (claude 2.1.353, `-p --output-format json`) da modelUsage y subagent_stats, pero NO el coste
+# por subagente. Sí deja tokens medidos por subagente en <proyecto>/<sesion>/subagents/agent-*.jsonl
+# (+ .meta.json con agentType). Por eso el coste de Claude por rol es `reparto_estimado` (nunca `medido`);
+# el de Codex sale del turno de cada rol y es `medido`.
+ROL_ORQUESTADOR = "orquestador"
+
+
+def repartir_micro(total: int, pesos: dict) -> dict:
+    """Reparte `total` (micro, entero) entre las claves en proporción a `pesos` (método del mayor resto).
+    La suma de lo repartido es exactamente `total`. Sin pesos positivos todo va a la primera clave."""
+    if not pesos:
+        return {}
+    suma = sum(Decimal(str(p)) for p in pesos.values() if p and p > 0)
+    if suma <= 0:
+        claves = list(pesos)
+        return {k: (total if i == 0 else 0) for i, k in enumerate(claves)}
+    exactos = {k: Decimal(total) * Decimal(str(max(p or 0, 0))) / suma for k, p in pesos.items()}
+    base = {k: int(v) for k, v in exactos.items()}
+    resto = total - sum(base.values())
+    for k in sorted(exactos, key=lambda k: (exactos[k] - base[k]), reverse=True)[:resto]:
+        base[k] += 1
+    return base
+
+
+def _validar_roles(roles, total) -> Optional[list]:
+    """Normaliza `roles`; exige fuente válida y que la suma coincida con el total al micro."""
+    if not roles:
+        return None
+    salida = []
+    for r in roles:
+        if r.get("fuente") not in FUENTES_ROL:
+            raise ValueError(f"fuente de rol desconocida: {r.get('fuente')}")
+        salida.append({"rol": r["rol"], "coste_nativo_micro": _entero_o_none(r.get("coste_nativo_micro")),
+                       "fuente": r["fuente"],
+                       "tokens": {k: _entero_o_none((r.get("tokens") or {}).get(k)) for k in CLAVES_TOKENS}})
+    if total is not None and any(r["coste_nativo_micro"] is None for r in salida):
+        raise ValueError("roles con coste desconocido en un evento con coste")
+    if total is not None and sum(r["coste_nativo_micro"] for r in salida) != total:
+        raise ValueError("la suma por roles no coincide con el total del evento")
+    return salida
+
+
+def _peso_tokens(t: dict) -> int:
+    return sum(int(t.get(k) or 0) for k in CLAVES_TOKENS)
+
+
+def uso_subagentes(directorio) -> dict:
+    """Tokens medidos por rol (agentType) a partir de los transcripts de subagentes de una sesión de Claude.
+    Cada mensaje del asistente se cuenta una vez por `message.id`. Devuelve {} si no hay nada legible."""
+    uso: dict = {}
+    for meta in sorted(Path(directorio).glob("agent-*.meta.json")):
+        try:
+            rol = json.loads(meta.read_text(encoding="utf-8")).get("agentType")
+            vistos, acum = set(), dict.fromkeys(CLAVES_TOKENS, 0)
+            for linea in meta.with_name(meta.name[:-len(".meta.json")] + ".jsonl").read_text(encoding="utf-8").splitlines():
+                try:
+                    m = json.loads(linea).get("message") or {}
+                except (ValueError, AttributeError):
+                    continue
+                u = m.get("usage") if isinstance(m, dict) else None
+                if not u or m.get("id") in vistos and m.get("id"):
+                    continue
+                vistos.add(m.get("id"))
+                acum["entrada"] += int(u.get("input_tokens") or 0)
+                acum["salida"] += int(u.get("output_tokens") or 0)
+                acum["cache_lectura"] += int(u.get("cache_read_input_tokens") or 0)
+                acum["cache_creacion"] += int(u.get("cache_creation_input_tokens") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if rol:
+            destino = uso.setdefault(rol, dict.fromkeys(CLAVES_TOKENS, 0))
+            for k, v in acum.items():
+                destino[k] += v
+    return uso
+
+
+def dir_subagentes(cwd, sesion: Optional[str], base: Optional[Path] = None) -> Optional[Path]:
+    """Carpeta de transcripts de subagentes de una sesión (la CLI codifica el cwd cambiando / y . por -)."""
+    if not sesion:
+        return None
+    base = Path(base) if base else Path.home() / ".claude" / "projects"
+    codificado = "".join("-" if c in "/." else c for c in str(cwd))
+    return base / codificado / str(sesion) / "subagents"
+
+
+def desglose_claude(total_micro: Optional[int], tokens_por_rol: dict, tokens_total: Optional[dict] = None) -> Optional[list]:
+    """Coste de Claude por rol, repartido en proporción a tokens: fuente `reparto_estimado`.
+    `tokens_total` (opcional, todos los tokens de la ejecución) aporta el resto como `orquestador`."""
+    if total_micro is None or not tokens_por_rol:
+        return None
+    roles = {r: dict(t) for r, t in tokens_por_rol.items()}
+    if tokens_total:
+        resto = {k: max(int(tokens_total.get(k) or 0) - sum(int(t.get(k) or 0) for t in roles.values()), 0)
+                 for k in CLAVES_TOKENS}
+        if _peso_tokens(resto) > 0:
+            roles[ROL_ORQUESTADOR] = resto
+    partes = repartir_micro(total_micro, {r: _peso_tokens(t) for r, t in roles.items()})
+    return [{"rol": r, "coste_nativo_micro": partes[r], "fuente": "reparto_estimado", "tokens": roles[r]}
+            for r in roles]
+
+
+def tokens_de_model_usage(model_usage) -> Optional[dict]:
+    """ARQ-252 (revisión): tokens totales de la sesión, sumando `modelUsage` de todos los modelos,
+    con las mismas claves que CLAVES_TOKENS. Sin datos, None."""
+    if not isinstance(model_usage, dict) or not model_usage:
+        return None
+    nombres = {"entrada": "inputTokens", "salida": "outputTokens", "cache_lectura": "cacheReadInputTokens",
+               "cache_creacion": "cacheCreationInputTokens", "razonamiento": "thinkingTokens"}
+    total = dict.fromkeys(CLAVES_TOKENS, 0)
+    for m in model_usage.values():
+        if isinstance(m, dict):
+            for clave, nombre in nombres.items():
+                total[clave] += int(m.get(nombre) or 0)
+    return total
+
+
+def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict) -> Optional[list]:
+    """Coste de Codex por rol: cada turno trae su rol y sus tokens, sin estimar (fuente `medido`).
+    Se valora cada turno con la tarifa y el redondeo se absorbe para que la suma sea el total."""
+    if total_micro is None or not turnos:
+        return None
+    por_rol: dict = {}
+    for tu in turnos:
+        acum = por_rol.setdefault(tu["rol"], dict.fromkeys(CLAVES_TOKENS, 0))
+        for k in CLAVES_TOKENS:
+            acum[k] += int((tu.get("tokens") or {}).get(k) or 0)
+    costes = {r: coste_codex_micro(t, tarifas) for r, t in por_rol.items()}
+    if any(c is None for c in costes.values()):
+        return None
+    partes = repartir_micro(total_micro, costes)
+    return [{"rol": r, "coste_nativo_micro": partes[r], "fuente": "medido", "tokens": por_rol[r]} for r in por_rol]
+
+
 def _entero_o_none(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
@@ -124,6 +259,7 @@ def normalizar(evento: dict, tarifas: dict, ahora: Optional[dt.datetime] = None)
     e["eur_micro"] = evento.get("eur_micro")
     if e["eur_micro"] is None:
         e["eur_micro"] = eur_micro(e["motor_pagador"], e["coste_nativo_micro"], e["minutos"], tarifas)
+    e["roles"] = _validar_roles(evento.get("roles"), e["coste_nativo_micro"])
     e["version_tarifa"] = tarifas.get("version")
     if evento.get("corrige"):
         e["corrige"] = evento["corrige"]

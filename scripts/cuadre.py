@@ -15,8 +15,11 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import queue
 import subprocess
 import sys
+import threading
+import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Callable, Optional
@@ -96,12 +99,28 @@ def leer_codex_app_server(lanzar: Optional[Callable] = None, timeout: float = 15
                                         stderr=subprocess.DEVNULL, text=True)
         proc = lanzar()
         try:
+            limite = time.monotonic() + timeout
+            cola: queue.Queue = queue.Queue()
+
+            def lector():  # readline() bloquea: se lee en un hilo y el plazo se aplica al consumir
+                for linea in iter(proc.stdout.readline, ""):
+                    cola.put(linea)
+                cola.put(None)
+
+            threading.Thread(target=lector, daemon=True).start()
+
             def pedir(id_, metodo, params):
                 proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": id_, "method": metodo, "params": params}) + "\n")
                 proc.stdin.flush()
                 while True:
-                    linea = proc.stdout.readline()
-                    if not linea:
+                    restante = limite - time.monotonic()
+                    if restante <= 0:
+                        return None
+                    try:
+                        linea = cola.get(timeout=restante)
+                    except queue.Empty:
+                        return None
+                    if linea is None:
                         return None
                     msg = json.loads(linea)
                     if isinstance(msg, dict) and msg.get("id") == id_:

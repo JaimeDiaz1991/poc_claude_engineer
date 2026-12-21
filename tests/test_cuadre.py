@@ -107,8 +107,6 @@ class TestLecturas(Base):
         self.assertEqual(len(cuadre.leer_lecturas(self.raiz)), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class _Proc:
@@ -123,6 +121,14 @@ class _Proc:
 
 
 class TestCodexAppServer(unittest.TestCase):
+    def test_proceso_mudo_respeta_el_plazo(self):
+        # ARQ-249 (revisión): un app-server que no responde no debe colgar el cuadre
+        import time as _t
+        lanzar = lambda: subprocess.Popen(["sleep", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        ini = _t.monotonic()
+        self.assertIsNone(cuadre.leer_codex_app_server(lanzar, timeout=0.5))
+        self.assertLess(_t.monotonic() - ini, 5)
+
     def test_extrae_la_ventana_semanal(self):
         r = {"rateLimits": {"primary": {"usedPercent": 5, "windowDurationMins": 300},
                             "secondary": {"usedPercent": 42.5, "windowDurationMins": 10080}}}
@@ -146,3 +152,7 @@ class TestCodexAppServer(unittest.TestCase):
         def falla():
             raise FileNotFoundError("codex")
         self.assertIsNone(cuadre.leer_codex_app_server(falla))
+
+
+if __name__ == "__main__":
+    unittest.main()

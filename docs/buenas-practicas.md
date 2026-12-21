@@ -167,3 +167,7 @@ Qué reglas seguimos (o queremos seguir) al trabajar con agentes, y de dónde sa
 ## Cómo se actualiza
 
 El [radar del laboratorio](laboratorio-innovacion.md#3-el-agente-de-radar) revisa Anthropic Engineering y el blog de claude.com. Si aparece una guía nueva, propone añadirla aquí; una persona decide, y lo que cambie la forma de trabajar pasa antes por una PoC.
+
+**Si una guía contradice lo documentado:**
+
+Si una guía nueva contradice una práctica de este documento o un rol del despachador, el radar propone abrir un ticket de propuesta **sin talla confirmada** (como ARQ-39). Nunca cambia el arnés directamente: una persona decide y, si cambia la forma de trabajar, pasa antes por una PoC. Cada guía se resume con palabras propias e indica si confirma, matiza o contradice, y el ticket ARQ afectado. Detalle en [laboratorio-innovacion.md](laboratorio-innovacion.md#3-el-agente-de-radar).
