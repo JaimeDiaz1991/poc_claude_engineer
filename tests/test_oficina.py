@@ -1219,3 +1219,14 @@ def test_calendario_lee_las_franjas_del_despachador(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "leer_cuota", lambda: None)
     c = oficina.calendario_mes("2026-12")
     assert c["franjas"]["permitidas"] == [{"dias": ["lun"], "desde": "09:00", "hasta": "18:00"}]
+
+
+def test_factoria_sirve_el_informe_con_enlace_a_la_oficina(tmp_path, monkeypatch):
+    # ARQ-NET: /factoria reutiliza el informe de consumo y vuelve a la Oficina
+    import informe_consumo as ic
+    real = ic._despachador()  # módulo real; solo se aíslan los logs y el consumo
+    monkeypatch.setattr(real, "LOGS", tmp_path)
+    monkeypatch.setattr(real, "leer_consumo", lambda ruta: [])
+    pagina = oficina.factoria_html(dt.datetime(2026, 12, 21, 12, 0))
+    assert "Consumo semanal" in pagina and 'href="/"' in pagina and "No se pudo generar" not in pagina
+    assert 'href="/factoria"' in _html()

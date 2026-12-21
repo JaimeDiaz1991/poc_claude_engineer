@@ -307,7 +307,7 @@ def _tabla(cabeceras: list, filas: list) -> str:
     return f"<table><tr>{cab}</tr>{cuerpo}</table>"
 
 
-def a_html(inf: dict, factores: costes.Factores) -> str:
+def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
     e = html.escape
     pt = inf["presupuesto"]
     tickets = sorted(inf["por_ticket"].items(), key=lambda kv: -kv[1])
@@ -336,10 +336,17 @@ def a_html(inf: dict, factores: costes.Factores) -> str:
     cuerpo = "".join(f"<section><h2>{e(t)}</h2>{g}{tb}</section>" for t, g, tb in sec)
     return ("<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            "<title>Informe de consumo semanal</title><style>"
-            "body{font:14px system-ui,sans-serif;max-width:46rem;margin:1rem auto;padding:0 1rem}"
-            "table{border-collapse:collapse;margin:.5rem 0}td,th{border:1px solid #ccc;padding:.2rem .5rem;text-align:left}"
+            "<meta name=\"color-scheme\" content=\"light dark\">"
+            "<title>Factoría: informe de consumo semanal</title><style>"
+            ":root{--bg:#15171b;--ink:#ebe7dc;--card:#1f2329;--line:#343a44;--mut:#9ba4af;--activo:#6cb8d8;--alerta:#e8a33d}"
+            "@media(prefers-color-scheme:light){:root{--bg:#f2f1ec;--ink:#1d2228;--card:#fff;--line:#d6d3ca;--mut:#5b636d;--activo:#1d6e8f;--alerta:#a8650f}}"
+            "body{font:15px/1.5 ui-sans-serif,-apple-system,\"Helvetica Neue\",sans-serif;max-width:52rem;margin:1rem auto;padding:0 1rem;background:var(--bg);color:var(--ink)}"
+            "h1,h2{font-family:Charter,Georgia,serif;font-weight:600}h1{font-size:24px}h2{font-size:18px}"
+            "section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:12px 0}"
+            ".cabecera{display:flex;gap:12px;align-items:center;margin-bottom:8px}.cabecera a{color:var(--activo)}"
+            "table{border-collapse:collapse;margin:.5rem 0;width:100%}td,th{border-bottom:1px solid var(--line);padding:.25rem .5rem;text-align:left}"
             "</style></head><body>"
+            f"{cabecera}"
             f"<h1>Consumo semanal {e(inf['semana_inicio'])} a {e(inf['semana_fin'])}</h1>"
             f"<p>{inf['total_usd']:.2f} $eq = {inf['total_eur']:.2f} EUR ({inf['cuota_pct']:.1f} % de la cuota); "
             f"{e(_pct(pt['pct_presupuesto']))} del presupuesto.</p>{cuerpo}</body></html>")
