@@ -1091,3 +1091,24 @@ def test_resumen_antes_de_las_listas_y_navegacion():
     assert "<details" in h and "<summary" in h
     assert "No hay tickets pendientes" not in h
     assert "scrollTop" in h and "details[open]" in h
+
+
+# --- ARQ-67: POST /pausar y /reanudar ---
+def test_pausa_manual_argv_fijo():
+    llamadas = []
+    st, cuerpo = oficina.pausa_manual("pausar", 6, ejecutar=lambda a, **k: llamadas.append(a) or _R())
+    assert (st, cuerpo) == (200, {"estado": "en_pausa"})
+    assert llamadas[0][1:] == [str(oficina.RAIZ / "scripts" / "despachador.py"), "--pausar", "6"]
+    st, cuerpo = oficina.pausa_manual("reanudar", ejecutar=lambda a, **k: llamadas.append(a) or _R())
+    assert (st, cuerpo) == (200, {"estado": "reanudado"}) and llamadas[1][-1] == "--reanudar"
+
+
+def test_pausa_manual_rechaza_entradas_libres():
+    def nunca(*a, **k):
+        raise AssertionError("no debe ejecutar")
+    for accion, horas in (("pausar", 7), ("pausar", "3; rm"), ("pausar", True), ("otra", 3)):
+        assert oficina.pausa_manual(accion, horas, ejecutar=nunca)[0] == 400
+
+
+def test_pausa_manual_fallo_502():
+    assert oficina.pausa_manual("reanudar", ejecutar=lambda a, **k: _R(1, "x" * 500))[0] == 502
