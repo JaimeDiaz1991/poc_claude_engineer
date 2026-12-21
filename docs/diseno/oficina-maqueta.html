@@ -1296,7 +1296,7 @@ $("nitro").onclick = () => {
 $("reiniciar").onclick = () => pregunta($("reiniciar"), $("reiniciar-pregunta"), () => { $("control").close(); apunta("Oficina reiniciada"); pintar(); avisar("Oficina reiniciada"); });
 $("cuota").onsubmit = e => {
   e.preventDefault();
-  const leer = id => { const v = $(id).value.trim().replace("%", "").replace(",", "."); return v === "" ? null : Number(v); }, a = leer("cuota-sesion"), b = leer("cuota-semana"), vale = v => v === null || v >= 0 && v <= 100;
+  const leer = id => { const v = $(id).value.trim().replace(/\s*%$/, "").replace(",", "."); return v === "" ? null : Number(v); }, a = leer("cuota-sesion"), b = leer("cuota-semana"), vale = v => v === null || v >= 0 && v <= 100;
   const mal = !vale(a) || !vale(b) || a === null && b === null;
   $("cuota-sesion").setAttribute("aria-invalid", !vale(a)); $("cuota-semana").setAttribute("aria-invalid", !vale(b));
   if (mal) { pon($("cuota-nota"), "Escribe al menos un número entre 0 y 100."); voz("Escribe al menos un número entre 0 y 100."); (vale(a) && a !== null ? $("cuota-semana") : $("cuota-sesion")).focus(); return; }
