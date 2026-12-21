@@ -80,7 +80,7 @@ De [`docs/datos/consumo.json`](datos/consumo.json): una instantánea agregada de
 
 **Fuera del registro:** la revisión de PR en GitHub Actions y las sesiones interactivas. El [cuadre semanal](ritmo-y-presupuesto.md#cuadre-semanal-contra-la-cuota-real-arq-249-fase-3) calcula cuánta cuota se escapa por ahí.
 
-El contrato de métricas ya existe: es el evento del [libro de gasto](ritmo-y-presupuesto.md#libro-de-gasto-por-motor-arq-247-fase-1). Un valor que no se conoce es `null`, nunca 0.
+El contrato de métricas ya existe: es el evento del [libro de gasto](ritmo-y-presupuesto.md#libro-de-gasto-por-motor-arq-247-fase-1). Un valor que no se conoce no se apunta como 0: queda `null` o, si es el coste de una llamada con tope, se cuenta el tope con la fuente `tope_supuesto`.
 
 ## Modelo económico
 

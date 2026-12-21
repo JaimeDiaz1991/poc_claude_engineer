@@ -49,8 +49,8 @@
 
 Tres ideas sostienen el diseño:
 
-- **El orquestador es determinista.** [`despachador.py`](scripts/despachador.py) decide y publica; el modelo solo trabaja dentro de un worktree, sin credenciales de Jira, GitHub ni Cloudflare.
-- **Quien construye no se aprueba.** Un validador independiente prueba los criterios de aceptación sobre una copia limpia, sin ver el plan ni el historial.
+- **El orquestador es determinista.** [`despachador.py`](scripts/despachador.py) decide y publica; el modelo solo trabaja dentro de un worktree, sin los tokens de Jira, GitHub ni Cloudflare en su entorno.
+- **Quien construye no se aprueba.** Un validador independiente prueba los criterios de aceptación sobre una copia limpia, sin ver el plan ni el historial. La vía automática de opencode [aún no tiene esta puerta ni la de riesgo](docs/arquitectura/motores-y-recuperacion.md#límites-conocidos).
 - **El motor es una pieza.** Claude, opencode y Codex cumplen el [mismo contrato](docs/arquitectura/motores-y-recuperacion.md).
 
 Para profundizar: [componentes y fronteras](docs/arquitectura/README.md) · [agentes y contexto](docs/arquitectura/agentes-y-contexto.md) · [motores y recuperación](docs/arquitectura/motores-y-recuperacion.md) · [cómo extenderla](docs/arquitectura/extender.md)
@@ -63,7 +63,7 @@ Para profundizar: [componentes y fronteras](docs/arquitectura/README.md) · [age
 | **opencode + Ollama** | Implementado | Tu máquina, sin cuota | Tallas XS y S |
 | **Codex** | Experimental, elección explícita | Suscripción | Tope propio de 0,30 $ por ejecución |
 
-Si Claude agota su cuota, el ticket **vuelve a la cola sin perder el trabajo confirmado** y se retoma tras el reinicio. Solo cambia de motor a medias si una persona lo ha marcado para ello; **no hay un relevo general entre los tres motores**: [qué ocurre exactamente](docs/arquitectura/motores-y-recuperacion.md#cuando-se-agota-la-cuota).
+Si Claude agota su cuota, el ticket **vuelve a la cola y, si el agente estaba a medias, se retoma tras el reinicio desde la última fase confirmada**. Solo cambia de motor a medias si una persona lo ha marcado para ello; **no hay un relevo general entre los tres motores**: [qué ocurre exactamente](docs/arquitectura/motores-y-recuperacion.md#cuando-se-agota-la-cuota).
 
 ## Cuánto cuesta
 

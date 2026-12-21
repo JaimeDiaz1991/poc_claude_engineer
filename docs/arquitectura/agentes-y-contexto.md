@@ -39,13 +39,15 @@ En opencode los roles son tres ejecuciones seguidas; en Codex, un único turno q
 
 | Rol | Recibe | No recibe, a propósito |
 |---|---|---|
-| Agente principal | Ticket, comentarios, misión, reglas, normas de la talla | Credenciales de Jira, GitHub y Cloudflare |
+| Agente principal | Ticket, comentarios, misión, reglas, normas de la talla | Tokens de Jira, GitHub y Cloudflare en su entorno |
 | `revisor` | Plan y código | El razonamiento de quien programó |
 | Validador | Spec y copia del commit sin `.git` ni `notas/` | Plan, comentarios e historial |
 | Corrección | Los hallazgos, como datos delimitados | El resto de escenarios reservados |
 | Revisor externo del PR | Diff y extracto saneado del ticket | Acceso a Jira |
 
-El texto de terceros (tickets, reviews, salida de tests) entra siempre como **dato delimitado**, nunca como instrucción. Los escenarios del validador se guardan fuera del worktree; el aislamiento es por permisos, no un sandbox ([límites](../despachador.md#validación-de-aceptación-arq-94)).
+Las revisiones de PR y los hallazgos que vuelven al programador entran **delimitados como datos**. La descripción y los comentarios del ticket, en cambio, se insertan tal cual en el prompt: **quien pueda escribir en Jira puede influir en el agente**. Tampoco se le ocultan las claves SSH ni la configuración de jira-cli de la máquina.
+
+Los escenarios del validador se guardan fuera del worktree; el aislamiento es por permisos, no un sandbox ([límites](../despachador.md#validación-de-aceptación-arq-94)).
 
 ## Ciclo de vida del contexto
 

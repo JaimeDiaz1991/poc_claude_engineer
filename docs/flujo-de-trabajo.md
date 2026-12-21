@@ -100,11 +100,11 @@ La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta.
 flowchart TD
     A[Commits en la rama ARQ-N] --> B[Sube VERSION<br/>Bug: parche, resto: menor]
     B --> C[Push + PR]
-    C --> D{Check tests<br/>ruleset de main}
+    C --> R{Riesgo y autonomía}
+    R -->|puede fusionarse solo| D{Check tests<br/>ruleset de main}
+    R -->|no| P[Espera a una persona] --> D
     D -->|falla| X[Cierra PR, borra rama,<br/>ticket bloqueado con enlace]
-    D -->|pasa| R{Riesgo y autonomía}
-    R -->|puede fusionarse solo| E[Auto-merge a main]
-    R -->|no| P[Espera a una persona] --> E
+    D -->|pasa| E[Fusión en main]
     E --> F[publicar.yml]
     F --> G[tests] --> H[Cloudflare] --> I[tag y release vX.Y.Z]
     I --> J[fixVersion en Jira + Finalizada]

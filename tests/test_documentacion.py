@@ -145,6 +145,7 @@ def test_impacto_solo_enlaza_documentos_que_existen():
 def test_justificacion_exige_motivo():
     assert doc.RE_NO_APLICA.search("ARQ-1: x\n\nDocs: no aplica — refactor interno")
     assert not doc.RE_NO_APLICA.search("Docs: no aplica — ")
+    assert not doc.RE_NO_APLICA.search("Docs: no aplica — \nCo-Authored-By: x")
 
 
 def test_instrucciones_para_agentes():

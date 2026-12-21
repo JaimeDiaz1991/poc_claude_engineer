@@ -6,7 +6,7 @@ Cómo se elige el motor de IA y qué ocurre cuando algo falla.
 
 Cada motor declara en [`motores.py`](../../scripts/motores.py) sus roles, las tallas que admite y su política de coste. Antes de reclamar un ticket, un *preflight* comprueba que el motor existe, está disponible y puede acotar su gasto. Si no, el ticket ni se toca.
 
-La respuesta se normaliza a una misma forma (`ResultadoMotor`). Un coste que el motor no informa queda como **desconocido, nunca como cero**.
+La respuesta se normaliza a una misma forma (`ResultadoMotor`). Un coste que el motor no informa queda como **desconocido, nunca como cero**; para el presupuesto se cuenta entonces el tope completo, marcado como supuesto.
 
 | Motor | Estado | Particularidades |
 |---|---|---|
@@ -54,6 +54,8 @@ Dentro de Claude, el modelo y el esfuerzo se fijan por talla y rol en [`config/d
 4. En la pausa solo avanzan en opencode local los tickets que una persona marcó con `motor-opencode`, de talla XS o S y con `OBJETIVO`, `FICHEROS` y `HECHO CUANDO`. Si este es uno de ellos, opencode lo continúa con el plan de Claude.
 5. Si no, tras el reinicio se vuelve a elegir y Claude arranca en la fase siguiente con el plan ya confirmado.
 
+**Si el límite llega más tarde**, durante la validación o una corrección, no hay nada que retomar: la ejecución ya consta como completada, el worktree se borra y el agente **vuelve a empezar**. Los commits quedan en una rama local `rescate/…`. Si el PR ya estaba abierto, el reintento se bloquea y lo resuelve una persona.
+
 En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ejecuciones que toparon con un límite de uso.
 
 ## Otros fallos
@@ -61,7 +63,7 @@ En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ej
 | Qué falla | Qué hace la factoría | Qué se conserva |
 |---|---|---|
 | `git fetch` o Jira, momentáneamente | Reintenta con esperas crecientes | Todo |
-| Red caída durante el ticket | Lo devuelve a la cola; al tercer fallo seguido, `bloqueado` | Commits, en la rama `rescate/…` |
+| Red caída durante el ticket | Lo devuelve a la cola; al tercer fallo seguido, `bloqueado` | Worktree y checkpoints si el agente no había terminado; si había terminado, los commits en `rescate/…` |
 | Tests en rojo | Relanza al programador con el fallo, máx. 2 vueltas | Worktree |
 | Validación o revisión del PR | Vuelve al programador con los hallazgos, máx. 2 vueltas | PR abierto |
 | Se cae el despachador | Retoma según la [traza](../traza.md#reanudación) | Worktree y checkpoints |
@@ -75,6 +77,6 @@ En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ej
 ## Límites conocidos
 
 - **No hay relevo general entre motores.** Claude y opencode comparten el registro de checkpoints, así que un ticket marcado puede pasar de uno a otro (lo cubre un test; no hay un caso real registrado). Codex no puede retomar un trabajo a medias, y ningún motor sustituye a otro por decisión propia. Pendiente en ARQ-206.
-- **La vía automática de opencode no pasa por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero no clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
+- **La vía automática de opencode no pasa por el validador ni por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero nadie comprueba los criterios de aceptación aparte ni clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
 - **Un checkpoint parcial de Codex exige recuperación manual**: su turno es único y solo se confirma al final.
 - **En GitHub Actions no hay continuidad**: `logs/` desaparece con cada ejecución.

@@ -350,7 +350,7 @@ def recuperacion(tema: str, animado: bool, tallas_local: str) -> str:
                "opencode local los tickets que una persona etiquetó. Tras el reinicio se retoma desde el último checkpoint.")
     c = L.c
     L.texto(32, 42, "Cuando un motor agota su cuota", 21, peso=700)
-    L.texto(32, 63, "El trabajo confirmado se conserva. Pasar a otro motor exige que una persona marque el ticket.",
+    L.texto(32, 63, "Un trabajo a medias conserva sus fases confirmadas. Pasar a otro motor exige que una persona marque el ticket.",
             13, c["suave"])
     detras = len(L.cuerpo)  # los testigos se pintan aquí, para pasar por detrás de las tarjetas
     L.nodo(32, 150, 160, 88, "externo", "Cola", "Jira: Tareas por hacer")
@@ -374,7 +374,7 @@ def recuperacion(tema: str, animado: bool, tallas_local: str) -> str:
     L.rotulo(484, 262, "no", "end")
     L.rotulo(626, 330, "solo con la etiqueta «motor-opencode»")
     fases = [("1 · Con cuota", "El ticket va a Claude y confirma cada fase en un checkpoint.", ida + a_claude, "agente"),
-             ("2 · Límite de uso", "Vuelve a la cola; se guardan worktree, plan y fase. Pausa hasta el reinicio.", vuelta, "agente"),
+             ("2 · Límite de uso", "Vuelve a la cola. Si el agente iba a medias, guarda plan y fase. Pausa.", vuelta, "agente"),
              ("3 · Durante la pausa", "Solo avanza en local lo que una persona marcó como apto.", ida + a_local, "otro"),
              ("4 · Tras el reinicio", "Claude retoma el ticket desde la última fase confirmada.", ida + a_claude, "agente")]
     D, T = 4.0, 16.0

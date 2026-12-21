@@ -60,7 +60,7 @@ IMPACTO = {
                       ".github/workflows/dependabot-automerge.yml"), ("docs/seguridad.md",)),
     "documentación": (("scripts/documentacion.py", "scripts/diagramas.py"), ("docs/documentacion-viva.md",)),
 }
-RE_NO_APLICA = re.compile(r"^Docs: no aplica\s*[-—:]\s*(\S.+)$", re.M)
+RE_NO_APLICA = re.compile(r"^Docs: no aplica[ \t]*[-—:][ \t]*(\S.+)$", re.M)
 
 
 # --- Instantánea de consumo ---------------------------------------------------------------------

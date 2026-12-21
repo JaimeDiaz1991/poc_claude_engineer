@@ -63,9 +63,9 @@ El único acoplamiento es el [contrato de proyecto](../config-proyecto.md). `ini
 |---|---|---|
 | Ciclo ticket → versión publicada | Implementado | [Flujo](../flujo-de-trabajo.md) |
 | Tres motores tras un contrato común | Implementado; Codex, experimental | [Motores](motores-y-recuperacion.md) |
-| Reanudar desde el último checkpoint | Implementado en Claude y opencode | [Recuperación](motores-y-recuperacion.md#cuando-se-agota-la-cuota) |
+| Reanudar desde el último checkpoint | Implementado en Claude y opencode, mientras el agente no haya terminado | [Recuperación](motores-y-recuperacion.md#cuando-se-agota-la-cuota) |
 | Topes por ticket, día, 5 h y semana | Implementado | [Costes](../costes.md#palancas-disponibles) |
-| Validación de aceptación independiente | Implementado | [Despachador](../despachador.md#validación-de-aceptación-arq-94) |
+| Validación de aceptación independiente | Implementado en el ciclo normal; **no** en la vía automática de opencode | [Despachador](../despachador.md#validación-de-aceptación-arq-94) |
 | Puerta de riesgo | Implementado en el ciclo normal; **no** se aplica en la vía automática de opencode | [Límite conocido](motores-y-recuperacion.md#límites-conocidos) |
 | Planificar y programar en un solo agente | Experimental, desactivado (`esquema_agentes`) | [PoC ARQ-176](../innovacion/poc/ARQ-176-informe-comparativo.md) |
 | Coste por rol dentro de una ejecución | Experimental: estimado en Claude, sin dato en Codex | [Detalle](../ritmo-y-presupuesto.md#coste-por-rol-dentro-de-la-ejecución-arq-252-fase-5a) |
