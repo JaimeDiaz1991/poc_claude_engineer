@@ -459,23 +459,30 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
 _prs_abiertas: dict = {"t": 0.0, "claves": None}  # ARQ-280: caché corta de las PR abiertas
 
 
+def _repos_proyectos() -> list:
+    """ARQ-280: cada proyecto de config/proyecto.json tiene su repo; sus PR están ahí, no en RAIZ."""
+    return [p.repo for p in motor_cola.TODOS_LOS_PROYECTOS.values()]
+
+
 def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
-    """ARQ-280: claves (ARQ-N) con una PR abierta en la rama o el título. None si no se puede saber."""
+    """ARQ-280: claves (ARQ-N, BOLO-N…) con una PR abierta en la rama o el título, en todos los repos.
+    None si no se puede saber (gh falla en algún repo)."""
     ahora = time.time() if ahora is None else ahora
     if _prs_abiertas["claves"] is not None and ahora - _prs_abiertas["t"] < 60:
         return _prs_abiertas["claves"]
+    claves: set = set()
     try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json", "headRefName,title", "--limit", "200"],
-                           capture_output=True, text=True, timeout=30, cwd=str(RAIZ))
-        if r.returncode:
-            return None
-        claves = set()
-        for pr in json.loads(r.stdout or "[]"):
-            for texto in (pr.get("headRefName") or "", pr.get("title") or ""):
-                m = re.search(r"\b([A-Z]+-\d+)\b", texto)
-                if m:
-                    claves.add(m.group(1))
-                    break
+        for repo in _repos_proyectos():
+            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json", "headRefName,title", "--limit", "200"],
+                               capture_output=True, text=True, timeout=30, cwd=str(repo))
+            if r.returncode:
+                return None
+            for pr in json.loads(r.stdout or "[]"):
+                for texto in (pr.get("headRefName") or "", pr.get("title") or ""):
+                    m = re.search(r"\b([A-Z]+-\d+)\b", texto)
+                    if m:
+                        claves.add(m.group(1))
+                        break
     except (subprocess.SubprocessError, OSError, ValueError):
         return None
     _prs_abiertas.update(t=ahora, claves=claves)

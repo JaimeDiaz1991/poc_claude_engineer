@@ -1287,15 +1287,19 @@ def test_humanos_solo_si_la_pr_sigue_abierta():
     assert [h["clave"] for h in oficina.atencion(ts, None)["humanos"]] == ["A-1", "A-2"]
 
 
-def test_claves_con_pr_abierta_lee_rama_o_titulo(monkeypatch):
+def test_claves_con_pr_abierta_lee_rama_o_titulo_en_cada_repo(monkeypatch):
+    """ARQ-280: las PR de cada proyecto están en su repo; se consulta cada uno."""
     oficina._prs_abiertas.update(t=0.0, claves=None)
-    salida = _json.dumps([{"headRefName": "ARQ-7-x", "title": "algo"},
-                         {"headRefName": "rama", "title": "BOLO-12: arreglo"}])
-    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, salida, ""))
+    monkeypatch.setattr(oficina, "_repos_proyectos", lambda: ["/r/arq", "/r/bolo"])
+    salidas = {"/r/arq": _json.dumps([{"headRefName": "ARQ-7-x", "title": "algo"}]),
+               "/r/bolo": _json.dumps([{"headRefName": "rama", "title": "BOLO-12: arreglo"}])}
+    monkeypatch.setattr(oficina.subprocess, "run",
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, salidas[k["cwd"]], ""))
     assert oficina.claves_con_pr_abierta(ahora=1000.0) == {"ARQ-7", "BOLO-12"}
 
 
 def test_claves_con_pr_abierta_sin_gh_devuelve_none(monkeypatch):
     oficina._prs_abiertas.update(t=0.0, claves=None)
+    monkeypatch.setattr(oficina, "_repos_proyectos", lambda: ["/r/arq", "/r/bolo"])
     monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", "x"))
     assert oficina.claves_con_pr_abierta(ahora=1000.0) is None
