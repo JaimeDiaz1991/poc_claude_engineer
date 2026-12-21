@@ -136,6 +136,8 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <div class="acciones">
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
 <button id="despertar" type="button" title="Lanza ya una pasada del despachador sin esperar a la próxima (launchctl kickstart, sin interrumpir una pasada en curso)">⏰ Despertar ya</button>
+<button id="pausar" type="button" title="Pausa el despachador 3 horas (despachador.py --pausar 3)">⏸ Pausar 3 h</button>
+<button id="reanudar" type="button" title="Quita la pausa manual del despachador (despachador.py --reanudar)">▶ Reanudar</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
 <button id="motor" type="button" aria-pressed="false" title="Cambia entre los motores disponibles desde la próxima pasada. Codex aparece solo si su diagnóstico es correcto.">Motor: Claude</button>
 </div>
@@ -414,6 +416,10 @@ $("despertar").onclick=async()=>{const b=$("despertar"),st=$("estado");b.disable
   else msg="No se pudo despertar al despachador ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
  st.textContent=msg;if(despertando)$("bubble").textContent="Despertando…";
  huella="";cargar();setTimeout(()=>{b.disabled=false},10000)};
+for(const [id,ruta,cuerpo,ok] of [["pausar","/pausar",'{"horas":3}',"Despachador en pausa 3 h"],["reanudar","/reanudar",null,"Pausa quitada"]])
+ $(id).onclick=async()=>{const b=$(id),st=$("estado");b.disabled=true;let msg;
+  try{const r=await fetch(ruta,{method:"POST",headers:{"X-Oficina":"1"},body:cuerpo});msg=r.ok?ok:"No se pudo ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
+  st.textContent=msg;huella="";cargar();setTimeout(()=>{b.disabled=false},3000)};
 $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
  if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. Se apaga solo a las 2 h. ¿Activarlo?"))return;
  const b=$("nitro");b.disabled=true;

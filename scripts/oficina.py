@@ -660,6 +660,31 @@ def despertar(ejecutar=subprocess.run, cerrojo: Optional[Path] = None, uid: Opti
     return 202, cuerpo
 
 
+HORAS_PAUSA = (1, 3, 6, 12, 24)  # ARQ-67: duraciones fijas; la página no manda comandos libres
+
+
+def pausa_manual(accion: str, horas: int = 3, ejecutar=subprocess.run) -> tuple:
+    """(estado HTTP, cuerpo). Solo ejecuta `despachador.py --pausar N` o `--reanudar` con argv fijo."""
+    if accion == "pausar":
+        if isinstance(horas, bool) or horas not in HORAS_PAUSA:
+            return 400, {"estado": "horas_no_validas"}
+        # El argumento sale de una lista fija, no de la petición (CodeQL no ve la validación de arriba)
+        texto = next(t for t in ("1", "3", "6", "12", "24") if int(t) == horas)
+        argv = [sys.executable, str(RAIZ / "scripts" / "despachador.py"), "--pausar", texto]
+    elif accion == "reanudar":
+        argv = [sys.executable, str(RAIZ / "scripts" / "despachador.py"), "--reanudar"]
+    else:
+        return 400, {"estado": "accion_no_valida"}
+    try:
+        r = ejecutar(argv, capture_output=True, text=True, timeout=30)
+        ok, err = r.returncode == 0, (r.stderr or r.stdout or "")
+    except (OSError, subprocess.SubprocessError) as e:
+        ok, err = False, str(e)
+    if not ok:
+        return 502, {"estado": "error", "detalle": err.strip()[:200]}
+    return 200, {"estado": "en_pausa" if accion == "pausar" else "reanudado"}
+
+
 NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: igual que en scripts/despachador.py
 
 
@@ -1046,7 +1071,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/franjas", "/cuota", "/hoy", "/talla", "/despertar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/franjas", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1076,6 +1101,23 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/talla":
             self._talla()
+            return
+        if ruta in ("/pausar", "/reanudar"):
+            horas = 3
+            if ruta == "/pausar":
+                try:
+                    largo = int(self.headers.get("Content-Length", "0"))
+                    if 0 < largo <= MAX_CUERPO:
+                        horas = json.loads(self.rfile.read(largo))["horas"]
+                except (ValueError, KeyError, TypeError):
+                    horas = 0
+            status, res = pausa_manual(ruta[1:], horas)
+            cuerpo = json.dumps(res).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
             return
         if ruta == "/despertar":
             status, res = despertar()
