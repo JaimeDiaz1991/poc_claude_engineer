@@ -184,6 +184,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <section id="actividad" class="panel" aria-labelledby="h-actividad">
  <h2 id="h-actividad">Ticket activo</h2>
  <strong id="ticket" role="status">Conectando…</strong>
+ <span id="semaforo" role="status"></span>
 </section>
 </div>
  <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
@@ -355,6 +356,10 @@ function pintar(){
  const trab=ds.modo==="trabajando";
  const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
  if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
+ const sf=trab&&S.semaforo&&S.semaforo.ticket===ds.ticket?S.semaforo:null;
+ const SF={verde:["🟢","check tests en verde"],rojo:["🔴","check tests en rojo"],pendiente:["🟡","check tests pendiente"],sin_pr:["⚪","sin PR todavía"],desconocido:["⚪","PR no consultable"]};
+ const sft=sf?" "+SF[sf.estado][0]+" PR: "+SF[sf.estado][1]:"";
+ if($("semaforo").textContent!==sft)$("semaforo").textContent=sft;
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
   const act=trab&&(id==="en_curso"||id==="revision")&&ts.some(t=>t.clave===ds.ticket);
