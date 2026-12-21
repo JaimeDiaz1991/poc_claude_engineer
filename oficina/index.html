@@ -154,6 +154,12 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <span id="enfoque-casillas"></span>
 <span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
 </fieldset>
+<fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<legend>Horario del despachador (franjas permitidas, hora de Madrid)</legend>
+<div id="franjas-filas"></div>
+<button id="franja-mas" type="button">Añadir franja</button> <button id="franja-guardar" type="button">Guardar horario</button>
+<span id="franjas-aviso" role="status">Sin franjas = a cualquier hora. El cambio se aplica en el siguiente ciclo.</span>
+</fieldset>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -207,8 +213,21 @@ const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>
 let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null,motorPrev=null;
 const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",codex:"Codex",invalido:"no válido"};
 function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
+const DIAS_FR=[["lun","Lun"],["mar","Mar"],["mie","Mié"],["jue","Jue"],["vie","Vie"],["sab","Sáb"],["dom","Dom"]];
+function filaFranja(f){const dias=f.dias||DIAS_FR.map(x=>x[0]);
+ return `<div class="franja" style="margin:4px 0">${DIAS_FR.map(([k,n])=>`<label style="margin-right:6px"><input type="checkbox" class="fr-dia" value="${k}"${dias.includes(k)?" checked":""}> ${n}</label>`).join("")} Desde <input type="time" class="fr-desde" value="${esc(f.desde||"00:00")}" aria-label="Desde"> hasta <input type="text" class="fr-hasta" size="5" pattern="\\d\\d:\\d\\d" value="${esc(f.hasta||"24:00")}" aria-label="Hasta (HH:MM, 24:00 = medianoche)"> <button type="button" class="fr-quitar">Quitar</button></div>`}
+function pintarFranjas(p){if(!p)return;const c=$("franjas-filas");if($("franjas").contains(document.activeElement))return;
+ c.innerHTML=(p.permitidas||[]).map(filaFranja).join("")}
+function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
+$("franja-mas").onclick=()=>{$("franjas-filas").insertAdjacentHTML("beforeend",filaFranja({}))};
+$("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar"))e.target.closest(".franja").remove()};
+$("franja-guardar").onclick=async()=>{
+ try{const r=await fetch("/franjas",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({permitidas:leerFranjas()})});
+  if(r.ok){huella="";document.activeElement.blur();await cargar();$("franjas-aviso").textContent="Horario guardado, desde el siguiente ciclo"}else $("franjas-aviso").textContent="Horario no válido: "+(r.statusText||"revisa días y horas")}
+ catch(e){$("franjas-aviso").textContent="No se pudo guardar el horario"}};
 function traducir(d){
  const m=d.motivo||"";
+ if(d.franjas&&d.franjas.fuera&&d.modo!=="trabajando")return["Zzz… en pijama, fuera de horario",d.franjas.vuelve?"Vuelvo "+d.franjas.vuelve:"Fuera de las franjas permitidas"];
  if(d.modo==="bloqueado")return["Ticket "+d.ticket+" bloqueado, lo devuelvo a la cola",m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
  if(d.modo==="nitro")return["Nitro: sin esperar presupuesto","Cojo el siguiente ticket en cuanto toca"];
  if(d.modo==="durmiendo"&&d.nitro&&/presupuesto|ventana|descanso|reserva/.test(m))return["Nitro activo: este aviso es de antes de activarlo","Se aplica en la próxima pasada"];
@@ -329,7 +348,7 @@ function pintar(){
  const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};mb.setAttribute("aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);am.hidden=!motorErr;
  if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
- pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);
+ pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);

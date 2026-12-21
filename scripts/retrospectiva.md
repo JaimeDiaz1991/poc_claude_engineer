@@ -12,3 +12,7 @@ Responde SOLO con un objeto JSON:
 
 Usa `"propuesta": null` si ningún cambio del arnés lo habría evitado (fallo puntual de red, cuota...): no infles el contexto.
 No copies secretos, datos personales, rutas locales ni fragmentos de código o datos del producto.
+
+## Lecciones de la factoría
+
+- Si el motivo del bloqueo es «registro incompatible», comprueba si el log muestra un checkpoint fallido o sin salida y si el agente no volvió a leer estado.json; en ese caso la causa es el registro y no el código. (ARQ-222)

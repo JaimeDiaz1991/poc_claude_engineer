@@ -1123,3 +1123,48 @@ def test_estado_incluye_racha(tmp_path, monkeypatch):
     log.write_text("[2026-12-01 12:00:00] BLOQUEADO ARQ-1: x\n")
     monkeypatch.setattr(oficina, "LOG", log)
     assert oficina.racha_cacheada(dt.datetime(2026, 12, 3, 12, 0, 0))["dias"] == 2
+
+
+# ARQ-69: horario configurable y escena fuera de horario
+def _cfg_franjas(tmp_path, franjas):
+    ruta = tmp_path / "despachador.json"
+    ruta.write_text(_json.dumps({"modelo": "sonnet", "franjas": franjas}))
+    return ruta
+
+
+def test_guardar_franjas_conserva_el_resto_de_la_config(tmp_path):
+    ruta = _cfg_franjas(tmp_path, {"prohibidas": [{"dias": ["dom"]}]})
+    perm = [{"dias": ["lun", "mar"], "desde": "09:00", "hasta": "18:00"}]
+    assert oficina.guardar_franjas(perm, ruta) == perm
+    datos = _json.loads(ruta.read_text())
+    assert datos["modelo"] == "sonnet" and datos["franjas"]["prohibidas"] == [{"dias": ["dom"]}]
+    assert datos["franjas"]["permitidas"] == perm
+
+
+@pytest.mark.parametrize("malo", [
+    "x", [{"dias": ["xx"], "desde": "09:00", "hasta": "18:00"}],
+    [{"dias": ["lun"], "desde": "25:00", "hasta": "18:00"}],
+    [{"dias": ["lun"], "desde": "09:00", "hasta": "09:00"}],
+    [{"dias": [], "desde": "09:00", "hasta": "18:00"}], [{"otra": 1}]])
+def test_guardar_franjas_rechaza_invalidas_sin_escribir(tmp_path, malo):
+    ruta = _cfg_franjas(tmp_path, {})
+    antes = ruta.read_text()
+    with pytest.raises(ValueError):
+        oficina.guardar_franjas(malo, ruta)
+    assert ruta.read_text() == antes
+
+
+def test_proxima_apertura_fin_de_semana(monkeypatch, tmp_path):
+    ruta = _cfg_franjas(tmp_path, {"permitidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]})
+    monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", ruta)
+    import horarios
+    sabado = dt.datetime(2026, 12, 19, 12, 0, tzinfo=horarios.ZONA)
+    r = oficina.leer_franjas(sabado)
+    assert r["fuera"] is True and r["vuelve"] == "el lunes a las 09:00"
+    lunes = dt.datetime(2026, 12, 21, 10, 0, tzinfo=horarios.ZONA)
+    assert oficina.leer_franjas(lunes)["fuera"] is False
+
+
+def test_html_tiene_panel_y_escena_de_franjas():
+    html = _html()
+    assert 'id="franjas"' in html and "/franjas" in html and "pijama" in html
