@@ -103,6 +103,11 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #zz{left:60px}
 #prioridad{align-items:start}
 #prevision{margin:0 0 12px;border-left:5px solid #168574;display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
+#racha{margin:0 0 12px;border-left:5px solid #10b981;display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;position:relative;overflow:hidden}
+#racha strong{font-size:22px}
+.confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
+@keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
+@media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
 #prevision strong{font-size:18px}
 #prevision a{color:inherit}
 summary{cursor:pointer;font-weight:600;padding:7px;border-radius:6px}
@@ -134,6 +139,8 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <div class="acciones">
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
 <button id="despertar" type="button" title="Lanza ya una pasada del despachador sin esperar a la próxima (launchctl kickstart, sin interrumpir una pasada en curso)">⏰ Despertar ya</button>
+<button id="pausar" type="button" title="Pausa el despachador 3 horas (despachador.py --pausar 3)">⏸ Pausar 3 h</button>
+<button id="reanudar" type="button" title="Quita la pausa manual del despachador (despachador.py --reanudar)">▶ Reanudar</button>
 <button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
 <button id="motor" type="button" aria-pressed="false" title="Cambia entre los motores disponibles desde la próxima pasada. Codex aparece solo si su diagnóstico es correcto.">Motor: Claude</button>
 </div>
@@ -152,6 +159,12 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <span id="enfoque-casillas"></span>
 <span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
 </fieldset>
+<fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<legend>Horario del despachador (franjas permitidas, hora de Madrid)</legend>
+<div id="franjas-filas"></div>
+<button id="franja-mas" type="button">Añadir franja</button> <button id="franja-guardar" type="button">Guardar horario</button>
+<span id="franjas-aviso" role="status">Sin franjas = a cualquier hora. El cambio se aplica en el siguiente ciclo.</span>
+</fieldset>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -169,16 +182,19 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
  </div>
 </header>
 </section>
+<div id="racha" class="panel" role="status" aria-live="polite" hidden></div>
 <div id="prevision" class="panel">Calculando la previsión…</div>
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 <section id="actividad" class="panel" aria-labelledby="h-actividad">
  <h2 id="h-actividad">Ticket activo</h2>
  <strong id="ticket" role="status">Conectando…</strong>
+ <span id="semaforo" role="status"></span>
 </section>
 </div>
  <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
 <details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-nav"><button type="button" id="cal-prev" aria-label="Mes anterior">‹</button> <span id="cal-mes" aria-live="polite"></span> <button type="button" id="cal-next" aria-label="Mes siguiente">›</button></div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
+<details id="sacos" class="panel"><summary>Sacos de dinero: coste por ticket</summary><div id="sacos-cuerpo"></div></details>
 <section tabindex="-1" id="cola" class="panel" aria-labelledby="h-cola"></section>
 <div id="board" tabindex="-1" role="region" aria-label="Tablero"></div>
 <div id="info">
@@ -205,8 +221,21 @@ const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>
 let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null,motorPrev=null;
 const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",codex:"Codex",invalido:"no válido"};
 function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
+const DIAS_FR=[["lun","Lun"],["mar","Mar"],["mie","Mié"],["jue","Jue"],["vie","Vie"],["sab","Sáb"],["dom","Dom"]];
+function filaFranja(f){const dias=f.dias||DIAS_FR.map(x=>x[0]);
+ return `<div class="franja" style="margin:4px 0">${DIAS_FR.map(([k,n])=>`<label style="margin-right:6px"><input type="checkbox" class="fr-dia" value="${k}"${dias.includes(k)?" checked":""}> ${n}</label>`).join("")} Desde <input type="time" class="fr-desde" value="${esc(f.desde||"00:00")}" aria-label="Desde"> hasta <input type="text" class="fr-hasta" size="5" pattern="\\d\\d:\\d\\d" value="${esc(f.hasta||"24:00")}" aria-label="Hasta (HH:MM, 24:00 = medianoche)"> <button type="button" class="fr-quitar">Quitar</button></div>`}
+function pintarFranjas(p){if(!p)return;const c=$("franjas-filas");if($("franjas").contains(document.activeElement))return;
+ c.innerHTML=(p.permitidas||[]).map(filaFranja).join("")}
+function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
+$("franja-mas").onclick=()=>{$("franjas-filas").insertAdjacentHTML("beforeend",filaFranja({}))};
+$("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar"))e.target.closest(".franja").remove()};
+$("franja-guardar").onclick=async()=>{
+ try{const r=await fetch("/franjas",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({permitidas:leerFranjas()})});
+  if(r.ok){huella="";document.activeElement.blur();await cargar();$("franjas-aviso").textContent="Horario guardado, desde el siguiente ciclo"}else $("franjas-aviso").textContent="Horario no válido: "+(r.statusText||"revisa días y horas")}
+ catch(e){$("franjas-aviso").textContent="No se pudo guardar el horario"}};
 function traducir(d){
  const m=d.motivo||"";
+ if(d.franjas&&d.franjas.fuera&&d.modo!=="trabajando")return["Zzz… en pijama, fuera de horario",d.franjas.vuelve?"Vuelvo "+d.franjas.vuelve:"Fuera de las franjas permitidas"];
  if(d.modo==="bloqueado")return["Ticket "+d.ticket+" bloqueado, lo devuelvo a la cola",m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
  if(d.modo==="nitro")return["Nitro: sin esperar presupuesto","Cojo el siguiente ticket en cuanto toca"];
  if(d.modo==="durmiendo"&&d.nitro&&/presupuesto|ventana|descanso|reserva/.test(m))return["Nitro activo: este aviso es de antes de activarlo","Se aplica en la próxima pasada"];
@@ -312,15 +341,32 @@ async function calendario(){try{const r=await fetch("/calendario.json?mes="+calM
   const t=[d.versiones.map(v=>"🏷 "+v),d.bloqueos.map(()=>"⛔ bloqueo"),d.reinicio_cuota.map(k=>"🔄 cuota "+k),d.hitos.map(h=>"📌 "+h)].flat();
   const g=d.gasto>0?"$"+d.gasto.toFixed(2):"";
   return`<div class="dia g-${esc(d.nivel_gasto)}" role="gridcell"><b>${n}</b> ${esc(g)}${t.map(x=>"<div>"+esc(x)+"</div>").join("")}</div>`}).join("");
- const f=c.franjas||{};$("cal-franjas").textContent="Franjas — permitidas: "+((f.permitidas||[]).join(", ")||"todas")+" · prohibidas: "+((f.prohibidas||[]).join(", ")||"ninguna");
+ const f=c.franjas||{},txt=l=>(l||[]).map(x=>(x.dias||[]).join("/")+" "+x.desde+"–"+x.hasta).join(", ");
+  $("cal-franjas").textContent="Franjas — permitidas: "+(txt(f.permitidas)||"todas")+" · prohibidas: "+(txt(f.prohibidas)||"ninguna");
  }catch(e){$("cal-grid").textContent="No se pudo cargar el calendario"}}
 function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.UTC(a,m-1+n,1));calMes=d.toISOString().slice(0,7);calendario()}
 $("calendario").addEventListener("toggle",e=>{if(e.target.open)calendario()});$("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
+function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
+ if(!x||!x.tickets||!x.tickets.length){el.innerHTML='<p class="mut">Sin datos de consumo.</p>';return}
+ const max=Math.max(...x.tickets.map(t=>t.coste),.01);
+ const sac=t=>{const h=Math.round(24+56*t.coste/max),w=Math.round(h*.8),c=t.ok?"#16a34a":"#dc2626",ty=t.tope?Math.max(4,90-Math.round(h*Math.min(1,t.tope/Math.max(t.coste,t.tope)))):null;
+  return`<li style="list-style:none;display:inline-block;margin:4px;text-align:center;font-size:11px"><svg viewBox="0 0 80 90" width="70" role="img" aria-label="${esc(t.clave)}: ${t.coste.toFixed(2)} $eq, ${t.ok?"correcto":"fallo"}${t.supera_tope?", supera el tope":""}"><path d="M${40-w/2} 88 q-4-${h*.6} 6-${h*.8} l${w/2-10} -6 l${w/2-10} 6 q10 ${h*.2} 6 ${h*.8}z" fill="${c}" stroke="#333" stroke-width="2"/>${t.tope?`<line x1="2" x2="78" y1="${ty}" y2="${ty}" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4 3"/>`:""}</svg><div><b>${esc(t.clave)}</b> ${t.coste.toFixed(2)} $eq${t.supera_tope?" ⚠":""}</div>
+  <details><summary>${t.ejecuciones.length} ejec.</summary><ul>${t.ejecuciones.map(e=>`<li>${esc((e.inicio||"").slice(5,16))} ${esc(e.fase)} ${(+e.coste).toFixed(2)}</li>`).join("")}</ul></details></li>`};
+ const res=o=>Object.entries(o).map(([k,v])=>esc(k)+": "+v.toFixed(2)).join(" · ");
+ el.innerHTML=`<ul style="padding:0;margin:0">${x.tickets.map(sac).join("")}</ul><p class="mut" style="font-size:11px">Línea discontinua = tope de la talla. Verde ok, rojo fallo. El coste no se registra por subagente.</p><p>Por proyecto — ${res(x.resumen.por_proyecto)}</p><p>Por talla — ${res(x.resumen.por_talla)}</p><p>Por tipo — ${res(x.resumen.por_tipo)}</p>`}
+let rachaRecord=null;
+function pintarRacha(r){const el=$("racha");if(!r){el.hidden=true;return}
+ el.hidden=false;const d=r.dias,pl=n=>n+(n===1?" día":" días");
+ const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
+ el.innerHTML=base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":"");
+ if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
+  for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");
+   e.style.left=Math.random()*100+"%";e.style.background=c[i%5];e.style.animationDelay=Math.random()*.6+"s";el.appendChild(e);setTimeout(()=>e.remove(),3200)}}}
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id;
  const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
  const desplazamientos=[...document.querySelectorAll(".list,details ul,#log")].map(el=>[el.id,el.scrollTop]);
- const ds=S.despachador;paneles();
+ const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarRacha(S.racha);
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
@@ -332,13 +378,17 @@ function pintar(){
  const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};mb.setAttribute("aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);am.hidden=!motorErr;
  if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
- pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);
+ pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
  const trab=ds.modo==="trabajando";
  const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
  if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
+ const sf=trab&&S.semaforo&&S.semaforo.ticket===ds.ticket?S.semaforo:null;
+ const SF={verde:["🟢","check tests en verde"],rojo:["🔴","check tests en rojo"],pendiente:["🟡","check tests pendiente"],sin_pr:["⚪","sin PR todavía"],desconocido:["⚪","PR no consultable"]};
+ const sft=sf?" "+SF[sf.estado][0]+" PR: "+SF[sf.estado][1]:"";
+ if($("semaforo").textContent!==sft)$("semaforo").textContent=sft;
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
   const act=trab&&(id==="en_curso"||id==="revision")&&ts.some(t=>t.clave===ds.ticket);
@@ -384,6 +434,10 @@ $("despertar").onclick=async()=>{const b=$("despertar"),st=$("estado");b.disable
   else msg="No se pudo despertar al despachador ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
  st.textContent=msg;if(despertando)$("bubble").textContent="Despertando…";
  huella="";cargar();setTimeout(()=>{b.disabled=false},10000)};
+for(const [id,ruta,cuerpo,ok] of [["pausar","/pausar",'{"horas":3}',"Despachador en pausa 3 h"],["reanudar","/reanudar",null,"Pausa quitada"]])
+ $(id).onclick=async()=>{const b=$(id),st=$("estado");b.disabled=true;let msg;
+  try{const r=await fetch(ruta,{method:"POST",headers:{"X-Oficina":"1"},body:cuerpo});msg=r.ok?ok:"No se pudo ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
+  st.textContent=msg;huella="";cargar();setTimeout(()=>{b.disabled=false},3000)};
 $("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
  if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. Se apaga solo a las 2 h. ¿Activarlo?"))return;
  const b=$("nitro");b.disabled=true;
