@@ -70,5 +70,31 @@ class TestEnlazado(unittest.TestCase):
             self.assertNotRegex(t, r"ATATT|ghp_|sk-|/Users/", p.name)
 
 
+
+
+class TestRadarFuentes(unittest.TestCase):
+    """ARQ-63: categorías comunidad y buenas prácticas del radar."""
+
+    def test_categorias_y_referentes(self):
+        t = LEER(GUIA)
+        self.assertIn("**Comunidad**", t)
+        self.assertIn("**Buenas prácticas**", t)
+        for r in ("midudev", "Web Reactiva", "DevAI Semanal", "Simon Willison", "Dot CSV",
+                  "IA en español", "Canal de ML", "Latent Space", "TLDR AI", "The Pragmatic Engineer",
+                  "Anthropic Engineering", "Addy Osmani", "HumanLayer", "OpenAI engineering"):
+            self.assertIn(r, t, r)
+        self.assertIn("no se automatiza", t)
+        self.assertIn("sin talla confirmada", t)
+
+    def test_primer_informe_con_amplify(self):
+        informe = RAIZ / "docs" / "innovacion" / "radar" / "2026-12-21-informe-3.md"
+        t = LEER(informe)
+        self.assertIn("AWS Amplify", t)
+        self.assertIn("Vercel/Supabase", t)
+        self.assertIn("Contraste pendiente", t)
+        self.assertIn("buenas-practicas.md", t)
+        self.assertLessEqual(len(re.findall(r"^\| \d+ \|", t, re.M)), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

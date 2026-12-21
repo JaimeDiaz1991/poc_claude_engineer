@@ -128,6 +128,55 @@ def estado_despachador(eventos: list[dict]) -> dict:
     return res
 
 
+RE_TRACEBACK = re.compile(r"^Traceback \(most recent call last\)")
+_cache_racha: dict = {"clave": None, "valor": ([], None)}
+
+
+def incidencias_log(texto: str) -> tuple[list[dt.datetime], Optional[dt.datetime]]:
+    """ARQ-71: (incidencias, primer evento). Incidencia = línea `BLOQUEADO …` (el PR cerrado por CI acaba
+    en BLOQUEADO) o un `Traceback`, que hereda la hora del último evento con fecha."""
+    incidencias, ultimo, primero = [], None, None
+    for linea in texto.splitlines():
+        m = RE_LINEA.match(linea)
+        if m:
+            ultimo = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+            primero = primero or ultimo
+            if m.group(2).startswith("BLOQUEADO "):
+                incidencias.append(ultimo)
+        elif ultimo and RE_TRACEBACK.match(linea):
+            incidencias.append(ultimo)
+    return incidencias, primero
+
+
+def racha_sin_incidencias(incidencias: list[dt.datetime], primero: Optional[dt.datetime],
+                          ahora: Optional[dt.datetime] = None) -> dict:
+    """Días desde la última incidencia y récord de rachas cerradas. Cuenta todos los proyectos
+    juntos (un solo log, un solo despachador). `record_batido`: la racha actual supera el récord."""
+    ahora = ahora or dt.datetime.now()
+    if not primero:
+        return {"dias": 0, "record": 0, "ultima": None, "record_batido": False}
+    inicio, record = primero, 0.0
+    for t in incidencias:
+        record = max(record, (t - inicio).total_seconds() / 86400)
+        inicio = max(inicio, t)
+    dias = int(max(0.0, (ahora - inicio).total_seconds() / 86400))
+    return {"dias": dias, "record": int(record),
+            "ultima": incidencias[-1].isoformat(timespec="seconds") if incidencias else None,
+            "record_batido": bool(incidencias) and dias > int(record)}
+
+
+def racha_cacheada(ahora: Optional[dt.datetime] = None) -> dict:
+    """Lee el log entero (el récord es histórico) y lo reparsea solo si cambió."""
+    try:
+        st = LOG.stat()
+        clave = (str(LOG), st.st_mtime_ns, st.st_size)
+        if _cache_racha["clave"] != clave:
+            _cache_racha.update(clave=clave, valor=incidencias_log(LOG.read_text(errors="replace")))
+    except OSError:
+        _cache_racha.update(clave=None, valor=([], None))
+    return racha_sin_incidencias(*_cache_racha["valor"], ahora=ahora)
+
+
 def proximo_ciclo(ultimo: Optional[dt.datetime], ahora: dt.datetime, intervalo: int = INTERVALO) -> dt.datetime:
     """Próxima pasada: la última marca del log + k·intervalo, la primera que cae en el futuro."""
     if ultimo is None:
@@ -436,6 +485,55 @@ def _etapa_traza(ticket: Optional[str]) -> Optional[str]:
         return None
 
 
+def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
+    """ARQ-74: semáforo del check `tests` del PR abierto del ticket (solo lectura con gh).
+
+    Devuelve {"ticket", "estado": verde|rojo|pendiente|sin_pr|desconocido, "url"}; None si no hay ticket.
+    """
+    if not ticket:
+        return None
+    ejecutar = ejecutar or partial(motor_cola.sh_resultado, timeout=8)
+    proyecto = motor_cola.PROYECTOS.get(ticket.rsplit("-", 1)[0])
+    base = {"ticket": ticket, "estado": "desconocido", "url": ""}
+    if proyecto is None:
+        return base
+    try:
+        codigo, salida, _ = ejecutar("gh", "pr", "list", "--state", "open", "--limit", "50",
+                                     "--json", "headRefName,url,statusCheckRollup", cwd=proyecto.repo)
+        prs = json.loads(salida or "[]") if codigo == 0 else None
+    except Exception:  # noqa: BLE001
+        prs = None
+    if not isinstance(prs, list):
+        return base
+    pr = next((p for p in prs if isinstance(p, dict) and str(p.get("headRefName", "")).startswith(ticket + "-")), None)
+    if pr is None:
+        return {**base, "estado": "sin_pr"}
+    base["url"] = pr.get("url") or ""
+    checks = [c for c in (pr.get("statusCheckRollup") or []) if isinstance(c, dict) and c.get("name") == "tests"]
+    if not checks:
+        return {**base, "estado": "pendiente"}
+    c = checks[-1]
+    if c.get("status") not in (None, "COMPLETED"):
+        return {**base, "estado": "pendiente"}
+    concl = str(c.get("conclusion") or c.get("state") or "").upper()
+    if concl in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+        return {**base, "estado": "verde"}
+    if concl in ("FAILURE", "TIMED_OUT", "CANCELLED", "ERROR", "STARTUP_FAILURE", "ACTION_REQUIRED"):
+        return {**base, "estado": "rojo"}
+    return {**base, "estado": "pendiente"}
+
+
+_cache_pr: dict = {"t": 0.0, "ticket": None, "valor": None}
+
+
+def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
+    if not ticket:
+        return None
+    if _cache_pr["ticket"] != ticket or time.time() - _cache_pr["t"] > 30:
+        _cache_pr.update(t=time.time(), ticket=ticket, valor=semaforo_pr(ticket))
+    return _cache_pr["valor"]
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
@@ -474,6 +572,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
+        "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
         "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
@@ -484,6 +583,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
+        "semaforo": _semaforo_cacheado(d["ticket"]) if d["modo"] == "trabajando" else None,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }

@@ -103,6 +103,11 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #zz{left:60px}
 #prioridad{align-items:start}
 #prevision{margin:0 0 12px;border-left:5px solid #168574;display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
+#racha{margin:0 0 12px;border-left:5px solid #10b981;display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;position:relative;overflow:hidden}
+#racha strong{font-size:22px}
+.confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
+@keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
+@media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
 #prevision strong{font-size:18px}
 #prevision a{color:inherit}
 summary{cursor:pointer;font-weight:600;padding:7px;border-radius:6px}
@@ -172,12 +177,14 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
  </div>
 </header>
 </section>
+<div id="racha" class="panel" role="status" aria-live="polite" hidden></div>
 <div id="prevision" class="panel">Calculando la previsión…</div>
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 <section id="actividad" class="panel" aria-labelledby="h-actividad">
  <h2 id="h-actividad">Ticket activo</h2>
  <strong id="ticket" role="status">Conectando…</strong>
+ <span id="semaforo" role="status"></span>
 </section>
 </div>
  <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
@@ -327,11 +334,19 @@ function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
   <details><summary>${t.ejecuciones.length} ejec.</summary><ul>${t.ejecuciones.map(e=>`<li>${esc((e.inicio||"").slice(5,16))} ${esc(e.fase)} ${(+e.coste).toFixed(2)}</li>`).join("")}</ul></details></li>`};
  const res=o=>Object.entries(o).map(([k,v])=>esc(k)+": "+v.toFixed(2)).join(" · ");
  el.innerHTML=`<ul style="padding:0;margin:0">${x.tickets.map(sac).join("")}</ul><p class="mut" style="font-size:11px">Línea discontinua = tope de la talla. Verde ok, rojo fallo. El coste no se registra por subagente.</p><p>Por proyecto — ${res(x.resumen.por_proyecto)}</p><p>Por talla — ${res(x.resumen.por_talla)}</p><p>Por tipo — ${res(x.resumen.por_tipo)}</p>`}
+let rachaRecord=null;
+function pintarRacha(r){const el=$("racha");if(!r){el.hidden=true;return}
+ el.hidden=false;const d=r.dias,pl=n=>n+(n===1?" día":" días");
+ const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
+ el.innerHTML=base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":"");
+ if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
+  for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");
+   e.style.left=Math.random()*100+"%";e.style.background=c[i%5];e.style.animationDelay=Math.random()*.6+"s";el.appendChild(e);setTimeout(()=>e.remove(),3200)}}}
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id;
  const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
  const desplazamientos=[...document.querySelectorAll(".list,details ul,#log")].map(el=>[el.id,el.scrollTop]);
- const ds=S.despachador;paneles();pintarSacos(S.sacos);
+ const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarRacha(S.racha);
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
@@ -350,6 +365,10 @@ function pintar(){
  const trab=ds.modo==="trabajando";
  const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
  if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
+ const sf=trab&&S.semaforo&&S.semaforo.ticket===ds.ticket?S.semaforo:null;
+ const SF={verde:["🟢","check tests en verde"],rojo:["🔴","check tests en rojo"],pendiente:["🟡","check tests pendiente"],sin_pr:["⚪","sin PR todavía"],desconocido:["⚪","PR no consultable"]};
+ const sft=sf?" "+SF[sf.estado][0]+" PR: "+SF[sf.estado][1]:"";
+ if($("semaforo").textContent!==sft)$("semaforo").textContent=sft;
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
   const act=trab&&(id==="en_curso"||id==="revision")&&ts.some(t=>t.clave===ds.ticket);
