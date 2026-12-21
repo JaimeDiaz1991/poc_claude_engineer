@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 import metricas_factoria  # noqa: E402
+import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -125,6 +126,55 @@ def estado_despachador(eventos: list[dict]) -> dict:
             continue
         break
     return res
+
+
+RE_TRACEBACK = re.compile(r"^Traceback \(most recent call last\)")
+_cache_racha: dict = {"clave": None, "valor": ([], None)}
+
+
+def incidencias_log(texto: str) -> tuple[list[dt.datetime], Optional[dt.datetime]]:
+    """ARQ-71: (incidencias, primer evento). Incidencia = línea `BLOQUEADO …` (el PR cerrado por CI acaba
+    en BLOQUEADO) o un `Traceback`, que hereda la hora del último evento con fecha."""
+    incidencias, ultimo, primero = [], None, None
+    for linea in texto.splitlines():
+        m = RE_LINEA.match(linea)
+        if m:
+            ultimo = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+            primero = primero or ultimo
+            if m.group(2).startswith("BLOQUEADO "):
+                incidencias.append(ultimo)
+        elif ultimo and RE_TRACEBACK.match(linea):
+            incidencias.append(ultimo)
+    return incidencias, primero
+
+
+def racha_sin_incidencias(incidencias: list[dt.datetime], primero: Optional[dt.datetime],
+                          ahora: Optional[dt.datetime] = None) -> dict:
+    """Días desde la última incidencia y récord de rachas cerradas. Cuenta todos los proyectos
+    juntos (un solo log, un solo despachador). `record_batido`: la racha actual supera el récord."""
+    ahora = ahora or dt.datetime.now()
+    if not primero:
+        return {"dias": 0, "record": 0, "ultima": None, "record_batido": False}
+    inicio, record = primero, 0.0
+    for t in incidencias:
+        record = max(record, (t - inicio).total_seconds() / 86400)
+        inicio = max(inicio, t)
+    dias = int(max(0.0, (ahora - inicio).total_seconds() / 86400))
+    return {"dias": dias, "record": int(record),
+            "ultima": incidencias[-1].isoformat(timespec="seconds") if incidencias else None,
+            "record_batido": bool(incidencias) and dias > int(record)}
+
+
+def racha_cacheada(ahora: Optional[dt.datetime] = None) -> dict:
+    """Lee el log entero (el récord es histórico) y lo reparsea solo si cambió."""
+    try:
+        st = LOG.stat()
+        clave = (str(LOG), st.st_mtime_ns, st.st_size)
+        if _cache_racha["clave"] != clave:
+            _cache_racha.update(clave=clave, valor=incidencias_log(LOG.read_text(errors="replace")))
+    except OSError:
+        _cache_racha.update(clave=None, valor=([], None))
+    return racha_sin_incidencias(*_cache_racha["valor"], ahora=ahora)
 
 
 def proximo_ciclo(ultimo: Optional[dt.datetime], ahora: dt.datetime, intervalo: int = INTERVALO) -> dt.datetime:
@@ -435,6 +485,55 @@ def _etapa_traza(ticket: Optional[str]) -> Optional[str]:
         return None
 
 
+def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
+    """ARQ-74: semáforo del check `tests` del PR abierto del ticket (solo lectura con gh).
+
+    Devuelve {"ticket", "estado": verde|rojo|pendiente|sin_pr|desconocido, "url"}; None si no hay ticket.
+    """
+    if not ticket:
+        return None
+    ejecutar = ejecutar or partial(motor_cola.sh_resultado, timeout=8)
+    proyecto = motor_cola.PROYECTOS.get(ticket.rsplit("-", 1)[0])
+    base = {"ticket": ticket, "estado": "desconocido", "url": ""}
+    if proyecto is None:
+        return base
+    try:
+        codigo, salida, _ = ejecutar("gh", "pr", "list", "--state", "open", "--limit", "50",
+                                     "--json", "headRefName,url,statusCheckRollup", cwd=proyecto.repo)
+        prs = json.loads(salida or "[]") if codigo == 0 else None
+    except Exception:  # noqa: BLE001
+        prs = None
+    if not isinstance(prs, list):
+        return base
+    pr = next((p for p in prs if isinstance(p, dict) and str(p.get("headRefName", "")).startswith(ticket + "-")), None)
+    if pr is None:
+        return {**base, "estado": "sin_pr"}
+    base["url"] = pr.get("url") or ""
+    checks = [c for c in (pr.get("statusCheckRollup") or []) if isinstance(c, dict) and c.get("name") == "tests"]
+    if not checks:
+        return {**base, "estado": "pendiente"}
+    c = checks[-1]
+    if c.get("status") not in (None, "COMPLETED"):
+        return {**base, "estado": "pendiente"}
+    concl = str(c.get("conclusion") or c.get("state") or "").upper()
+    if concl in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+        return {**base, "estado": "verde"}
+    if concl in ("FAILURE", "TIMED_OUT", "CANCELLED", "ERROR", "STARTUP_FAILURE", "ACTION_REQUIRED"):
+        return {**base, "estado": "rojo"}
+    return {**base, "estado": "pendiente"}
+
+
+_cache_pr: dict = {"t": 0.0, "ticket": None, "valor": None}
+
+
+def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
+    if not ticket:
+        return None
+    if _cache_pr["ticket"] != ticket or time.time() - _cache_pr["t"] > 30:
+        _cache_pr.update(t=time.time(), ticket=ticket, valor=semaforo_pr(ticket))
+    return _cache_pr["valor"]
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
@@ -471,9 +570,11 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
                         "nitro": nitro > 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque()},
+                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
+        "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
+        "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
         "atencion": atencion(tickets),
@@ -482,6 +583,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
+        "semaforo": _semaforo_cacheado(d["ticket"]) if d["modo"] == "trabajando" else None,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
@@ -566,7 +668,9 @@ def pausa_manual(accion: str, horas: int = 3, ejecutar=subprocess.run) -> tuple:
     if accion == "pausar":
         if isinstance(horas, bool) or horas not in HORAS_PAUSA:
             return 400, {"estado": "horas_no_validas"}
-        argv = [sys.executable, str(RAIZ / "scripts" / "despachador.py"), "--pausar", str(horas)]
+        # El argumento sale de una lista fija, no de la petición (CodeQL no ve la validación de arriba)
+        texto = next(t for t in ("1", "3", "6", "12", "24") if int(t) == horas)
+        argv = [sys.executable, str(RAIZ / "scripts" / "despachador.py"), "--pausar", texto]
     elif accion == "reanudar":
         argv = [sys.executable, str(RAIZ / "scripts" / "despachador.py"), "--reanudar"]
     else:
@@ -709,6 +813,66 @@ def cambiar_enfoque(enfoque, ruta: Optional[Path] = None) -> list[str]:
     tmp.write_text("\n".join(etiquetas or ["todos"]) + "\n")
     os.replace(tmp, ruta)
     return etiquetas
+
+
+DIAS_ES = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+
+
+def _franjas_config() -> dict:
+    try:
+        return json.loads(CONFIG_DESPACHADOR.read_text()).get("franjas") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def proxima_apertura(ahora: dt.datetime, franjas: dict) -> str:
+    """ARQ-69: «el lunes a las 09:00» (o «hoy a las …») para la siguiente hora en franja; "" si no hay."""
+    import horarios
+    ini = ahora.astimezone(horarios.ZONA).replace(second=0, microsecond=0)
+    for i in range(1, 8 * 24 * 60 + 1):
+        t = ini + dt.timedelta(minutes=i)
+        if horarios.en_franja(t, franjas):
+            cuando = "hoy" if t.date() == ini.date() else "mañana" if (t.date() - ini.date()).days == 1 \
+                else "el " + DIAS_ES[t.weekday()]
+            return f"{cuando} a las {t:%H:%M}"
+    return ""
+
+
+def leer_franjas(ahora: Optional[dt.datetime] = None) -> dict:
+    """{"permitidas": [...], "fuera": bool, "vuelve": texto}; solo informativo, nunca lanza."""
+    ahora = ahora or dt.datetime.now().astimezone()
+    franjas = _franjas_config()
+    perm = franjas.get("permitidas") if isinstance(franjas.get("permitidas"), list) else []
+    res = {"permitidas": perm, "fuera": False, "vuelve": ""}
+    try:
+        import horarios
+        if not horarios.en_franja(ahora, franjas):
+            res.update(fuera=True, vuelve=proxima_apertura(ahora, franjas))
+    except Exception:  # noqa: BLE001 - config rota: sin escena
+        pass
+    return res
+
+
+def guardar_franjas(permitidas, ruta: Optional[Path] = None) -> list:
+    """Valida y escribe solo franjas.permitidas en config/despachador.json; ValueError si no vale."""
+    import config_despachador
+    if not isinstance(permitidas, list) or len(permitidas) > 20:
+        raise ValueError("permitidas debe ser una lista")
+    ruta = CONFIG_DESPACHADOR if ruta is None else ruta
+    try:
+        datos = json.loads(ruta.read_text())
+        franjas = dict(datos.get("franjas") or {})
+        franjas["permitidas"] = permitidas
+        config_despachador._franjas(franjas, "franjas")
+    except config_despachador.ErrorConfig as e:
+        raise ValueError(str(e)) from e
+    except (OSError, AttributeError) as e:
+        raise ValueError("config/despachador.json no se puede leer") from e
+    datos["franjas"] = franjas
+    tmp = ruta.with_name(ruta.name + ".tmp")
+    tmp.write_text(json.dumps(datos, indent=2, ensure_ascii=False) + "\n")
+    os.replace(tmp, ruta)
+    return permitidas
 
 
 def ollama_responde(abrir=urllib.request.urlopen) -> bool:
@@ -907,7 +1071,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/franjas", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -925,6 +1089,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/enfoque":
             self._enfoque()
+            return
+        if ruta == "/franjas":
+            self._franjas()
             return
         if ruta == "/cuota":
             self._cuota()
@@ -1081,6 +1248,26 @@ class Manejador(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         cuerpo = json.dumps({"enfoque": activos}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _franjas(self) -> None:
+        """Cuerpo {"permitidas": [{"dias": [...], "desde": "HH:MM", "hasta": "HH:MM"}]}; inválido: 400 con motivo."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError("cuerpo no válido")
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict):
+                raise ValueError("cuerpo no válido")
+            perm = guardar_franjas(datos.get("permitidas"))
+        except (ValueError, TypeError) as e:
+            self.send_error(400, str(e)[:200].replace("\n", " "))
+            return
+        cuerpo = json.dumps({"permitidas": perm}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
