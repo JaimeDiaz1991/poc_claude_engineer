@@ -472,7 +472,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
                         "nitro": nitro > 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque()},
+                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
         "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
         "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
@@ -690,6 +690,66 @@ def cambiar_enfoque(enfoque, ruta: Optional[Path] = None) -> list[str]:
     return etiquetas
 
 
+DIAS_ES = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+
+
+def _franjas_config() -> dict:
+    try:
+        return json.loads(CONFIG_DESPACHADOR.read_text()).get("franjas") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def proxima_apertura(ahora: dt.datetime, franjas: dict) -> str:
+    """ARQ-69: «el lunes a las 09:00» (o «hoy a las …») para la siguiente hora en franja; "" si no hay."""
+    import horarios
+    ini = ahora.astimezone(horarios.ZONA).replace(second=0, microsecond=0)
+    for i in range(1, 8 * 24 * 60 + 1):
+        t = ini + dt.timedelta(minutes=i)
+        if horarios.en_franja(t, franjas):
+            cuando = "hoy" if t.date() == ini.date() else "mañana" if (t.date() - ini.date()).days == 1 \
+                else "el " + DIAS_ES[t.weekday()]
+            return f"{cuando} a las {t:%H:%M}"
+    return ""
+
+
+def leer_franjas(ahora: Optional[dt.datetime] = None) -> dict:
+    """{"permitidas": [...], "fuera": bool, "vuelve": texto}; solo informativo, nunca lanza."""
+    ahora = ahora or dt.datetime.now().astimezone()
+    franjas = _franjas_config()
+    perm = franjas.get("permitidas") if isinstance(franjas.get("permitidas"), list) else []
+    res = {"permitidas": perm, "fuera": False, "vuelve": ""}
+    try:
+        import horarios
+        if not horarios.en_franja(ahora, franjas):
+            res.update(fuera=True, vuelve=proxima_apertura(ahora, franjas))
+    except Exception:  # noqa: BLE001 - config rota: sin escena
+        pass
+    return res
+
+
+def guardar_franjas(permitidas, ruta: Optional[Path] = None) -> list:
+    """Valida y escribe solo franjas.permitidas en config/despachador.json; ValueError si no vale."""
+    import config_despachador
+    if not isinstance(permitidas, list) or len(permitidas) > 20:
+        raise ValueError("permitidas debe ser una lista")
+    ruta = CONFIG_DESPACHADOR if ruta is None else ruta
+    try:
+        datos = json.loads(ruta.read_text())
+        franjas = dict(datos.get("franjas") or {})
+        franjas["permitidas"] = permitidas
+        config_despachador._franjas(franjas, "franjas")
+    except config_despachador.ErrorConfig as e:
+        raise ValueError(str(e)) from e
+    except (OSError, AttributeError) as e:
+        raise ValueError("config/despachador.json no se puede leer") from e
+    datos["franjas"] = franjas
+    tmp = ruta.with_name(ruta.name + ".tmp")
+    tmp.write_text(json.dumps(datos, indent=2, ensure_ascii=False) + "\n")
+    os.replace(tmp, ruta)
+    return permitidas
+
+
 def ollama_responde(abrir=urllib.request.urlopen) -> bool:
     try:
         with abrir(OLLAMA_URL, timeout=1) as r:
@@ -886,7 +946,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/cuota", "/hoy", "/talla", "/despertar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/franjas", "/cuota", "/hoy", "/talla", "/despertar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -904,6 +964,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/enfoque":
             self._enfoque()
+            return
+        if ruta == "/franjas":
+            self._franjas()
             return
         if ruta == "/cuota":
             self._cuota()
@@ -1043,6 +1106,26 @@ class Manejador(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         cuerpo = json.dumps({"enfoque": activos}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _franjas(self) -> None:
+        """Cuerpo {"permitidas": [{"dias": [...], "desde": "HH:MM", "hasta": "HH:MM"}]}; inválido: 400 con motivo."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError("cuerpo no válido")
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict):
+                raise ValueError("cuerpo no válido")
+            perm = guardar_franjas(datos.get("permitidas"))
+        except (ValueError, TypeError) as e:
+            self.send_error(400, str(e)[:200].replace("\n", " "))
+            return
+        cuerpo = json.dumps({"permitidas": perm}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
