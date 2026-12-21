@@ -10,7 +10,7 @@ En qué se va el gasto de la factoría, cómo se mide y qué palancas hay para r
 Cada recuadro redondeado es una llamada a un motor y, por tanto, gasto. Lo demás es código que no consume tokens.
 
 ```mermaid
-flowchart LR
+flowchart TB
     j[/"Ticket"/] --> q{"¿Tiene criterios?"}
     q -->|no| r(["Refinado<br/>tope de una XS"])
     q -->|sí| b

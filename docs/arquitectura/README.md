@@ -7,7 +7,7 @@ Qué piezas tiene la factoría, dónde están sus fronteras y qué está constru
 Quién habla con la factoría y qué circula por cada frontera.
 
 ```mermaid
-flowchart LR
+flowchart TB
     persona([Persona])
     jira[/"Jira: tickets y estados"/]
     factoria[["Factoría<br/>orquesta, limita y publica"]]

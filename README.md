@@ -31,7 +31,7 @@
 
 ## En 60 segundos
 
-| | |
+| Pregunta | Respuesta |
 |---|---|
 | **Qué problema resuelve** | Convertir una petición en software probado exige muchos pasos repetitivos. La factoría los hace sola y deja rastro de cada uno. |
 | **Qué pones tú** | Un ticket que diga qué quieres y cómo se sabrá que está bien. |

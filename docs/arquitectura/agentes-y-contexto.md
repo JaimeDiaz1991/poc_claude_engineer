@@ -50,7 +50,7 @@ El texto de terceros (tickets, reviews, salida de tests) entra siempre como **da
 ## Ciclo de vida del contexto
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph carga [1 · Carga]
         t[/"Ticket"/] --> p
         m[/"MISSION.md y FACTORY_RULES.md"/] --> p

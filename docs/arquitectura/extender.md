@@ -3,7 +3,7 @@
 Cómo añadir una pieza sin tocar el núcleo más de lo necesario y sin dejar documentación atrás.
 
 ```mermaid
-flowchart LR
+flowchart TB
     idea["Idea"] --> poc["PoC con métrica y tope"]
     poc --> dec{"Decisión registrada"}
     dec -->|adoptar| pieza["Añadir la pieza"]

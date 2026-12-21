@@ -3,7 +3,7 @@
 La documentación cambia con el código, en el mismo PR. Aquí está qué se genera, qué se comprueba y qué debe hacer quien cambia algo, sea persona o agente, con cualquier motor.
 
 ```mermaid
-flowchart LR
+flowchart TB
     c["Cambio en la rama"] --> i["impacto<br/>diff contra las áreas"]
     i -->|"área afectada"| e(["Revisar la explicación"])
     i -->|"sin impacto"| k
@@ -88,6 +88,7 @@ Cada pieza se reconoce por su forma y su rótulo, además del color.
 GitHub elimina JavaScript y estilos del Markdown, pero un SVG incluido como imagen conserva su CSS y se anima en el navegador. Por eso los diagramas son SVG con `@keyframes`: pesan unos 20 kB, se leen a cualquier tamaño y tienen versión clara y oscura mediante `<picture>`.
 
 - **El dibujo sin animar ya está completo.** La animación solo lo recorre, así que quien pide «reducir movimiento» ve el diagrama entero.
+- `<picture>` sigue el tema del sistema. Cada SVG lleva su propio fondo, así que se lee igual si el tema elegido en GitHub es el contrario.
 - Cada animación tiene su gemelo `*-estatico-*.svg`.
 - Al abrir el fichero SVG directamente en GitHub puede verse quieto: su visor no garantiza las animaciones.
 
