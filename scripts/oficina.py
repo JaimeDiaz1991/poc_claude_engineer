@@ -275,7 +275,7 @@ def _entorno_jira() -> dict:
     return env
 
 
-PAGINA_JIRA, MAX_ABIERTOS = 100, 300
+PAGINA_JIRA, MAX_ABIERTOS = 100, 1000  # ARQ-269: ARQ superó 300 tickets abiertos
 
 
 def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
