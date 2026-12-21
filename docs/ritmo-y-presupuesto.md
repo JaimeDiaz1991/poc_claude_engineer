@@ -114,3 +114,12 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 - **Tarifas**: `config/tarifas.json` versionado (Claude Pro 18 EUR/mes + IVA 21 %, capacidad 120 $eq/semana; Codex Plus 23 EUR/mes, precios USD por millón de tokens y `usd_eur`; opencode con `eur_hora_maquina` 0, se apuntan minutos). Cada evento congela la versión que usó; al cambiar precios, súbase `version`.
 - **Importación**: `python3 scripts/importar_consumo.py [consumo.jsonl] [logs/gasto]` crea un evento `importado` por línea (id derivado de clave+inicio+fase, reimportar no duplica). Imprime `suma_micro` de consumo.jsonl y la del libro, que coinciden al micro.
 - **`logs/consumo.jsonl` no cambia**: se sigue escribiendo igual (calibración y frenos).
+
+### Coste por rol dentro de la ejecución (ARQ-252, fase 5a)
+
+Comprobación en la CLI instalada (claude 2.1.353): `-p --output-format json` da `modelUsage` y `subagent_stats` (nº por tipo), **sin coste ni tokens por subagente**. Sí quedan tokens medidos por subagente en los transcripts `~/.claude/projects/<cwd codificado>/<sesión>/subagents/agent-*.jsonl` (con `agent-*.meta.json` y su `agentType`), pero ningún coste.
+
+- Evento con `roles`: lista de `{rol, coste_nativo_micro, fuente, tokens}`. La suma de `coste_nativo_micro` por roles es **exactamente** el del evento (reparto por mayor resto; `apuntar` rechaza lo que no cuadre).
+- **Claude**: el coste se reparte en proporción a los tokens de cada subagente (`gasto.uso_subagentes` + `gasto.desglose_claude`) y se marca `reparto_estimado`. Nunca `medido`. El orquestador solo aparece si se pasan los tokens totales.
+- **Codex**: el rol sale de su turno (`gasto.desglose_codex`), sin estimar: fuente `medido` (el redondeo al micro se absorbe para que la suma cuadre). Requiere una lista de turnos con `rol` y `tokens` en el uso del motor; hoy Codex solo expone `num_turns` (un entero), así que mientras no haya esa fuente `roles` queda `null`.
+- Sin transcripts o sin coste conocido, `roles` es `null`.
