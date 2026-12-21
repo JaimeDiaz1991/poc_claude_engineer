@@ -1219,3 +1219,18 @@ def test_calendario_lee_las_franjas_del_despachador(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "leer_cuota", lambda: None)
     c = oficina.calendario_mes("2026-12")
     assert c["franjas"]["permitidas"] == [{"dias": ["lun"], "desde": "09:00", "hasta": "18:00"}]
+
+
+def test_desglose_saco_reparte_cada_registro_en_una_sola_categoria():
+    """El saco de la oficina: bucles > descarte > soporte > útil, sin contar dos veces."""
+    regs = [
+        {"clave": "A-1", "coste": 1.0, "vuelta": 1, "resultado": "ok"},          # bucles
+        {"clave": "A-2", "coste": 2.0, "fase": "correccion"},                     # bucles
+        {"clave": "A-3", "coste": 0.5, "resultado": "fallo"},                     # descarte
+        {"clave": "A-4", "coste": 0.25, "fase": "validacion"},                    # soporte
+        {"clave": "A-5", "coste": 0.75, "resultado": "ok", "vuelta": 0},          # útil
+        {"clave": "A-6", "coste": None, "resultado": "ok"},                       # sin dato = 0
+    ]
+    d = oficina.desglose_saco(regs)
+    assert d["categorias"] == {"bucles": 3.0, "descarte": 0.5, "soporte": 0.25, "util": 0.75}
+    assert d["total"] == 4.5
