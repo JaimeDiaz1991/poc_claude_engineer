@@ -243,3 +243,25 @@ class TestIntegracion(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrquestadorEnDesgloseClaude(unittest.TestCase):
+    """ARQ-252 (revisión): el orquestador debe aparecer con su parte, no quedarse sin coste."""
+
+    def test_tokens_de_model_usage_suma_modelos(self):
+        uso = {"m1": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": 7,
+                      "cacheCreationInputTokens": 2, "thinkingTokens": 1},
+               "m2": {"inputTokens": 3, "outputTokens": 1}}
+        t = gasto.tokens_de_model_usage(uso)
+        self.assertEqual(t, {"entrada": 13, "salida": 6, "cache_lectura": 7, "cache_creacion": 2, "razonamiento": 1})
+        self.assertIsNone(gasto.tokens_de_model_usage({}))
+
+    def test_desglose_incluye_orquestador_y_cuadra(self):
+        vacio = {k: 0 for k in gasto.CLAVES_TOKENS}
+        plan = {**vacio, "entrada": 100}
+        total_sesion = {**vacio, "entrada": 300}
+        filas = gasto.desglose_claude(1000, {"planificador": plan}, total_sesion)
+        por_rol = {f["rol"]: f["coste_nativo_micro"] for f in filas}
+        self.assertEqual(set(por_rol), {"planificador", gasto.ROL_ORQUESTADOR})
+        self.assertEqual(sum(por_rol.values()), 1000)
+        self.assertGreater(por_rol[gasto.ROL_ORQUESTADOR], por_rol["planificador"])

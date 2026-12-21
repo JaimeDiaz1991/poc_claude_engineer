@@ -920,6 +920,20 @@ def leer_salida_claude(log_agente: Path) -> dict:
         return {}
 
 
+# Fallo de red al hablar con la API (DNS, conexión cortada): transitorio, no es culpa del ticket.
+MAX_REINTENTOS_RED = 3  # fallos de red seguidos antes de bloquear el ticket
+_PATRON_RED = re.compile(r"connection_failed|enotfound|eai_again|econnreset|econnrefused|etimedout|"
+                         r"can't reach the api|no such host|name resolution", re.I)
+
+
+class ErrorRed(RuntimeError):
+    """El agente no pudo llegar a la API. El ticket vuelve a la cola sin bloquearse (hasta MAX_REINTENTOS_RED)."""
+
+
+def es_red(*textos) -> bool:
+    return any(_PATRON_RED.search(str(t)) for t in textos if t)
+
+
 class ErrorLimiteUso(RuntimeError):
     """Claude devolvió usage_limit_reached: no es culpa del ticket, se pausa el despachador."""
     def __init__(self, mensaje: str, hasta: dt.datetime, tipo: str = "desconocido",
@@ -3369,6 +3383,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
                            f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
     if normalizado.estado != "ok":
+        if es_red(normalizado.error, salida_json.get("api_error"), salida_json.get("result")):
+            raise ErrorRed(f"Sin conexión con la API ({normalizado.error or 'error de red'}). Ver {log_agente}")
         raise RuntimeError(normalizado.error or f"El motor {motor} devolvió estado {normalizado.estado}")
     if motor == "codex" and normalizado.coste_usd is None:
         raise RuntimeError("Codex no devolvió un coste observable; ejecución bloqueada")
@@ -4054,7 +4070,10 @@ def _roles_gasto(motor: str, normalizado, coste_gasto, ruta, salida_json) -> Opt
             return gasto.desglose_codex(coste_gasto, turnos, gasto.cargar_tarifas())
         if motor == "claude":
             carpeta = gasto.dir_subagentes(ruta, salida_json.get("session_id"))
-            return gasto.desglose_claude(coste_gasto, gasto.uso_subagentes(carpeta)) if carpeta else None
+            if not carpeta:
+                return None
+            return gasto.desglose_claude(coste_gasto, gasto.uso_subagentes(carpeta),
+                                         gasto.tokens_de_model_usage(salida_json.get("modelUsage")))
     except Exception as e:
         log(f"No se pudo desglosar el gasto por rol: {e}")
     return None
@@ -4569,6 +4588,33 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
         log(f"Además falló al actualizar Jira: {e}")
 
 
+def reintentos_red(clave: str) -> int:
+    """Fallos de red seguidos de un ticket: cuenta la racha final de sus registros (cualquier otro resultado la corta)."""
+    seguidos = 0
+    for r in leer_consumo(CONSUMO):
+        if r.get("clave") == clave:
+            seguidos = seguidos + 1 if r.get("causa_fallo") == "red" else 0
+    return seguidos
+
+
+def devolver_por_red(t: dict, motivo: str, log_agente: Path) -> None:
+    """Fallo de red con la API: el ticket vuelve a «Tareas por hacer» SIN etiqueta de bloqueo.
+    Si Jira no deja moverlo, se bloquea como cualquier otro fallo para no dejarlo en «En curso»."""
+    log(f"Sin conexión con la API al procesar {t['clave']}; devuelvo el ticket a la cola sin bloquearlo: {motivo[:160]}")
+    try:
+        jira("issue", "move", t["clave"], T_POR_HACER)
+    except Exception as e:
+        log(f"No pude devolver {t['clave']} a la cola ({e}); lo bloqueo")
+        bloquear(t, motivo, log_agente)
+        return
+    try:
+        comentar(t["clave"], "⚠️ Fallo de red con la API durante la ejecución. No es un fallo del ticket: vuelve a "
+                 "«Tareas por hacer» sin bloquear y se reintentará en una pasada posterior. Tras "
+                 f"{MAX_REINTENTOS_RED} fallos de red seguidos se bloquea.\n\n{motivo[:500]}")
+    except Exception as e:  # el ticket ya está en la cola: el comentario es lo de menos
+        log(f"Además falló al comentar {t['clave']}: {e}")
+
+
 def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
     puntero = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
     if puntero.exists():
@@ -4631,6 +4677,8 @@ CAUSAS_POR_MENSAJE = tuple((re.compile(patron, re.I), causa) for patron, causa i
 def causa_de_fallo(e: BaseException) -> str:
     """ARQ-125: causa estructurada de un fallo, para contarlas en informe_consumo."""
     texto = str(e).strip()
+    if isinstance(e, ErrorRed):
+        return "red"
     if isinstance(e, ErrorLimiteUso):
         return "limite_uso"
     if isinstance(e, ErrorTope):
@@ -5263,13 +5311,18 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     except Exception as e:
         fallo = str(e)
         causa = causa_de_fallo(e)
+        # El registro de este intento aún no cuenta: +1 para incluirlo
+        if isinstance(e, ErrorRed) and reintentos_red(t["clave"]) + 1 < MAX_REINTENTOS_RED:
+            _marca("durmiendo", f"Sin red con {t['clave']}; se reintenta en una pasada posterior", t["clave"])
+            devolver_por_red(t, fallo, log_agente)
+            return 1, True
         _marca("bloqueado", str(e), t["clave"])
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:
         anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
-        if final == "fallo":
+        if final == "fallo" and causa != "red":
             _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         if ruta is not None:

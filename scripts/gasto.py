@@ -200,6 +200,21 @@ def desglose_claude(total_micro: Optional[int], tokens_por_rol: dict, tokens_tot
             for r in roles]
 
 
+def tokens_de_model_usage(model_usage) -> Optional[dict]:
+    """ARQ-252 (revisión): tokens totales de la sesión, sumando `modelUsage` de todos los modelos,
+    con las mismas claves que CLAVES_TOKENS. Sin datos, None."""
+    if not isinstance(model_usage, dict) or not model_usage:
+        return None
+    nombres = {"entrada": "inputTokens", "salida": "outputTokens", "cache_lectura": "cacheReadInputTokens",
+               "cache_creacion": "cacheCreationInputTokens", "razonamiento": "thinkingTokens"}
+    total = dict.fromkeys(CLAVES_TOKENS, 0)
+    for m in model_usage.values():
+        if isinstance(m, dict):
+            for clave, nombre in nombres.items():
+                total[clave] += int(m.get(nombre) or 0)
+    return total
+
+
 def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict) -> Optional[list]:
     """Coste de Codex por rol: cada turno trae su rol y sus tokens, sin estimar (fuente `medido`).
     Se valora cada turno con la tarifa y el redondeo se absorbe para que la suma sea el total."""
