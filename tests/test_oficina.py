@@ -1207,3 +1207,15 @@ def test_semaforo_pr_estados():
     assert oficina.semaforo_pr("ARQ-74", _gh([]))["estado"] == "sin_pr"
     assert oficina.semaforo_pr("ARQ-74", _gh([], codigo=1))["estado"] == "desconocido"
     assert oficina.semaforo_pr(None) is None
+
+
+def test_calendario_lee_las_franjas_del_despachador(tmp_path, monkeypatch):
+    # ARQ-70 (revisión): las franjas viven en config/despachador.json, no en config_proyecto
+    cfg = tmp_path / "despachador.json"
+    cfg.write_text(_json.dumps({"franjas": {"permitidas": [{"dias": ["lun"], "desde": "09:00", "hasta": "18:00"}]}}))
+    monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", cfg)
+    monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
+    monkeypatch.setattr(oficina, "CONSUMO", tmp_path / "no.jsonl")
+    monkeypatch.setattr(oficina, "leer_cuota", lambda: None)
+    c = oficina.calendario_mes("2026-12")
+    assert c["franjas"]["permitidas"] == [{"dias": ["lun"], "desde": "09:00", "hasta": "18:00"}]

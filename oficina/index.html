@@ -122,6 +122,9 @@ details li{padding:7px 0;border-top:1px solid var(--line)}
 @media(max-width:650px){#meter>div{grid-template-columns:1fr}#clock svg{width:52px;height:52px}
 nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{width:50px}
 #prioridad{gap:8px}#prevision{gap:4px 10px}}
+#cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}#cal-grid .dia{border:1px solid var(--line);border-radius:6px;min-height:52px;padding:2px 4px;font-size:11px;overflow-wrap:anywhere}
+#cal-grid .cab{font-weight:600;text-align:center;border:0;min-height:0}.g-bajo{background:#d7efd9;color:#14301a}.g-medio{background:#fbe7a8;color:#3d2e00}.g-alto{background:#f6b8b0;color:#4a0f08}
+@media(prefers-color-scheme:dark){.g-bajo{background:#1f4a28;color:#e4f6e6}.g-medio{background:#5c4a0a;color:#fff3cf}.g-alto{background:#6e241c;color:#ffe3df}}
 </style>
 </head>
 <body>
@@ -190,6 +193,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 </section>
 </div>
  <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
+<details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-nav"><button type="button" id="cal-prev" aria-label="Mes anterior">‹</button> <span id="cal-mes" aria-live="polite"></span> <button type="button" id="cal-next" aria-label="Mes siguiente">›</button></div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
 <details id="sacos" class="panel"><summary>Sacos de dinero: coste por ticket</summary><div id="sacos-cuerpo"></div></details>
 <section tabindex="-1" id="cola" class="panel" aria-labelledby="h-cola"></section>
 <div id="board" tabindex="-1" role="region" aria-label="Tablero"></div>
@@ -328,6 +332,20 @@ $("atencion").addEventListener("click",async e=>{const b=e.target.closest("butto
   if(r.ok){huella="";await cargar()}else{$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}}
  catch(err){$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}});
 document.querySelector('nav a[href="#meter"]').addEventListener("click",()=>{$("meter").open=true});
+let calMes=new Date().toISOString().slice(0,7);
+async function calendario(){try{const r=await fetch("/calendario.json?mes="+calMes);if(!r.ok)throw 0;const c=await r.json();
+ $("cal-mes").textContent=c.mes;
+ const cab=["L","M","X","J","V","S","D"].map(d=>`<div class="dia cab" role="columnheader">${d}</div>`).join("");
+ const vacios='<div></div>'.repeat(c.primer_dia_semana);
+ $("cal-grid").innerHTML=cab+vacios+c.dias.map(d=>{const n=+d.fecha.slice(8);
+  const t=[d.versiones.map(v=>"🏷 "+v),d.bloqueos.map(()=>"⛔ bloqueo"),d.reinicio_cuota.map(k=>"🔄 cuota "+k),d.hitos.map(h=>"📌 "+h)].flat();
+  const g=d.gasto>0?"$"+d.gasto.toFixed(2):"";
+  return`<div class="dia g-${esc(d.nivel_gasto)}" role="gridcell"><b>${n}</b> ${esc(g)}${t.map(x=>"<div>"+esc(x)+"</div>").join("")}</div>`}).join("");
+ const f=c.franjas||{},txt=l=>(l||[]).map(x=>(x.dias||[]).join("/")+" "+x.desde+"–"+x.hasta).join(", ");
+  $("cal-franjas").textContent="Franjas — permitidas: "+(txt(f.permitidas)||"todas")+" · prohibidas: "+(txt(f.prohibidas)||"ninguna");
+ }catch(e){$("cal-grid").textContent="No se pudo cargar el calendario"}}
+function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.UTC(a,m-1+n,1));calMes=d.toISOString().slice(0,7);calendario()}
+$("calendario").addEventListener("toggle",e=>{if(e.target.open)calendario()});$("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
 function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
  if(!x||!x.tickets||!x.tickets.length){el.innerHTML='<p class="mut">Sin datos de consumo.</p>';return}
  const max=Math.max(...x.tickets.map(t=>t.coste),.01);
