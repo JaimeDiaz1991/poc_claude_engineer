@@ -1,0 +1,1416 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ahora, Oficina de agentes (maqueta)</title>
+<!-- ARQ-273: maqueta de diseño con datos ficticios. Los tokens se explican en docs/sistema-visual.md. -->
+<style>
+:root {
+  color-scheme: light dark;
+  /* Superficies y texto */
+  --fondo: light-dark(#f5f7fa, #1d1c22);
+  --tarjeta: light-dark(#ffffff, #2a2931);
+  --marco: light-dark(#e9edf3, #24232a);
+  --linea: light-dark(#d6dce5, #3f3d49);
+  --borde: light-dark(#7a8596, #817d90);
+  --tinta: light-dark(#1b2330, #ecebf0);
+  --suave: light-dark(#56606f, #b0adbb);
+  --sobre: light-dark(#ffffff, #1d1c22);
+  /* Significado */
+  --control: light-dark(#46536b, #c3c9d6);
+  --agente: light-dark(#1c68c4, #5aa5f5);
+  --motor: light-dark(#a8440b, #f08a4f);
+  --persona: light-dark(#6a4ce2, #ab9df5);
+  --puerta: light-dark(#006e5a, #2cc4a8);
+  --bien: light-dark(#00731a, #3fc455);
+  --mal: light-dark(#c22f30, #f27a7b);
+  /* Escalas */
+  --t1: 12px; --t2: 14px; --t3: 16px; --t4: 20px; --t5: 28px; --t6: 40px;
+  --e1: 4px; --e2: 8px; --e3: 12px; --e4: 16px; --e5: 24px; --e6: 32px; --e7: 48px;
+  --r1: 6px; --r2: 12px; --r3: 999px;
+  --rapido: 120ms; --medio: 240ms; --lento: 600ms;
+  --curva: cubic-bezier(.2, .7, .2, 1);
+  /* Elevación: en oscuro no hay sombra, la dan el borde y la superficie más clara */
+  --sombra2: 0 6px 20px light-dark(rgb(27 35 48 / .13), transparent);
+  --sombra3: 0 16px 48px light-dark(rgb(27 35 48 / .22), transparent);
+  --velo: light-dark(rgb(27 35 48 / .38), rgb(0 0 0 / .56));
+}
+:root[data-tema="claro"] { color-scheme: light; }
+:root[data-tema="oscuro"] { color-scheme: dark; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-block: 80px 96px; }
+body {
+  margin: 0; padding-bottom: 104px; background: var(--fondo); color: var(--tinta);
+  font: 400 var(--t3)/1.5 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, p, ul, ol, dl, dd { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1, h2, h3 { text-wrap: balance; }
+button, input, select { font: inherit; color: inherit; font-variant-numeric: inherit; }
+button { cursor: pointer; }
+a { color: inherit; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--agente); outline-offset: 3px; border-radius: var(--r1); }
+.oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ancho { width: min(100% - 2 * var(--margen), 1280px); margin-inline: auto; }
+:root { --margen: 40px; }
+.suave { color: var(--suave); }
+.pequeno { font-size: var(--t2); }
+
+/* Botones, chips y campos */
+.boton {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--e2); min-height: 44px; padding: var(--e2) var(--e4);
+  border: 1px solid var(--borde); border-radius: var(--r1); background: var(--tarjeta); font-size: var(--t2); font-weight: 550;
+  text-align: center; text-decoration: none; transition: background-color var(--rapido), border-color var(--rapido);
+}
+.boton:hover { background: var(--marco); border-color: var(--tinta); }
+.boton.fuerte { background: var(--tinta); border-color: var(--tinta); color: var(--fondo); }
+.boton.fuerte:hover { background: var(--suave); border-color: var(--suave); }
+.boton.liso { border-color: transparent; background: none; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--borde); }
+.boton.liso:hover { background: var(--marco); }
+.boton:disabled { cursor: not-allowed; color: var(--suave); background: none; border-style: dashed; border-color: var(--borde); }
+.enlace { min-height: 44px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; text-decoration-color: var(--borde); }
+/* La zona que se puede tocar es mayor que el texto */
+.enlace { position: relative; } .enlace::after { content: ""; position: absolute; inset: 50% -4px auto; height: 44px; translate: 0 -50%; }
+.enlace:hover { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 10px; border: 1px solid var(--borde); border-radius: var(--r3); font-size: var(--t2); white-space: nowrap; }
+.chip svg { width: 14px; height: 14px; }
+.talla { display: inline-grid; place-items: center; min-width: 26px; height: 22px; padding: 0 5px; border: 1px solid var(--borde); border-radius: 4px; font-size: var(--t1); font-weight: 600; }
+input:not([type="radio"], [type="checkbox"]), select { min-height: 44px; padding: 0 var(--e3); border: 1px solid var(--borde); border-radius: var(--r1); background: var(--tarjeta); max-width: 100%; }
+select {
+  appearance: none; padding-right: 36px !important; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%) !important;
+  background-position: right 19px center, right 14px center !important; background-size: 5px 5px !important; background-repeat: no-repeat !important;
+}
+
+/* Barra superior */
+.salto { position: fixed; z-index: 9; top: 8px; left: 8px; translate: 0 -80px; padding: var(--e3) var(--e4); background: var(--tinta); color: var(--fondo); border-radius: var(--r1); }
+.salto:focus { translate: 0 0; }
+.barra { position: sticky; top: 0; z-index: 5; background: var(--fondo); border-bottom: 1px solid var(--linea); view-transition-name: barra; }
+.barra .ancho { display: flex; align-items: center; gap: var(--e6); min-height: 64px; }
+.marca { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 650; letter-spacing: -.01em; text-decoration: none; white-space: nowrap; }
+.marca svg { width: 40px; height: 18px; }
+.nav ul { display: flex; gap: var(--e1); }
+.nav a { position: relative; display: flex; align-items: center; gap: 6px; min-height: 64px; padding: 0 var(--e3); color: var(--suave); text-decoration: none; font-size: var(--t2); font-weight: 550; white-space: nowrap; }
+.nav a:hover { color: var(--tinta); }
+.nav a[aria-current] { color: var(--tinta); }
+.nav a[aria-current]::after { content: ""; position: absolute; inset: auto var(--e3) -1px; height: 3px; background: var(--tinta); border-radius: 3px 3px 0 0; view-transition-name: marca-vista; }
+.contador { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--r3); background: var(--persona); color: var(--sobre); font-size: var(--t1); font-weight: 650; }
+.extra { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--e2); margin-left: auto; padding-block: var(--e2); }
+
+/* Vista Ahora: frase */
+.saludo { padding-block: var(--e7) var(--e6); }
+.frase { max-width: 24em; font-size: var(--t6); font-weight: 600; line-height: 1.18; letter-spacing: -.022em; text-wrap: pretty; }
+.frase .enlace { min-height: 0; text-decoration-color: var(--persona); text-decoration-thickness: 3px; text-underline-offset: 7px; }
+.ayuda { max-width: 44em; margin-top: var(--e3); color: var(--suave); }
+.ayuda .boton { margin-top: var(--e3); }
+.ayuda .pasa { display: flex; gap: var(--e3); } .ayuda .pasa svg { flex: none; width: 24px; height: 24px; }
+
+/* La línea del ticket: la única pieza que levanta la voz */
+.banda { background: var(--tarjeta); border-block: 1px solid var(--linea); padding-block: var(--e6); }
+.ficha { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--e5) var(--e7); flex-wrap: wrap; }
+.ficha > div { flex: 1 1 420px; min-width: 0; }
+.ficha .antes { color: var(--suave); font-size: var(--t2); }
+.ficha h2 { font-size: var(--t4); font-weight: 600; line-height: 1.35; letter-spacing: -.01em; max-width: 36em; }
+.datos { display: flex; flex-wrap: wrap; gap: var(--e3) var(--e6); }
+.datos dt { font-size: var(--t1); color: var(--suave); }
+.datos dd { font-weight: 550; }
+
+/* El margen negativo alinea el borde de la primera y la última forma con el texto */
+.via { position: relative; margin: var(--e4) calc((100% - 648px) / -16) 0; --alto: 72px; --techo: 58px; }
+.trazo { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.trazo path { fill: none; }
+.trazo .falta { stroke: var(--borde); stroke-width: 2; stroke-dasharray: 2 8; stroke-linecap: round; }
+.trazo .hecho { stroke: var(--c); stroke-width: 9; opacity: 0; }
+.trazo .hecho.si { opacity: 1; }
+.trazo .vuelta { stroke: var(--suave); stroke-width: 2; }
+.trazo .punta { fill: var(--suave); }
+.trazo .rotulo { fill: var(--tinta); font-size: var(--t2); font-weight: 600; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: var(--tarjeta); stroke-width: 14px; stroke-linejoin: round; }
+.fallo .trazo .vuelta { stroke: var(--mal); } .fallo .trazo .punta { fill: var(--mal); }
+.testigo circle { fill: var(--c); }
+.externo { --c: var(--suave); } .control { --c: var(--control); } .agente { --c: var(--agente); }
+.puerta { --c: var(--puerta); } .persona { --c: var(--persona); } .parada { --c: var(--mal); }
+
+.estaciones { position: relative; display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); padding-top: var(--techo); align-items: start; }
+.est { margin-top: var(--alto); min-height: 116px; }
+.est.alta { margin-top: 0; }
+.est.juntos { grid-column: 3 / span 3; grid-row: 1; }
+.est > button { position: relative; display: flex; flex-direction: column; align-items: center; width: 100%; padding: 0 2px var(--e2); border: 0; background: none; line-height: 1.35; }
+.forma { position: relative; display: block; width: 72px; height: 52px; margin-bottom: 10px; }
+.forma svg { position: relative; display: block; width: 100%; height: 100%; overflow: visible; }
+.forma .aro { fill: var(--tarjeta); stroke: var(--borde); stroke-width: 1.5; }
+.forma .cuerpo { fill: var(--tarjeta); stroke: var(--borde); stroke-width: 1.5; }
+.forma .dibujo { fill: none; stroke: var(--suave); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.discontinuo { stroke-dasharray: 5 4; }
+.nombre { font-size: var(--t2); font-weight: 550; color: var(--suave); text-decoration: underline transparent 2px; text-underline-offset: 5px; }
+.tiempo { font-size: var(--t2); color: var(--suave); }
+button:hover > .nombre { text-decoration-color: var(--borde); }
+button[aria-pressed="true"] > .nombre { text-decoration-color: currentColor; }
+[data-estado="hecha"] .aro { stroke: var(--c); }
+[data-estado="hecha"] .cuerpo { fill: var(--c); stroke: var(--c); }
+[data-estado="hecha"] .dibujo { stroke: var(--sobre); }
+[data-estado="hecha"] .nombre { color: var(--tinta); }
+[data-estado="actual"] .aro { stroke: var(--c); stroke-width: 2; }
+[data-estado="actual"] .cuerpo { stroke: var(--c); stroke-width: 3; }
+[data-estado="actual"] .dibujo { stroke: var(--c); stroke-width: 2.2; }
+[data-estado="actual"] .forma { scale: 1.34; margin-bottom: 20px; }
+[data-estado="actual"] .nombre { font-size: var(--t4); font-weight: 650; color: var(--tinta); letter-spacing: -.01em; }
+[data-estado="actual"] .tiempo { font-size: var(--t5); font-weight: 600; line-height: 1.15; color: var(--c); letter-spacing: -.02em; }
+[data-estado="actual"].parada .tiempo { font-size: var(--t2); letter-spacing: 0; }
+.halo { position: absolute; inset: -9px; border-radius: 40px; background: var(--c); opacity: 0; }
+[data-estado="actual"] .halo { opacity: .16; }
+
+.forma .corto { display: none; }
+.juntos .forma, [data-estado="actual"].juntos .forma { width: min(100%, 360px); scale: 1; margin-bottom: 10px; }
+[data-estado="actual"].juntos .tiempo { font-size: var(--t3); font-weight: 400; letter-spacing: 0; color: var(--suave); }
+
+.coste { margin-top: var(--e5); }
+.coste .cifras { display: flex; justify-content: space-between; gap: 0 var(--e4); flex-wrap: wrap; align-items: baseline; }
+.coste .cifras strong { font-size: var(--t4); font-weight: 600; letter-spacing: -.01em; }
+.tubo { display: flex; gap: 2px; height: 12px; margin-top: var(--e2); border-radius: var(--r3); background: var(--marco); box-shadow: inset 0 0 0 1px var(--borde); overflow: hidden; }
+.tubo i { display: block; min-width: 0; background: var(--agente); }
+.tubo.vacio { background: none; box-shadow: none; border: 1px dashed var(--borde); }
+
+.detalle { display: grid; grid-template-columns: 200px 1fr 1fr; gap: var(--e2) var(--e6); margin: var(--e5) 0 0; padding-top: var(--e4); border-top: 1px solid var(--linea); }
+.detalle h3 { font-size: var(--t3); font-weight: 650; }
+.detalle h4 { margin: 0; font-size: var(--t2); font-weight: 550; color: var(--suave); }
+.detalle p { max-width: 46ch; }
+.tira { display: none; }
+.apagada :is(.externo, .control, .agente, .puerta, .persona) { --c: var(--borde); }
+.apagada .tubo i { background: var(--borde); }
+.apagada [data-estado="actual"] .tiempo, .apagada .tira .cartel b + b { color: var(--suave); }
+
+/* Dos columnas sin cajas */
+.dos { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--e7) 72px; padding-top: var(--e7); }
+.cabeza { display: flex; justify-content: space-between; align-items: center; min-height: 44px; flex-wrap: wrap; gap: 0 var(--e4); margin-bottom: var(--e2); }
+.titulo { font-size: var(--t4); font-weight: 650; letter-spacing: -.01em; line-height: 1.3; }
+.filas > li { border-top: 1px solid var(--linea); }
+.fila { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: var(--e1) var(--e4); align-items: center; padding-block: var(--e4); }
+.fila > svg { width: 24px; height: 24px; align-self: start; }
+.fila .que { font-weight: 550; line-height: 1.4; }
+.fila .que .clave { min-height: 28px; font-weight: 650; white-space: nowrap; }
+.fila .por { color: var(--suave); font-size: var(--t2); max-width: 60ch; text-wrap: pretty; }
+.vacio-bueno { display: flex; align-items: center; gap: var(--e5); padding-block: var(--e6); border-top: 1px solid var(--linea); }
+.vacio-bueno svg { flex: none; width: 88px; height: 44px; }
+.vacio-bueno strong { display: block; font-size: var(--t4); font-weight: 600; }
+.pasada { display: flex; align-items: baseline; gap: var(--e3); flex-wrap: wrap; }
+.pasada b { font-size: var(--t5); font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+.cola li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--e3); align-items: center; border-top: 1px solid var(--linea); padding-block: var(--e3); }
+.cola p { font-size: var(--t2); line-height: 1.45; }
+.freno { padding-top: var(--e2); font-size: var(--t2); max-width: 52ch; } .freno b { font-weight: 600; }
+.esperan { border-top: 1px solid var(--linea); } .esperan li { padding-block: var(--e2); font-size: var(--t2); } .esperan ul { padding-bottom: var(--e2); }
+.calendario { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.calendario th { padding-bottom: var(--e1); font-size: var(--t2); font-weight: 400; color: var(--suave); text-align: left; padding-left: var(--e2); }
+.calendario td { height: 72px; padding: 0; border: 1px solid var(--linea); vertical-align: top; font-size: var(--t2); }
+.calendario .dia { display: flex; flex-direction: column; justify-content: space-between; gap: var(--e1); width: 100%; height: 72px; padding: var(--e1) var(--e2); border: 0; background: none; text-align: left; }
+.calendario button.dia:hover { background: var(--marco); } .calendario .dia[aria-pressed="true"] { background: var(--tarjeta); box-shadow: inset 0 0 0 2px var(--tinta); }
+.calendario .dia > span:first-child { display: flex; justify-content: space-between; } .calendario .hoy { font-weight: 700; text-decoration: underline 2px; text-underline-offset: 3px; }
+.calendario .vacio { color: var(--suave); }
+.senas { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--e2); min-height: 16px; } .senas svg { width: 16px; height: 16px; flex: none; }
+.mes { display: flex; align-items: center; gap: var(--e3); padding-bottom: var(--e3); } .mes b { min-width: 9em; text-align: center; font-weight: 600; } .mes .boton { width: 44px; padding: 0; } .mes svg { width: 16px; height: 16px; }
+.dia-detalle { min-height: 3em; padding-top: var(--e3); } .claves { display: flex; flex-wrap: wrap; gap: var(--e1) var(--e5); padding-block: var(--e3) var(--e4); font-size: var(--t2); color: var(--suave); }
+.eventos .claves li { display: flex; align-items: center; gap: var(--e2); padding: 0; } .claves svg { width: 16px; height: 16px; }
+.eventos { margin-top: var(--e6); border-block: 1px solid var(--linea); }
+.plegable summary { min-height: 52px; display: flex; align-items: center; gap: var(--e3); cursor: pointer; font-weight: 550; list-style: none; }
+.plegable summary::-webkit-details-marker { display: none; }
+.plegable summary::before { content: ""; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; rotate: -45deg; }
+.plegable[open] summary::before { rotate: 45deg; }
+.eventos ol { padding-bottom: var(--e4); }
+.eventos li { display: grid; grid-template-columns: 56px 1fr; padding-block: var(--e1); font-size: var(--t2); }
+
+/* Resto de vistas */
+.cabecera { padding-block: var(--e7) var(--e5); }
+.cabecera h1 { font-size: var(--t5); font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
+.cabecera p { margin-top: var(--e2); color: var(--suave); max-width: 60ch; }
+.grupo { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--e2) var(--e7); padding-block: var(--e5); border-top: 1px solid var(--linea); }
+.grupo .filas > li:first-child { border-top: 0; }
+.grupo .filas > li:first-child .fila { padding-top: 0; }
+.grupo > div > p { margin-top: var(--e1); font-size: var(--t2); color: var(--suave); }
+
+.filtros { display: flex; flex-wrap: wrap; gap: var(--e4); padding-bottom: var(--e5); }
+::placeholder { color: var(--suave); opacity: 1; }
+.filtros label { display: grid; gap: var(--e1); font-size: var(--t2); color: var(--suave); }
+.filtros input { width: 320px; } .filtros input, .filtros select { color: var(--tinta); }
+.pestanas { display: none; }
+.tablero { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--e5); align-items: start; }
+.columna h2 { display: flex; justify-content: space-between; padding-bottom: var(--e2); border-bottom: 2px solid var(--tinta); font-size: var(--t3); font-weight: 650; }
+.columna h2 span { font-weight: 400; color: var(--suave); }
+.columna ul { display: grid; gap: var(--e2); padding-top: var(--e3); }
+.tarjeta { width: 100%; min-height: 44px; padding: var(--e3); border: 1px solid var(--linea); border-radius: var(--r1); background: var(--tarjeta); text-align: left; font-size: var(--t2); line-height: 1.4; transition: border-color var(--rapido); }
+.tarjeta:hover { border-color: var(--tinta); }
+.tarjeta .arriba { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--e1); font-weight: 650; }
+.senal { display: flex; align-items: center; gap: 6px; margin-top: var(--e2); font-weight: 550; }
+.senal svg { width: 18px; height: 18px; flex: none; }
+.columna .nada { padding-block: var(--e3); color: var(--suave); font-size: var(--t2); }
+
+.medidores { display: grid; grid-template-columns: 1fr 1fr; gap: var(--e6) 72px; }
+.medidor .cifra { display: flex; align-items: baseline; gap: var(--e3); margin-top: var(--e1); }
+.medidor .cifra b { font-size: var(--t6); font-weight: 600; letter-spacing: -.03em; line-height: 1.15; }
+.medidor .tubo i { background: var(--tinta); } .medidor.alto .tubo i { background: var(--mal); }
+.medidor .pie { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--e4); margin-top: var(--e2); font-size: var(--t2); color: var(--suave); }
+.bloque { padding-top: var(--e7); }
+.saco.tubo.vacio { border-radius: var(--r1); }
+.saco { display: flex; gap: 2px; height: 48px; margin-top: var(--e2); }
+.saco i, .muestra { background: var(--c); }
+.saco i { min-width: 4px; } .saco i:first-child { border-radius: var(--r1) 0 0 var(--r1); } .saco i:last-child { border-radius: 0 var(--r1) var(--r1) 0; }
+.util { --c: var(--agente); } .bucles { --c: var(--motor); } .soporte { --c: var(--suave); }
+.descarte { --c: repeating-linear-gradient(135deg, var(--mal) 0 5px, var(--tarjeta) 5px 8px); }
+.leyenda { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--e4) var(--e5); margin-top: var(--e4); }
+.leyenda dt { display: flex; align-items: center; gap: var(--e2); font-size: var(--t2); font-weight: 550; }
+.leyenda dd b { font-size: var(--t4); font-weight: 600; }
+.leyenda dd { font-size: var(--t2); color: var(--suave); } .leyenda dd b { display: block; color: var(--tinta); }
+.muestra { width: 14px; height: 14px; border-radius: 3px; flex: none; }
+.barras li { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 2px var(--e4); padding-block: var(--e2); font-size: var(--t2); }
+.barras .valor.sin-dato { font-size: var(--t2) !important; }
+.barras .vara { grid-column: 1; height: 10px; border-radius: 0 4px 4px 0; background: var(--agente); transform-origin: left; }
+.barras .vara.descarte { background: var(--c); }
+.barras .vara.nada { background: none; border: 1px dashed var(--borde); width: 40px; }
+.barras .valor { grid-column: 2; grid-row: 1 / span 2; align-self: end; text-align: right; font-weight: 600; line-height: 1; }
+.metricas > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--e4); align-items: center; padding-block: var(--e3); border-top: 1px solid var(--linea); }
+.metricas dt { font-weight: 550; } .metricas dt small { display: block; font-size: var(--t2); font-weight: 400; color: var(--suave); }
+.metricas dd { font-size: var(--t5); font-weight: 600; letter-spacing: -.02em; }
+.sin-dato { font-size: var(--t3) !important; font-weight: 400 !important; letter-spacing: 0 !important; color: var(--suave) !important; }
+
+/* Paneles laterales */
+dialog { width: min(460px, 100vw); max-width: none; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; border-left: 1px solid var(--linea); background: var(--tarjeta); color: var(--tinta); box-shadow: var(--sombra3); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: var(--velo); overflow: hidden; overscroll-behavior: contain; }
+.tapa { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: var(--e4); padding: var(--e3) var(--e5); background: var(--tarjeta); border-bottom: 1px solid var(--linea); }
+.tapa h1 { font-size: var(--t4); font-weight: 650; }
+.dentro { padding: var(--e5); display: grid; gap: var(--e6); }
+.dentro > section { display: grid; gap: var(--e4); }
+.dentro > section + section { padding-top: var(--e5); border-top: 1px solid var(--linea); }
+.dentro h2 { font-size: var(--t4); font-weight: 650; letter-spacing: -.01em; }
+.dentro h3, fieldset legend { font-size: var(--t3); font-weight: 600; padding: 0; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.nota { font-size: var(--t2); color: var(--suave); }
+.juntas { display: flex; flex-wrap: wrap; gap: var(--e2); margin-top: var(--e2); }
+.juntas .boton { flex: 1 1 auto; }
+.opcion { position: relative; }
+.opcion input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.opcion span { display: flex; align-items: center; gap: var(--e2); min-height: 44px; padding: 0 14px; border: 1px solid var(--borde); border-radius: var(--r1); font-size: var(--t2); font-weight: 550; }
+.opcion input:disabled { cursor: not-allowed; }
+.opcion input:disabled + span { background: none !important; border-style: dashed; color: var(--suave); }
+.opcion input:disabled:checked + span { background: var(--marco) !important; border: 1px solid var(--borde); color: var(--suave); }
+.opcion:hover span { background: var(--marco); }
+.opcion input:checked + span { background: var(--tinta); border-color: var(--tinta); color: var(--fondo); }
+.opcion input[type="checkbox"]:checked + span::before { content: ""; width: 5px; height: 10px; margin: -3px 2px 0; border: solid currentColor; border-width: 0 2px 2px 0; rotate: 45deg; }
+.opcion input:focus-visible + span { outline: 3px solid var(--agente); outline-offset: 2px; }
+.campos { display: flex; flex-wrap: wrap; align-items: end; gap: var(--e3); margin-top: var(--e2); }
+.campos label { display: grid; gap: var(--e1); font-size: var(--t2); color: var(--suave); flex: 1 1 110px; }
+.campos input { color: var(--tinta); width: 100%; }
+.franja { margin-top: var(--e3); padding-top: var(--e3); border-top: 1px solid var(--linea); }
+.franja legend { float: left; width: 100%; font-size: var(--t2); } .franja legend + * { clear: both; }
+.dias { display: flex; flex-wrap: wrap; gap: var(--e1); padding-top: var(--e2); }
+.dias .opcion span { justify-content: center; min-width: 44px; padding: 0; } .dias .opcion span::before { display: none; }
+.error { margin-top: var(--e2); font-size: var(--t2); font-weight: 550; color: var(--mal); }
+.pregunta { margin-top: var(--e3); padding: var(--e4); border: 1px solid var(--borde); border-radius: var(--r1); background: var(--marco); }
+.par { display: grid; grid-template-columns: auto 1fr; gap: var(--e2) var(--e5); }
+.par dt { color: var(--suave); } .par dd { font-weight: 550; }
+.criterios { display: grid; gap: var(--e2); padding-left: 20px; list-style: disc; }
+
+/* Aviso con deshacer */
+.aviso { position: fixed; z-index: 8; left: 50%; bottom: 84px; translate: -50% 0; display: flex; align-items: center; gap: var(--e4); width: max-content; max-width: calc(100vw - 32px); padding: var(--e2) var(--e2) var(--e2) var(--e4); border: 1px solid var(--borde); border-radius: var(--r2); background: var(--tarjeta); box-shadow: var(--sombra2); font-size: var(--t2); }
+
+/* Barra de maqueta: no es parte del producto */
+.maqueta { position: fixed; z-index: 7; inset: auto 0 0; border-top: 1px dashed var(--borde); background: var(--marco); font-size: var(--t2); }
+.maqueta .ancho { display: flex; align-items: center; gap: var(--e4); min-height: 60px; }
+.maqueta strong { font-weight: 650; }
+.maqueta label { display: flex; align-items: center; gap: var(--e2); min-width: 0; color: var(--suave); }
+.maqueta select { color: var(--tinta); min-width: 0; }
+.maqueta label:last-child { margin-left: auto; }
+
+@media (max-width: 1100px) {
+  html { scroll-padding-top: 124px; }
+  .barra .ancho { flex-wrap: wrap; gap: 0 var(--e4); }
+  .extra { min-height: 64px; }
+  .nav { order: 3; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .nav a { min-height: 44px; }
+  .nav li:first-child a { padding-left: 0; } .nav li:first-child a[aria-current]::after { left: 0; }
+  .grupo { grid-template-columns: 1fr; }
+  .tablero { grid-template-columns: 1fr 1fr; }
+  .dos, .medidores { gap: var(--e7) var(--e6); }
+}
+@media (max-width: 900px) {
+  :root { --margen: 16px; }
+  .frase { font-size: var(--t5); letter-spacing: -.018em; } .frase .enlace { text-underline-offset: 5px; }
+  .saludo { padding-block: var(--e6) var(--e5); }
+  .banda { padding-block: var(--e5); }
+  .dos, .medidores { grid-template-columns: 1fr; }
+  .leyenda { grid-template-columns: 1fr 1fr; }
+  .detalle { grid-template-columns: 1fr; gap: var(--e1); }
+  .detalle h4 { margin-top: var(--e2); }
+  /* La línea se pliega en una tira de nueve formas y se despliega en vertical */
+  .via { margin: var(--e5) 0 0; } .trazo { display: none; }
+  .tira { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; }
+  .tira .formas { position: relative; display: grid; grid-template-columns: repeat(9, 1fr); align-items: center; gap: 5px; min-height: 40px; }
+  .tira .formas::before { content: ""; position: absolute; inset: 50% 8px auto; border-top: 2px dotted var(--borde); }
+  .tira .forma { width: 100%; height: auto; margin: 0; } .tira .forma svg { height: auto; }
+  .tira .cuerpo, .tira .aro { stroke-width: 3; } .tira .dibujo { stroke-width: 2.6; }
+  .tira [data-estado="actual"] .forma { scale: 1.22; margin: 0; } .tira .halo { inset: -4px; border-radius: 14px; }
+  .tira [data-estado="actual"].igual .forma { scale: 1; } .tira .igual .halo { display: none; }
+  .juntos .largo { display: none; } .forma .corto { display: block; }
+  .tira .cartel { display: flex; justify-content: space-between; align-items: baseline; gap: var(--e3); margin-top: var(--e4); }
+  .tira .cartel b { font-size: var(--t5); font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
+  .tira .cartel b + b { font-weight: 600; color: var(--c); white-space: nowrap; } .tira .cartel b + b.texto { font-size: var(--t2); letter-spacing: 0; }
+  .tira .mas { display: flex; align-items: center; min-height: 44px; font-size: var(--t2); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--borde); }
+  .estaciones { display: none; }
+  .abierta .estaciones { display: block; padding: var(--e2) 0 0; }
+  .est, .est.alta { position: relative; margin: 0; min-height: 0; }
+  .est:not(:last-child)::before { content: ""; position: absolute; left: 25px; top: 28px; bottom: -28px; border-left: 2px dotted var(--borde); }
+  .est[data-estado="hecha"]:not(:last-child)::before { left: 23px; border-left: 6px solid var(--c); }
+  .est > button { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 0 var(--e4); min-height: 60px; padding: 0; text-align: left; }
+  .est .forma, .est[data-estado="actual"] .forma, .juntos .forma { width: 52px; height: 38px; margin: 0; scale: 1; } .est .halo { inset: -5px; }
+  .est[data-estado="actual"] .tiempo { font-size: var(--t4); }
+  .est .detalle { margin: 0 0 var(--e4) 68px; padding-top: 0; border: 0; } .detalle h3 { display: none; }
+  .coste { margin-top: var(--e4); }
+}
+@media (max-width: 620px) {
+  .datos { gap: var(--e2) var(--e5); }
+  .calendario .dia { padding: var(--e1); } .calendario th { padding-left: var(--e1); } .calendario .importe { display: none; } .senas { gap: 2px; } .senas svg { width: 14px; height: 14px; }
+  .fila { grid-template-columns: 24px minmax(0, 1fr); } .fila > .boton { grid-column: 2; justify-self: start; margin-top: var(--e2); }
+  .extra { width: auto; } .extra .chips-caja { display: none; }
+  .nav a { padding-inline: var(--e2); gap: 5px; } .nav a[aria-current]::after { inset-inline: var(--e2); } .nav ul { justify-content: space-between; gap: 0; }
+  ::placeholder { color: var(--suave); opacity: 1; }
+.filtros label { flex: 1 1 140px; } .filtros input { width: 100%; }
+  .pestanas { display: flex; gap: 0; overflow-x: auto; border-bottom: 1px solid var(--linea); scrollbar-width: none; }
+  .pestanas button { flex: 1 0 auto; min-height: 44px; padding: 0 6px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--suave); font-size: var(--t2); font-weight: 550; }
+  .pestanas button[aria-pressed="true"] { border-color: var(--tinta); color: var(--tinta); }
+  .tablero { grid-template-columns: 1fr; } .tablero .columna { display: none; } .tablero .columna.visible { display: block; }
+  .columna h2 { display: none; }
+  .maqueta .ancho { flex-wrap: wrap; gap: 0 var(--e2); padding-block: var(--e1) var(--e2); } .maqueta strong { flex: 1 0 100%; font-size: var(--t1); } .maqueta label span { display: none; }
+  body { padding-bottom: 128px; } .aviso { bottom: 100px; } .maqueta select { padding-left: 10px; padding-right: 26px !important; background-position: right 15px center, right 10px center !important; width: 100%; } .maqueta .boton { padding-inline: 10px; } .maqueta label:last-child { flex: 0 0 92px; }
+  .maqueta label { flex: 1 1 0; }
+}
+.chips-movil { display: none; }
+@media (max-width: 620px) { .chips-movil:not(:empty) { display: flex; flex-wrap: wrap; gap: var(--e2); padding-top: var(--e4); } }
+.chips { display: flex; flex-wrap: wrap; gap: var(--e2); justify-content: flex-end; }
+@media (forced-colors: active) {
+  .tubo i, .saco i, .muestra, .vara { forced-color-adjust: none; }
+  select { appearance: auto; }
+  .opcion input:checked + span, .nav a[aria-current] { outline: 2px solid Highlight; }
+}
+
+/* Movimiento: solo con permiso del sistema y de la persona */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-quieta]) {
+    .viva .forma { transition: scale var(--lento) var(--curva); }
+    .viva .trazo .hecho { transition: opacity var(--lento) var(--curva); }
+    [data-estado="actual"]:not(.parada) .halo { animation: latido 2400ms ease-in-out infinite; }
+    .apagada .halo { animation: none !important; }
+    dialog { transition: transform var(--medio) var(--curva), opacity var(--medio), overlay var(--medio) allow-discrete, display var(--medio) allow-discrete; opacity: 0; transform: translateX(40px); }
+    dialog[open] { opacity: 1; transform: none; }
+    @starting-style { dialog[open] { opacity: 0; transform: translateX(40px); } }
+    .aviso { transition: opacity var(--medio), transform var(--medio) var(--curva); }
+    @starting-style { .aviso { opacity: 0; transform: translateY(12px); } }
+  }
+}
+@keyframes latido { 50% { opacity: .05; transform: scale(1.16); } }
+::view-transition-group(*) { animation-duration: var(--medio); }
+</style>
+</head>
+<body>
+<a class="salto" id="salto" href="#contenido">Saltar al contenido</a>
+<p class="oculto" role="status" id="voz"></p>
+
+<header class="barra">
+  <div class="ancho">
+    <a class="marca" href="#vista=ahora" data-ir="ahora">
+      <svg viewBox="0 0 40 18" aria-hidden="true" fill="none" stroke-width="2.5"><path d="M10 9h20" stroke="var(--tinta)"/><rect x="1.5" y="3" width="13" height="12" rx="6" fill="var(--agente)" stroke="var(--agente)"/><path d="M28 3h7l3.5 3.5v5L35 15h-7l-3.500-3.500v-5z" fill="var(--fondo)" stroke="var(--puerta)"/></svg>
+      Oficina de agentes
+    </a>
+    <nav class="nav" aria-label="Vistas">
+      <ul>
+        <li><a href="#vista=ahora" data-ir="ahora">Ahora</a></li>
+        <li><a href="#vista=necesita" data-ir="necesita">Te necesita <span class="contador" id="contador"></span></a></li>
+        <li><a href="#vista=tablero" data-ir="tablero">Tablero</a></li>
+        <li><a href="#vista=consumo" data-ir="consumo">Consumo</a></li>
+      </ul>
+    </nav>
+    <div class="extra">
+      <div class="chips-caja"><ul class="chips" id="chips" aria-label="Fuera de lo normal"></ul></div>
+      <button class="boton" id="abrir-control" type="button" aria-haspopup="dialog">Control</button>
+    </div>
+  </div>
+</header>
+
+<main id="contenido" tabindex="-1">
+  <section data-vista="ahora">
+    <div class="ancho"><ul class="chips-movil" id="chips-movil" aria-label="Fuera de lo normal"></ul></div>
+    <div class="ancho saludo">
+      <h1 class="frase"><span id="frase"></span> <button class="enlace" type="button" id="frase-pendiente" data-ir="necesita"></button></h1>
+      <div class="ayuda" id="ayuda" hidden></div>
+    </div>
+
+    <section class="banda" id="banda" aria-labelledby="linea-titulo">
+      <div class="ancho">
+        <div class="ficha">
+          <div>
+            <p class="antes" id="linea-antes"></p>
+            <h2 id="linea-titulo"></h2>
+          </div>
+          <dl class="datos" id="linea-datos"></dl>
+        </div>
+        <div class="via" id="via">
+          <button class="tira" id="tira" type="button" aria-expanded="false" aria-controls="estaciones">
+            <span class="formas" id="tira-formas" aria-hidden="true"></span>
+            <span class="cartel"><b id="tira-nombre"></b><b id="tira-tiempo"></b></span>
+            <span class="mas" id="tira-mas"></span>
+          </button>
+          <svg class="trazo" id="trazo" aria-hidden="true"></svg>
+          <ol class="estaciones" id="estaciones" aria-label="Recorrido del ticket"></ol>
+        </div>
+        <div class="coste" id="coste">
+          <div class="cifras"><strong id="coste-cifra"></strong><span class="suave pequeno" id="coste-queda"></span></div>
+          <div class="tubo" id="coste-tubo" aria-hidden="true"></div>
+        </div>
+        <div id="hueco-detalle">
+          <div class="detalle" id="detalle">
+            <h3 id="detalle-nombre"></h3>
+            <div><h4>Qué ocurre aquí</h4><p id="detalle-que"></p></div>
+            <div><h4 id="detalle-en"></h4><p id="detalle-paso"></p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="ancho">
+      <div class="dos">
+        <section aria-labelledby="t-necesita">
+          <div class="cabeza"><h2 class="titulo" id="t-necesita">Lo que te necesita</h2><button type="button" class="enlace pequeno" id="ver-todas" data-ir="necesita"></button></div>
+          <ul class="filas" id="necesita-corta"></ul>
+          <div class="vacio-bueno" id="necesita-nada" hidden></div>
+        </section>
+        <section aria-labelledby="t-cola">
+          <div class="cabeza"><h2 class="titulo" id="t-cola">Siguiente en cola</h2></div>
+          <p class="pasada" id="pasada"><b id="cuenta"></b><span class="suave pequeno" id="pasada-hora"></span></p>
+          <p class="freno" id="freno" hidden></p>
+          <ol class="cola" id="cola" style="margin-top:12px"></ol>
+          <details class="esperan plegable" id="esperan"><summary id="esperan-titulo"></summary><ul id="esperan-lista"></ul></details>
+        </section>
+      </div>
+      <details class="eventos plegable"><summary>Últimos eventos</summary><ol id="eventos"></ol></details>
+    </div>
+  </section>
+
+  <section data-vista="necesita" hidden>
+    <div class="ancho">
+      <div class="cabecera"><h1 id="n-titulo"></h1><p id="n-sub"></p></div>
+      <div id="grupos"></div>
+      <div class="vacio-bueno" id="n-nada" hidden></div>
+      <section class="grupo" id="g-espera"><div><h2 class="titulo">En espera</h2><p>Los apartaste tú. No cuentan como pendientes.</p></div><ul class="filas" id="l-espera"></ul></section>
+    </div>
+  </section>
+
+  <section data-vista="tablero" hidden>
+    <div class="ancho">
+      <div class="cabecera"><h1>Tablero</h1></div>
+      <div class="filtros" role="search">
+        <label>Buscar <input type="search" id="buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
+        <label>Proyecto <select id="proyecto"><option value="">Todos</option><option>DEMO</option><option>TIENDA</option></select></label>
+      </div>
+      <div class="pestanas" id="pestanas" role="group" aria-label="Columna visible"></div>
+      <div class="tablero" id="tablero"></div>
+    </div>
+  </section>
+
+  <section data-vista="consumo" hidden>
+    <div class="ancho">
+      <div class="cabecera"><h1>Consumo</h1><p>Un $eq es lo que costaría ese trabajo pagado por uso. Sirve para comparar, no es una factura.</p></div>
+      <div class="medidores" id="medidores"></div>
+      <section class="bloque" aria-labelledby="t-saco">
+        <div class="cabeza"><h2 class="titulo" id="t-saco">En qué se va el gasto</h2><span class="suave pequeno" id="saco-total"></span></div>
+        <div class="saco" id="saco" aria-hidden="true"></div>
+        <dl class="leyenda" id="leyenda"></dl>
+      </section>
+      <div class="dos">
+        <section aria-labelledby="t-barras"><div class="cabeza"><h2 class="titulo" id="t-barras">Coste de los últimos tickets</h2><span class="suave pequeno">en $eq</span></div><ul class="barras" id="barras"></ul></section>
+        <section aria-labelledby="t-metricas">
+          <div class="cabeza"><h2 class="titulo" id="t-metricas">Cómo trabaja la factoría</h2></div>
+          <dl class="metricas" id="metricas"></dl>
+          <button type="button" class="boton" id="informe" style="margin-top:16px">Abrir el informe de la factoría</button>
+        </section>
+      </div>
+      <details class="eventos plegable" id="hitos"><summary>Calendario de hitos</summary>
+        <div class="mes"><button type="button" class="boton" id="mes-antes" aria-label="Mes anterior"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button><b id="mes-nombre"></b><button type="button" class="boton" id="mes-despues" aria-label="Mes siguiente"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></div>
+        <table class="calendario" aria-labelledby="mes-nombre"><thead><tr id="mes-dias"></tr></thead><tbody id="mes-cuerpo"></tbody></table>
+        <p class="dia-detalle" id="dia-detalle"></p>
+        <ul class="claves" id="claves"></ul>
+      </details>
+    </div>
+  </section>
+</main>
+
+<div class="aviso" id="aviso" hidden><span id="aviso-texto"></span><button type="button" class="boton" id="deshacer">Deshacer</button></div>
+
+<dialog id="control" closedby="any" aria-labelledby="control-titulo">
+  <div class="tapa"><h1 id="control-titulo">Control</h1><form method="dialog"><button class="boton" autofocus>Cerrar</button></form></div>
+  <fieldset id="control-campos">
+  <div class="dentro">
+    <p class="nota" id="control-aviso" hidden>Sin conexión no se puede cambiar nada. Vuelve cuando la Oficina responda.</p>
+    <section aria-labelledby="c1">
+      <h2 id="c1">Funcionamiento</h2>
+      <div><p id="marcha"></p><div class="juntas"><button type="button" class="boton fuerte" id="pausar"></button><button type="button" class="boton" id="despertar">Despertar ya</button></div><p class="nota" id="marcha-nota" style="margin-top:8px"></p></div>
+      <fieldset id="nitro-caja"><legend>Nitro</legend><p class="nota" id="nitro-nota"></p>
+        <div class="juntas" id="nitro-horas"></div>
+        <div class="juntas"><button type="button" class="boton" id="nitro" aria-expanded="false"></button></div>
+        <div class="pregunta" id="nitro-pregunta" hidden><p></p><div class="juntas"><button type="button" class="boton" data-no>Cancelar</button><button type="button" class="boton fuerte" data-si>Sí, activar Nitro</button></div></div>
+      </fieldset>
+      <div><h3>Reiniciar la Oficina</h3><p class="nota">Vuelve a arrancar este panel. El ticket en curso no se toca.</p>
+        <div class="juntas"><button type="button" class="boton" id="reiniciar" aria-expanded="false">Reiniciar</button></div>
+        <div class="pregunta" id="reiniciar-pregunta" hidden><p>El panel dejará de responder unos segundos. ¿Lo reinicio?</p><div class="juntas"><button type="button" class="boton" data-no>Cancelar</button><button type="button" class="boton fuerte" data-si>Sí, reiniciar</button></div></div></div>
+    </section>
+    <section aria-labelledby="c2">
+      <h2 id="c2">Qué trabaja</h2>
+      <fieldset><legend>Motor</legend><div class="juntas" id="motor"></div><p class="nota" id="motor-nota" style="margin-top:8px"></p></fieldset>
+      <fieldset><legend>Proyectos</legend><div class="juntas" id="proyectos"></div></fieldset>
+      <fieldset><legend>Enfoque por departamento</legend><p class="nota" id="enfoque-nota"></p><div class="juntas" id="enfoque"></div></fieldset>
+    </section>
+    <section aria-labelledby="c3">
+      <h2 id="c3">Límites</h2>
+      <fieldset><legend>Horario permitido</legend><div class="juntas" id="horario"></div>
+        <div id="horas"><div id="franjas"></div><p class="error" id="franjas-error" hidden></p>
+          <div class="juntas"><button type="button" class="boton" id="franja-mas">Añadir franja</button></div><p class="nota" style="margin-top:8px">Hora de Madrid. Si acaba antes de empezar, sigue hasta el día siguiente.</p></div></fieldset>
+      <fieldset><legend>Tope de hoy</legend><p class="nota" id="tope-nota"></p><div class="juntas"><button type="button" class="boton" id="contar">Contar desde ahora</button><div id="tope"></div></div></fieldset>
+      <form id="cuota" novalidate><h3>Anotar cuota</h3><p class="nota" id="cuota-nota">Copia los dos porcentajes que da /usage.</p>
+        <div class="campos"><label>Sesión, % <input inputmode="numeric" id="cuota-sesion" aria-describedby="cuota-nota"></label><label>Semana, % <input inputmode="numeric" id="cuota-semana" aria-describedby="cuota-nota"></label><button class="boton">Anotar</button></div></form>
+    </section>
+    <section aria-labelledby="c4">
+      <h2 id="c4">Aspecto</h2>
+      <fieldset><legend>Tema</legend><div class="juntas" id="tema"></div></fieldset>
+      <fieldset><legend>Movimiento de la línea</legend><div class="juntas" id="movimiento"></div></fieldset>
+    </section>
+  </div>
+  </fieldset>
+</dialog>
+
+<dialog id="ficha" closedby="any" aria-labelledby="ficha-clave">
+  <div class="tapa"><h1 id="ficha-clave"></h1><form method="dialog"><button class="boton" autofocus>Cerrar</button></form></div>
+  <div class="dentro" id="ficha-dentro"></div>
+</dialog>
+
+<aside class="maqueta" aria-label="Mandos de la maqueta, no son parte del producto">
+  <div class="ancho">
+    <strong>Maqueta</strong>
+    <label><span>Escenario</span> <select id="escenario" aria-label="Escenario"><option value="trabajando">Trabajando</option><option value="reposo">En reposo</option><option value="necesita">Te necesita</option><option value="desconexion">Sin conexión</option><option value="faltan">Faltan datos</option><option value="caido">Despachador parado</option><option value="error">Despachador con error</option></select></label>
+    <button type="button" class="boton" id="avanzar">Avanzar</button>
+    <label><span>Tema</span> <select id="tema-maqueta" aria-label="Tema"><option value="sistema">Sistema</option><option value="claro">Claro</option><option value="oscuro">Oscuro</option></select></label>
+  </div>
+</aside>
+<script>
+"use strict";
+/* --- Utilidades --- */
+const $ = id => document.getElementById(id);
+const pon = (nodo, texto) => { texto = String(texto); if (nodo.textContent !== texto) nodo.textContent = texto; };
+const attr = (nodo, nombre, valor) => { if (nodo.getAttribute(nombre) !== String(valor)) nodo.setAttribute(nombre, valor); };
+function h(etiqueta, props = {}, ...hijos) {
+  const n = document.createElement(etiqueta);
+  for (const [k, v] of Object.entries(props)) k in n ? n[k] = v : n.setAttribute(k, v);
+  n.append(...hijos.filter(x => x !== null && x !== undefined));
+  return n;
+}
+const NS = "http://www.w3.org/2000/svg";
+function s(etiqueta, props = {}) {
+  const n = document.createElementNS(NS, etiqueta);
+  for (const [k, v] of Object.entries(props)) n.setAttribute(k, v);
+  return n;
+}
+/* Reutiliza los nodos que siguen y solo toca los que cambian */
+function sincroniza(caja, datos, id, crear, pintar) {
+  const viejos = new Map([...caja.children].map(n => [n.dataset.id, n]));
+  datos.forEach((d, i) => {
+    const k = String(id(d)), n = viejos.get(k) || crear(d);
+    viejos.delete(k); n.dataset.id = k;
+    if (caja.children[i] !== n) caja.insertBefore(n, caja.children[i] || null);
+    pintar?.(n, d, i);
+  });
+  viejos.forEach(n => n.remove());
+}
+const dos = n => String(n).padStart(2, "0");
+const hora = ts => { const d = new Date(ts); return dos(d.getHours()) + ":" + dos(d.getMinutes()); };
+const reloj = seg => { seg = Math.max(0, Math.floor(seg)); const hh = Math.floor(seg / 3600); return (hh ? hh + ":" : "") + dos(Math.floor(seg / 60) % 60) + ":" + dos(seg % 60); };
+const dura = seg => {
+  if (seg < 59.5) return Math.round(seg) + " s";
+  const min = Math.round(seg / 60), resto = min % 60;
+  return min < 60 ? min + " min" : Math.floor(min / 60) + " h" + (resto ? " " + resto + " min" : "");
+};
+const eq = (n, d = 2) => n == null ? "sin dato" : n.toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d });
+const cuantas = (n, una, varias) => n + " " + (n === 1 ? una : varias);
+const enumera = lista => new Intl.ListFormat("es").format(lista);
+const quieto = () => matchMedia("(prefers-reduced-motion: reduce)").matches || "quieta" in document.documentElement.dataset;
+const MIN = 60e3, HORA = 60 * MIN;
+
+/* --- Las nueve estaciones --- */
+const ESTACIONES = [
+  ["Ticket", "externo", "M5 3h10v14H5zM8 7.500h4M8 11h4", "Alguien describe en Jira qué hace falta y cómo se sabrá que está bien."],
+  ["Despachador", "control", "M2 10h6l5-5.500h5M8 10l5 5.500h5", "Elige el siguiente ticket por prioridad, comprueba que cabe en el presupuesto y le prepara una copia aparte del código."],
+  ["Planifica", "agente", "M3 5h1M8 5h9M3 10h1M8 10h9M3 15h1M8 15h5", "Un agente lee el ticket y el código, y escribe el plan. Todavía no toca nada."],
+  ["Implementa", "agente", "M7 5l-5 5 5 5M13 5l5 5-5 5", "Otro agente escribe primero los tests y después el código que los cumple."],
+  ["Revisa", "agente", "M8.500 2.500a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM13 13l5 5", "Un tercer agente busca fallos sin haber visto cómo se hizo."],
+  ["Validación", "puerta", "M3 10.500l4.500 4.500L17 5", "Aquí no hay IA. Se ejecutan todos los tests en limpio y, si algo falla, el ticket vuelve a Implementa."],
+  ["PR + CI", "puerta", "M5 7v6M5 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM5 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM15 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM15 13V8a3 3 0 0 0-3-3H9", "Se abre el PR y GitHub repite los tests por su cuenta. Mientras no estén en verde, nadie lo fusiona."],
+  ["Fusión", "puerta", "M4 3c0 7 6 5 6 10v5M16 3c0 7-6 5-6 10", "El cambio entra en la rama principal. Si el riesgo es alto, antes lo aprueba una persona."],
+  ["Publicación", "externo", "M10 17V4M4.500 9.500L10 4l5.500 5.500", "Sale a producción con su número de versión y el ticket se cierra solo."],
+].map(([nombre, tipo, dibujo, que], i) => ({ nombre, tipo, dibujo, que, alta: i > 1 && i < 5 }));
+const ASPA = "M5 5l10 10M15 5L5 15";
+const PREVISTO = [12, 48, 150, 560, 210, 95, 170, 20, 80];
+const COSTE_PREVISTO = [0, 0, .14, .58, .27, 0, 0, 0, 0];
+
+/* Dibujos con la gramática de docs/documentacion-viva.md. Solo reciben constantes. */
+function forma(tipo, dibujo) {
+  const corte = (x, y, w, a, k) => `M${x + k} ${y}H${x + w - k}L${x + w} ${y + k}V${y + a - k}L${x + w - k} ${y + a}H${x + k}L${x} ${y + a - k}V${y + k}z`;
+  const cuerpo = {
+    externo: `<rect class="aro discontinuo" x="2" y="2" width="68" height="48" rx="3"/><rect class="cuerpo" x="8" y="8" width="56" height="36" rx="2"/>`,
+    control: `<rect class="aro" x="2" y="2" width="68" height="48" rx="12"/><rect class="cuerpo" x="7" y="7" width="58" height="38" rx="8"/>`,
+    agente: `<rect class="cuerpo" x="2" y="4" width="68" height="44" rx="22"/>`,
+    persona: `<rect class="cuerpo" x="2" y="4" width="68" height="44" rx="22"/>`,
+    puerta: `<path class="cuerpo" d="${corte(3, 3, 66, 46, 13)}"/>`,
+  }[tipo];
+  return `<span class="halo"></span><svg viewBox="0 0 72 52" aria-hidden="true">${cuerpo}<path class="dibujo" transform="translate(26 16)" d="${dibujo}"/></svg>`;
+}
+const marca = tipo => {
+  const plantilla = h("template");
+  plantilla.innerHTML = tipo === "bloqueado"
+    ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8z" fill="var(--mal)"/><path d="M8.500 8.500l7 7M15.500 8.500l-7 7" stroke="var(--sobre)" stroke-width="2" stroke-linecap="round"/></svg>`
+    : tipo === "espera"
+    ? `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--suave)" stroke-width="1.500"/><path d="M10 9v6M14 9v6" stroke="var(--suave)" stroke-width="1.800" stroke-linecap="round"/></svg>`
+    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="8" fill="var(--persona)"/><path d="${{ humano: "M12 8.500a1.500 1.500 0 1 0 0 .01M8.500 16c.5-3 6.500-3 7 0", talla: "M7 14v-4M10.300 14v-2.500M13.600 14v-4M17 14v-2.500", xl: "M12 7.500v9M9 10l-2 2 2 2M15 10l2 2-2 2" }[tipo]}" fill="none" stroke="var(--sobre)" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return plantilla.content.firstChild;
+};
+const dibujoVacio = () => {
+  const plantilla = h("template");
+  plantilla.innerHTML = `<svg viewBox="0 0 88 44" aria-hidden="true" fill="none"><path d="M4 22h80" stroke="var(--linea)" stroke-width="4"/><path d="M33 8h22l9 9v10l-9 9H33l-9-9V17z" fill="var(--tarjeta)" stroke="var(--puerta)" stroke-width="2.500"/><path d="M36 22.500l6 6 11-13" stroke="var(--puerta)" stroke-width="2.500" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return plantilla.content.firstChild;
+};
+
+/* --- Datos ficticios --- */
+const GRUPOS = {
+  bloqueado: ["Bloqueados", "No pueden seguir sin ti.", "Devolver a la cola", "ha vuelto a la cola"],
+  humano: ["Revisión humana", "Riesgo alto: el último sí es tuyo.", "Dar el visto bueno", "tiene tu visto bueno"],
+  talla: ["Tallas por aceptar", "La talla fija cuánto puede gastar.", "Aceptar talla", "ya tiene talla"],
+  xl: ["XL por partir", "Demasiado grandes para una sola vez.", "Partir en tickets", "se partirá en tickets más pequeños"],
+};
+const TICKETS = [
+  ["DEMO-12", "Descargar el resumen mensual en PDF desde la ficha del cliente", "M", "cola"],
+  ["TIENDA-31", "Avisar por correo cuando un producto vuelva a estar disponible", "S", "cola", "alto"],
+  ["DEMO-15", "Recordar los filtros del listado al volver atrás", "XS", "cola"],
+  ["TIENDA-28", "Calcular los gastos de envío a las islas antes de llegar al pago", "M", "cola"],
+  ["DEMO-9", "Cambiar el proveedor de mapas en la ficha de la tienda", "M", "cola"],
+  ["TIENDA-22", "Guardar la tarjeta para la próxima compra", "L", "revision", "alto"],
+  ["DEMO-18", "Ordenar los pedidos por fecha de entrega", "S", "cola"],
+  ["DEMO-7", "Rehacer el buscador para que entienda erratas, sinónimos y nombres larguísimos como «electroencefalografista» sin perder velocidad en catálogos de más de cien mil productos", "XL", "cola"],
+  ["DEMO-21", "Enviar el resumen mensual por correo el día 1", "S", "cola"],
+  ["TIENDA-33", "Comparar dos productos uno al lado del otro", "L", "cola"],
+  ["DEMO-20", "Traducir los correos de bienvenida al portugués", "S", "cola"],
+  ["TIENDA-19", "Retirar el cupón antiguo cuando acabe la campaña", "XS", "cola"],
+  ["DEMO-11", "Mostrar los precios con y sin IVA en el carrito", "S", "hecha"],
+  ["TIENDA-27", "Corregir el salto de línea en las direcciones largas", "XS", "hecha"],
+  ["DEMO-10", "Exportar los pedidos del mes a una hoja de cálculo", "M", "hecha"],
+  ["TIENDA-25", "Comprimir las fotos al subirlas", "S", "hecha"],
+].map(([clave, resumen, talla, columna, riesgo = "bajo"]) => ({ clave, resumen, talla, columna, riesgo }));
+const ficha = clave => TICKETS.find(t => t.clave === clave);
+const PENDIENTES = () => [
+  { clave: "DEMO-9", grupo: "bloqueado", por: "Falta la clave del nuevo proveedor de mapas. Añádela y devuélvelo a la cola.", desde: 9 * 24 * HORA },
+  { clave: "TIENDA-22", grupo: "humano", por: "Toca los pagos. El PR está en verde y espera tu visto bueno.", desde: 52 * MIN },
+  { clave: "DEMO-18", grupo: "talla", por: "Propongo la talla S: unos 0,55 $eq y un cuarto de hora.", desde: 26 * HORA },
+];
+function viaje(clave, ruta, pos, medidas, extra = {}) {
+  const t = { ...ficha(clave), motor: "Claude", tope: 6, ruta, pos, seg: Array(9).fill(0), coste: Array(9).fill(0), ...extra };
+  medidas.forEach(([seg, coste], i) => { t.seg[i] = seg; if (t.coste[i] !== null) t.coste[i] = coste; });
+  return t;
+}
+const RECTA = [0, 1, 2, 3, 4, 5, 6, 7, 8], CON_VUELTA = [0, 1, 2, 3, 4, 5, 3, 4, 5, 6, 7, 8];
+const publicado = () => viaje("DEMO-11", RECTA, 9, [[14, 0], [41, 0], [96, .09], [402, .31], [148, .15], [71, 0], [183, 0], [12, 0], [64, 0]], { fin: Date.now() - 38 * MIN, version: "2.14.0" });
+function escenario(nombre) {
+  const ahora = Date.now(), visto = nombre === "desconexion" ? ahora - 17 * MIN : ahora; // nada puede ser posterior al último dato
+  const base = {
+    ticket: null, ultimo: publicado(), pendientes: PENDIENTES(), cola: ["TIENDA-31", "DEMO-15", "TIENDA-28"], pasada: visto + 6 * MIN + 12e3,
+    espera: [{ clave: "DEMO-20", por: "Lo haces tú a mano." }, { clave: "TIENDA-19", por: "Aplazado hasta que acabe la campaña." }],
+    esperando: [{ clave: "DEMO-21", depende: "DEMO-12", corto: "Depende de DEMO-12", por: "Depende de DEMO-12, que aún no está publicado." }, { clave: "TIENDA-33", corto: "No cabe hoy", por: "No cabe en lo que queda del presupuesto de hoy." }],
+    publicados: ["DEMO-11"], freno: null, latido: null,
+    pausa: null, nitro: 0, motor: "Claude", proyectos: ["DEMO", "TIENDA"], enfoque: [], horario: "siempre", franjas: [], sinTope: false, hoyDesde: null, hoy: 4.38,
+    conexion: true, faltan: false, ultimoDato: ahora, elegida: null, recien: false,
+    cuota: { sesion: 41, semana: 63, anotado: visto - 12 * MIN, reSesion: "a las " + hora(ahora + 2.6 * HORA), reSemana: "el lunes a las 09:00" },
+    saco: { util: 31.42, bucles: 6.1, soporte: 5.27, descarte: 3.84 },
+    metricas: { primera: 78, pr: 1.34, ciclo: 27, solo: 86, racha: 9, record: 14 },
+    costes: [["DEMO-11", .55], ["TIENDA-27", .21], ["DEMO-10", 1.72], ["TIENDA-25", .64], ["DEMO-8", .92, true], ["TIENDA-24", 1.18]],
+    eventos: [[ahora - 38 * MIN, "DEMO-11 publicado en la versión 2.14.0"], [ahora - 41 * MIN, "DEMO-11 fusionado con los tests en verde"], [ahora - 52 * MIN, "TIENDA-22 espera tu visto bueno"], [ahora - 180 * MIN, "TIENDA-27 publicado en la versión 2.13.1"]],
+  };
+  const doce = (extra = {}) => viaje("DEMO-12", CON_VUELTA, 7, [[14, 0], [52, 0], [138, .14], [744, .62], [166, .35], [88, 0]], { inicio: visto - 22.3 * MIN, desde: visto - 132e3, ...extra });
+  if (nombre === "trabajando") {
+    base.ticket = doce();
+    base.eventos.unshift([ahora - 132e3, "DEMO-12 vuelve a revisión con la corrección hecha"], [ahora - 9 * MIN, "DEMO-12 no pasó la validación: 1 test en rojo. Vuelve a Implementa"], [visto - 22 * MIN, "DEMO-12 en marcha"]);
+  } else if (nombre === "reposo") {
+    base.pendientes = []; base.freno = { por: "4,12 de 4,00 $eq gastados en 5 horas", hasta: ahora + 46 * MIN }; base.eventos.unshift([ahora - 4 * MIN, "Pasada: espero a tener presupuesto"]);
+    base.eventos = base.eventos.filter(e => !/visto bueno|bloqueado/.test(e[1]));
+  } else if (nombre === "necesita") {
+    base.ticket = viaje("DEMO-12", [0, 1, 2, 3, 4, 5, 3, 4, 5, 3, 4, 5], 11, [[14, 0], [52, 0], [138, .14], [1310, 1.86], [402, .71], [201, 0]], { inicio: ahora - 53 * MIN, desde: ahora - 18 * MIN, parado: true });
+    base.pendientes.unshift({ clave: "DEMO-12", grupo: "bloqueado", por: "Tras 2 correcciones, el total del PDF sigue saliendo sin IVA. El ticket no dice si debe llevarlo: acláralo y devuélvelo.", desde: 18 * MIN });
+    base.pendientes.push({ clave: "DEMO-7", grupo: "xl", por: "Son tres trabajos en uno: erratas, sinónimos y velocidad. Propongo un ticket para cada uno.", desde: 49 * HORA });
+    base.eventos.unshift([ahora - 18 * MIN, "DEMO-12 bloqueado tras 2 correcciones"]);
+    base.metricas.racha = 0; // un bloqueo corta la racha
+  } else if (nombre === "desconexion") {
+    base.ultimoDato = ahora - 17 * MIN; base.conexion = false; base.ticket = doce();
+    base.eventos.unshift([visto - 22 * MIN, "DEMO-12 en marcha"]);
+  } else if (nombre === "faltan") {
+    Object.assign(base, { faltan: true, ticket: viaje("DEMO-12", RECTA, 3, [], { inicio: null, desde: null, coste: Array(9).fill(null), seg: Array(9).fill(null) }), cuota: null, saco: null, metricas: { primera: null, pr: null, ciclo: 27, solo: null, racha: null, record: null }, pasada: null });
+    base.costes = [["DEMO-11", .55], ["TIENDA-27", null], ["DEMO-10", 1.72], ["TIENDA-25", null]];
+    base.pendientes.forEach(p => { if (p.grupo !== "bloqueado") p.desde = null; }); // la API solo da la de los bloqueados
+    base.eventos.unshift([visto - 22 * MIN, "DEMO-12 en marcha"]);
+  } else if (nombre === "caido") {
+    base.latido = { fin: ahora - 47 * MIN }; base.pasada = null;
+    base.eventos = base.eventos.map(([ts, texto]) => [ts - 20 * MIN, texto]); base.ultimo.fin -= 20 * MIN;
+  } else if (nombre === "error") {
+    base.latido = { fin: ahora - 9 * MIN, error: "Jira no me deja entrar" }; base.pasada = null;
+    base.eventos.unshift([ahora - 9 * MIN, "Pasada fallida: Jira no me deja entrar"]);
+  }
+  return base;
+}
+
+/* --- Estado --- */
+let S, vista, nombreEscenario, tema = "sistema", columna = "cola", vuelta = null, relojAviso = 0;
+const mirar = () => innerWidth <= 900;
+const actual = t => t.pos < t.ruta.length ? t.ruta[t.pos] : 9;
+const correcciones = t => t.ruta.slice(1, t.pos + 1).filter((e, i) => e < t.ruta[i]).length;
+const gastado = t => t.coste.some(c => c == null) ? null : t.coste.reduce((a, c) => a + c, 0);
+const tipoDe = (t, i) => i === 7 && t.riesgo === "alto" ? "persona" : ESTACIONES[i].tipo;
+const ahoraDato = () => S.conexion ? Date.now() : S.ultimoDato;
+const esperaVisto = t => t && actual(t) === 7 && t.riesgo === "alto";
+const conNitro = () => S.nitro > Date.now();
+const frenado = () => !!S.freno && S.freno.hasta > Date.now() && !conNitro();
+const DIAS = [["lun", "L", "lunes"], ["mar", "M", "martes"], ["mie", "X", "miércoles"], ["jue", "J", "jueves"], ["vie", "V", "viernes"], ["sab", "S", "sábado"], ["dom", "D", "domingo"]];
+const minutos = hhmm => { const [a, b] = hhmm.split(":").map(Number); return a * 60 + b; };
+const errorFranja = f => !f.dias.length ? "elige al menos un día" : !f.desde || !f.hasta ? "faltan las horas" : f.desde === f.hasta ? "empieza y acaba a la misma hora" : "";
+const franjasBuenas = () => S.horario === "franja" ? S.franjas.filter(f => !errorFranja(f)) : [];
+/* Una franja que cruza la medianoche cuenta para el día en que empieza */
+function enHorario(fecha) {
+  const lista = franjasBuenas(); if (!lista.length) return true;
+  const dia = (fecha.getDay() + 6) % 7, m = fecha.getHours() * 60 + fecha.getMinutes(), es = (f, d) => f.dias.includes(DIAS[(d + 7) % 7][0]);
+  return lista.some(f => { const a = minutos(f.desde), b = minutos(f.hasta); return a < b ? es(f, dia) && m >= a && m < b : es(f, dia) && m >= a || es(f, dia - 1) && m < b; });
+}
+function vuelveA() {
+  const d = new Date(); d.setSeconds(0, 0);
+  const hoy = d.getDate();
+  for (let i = 0; i < 8 * 1440; i++) { d.setMinutes(d.getMinutes() + 1); if (enHorario(d)) return (d.getDate() === hoy ? "" : "el " + DIAS[(d.getDay() + 6) % 7][2] + " ") + "a las " + hora(d); }
+  return "";
+}
+const apunta = texto => { S.eventos.unshift([Date.now(), texto]); S.eventos.length = Math.min(S.eventos.length, 8); };
+
+/* --- La línea --- */
+const estaciones = ESTACIONES.map((e, i) => {
+  const boton = h("button", { type: "button" }), li = h("li", { className: "est" + (e.alta ? " alta" : "") }, boton);
+  boton.append(h("span", { className: "forma" }), h("span", { className: "nombre", textContent: e.nombre }), h("span", { className: "tiempo" }));
+  boton.onclick = () => { S.elegida = S.elegida === i && mirar() ? -1 : i; pintarLinea(); };
+  $("estaciones").append(li);
+  return li;
+});
+const juntos = h("li", { className: "est alta juntos agente", hidden: true }, h("button", { type: "button", onclick() { S.elegida = 2; pintarLinea(); } },
+  h("span", { className: "forma" }), h("span", { className: "nombre", textContent: "Agentes trabajando" }), h("span", { className: "tiempo", textContent: "fase sin dato" })));
+juntos.dataset.estado = "actual";
+juntos.querySelector(".forma").innerHTML = `<span class="halo"></span><svg class="largo" viewBox="0 0 330 52" aria-hidden="true"><rect class="cuerpo" x="2" y="4" width="326" height="44" rx="22"/><g>${[2, 3, 4].map((i, k) => `<path class="dibujo" transform="translate(${65 + k * 90} 16)" d="${ESTACIONES[i].dibujo}"/>`).join("")}</g></svg><svg class="corto" viewBox="0 0 72 52" aria-hidden="true"><rect class="cuerpo" x="2" y="4" width="68" height="44" rx="22"/><path class="dibujo" transform="translate(26 16)" d="M2 10h.01M10 10h.01M18 10h.01"/></svg>`;
+estaciones[1].after(juntos);
+const mini = ESTACIONES.map(() => { const n = h("span", {}, h("span", { className: "forma" })); $("tira-formas").append(n); return n; });
+
+function ponForma(nodo, tipo, dibujo) {
+  const caja = nodo.querySelector(".forma"), sello = tipo + dibujo;
+  if (caja.dataset.sello === sello) return;
+  caja.dataset.sello = sello; caja.innerHTML = forma(tipo, dibujo);
+}
+function tiempoDe(t, i, estado) {
+  if (estado === "pendiente") return "";
+  if (estado === "hecha") return t.seg[i] == null ? "sin dato" : dura(t.seg[i]);
+  if (t.parado) return "parada hace " + dura((ahoraDato() - t.desde) / 1000);
+  return t.desde == null ? "sin dato" : reloj((ahoraDato() - t.desde) / 1000);
+}
+function relato(t, i, estado) {
+  const nombre = t.clave, c = correcciones(t), coste = t.coste[i] ? ` Ha costado ${eq(t.coste[i])} $eq.` : "";
+  if (S.faltan && i > 1 && i < 5) return "Los agentes están con ello. La Oficina todavía no recibe en qué fase van ni cuánto llevan gastado.";
+  if (estado === "pendiente") return i === 5 && c ? `No pasó a la primera: ${c === 1 ? "un test falló" : "hubo fallos"} y volvió a Implementa. Repetirá los tests cuando acabe la revisión.` : "Todavía no ha llegado aquí.";
+  if (estado === "actual") {
+    if (!S.conexion) return `A las ${hora(S.ultimoDato)} seguía en ello.${coste.replace("Ha costado", "Llevaba gastados")}`;
+    if (t.parado) return "Dos correcciones después, el mismo test sigue en rojo: espera el total con IVA y sale sin él. Necesita que decidas cuál es el bueno.";
+    if (esperaVisto(t)) return "Todo está en verde. Falta tu visto bueno porque el riesgo es alto.";
+    return `En ello ahora mismo.${c && i === 4 ? " Es la segunda revisión: comprueba que la corrección arregla el test que falló." : ""}${coste.replace("Ha costado", "Lleva gastados")}`;
+  }
+  if (t.seg[i] == null) return "Ya pasó por aquí, pero no hay dato de cuánto tardó.";
+  return [
+    "Entró en la cola con sus criterios de aceptación claros.",
+    `Lo eligió por prioridad. Talla ${t.talla}, con un tope de ${eq(t.tope)} $eq.`,
+    "Plan terminado, sin dudas para ti.",
+    c ? `Tests y código listos, con ${cuantas(c, "corrección", "correcciones")} después de la validación.` : "Tests y código listos a la primera.",
+    "Sin objeciones.",
+    c ? "Todos los tests en verde, tras corregir el que falló." : "Todos los tests en verde a la primera.",
+    "Los tests también pasaron en GitHub.",
+    t.riesgo === "alto" ? "Fusionado con tu visto bueno." : "Fusionado solo, porque el riesgo es bajo.",
+    `${nombre} está en producción${t.version ? `, versión ${t.version}` : ""}.`,
+  ][i] + ` Tardó ${dura(t.seg[i])}.` + coste;
+}
+
+let firmaTrazo = "", viajeTestigo = null;
+const tramos = ESTACIONES.slice(0, 8).map(() => ({ falta: s("path", { class: "falta" }), hecho: s("path", { class: "hecho" }) }));
+const gVuelta = s("g"), pVuelta = s("path", { class: "vuelta" }), punta = s("path", { class: "punta" }), rotulo = s("text", { class: "rotulo" });
+gVuelta.append(pVuelta, punta, rotulo);
+const testigo = s("g", { class: "testigo" }), bola = s("circle", { r: 8 });
+testigo.append(bola);
+$("trazo").append(...tramos.map(t => t.falta), ...tramos.map(t => t.hecho), gVuelta, testigo);
+
+function pintarTrazo(t) {
+  if (mirar() || vista !== "ahora") { firmaTrazo = ""; viajeTestigo?.cancel(); return; }
+  const ancho = $("via").clientWidth, a = actual(t), c = correcciones(t), firma = [ancho, a, c, t.clave, t.parado, quieto(), S.conexion, S.faltan].join();
+  if (firma === firmaTrazo) return;
+  firmaTrazo = firma;
+  const X = i => ancho * (i + .5) / 9, Y = i => 58 + 26 + (ESTACIONES[i].alta ? 0 : 72);
+  tramos.forEach(({ falta, hecho }, i) => {
+    const m = (X(i) + X(i + 1)) / 2, d = Y(i) === Y(i + 1) ? `M${X(i)} ${Y(i)}H${X(i + 1)}` : `M${X(i)} ${Y(i)}C${m} ${Y(i)} ${m} ${Y(i + 1)} ${X(i + 1)} ${Y(i + 1)}`;
+    falta.setAttribute("d", d); hecho.setAttribute("d", d);
+    hecho.setAttribute("class", `hecho ${tipoDe(t, i)}${i < a ? " si" : ""}`);
+  });
+  gVuelta.style.display = c ? "" : "none";
+  if (c) {
+    const x1 = X(5), x2 = X(3), y = 14, r = 18, fin = Y(3) - 32;
+    pVuelta.setAttribute("d", `M${x1} ${Y(5) - (a === 5 ? 42 : 32)}V${y + r}Q${x1} ${y} ${x1 - r} ${y}H${x2 + r}Q${x2} ${y} ${x2} ${y + r}V${fin - 6}`);
+    punta.setAttribute("d", `M${x2 - 6} ${fin - 9}h12l-6 9z`);
+    rotulo.setAttribute("x", X(4)); rotulo.setAttribute("y", y);
+    rotulo.textContent = cuantas(c, "corrección", "correcciones");
+  }
+  viajeTestigo?.cancel();
+  const vivo = a < 8 && !t.parado && S.conexion && !esperaVisto(t) && !(S.faltan);
+  testigo.style.display = vivo ? "" : "none";
+  if (!vivo) return;
+  testigo.setAttribute("class", "testigo " + tipoDe(t, a));
+  const camino = tramos[a].falta, largo = camino.getTotalLength(), desde = 58, hasta = largo - 38;
+  const en = f => { const p = camino.getPointAtLength(desde + (hasta - desde) * f); return `translate(${p.x}px, ${p.y}px)`; };
+  testigo.style.transform = en(.5);
+  if (quieto()) return;
+  const pasos = Array.from({ length: 25 }, (_, i) => ({ transform: en(i / 24), opacity: i < 3 ? i / 3 : i > 20 ? (24 - i) / 4 : 1 }));
+  viajeTestigo = testigo.animate(pasos, { duration: 2400, iterations: Infinity, easing: "linear" });
+}
+
+function pintarLinea() {
+  const t = S.ticket || S.ultimo, a = actual(t), acabado = !S.ticket;
+  pon($("linea-antes"), acabado ? "Lo último que se publicó" : t.parado ? "Parado" : esperaVisto(t) ? "Esperando tu visto bueno" : S.conexion ? "En curso" : "En curso la última vez que hubo conexión");
+  pon($("linea-titulo"), `${t.clave}: ${t.resumen}`);
+  $("banda").classList.toggle("fallo", !!t.parado); $("banda").classList.toggle("apagada", !S.conexion);
+  const datos = [["Talla", t.talla], ["Riesgo", t.riesgo], ["Motor", t.motor],
+    acabado ? ["Publicado", hora(t.fin)] : ["Empezó", t.inicio ? hora(t.inicio) : "sin dato"],
+    ["Total", acabado ? dura(t.seg.reduce((x, y) => x + y, 0)) : t.inicio ? dura((ahoraDato() - t.inicio) / 1000) : "sin dato"]];
+  sincroniza($("linea-datos"), datos, d => d[0], d => h("div", {}, h("dt", { textContent: d[0] }), h("dd")), (n, d) => { pon(n.lastChild, d[1]); n.lastChild.classList.toggle("sin-dato", d[1] === "sin dato"); });
+
+  juntos.hidden = !S.faltan;
+  const sel = S.elegida ?? Math.min(a, 8);
+  ESTACIONES.forEach((e, i) => {
+    const estado = i < a ? "hecha" : i === a ? "actual" : "pendiente", tipo = tipoDe(t, i), li = estaciones[i], boton = li.firstChild, parada = t.parado && i === a;
+    li.hidden = S.faltan && i > 1 && i < 5;
+    const enGrupo = S.faltan && i > 1 && i < 5; // sin fase, los tres agentes valen lo mismo
+    mini[i].classList.toggle("igual", enGrupo);
+    for (const n of [li, mini[i]]) {
+      n.dataset.estado = n === mini[i] && enGrupo ? "actual" : estado;
+      for (const c of ["externo", "control", "agente", "puerta", "persona", "parada"]) n.classList.toggle(c, c === (parada ? "parada" : tipo));
+      ponForma(n, tipo, parada ? ASPA : e.dibujo);
+    }
+    attr(boton, "aria-pressed", sel === i);
+    if (estado === "actual") attr(boton, "aria-current", "step"); else boton.removeAttribute("aria-current");
+    pon(boton.lastChild, tiempoDe(t, i, estado));
+  });
+  attr(juntos.firstChild, "aria-pressed", S.faltan && sel > 1 && sel < 5);
+
+  // Tira compacta de móvil
+  const aa = Math.min(a, 8), texto = acabado || t.parado || S.faltan || !S.conexion;
+  $("tira").className = "tira " + (t.parado ? "parada" : tipoDe(t, aa));
+  pon($("tira-nombre"), acabado ? "Publicado" : S.faltan ? "Agentes trabajando" : ESTACIONES[aa].nombre);
+  pon($("tira-tiempo"), acabado ? "hace " + dura((Date.now() - t.fin) / 1000) : S.faltan ? "fase sin dato" : tiempoDe(t, aa, "actual"));
+  $("tira-tiempo").classList.toggle("texto", texto);
+  const abierta = $("via").classList.contains("abierta");
+  pon($("tira-mas"), abierta ? "Ocultar las etapas" : acabado ? "Ver las 9 etapas" : S.faltan ? "Entre la etapa 3 y la 5 de 9. Verlas todas" : `Etapa ${aa + 1} de 9${correcciones(t) ? `, tras ${cuantas(correcciones(t), "corrección", "correcciones")}` : ""}. Verlas todas`);
+
+  // Detalle: debajo de la línea, o dentro de la etapa cuando la lista es vertical
+  const caja = $("detalle"), enLista = mirar() && abierta, destino = enLista && sel >= 0 ? (S.faltan && sel > 1 && sel < 5 ? juntos : estaciones[sel]) : $("hueco-detalle");
+  if (caja.parentNode !== destino) destino.append(caja);
+  caja.hidden = sel < 0;
+  if (sel >= 0) {
+    const e = ESTACIONES[sel], agrupa = S.faltan && sel > 1 && sel < 5;
+    pon($("detalle-nombre"), agrupa ? "Planifica, implementa y revisa" : e.nombre);
+    pon($("detalle-que"), agrupa ? "Tres agentes se reparten el trabajo: uno hace el plan, otro escribe el código y otro lo revisa." : e.que);
+    pon($("detalle-en"), "En " + t.clave);
+    pon($("detalle-paso"), relato(t, sel, sel < a ? "hecha" : sel === a ? "actual" : "pendiente"));
+  }
+  pintarCoste(t); pintarTrazo(t);
+}
+function pintarCoste(t) {
+  const g = gastado(t);
+  pon($("coste-cifra"), g == null ? "Coste sin dato" : `${eq(g)} de ${eq(t.tope)} $eq`);
+  pon($("coste-queda"), g == null ? `El tope es de ${eq(t.tope)} $eq` : S.ticket ? `Quedan ${eq(Math.max(0, t.tope - g))} antes de que se pare solo` : `Sobraron ${eq(t.tope - g)}`);
+  $("coste-tubo").classList.toggle("vacio", g == null);
+  sincroniza($("coste-tubo"), g == null ? [] : [2, 3, 4].filter(i => t.coste[i] > 0), i => i, () => h("i"), (n, i) => { n.style.width = (t.coste[i] / t.tope * 100).toFixed(2) + "%"; });
+}
+
+/* --- Frase de estado --- */
+function frase() {
+  const t = S.ticket;
+  if (!S.conexion) return `Sin conexión. Lo que ves es de las ${hora(S.ultimoDato)}.`;
+  if (S.latido) return S.latido.error ? `El despachador falla desde las ${hora(S.latido.fin)}. ${S.latido.error}.` : `El despachador está parado desde las ${hora(S.latido.fin)}.`;
+  if (t?.parado) return `${t.clave} se ha parado. Necesita que decidas tú.`;
+  if (esperaVisto(t)) return `${t.clave} está listo. Falta tu visto bueno.`;
+  if (S.pausa) return t ? `Termino ${t.clave} y paro hasta las ${hora(S.pausa)}.` : `En pausa hasta las ${hora(S.pausa)}.`;
+  if (S.faltan) return `Trabajando en ${t.clave}. Me faltan algunos datos.`;
+  if (t) return `Trabajando en ${t.clave}. Todo va bien.`;
+  if (S.recien) return `${S.ultimo.clave} ya está publicado.`;
+  if (!enHorario(new Date())) return `Fuera de horario. Vuelvo ${vuelveA()}.`;
+  return frenado() ? "En reposo hasta que haya presupuesto." : "En reposo. Todo está al día.";
+}
+function pintarFrase() {
+  const n = S.pendientes.length, f = frase(), p = n ? cuantas(n, "cosa te espera.", "cosas te esperan.") : "";
+  pon($("frase"), f); $("frase-pendiente").hidden = !n || !S.conexion; pon($("frase-pendiente"), p);
+  voz(f + " " + (S.conexion ? p : ""));
+  const ayuda = $("ayuda"), clase = !S.conexion ? "sin" : S.latido ? (S.latido.error ? "error" : "caido") : "";
+  ayuda.hidden = !clase;
+  const enPausa = !!S.pausa && !!S.latido && S.conexion, aspecto = clase + (enPausa ? "-pausa" : "");
+  if (ayuda.dataset.clase !== aspecto) {
+    ayuda.dataset.clase = aspecto;
+    const [texto, boton, alPulsar] = {
+      sin: ["Los agentes siguen su trabajo aunque este panel no responda. Comprueba que el Mac está despierto y vuelve a intentarlo. Si sigue igual, arranca otra vez la Oficina desde el Dock.", "Reintentar", () => ir({ escenario: "trabajando" })],
+      caido: ["Nadie está cogiendo tickets. Lo normal es una pasada cada 10 minutos, así que es probable que el Mac se durmiera. Despiértalo desde aquí. Si vuelve a pararse, evita que el Mac entre en reposo.", "Despertar ya", despertar],
+      error: ["Nadie está cogiendo tickets. Renueva el acceso a Jira en este Mac y despiértalo. Si vuelve a fallar, el motivo saldrá aquí y en los últimos eventos.", "Despertar ya", despertar],
+      "": [],
+    }[clase];
+    ayuda.replaceChildren(...(clase ? [h("div", { className: "pasa" }, clase === "sin" ? null : marca("bloqueado"), h("p", { textContent: texto + (enPausa ? " Está en pausa: reanúdalo antes en Control." : "") })), h("button", { type: "button", className: "boton fuerte", textContent: boton, disabled: enPausa, onclick: alPulsar })] : []));
+  }
+  $("contador").hidden = !n; pon($("contador"), n); attr($("contador"), "aria-label", cuantas(n, "pendiente", "pendientes"));
+}
+let ultimaVoz = "";
+function voz(texto) { if (texto !== ultimaVoz) { ultimaVoz = texto; $("voz").textContent = texto; } }
+
+/* --- Lo que te necesita --- */
+const hace = ms => "hace " + (ms < MIN / 2 ? "menos de 1 min" : ms < HORA ? Math.round(ms / MIN) + " min" : ms < 24 * HORA ? Math.round(ms / HORA) + " h" : cuantas(Math.round(ms / 24 / HORA), "día", "días"));
+const accion = p => p.grupo === "talla" ? "Aceptar talla " + ficha(p.clave).talla : GRUPOS[p.grupo][2];
+function crearFila(p) {
+  const abrir = h("button", { type: "button", className: "enlace clave", textContent: p.clave, onclick: () => abrirFicha(p.clave) });
+  const li = h("li", {}, h("div", { className: "fila" }, marca(p.grupo || "espera"),
+    h("div", {}, h("p", { className: "que" }, abrir, " " + ficha(p.clave).resumen), h("p", { className: "por" })),
+    p.grupo ? h("button", { type: "button", className: "boton", textContent: accion(p), "aria-label": accion(p) + ", " + p.clave, onclick: () => resolver(p.clave) }) : null));
+  return li;
+}
+function pintarFila(li, p) {
+  pon(li.querySelector(".por"), p.desde === undefined ? p.por : p.desde === null ? `${p.por} Antigüedad: sin dato.` : `${p.por} Lleva así ${hace(p.desde).slice(5)}.`);
+  const b = li.querySelector(".boton"); if (b) b.disabled = !S.conexion;
+}
+function pintarPendientes() {
+  const n = S.pendientes.length, nada = !n;
+  sincroniza($("necesita-corta"), S.pendientes.slice(0, 3), p => p.clave, crearFila, pintarFila);
+  $("ver-todas").hidden = n < 2; pon($("ver-todas"), "Ver las " + n);
+  for (const id of ["necesita-nada", "n-nada"]) {
+    $(id).hidden = !nada;
+    if (nada && !$(id).firstChild) $(id).append(dibujoVacio(), h("div", {}, h("strong", { textContent: "Nada pendiente" }), h("p", { className: "suave", textContent: "Si algo se atasca o hay que decidir, aparecerá aquí." })));
+  }
+  pon($("n-titulo"), n ? cuantas(n, "cosa te espera", "cosas te esperan") : "No te necesito para nada");
+  pon($("n-sub"), S.latido || !S.conexion ? "Ahora mismo no puedo saber si lo demás avanza." : n ? "Lo demás sigue avanzando mientras tanto." : "Los agentes se apañan. Puedes cerrar esto tranquilamente.");
+  const grupos = Object.keys(GRUPOS).filter(g => S.pendientes.some(p => p.grupo === g));
+  sincroniza($("grupos"), grupos, g => g,
+    g => h("section", { className: "grupo" }, h("div", {}, h("h2", { className: "titulo", textContent: GRUPOS[g][0] }), h("p", { textContent: GRUPOS[g][1] })), h("ul", { className: "filas" })),
+    (n, g) => sincroniza(n.lastChild, S.pendientes.filter(p => p.grupo === g), p => p.clave, crearFila, pintarFila));
+  sincroniza($("l-espera"), S.espera, p => p.clave, crearFila, pintarFila);
+}
+async function salir(filas) {
+  if (quieto() || !filas.length) return;
+  await Promise.all(filas.map(f => f.animate({ opacity: [1, 0], transform: ["none", "translateX(32px)"] }, { duration: 240, easing: "ease-in", fill: "forwards" }).finished));
+}
+/* Las filas que quedan suben a su sitio sin salto */
+function recolocar(cambio) {
+  const vivas = [...document.querySelectorAll("main > section:not([hidden]) .filas > li, main > section:not([hidden]) .grupo")], antes = new Map(vivas.map(n => [n, n.getBoundingClientRect().top]));
+  cambio();
+  if (quieto()) return;
+  for (const [n, y] of antes) if (n.isConnected) {
+    const dy = y - n.getBoundingClientRect().top;
+    if (dy && !n.parentElement.closest(".grupo")) n.animate({ transform: [`translateY(${dy}px)`, "none"] }, { duration: 240, easing: "cubic-bezier(.2,.7,.2,1)" });
+  }
+}
+async function resolver(clave) {
+  const p = S.pendientes.find(x => x.clave === clave);
+  if (!p || p.saliendo || !S.conexion) return;
+  p.saliendo = true;
+  const filas = [...document.querySelectorAll(`.filas > li[data-id="${clave}"]`)].filter(f => f.offsetParent), habia = filas.some(f => f.contains(document.activeElement)), S0 = S;
+  await salir(filas);
+  if (S !== S0) return; // se cambió de escenario mientras salía
+  delete p.saliendo;
+  const copia = structuredClone({ ticket: S.ticket, ultimo: S.ultimo, pendientes: S.pendientes, cola: S.cola, esperando: S.esperando, publicados: S.publicados, eventos: S.eventos, recien: S.recien });
+  recolocar(() => {
+    S.pendientes = S.pendientes.filter(x => x !== p);
+    if (p.grupo === "bloqueado") { if (S.ticket?.clave === clave) S.ticket = null; S.cola = [clave, ...S.cola.filter(k => k !== clave)]; }
+    if (p.grupo === "talla") S.cola = [...S.cola, clave];
+    apunta(`${clave} ${GRUPOS[p.grupo][3]}`);
+    if (p.grupo === "humano" && S.ticket?.clave === clave) avanzar();
+    pintar();
+  });
+  avisar(`${clave} ${GRUPOS[p.grupo][3]}`, () => { Object.assign(S, copia); firmaTrazo = ""; pintar(); voz(`${clave} vuelve a estar pendiente`); });
+  // Si la fila o la tarjeta con el foco ha desaparecido, lo lleva a lo más parecido que quede a la vista
+  if (habia || document.activeElement === document.body) [`#tablero li[data-id="${clave}"] .tarjeta`, "#pestanas [aria-pressed=true]", "main > section:not([hidden]) .fila .boton", "#deshacer"]
+    .flatMap(q => [...document.querySelectorAll(q)]).find(n => n.offsetParent && !n.disabled)?.focus();
+}
+function avisar(texto, deshacer) {
+  clearTimeout(relojAviso); vuelta = deshacer || null;
+  pon($("aviso-texto"), texto); $("deshacer").hidden = !deshacer; $("aviso").hidden = false;
+  $("aviso").style.paddingBlock = deshacer ? "" : "14px"; $("aviso").style.paddingRight = deshacer ? "" : "16px";
+  if (!deshacer) voz(texto);
+  const cierra = () => { if ($("aviso").matches(":hover, :focus-within")) relojAviso = setTimeout(cierra, 3000); else $("aviso").hidden = true; };
+  relojAviso = setTimeout(cierra, 8000);
+}
+$("deshacer").onclick = () => { $("aviso").hidden = true; vuelta?.(); vuelta = null; $("contenido").focus({ preventScroll: true }); };
+
+/* --- Cola y eventos --- */
+function pintarCola() {
+  const lista = S.cola.map(ficha).filter(t => S.proyectos.includes(t.clave.split("-")[0])).slice(0, 3);
+  sincroniza($("cola"), lista, t => t.clave, t => h("li", {}, h("div", {}, h("button", { type: "button", className: "enlace", style: "font-weight:650;min-height:28px", textContent: t.clave, onclick: () => abrirFicha(t.clave) }), h("p", { textContent: t.resumen })), h("span", { className: "talla", textContent: t.talla, title: "Talla " + t.talla })));
+  $("esperan").hidden = !S.esperando.length;
+  pon($("esperan-titulo"), cuantas(S.esperando.length, "ticket espera su momento", "tickets esperan su momento"));
+  sincroniza($("esperan-lista"), S.esperando, e => e.clave, e => h("li", {}, h("button", { type: "button", className: "enlace", style: "font-weight:650;min-height:28px", textContent: e.clave, onclick: () => abrirFicha(e.clave) }), " " + ficha(e.clave).resumen, h("p", { className: "suave", textContent: e.por })));
+  sincroniza($("eventos"), S.eventos, e => e[0] + e[1], e => h("li", {}, h("time", { className: "suave", textContent: hora(e[0]) }), h("span", { textContent: e[1] })));
+}
+function pintarCuenta() {
+  const f = S.freno && S.freno.hasta > Date.now() ? S.freno : null;
+  $("freno").hidden = !f || !S.conexion || !!S.latido;
+  if (f) pon($("freno"), conNitro() ? `Hay un freno (${f.por}), pero Nitro lo ignora.` : `Frenado: ${f.por}. Se libera a las ${hora(f.hasta)}.`);
+  if (S.latido) { pon($("cuenta"), "Sin pasadas"); pon($("pasada-hora"), `La última ${S.latido.error ? "falló" : "fue"} a las ${hora(S.latido.fin)}`); return; }
+  if (S.pausa) { pon($("cuenta"), "En pausa"); pon($("pasada-hora"), "Vuelvo a mirar la cola a las " + hora(S.pausa)); return; }
+  if (S.pasada == null) { pon($("cuenta"), "Sin dato"); pon($("pasada-hora"), "No sé cuándo será la próxima pasada"); return; }
+  pon($("cuenta"), S.conexion ? reloj((S.pasada - Date.now()) / 1000) : hora(S.pasada));
+  pon($("pasada-hora"), S.conexion ? `para la próxima pasada, a las ${hora(S.pasada)}` : "era la próxima pasada prevista");
+}
+
+/* --- Tablero --- */
+const COLUMNAS = [["cola", "Por hacer"], ["curso", "En curso"], ["revision", "En revisión"], ["hecha", "Finalizada"]];
+function columnaDe(t) {
+  if (S.ticket?.clave === t.clave && !S.ticket.parado) return esperaVisto(S.ticket) ? "revision" : "curso"; // como el despachador: revisión solo si espera a una persona
+  if (S.publicados.includes(t.clave)) return "hecha";
+  if (t.clave === "TIENDA-22" && !S.pendientes.some(p => p.clave === t.clave)) return "hecha";
+  return t.columna;
+}
+function pintarTablero() {
+  const q = $("buscar").value.trim().toLocaleLowerCase("es"), pr = $("proyecto").value;
+  const lista = TICKETS.filter(t => (t.talla !== "XL" || S.pendientes.some(p => p.clave === t.clave)) && (!pr || t.clave.startsWith(pr + "-")) && (!q || (t.clave + " " + t.resumen).toLocaleLowerCase("es").includes(q)));
+  sincroniza($("tablero"), COLUMNAS, c => c[0], c => h("section", { className: "columna", "aria-label": c[1] }, h("h2", {}, c[1], h("span")), h("ul"), h("p", { className: "nada" })), (n, [id]) => {
+    const suyos = lista.filter(t => columnaDe(t) === id);
+    n.classList.toggle("visible", id === columna);
+    pon(n.querySelector("h2 span"), suyos.length);
+    n.lastChild.hidden = suyos.length > 0; pon(n.lastChild, q || pr ? "Ningún ticket coincide" : "Vacía ahora mismo");
+    sincroniza(n.children[1], suyos, t => t.clave, t => h("li", {}, h("button", { type: "button", className: "tarjeta", "aria-haspopup": "dialog", onclick: () => abrirFicha(t.clave) },
+      h("span", { className: "arriba" }, t.clave, h("span", { className: "talla", textContent: t.talla, title: "Talla " + t.talla })), h("span", { textContent: t.resumen }), h("span", { className: "senal" }))), (li, t) => {
+      const p = S.pendientes.find(x => x.clave === t.clave), e = S.espera.find(x => x.clave === t.clave) || S.esperando.find(x => x.clave === t.clave), senal = li.querySelector(".senal"), enCurso = S.ticket?.clave === t.clave && !S.ticket.parado;
+      const texto = p ? { bloqueado: "Bloqueado", humano: "Espera tu visto bueno", talla: "Talla por aceptar", xl: "Hay que partirlo" }[p.grupo] : e ? e.corto || "En espera" : enCurso ? (S.faltan ? "Agentes trabajando" : "Ahora en " + ESTACIONES[Math.min(8, actual(S.ticket))].nombre) : "";
+      senal.hidden = !texto;
+      if (senal.dataset.t !== texto) { senal.dataset.t = texto; senal.replaceChildren(...(p || e ? [marca(p ? p.grupo : "espera")] : []), texto); }
+    });
+  });
+  sincroniza($("pestanas"), COLUMNAS, c => c[0], c => h("button", { type: "button", onclick: () => { columna = c[0]; pintarTablero(); } }), (n, [id, nombre]) => { pon(n, `${nombre} ${lista.filter(t => columnaDe(t) === id).length}`); attr(n, "aria-pressed", id === columna); });
+}
+$("buscar").oninput = $("proyecto").onchange = pintarTablero;
+
+function abrirFicha(clave) {
+  const t = ficha(clave), p = S.pendientes.find(x => x.clave === clave), e = S.espera.find(x => x.clave === clave), w = S.esperando.find(x => x.clave === clave), curso = S.ticket?.clave === clave ? S.ticket : S.ultimo.clave === clave ? S.ultimo : null;
+  pon($("ficha-clave"), clave);
+  const par = (k, v) => [h("dt", { textContent: k }), h("dd", { textContent: v })];
+  const costeTicket = curso ? gastado(curso) : (S.costes.find(c => c[0] === clave) || [])[1];
+  const partes = [h("section", {}, h("h2", { textContent: t.resumen }), h("dl", { className: "par" },
+    ...par("Estado", COLUMNAS.find(c => c[0] === columnaDe(t))[1]), ...(curso && S.ticket === curso ? par("Etapa", S.faltan ? "sin dato" : ESTACIONES[actual(curso)].nombre) : []),
+    ...par("Talla", t.talla), ...par("Riesgo", t.riesgo), ...(curso || columnaDe(t) === "hecha" ? par("Coste", costeTicket == null ? "sin dato" : eq(costeTicket) + " $eq") : [])))];
+  if (p) partes.push(h("section", {}, h("h2", { textContent: "Te necesita" }), h("p", { textContent: p.por }),
+    h("button", { type: "button", className: "boton fuerte", textContent: accion(p), disabled: !S.conexion, onclick: () => { $("ficha").close(); resolver(clave); } })));
+  if (e) partes.push(h("section", {}, h("h2", { textContent: "En espera" }), h("p", { textContent: e.por })));
+  if (w) partes.push(h("section", {}, h("h2", { textContent: "Espera su momento" }), h("p", { textContent: w.por })));
+  partes.push(h("section", {}, h("h2", { textContent: "Cómo sabremos que está bien" }), h("ul", { className: "criterios" }, h("li", { textContent: "Funciona en móvil y en ordenador." }), h("li", { textContent: "Tiene un test que falla sin el cambio y pasa con él." }), h("li", { textContent: "No cambia nada más de la pantalla." }))),
+    h("button", { type: "button", className: "boton", textContent: "Abrir en Jira", onclick: () => { $("ficha").close(); avisar("En la Oficina real, esto abre el ticket en Jira"); } }));
+  $("ficha-dentro").replaceChildren(...partes);
+  if (!$("ficha").open) $("ficha").showModal();
+  $("ficha").scrollTop = 0;
+}
+
+/* --- Consumo --- */
+function pintarConsumo() {
+  const c = S.cuota, medidas = [["Sesión de 5 horas", c?.sesion, c?.reSesion], ["Semana", c?.semana, c?.reSemana]];
+  sincroniza($("medidores"), medidas, m => m[0], m => h("section", { className: "medidor" }, h("h2", { className: "titulo", textContent: m[0] }), h("p", { className: "cifra" }, h("b"), h("span", { className: "suave" })), h("div", { className: "tubo", "aria-hidden": "true" }, h("i")), h("p", { className: "pie" }, h("span"), h("span"))), (n, [, v, re]) => {
+    const [cifra, tubo, pie] = [n.children[1], n.children[2], n.children[3]];
+    n.classList.toggle("alto", v >= 90); tubo.classList.toggle("vacio", v == null); tubo.firstChild.style.width = (v ?? 0) + "%";
+    pon(cifra.firstChild, v == null ? "sin dato" : v + " %"); cifra.firstChild.classList.toggle("sin-dato", v == null);
+    pon(cifra.lastChild, v == null ? "" : v >= 90 ? "casi agotada" : "usado");
+    pon(pie.firstChild, v == null ? "Anota la cuota desde Control para verla aquí" : "Se reinicia " + (re || "sin dato")); pon(pie.lastChild, c ? "Dato de " + hace(Date.now() - c.anotado) : "");
+  });
+  const NOMBRES = { util: ["Útil", "tickets que llegaron a PR"], bucles: ["Bucles", "vueltas de corrección"], soporte: ["Soporte", "refinar, validar y repasar"], descarte: ["Descarte", "intentos sin resultado"] };
+  const total = S.saco && Object.values(S.saco).reduce((a, b) => a + b, 0), claves = Object.keys(NOMBRES);
+  pon($("saco-total"), total ? `${eq(total)} $eq en todo el registro` : "");
+  $("saco").classList.toggle("tubo", !S.saco); $("saco").classList.toggle("vacio", !S.saco);
+  sincroniza($("saco"), S.saco ? claves : [], k => k, k => h("i", { className: k }), (n, k) => { n.style.flex = `${S.saco[k]} 1 0`; });
+  sincroniza($("leyenda"), claves, k => k, k => h("div", {}, h("dt", {}, h("span", { className: "muestra " + k }), NOMBRES[k][0]), h("dd", {}, h("b"), h("span", { textContent: NOMBRES[k][1] }))), (n, k) => {
+    const b = n.querySelector("b"); pon(b, S.saco ? `${eq(S.saco[k])} $eq, ${Math.round(S.saco[k] / total * 100)} %` : "sin dato"); b.classList.toggle("sin-dato", !S.saco);
+  });
+  const max = Math.max(...S.costes.map(x => x[1] || 0));
+  sincroniza($("barras"), S.costes, x => x[0], x => h("li", {}, h("span", { textContent: x[0] + (x[2] ? ", descartado" : "") }), h("span", { className: "vara" }), h("span", { className: "valor" })), (n, [, v, mal]) => {
+    const vara = n.children[1]; vara.className = "vara" + (v == null ? " nada" : mal ? " descarte" : ""); vara.style.width = v == null ? "" : v / max * 100 + "%"; pon(n.lastChild, eq(v)); n.lastChild.classList.toggle("sin-dato", v == null);
+  });
+  pintarCalendario();
+  const m = S.metricas, pct = v => v == null ? null : v + " %";
+  const filas = [["Acierto a la primera", "pasan la validación sin corregir", pct(m.primera)], ["Coste por PR fusionado", "todo incluido, también lo descartado", m.pr == null ? null : eq(m.pr) + " $eq"], ["Del ticket a producción", "tiempo medio", m.ciclo == null ? null : m.ciclo + " min"], ["Sin intervención", "tickets que no te necesitaron", pct(m.solo)], ["Racha sin incidencias", m.record == null ? "récord sin dato" : `el récord son ${m.record} días`, m.racha == null ? null : m.racha + " días"]];
+  sincroniza($("metricas"), filas, f => f[0], f => h("div", {}, h("dt", {}, f[0], h("small")), h("dd")), (n, [, sub, v]) => { pon(n.querySelector("small"), sub); pon(n.lastChild, v ?? "sin dato"); n.lastChild.classList.toggle("sin-dato", v == null); });
+}
+/* Calendario: versiones, bloqueos, reinicios de cuota, hitos propios y gasto de cada día */
+const SENAS = {
+  version: ["Versión publicada", `<path d="M3 2h10v12H3z" fill="none" stroke="var(--tinta)" stroke-width="1.500" stroke-dasharray="3 2"/><path d="M8 11V5M5.500 7.500L8 5l2.500 2.500" fill="none" stroke="var(--tinta)" stroke-width="1.500"/>`],
+  bloqueo: ["Bloqueo", `<path d="M5 1h6l4 4v6l-4 4H5l-4-4V5z" fill="var(--mal)"/><path d="M5.500 5.500l5 5M10.500 5.500l-5 5" stroke="var(--sobre)" stroke-width="1.500"/>`],
+  cuota: ["Reinicio de cuota", `<path d="M13 8a5 5 0 1 1-1.500-3.500M12 1.500v3.500H8.500" fill="none" stroke="var(--suave)" stroke-width="1.700"/>`],
+  hito: ["Hito tuyo", `<path d="M3 15V2h10l-3 3.500L13 9H3" fill="var(--persona)" stroke="var(--persona)" stroke-width="1.500" stroke-linejoin="round"/>`],
+};
+const sena = tipo => { const m = h("template"); m.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${SENAS[tipo][1]}</svg>`; return m.content.firstChild; };
+$("claves").append(...Object.keys(SENAS).map(k => h("li", {}, sena(k), SENAS[k][0])));
+$("mes-dias").append(...DIAS.map(d => h("th", { scope: "col" }, h("span", { textContent: d[1], ariaHidden: "true" }), h("span", { className: "oculto", textContent: d[2] }))));
+let mesVisto = 0, diaVisto = null; // meses respecto al actual
+function datosDia(fecha) {
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  const dias = Math.round((hoy - fecha) / 864e5), n = fecha.getDate(), semilla = (n * 7 + fecha.getMonth() * 5) % 11, d = { gasto: null, notas: [] };
+  if (dias >= 0) {
+    d.gasto = dias === 0 ? S.hoy : semilla === 3 ? 0 : semilla * .52 + .4;
+    if (dias === 0) S.publicados.forEach(k => d.notas.push(["version", k === "DEMO-11" ? "versión 2.14.0" : k + " publicado"]));
+    else if (semilla % 4 === 0) d.notas.push(["version", `versión 2.${Math.max(1, 13 - Math.floor(dias / 3))}.${semilla % 3}`]);
+    if (dias === S.metricas.racha || dias > 9 && (semilla === 5 || semilla === 9)) // la racha se cuenta desde el último bloqueo
+      d.notas.push(["bloqueo", "un ticket bloqueado"]);
+  }
+  if (fecha.getDay() === 1 && S.cuota) d.notas.push(["cuota", "se reinicia la cuota semanal"]);
+  if (n === 15) d.notas.push(["hito", "revisión mensual del catálogo"]);
+  return d;
+}
+function pintarCalendario() {
+  if (!$("hitos").open) return;
+  const hoy = new Date(), primero = new Date(hoy.getFullYear(), hoy.getMonth() + mesVisto, 1), hueco = (primero.getDay() + 6) % 7, total = new Date(primero.getFullYear(), primero.getMonth() + 1, 0).getDate();
+  pon($("mes-nombre"), primero.toLocaleDateString("es-ES", { month: "long", year: "numeric" }));
+  const fecha = n => new Date(primero.getFullYear(), primero.getMonth(), n), clave = f => f.toDateString();
+  const frase = f => { const d = datosDia(f), partes = d.notas.map(x => x[1]); if (d.gasto != null) partes.push(d.gasto ? `${eq(d.gasto)} $eq gastados` : "sin gasto"); return f.toLocaleDateString("es-ES", { day: "numeric", month: "long" }) + ": " + enumera(partes) + "."; };
+  const foco = $("mes-cuerpo").contains(document.activeElement) ? document.activeElement.dataset.dia : null;
+  $("mes-cuerpo").replaceChildren(...Array.from({ length: Math.ceil((hueco + total) / 7) }, (_, sem) => h("tr", {}, ...Array.from({ length: 7 }, (_, i) => {
+    const n = sem * 7 + i - hueco + 1; if (n < 1 || n > total) return h("td");
+    const f = fecha(n), d = datosDia(f), num = h("span", { className: clave(f) === clave(hoy) ? "hoy" : "", textContent: n });
+    if (d.gasto == null && !d.notas.length) return h("td", {}, h("div", { className: "dia vacio" }, h("span", {}, num)));
+    const boton = h("button", { type: "button", className: "dia", "aria-label": frase(f), "aria-pressed": diaVisto === clave(f), onclick: () => { diaVisto = clave(f); pintarCalendario(); } },
+      h("span", {}, num, h("span", { className: "importe suave", textContent: d.gasto ? eq(d.gasto) : "" })), h("span", { className: "senas" }, ...d.notas.map(x => sena(x[0]))));
+    boton.dataset.dia = clave(f);
+    return h("td", {}, boton);
+  }))));
+  if (foco) $("mes-cuerpo").querySelector(`[data-dia="${foco}"]`)?.focus();
+  const elegido = diaVisto && new Date(diaVisto);
+  pon($("dia-detalle"), elegido && elegido.getMonth() === primero.getMonth() && elegido.getFullYear() === primero.getFullYear() ? frase(elegido) : "Pulsa un día para ver qué pasó y cuántos $eq se gastaron.");
+}
+$("hitos").ontoggle = pintarCalendario;
+$("mes-antes").onclick = () => { mesVisto--; pintarCalendario(); };
+$("mes-despues").onclick = () => { mesVisto++; pintarCalendario(); };
+$("informe").onclick = () => avisar("En la Oficina real, esto abre el informe de la factoría");
+
+/* --- Control --- */
+const MOTORES = { Claude: "El de siempre. Puede con todas las tallas.", Codex: "Alternativa en la nube, con su propia cuota.", Ollama: "En este Mac y sin gastar cuota. Solo coge tickets pequeños y muy bien descritos." };
+const DEPARTAMENTOS = { innovacion: "Innovación", investigacion: "Investigación", seguridad: "Seguridad", factoria: "Factoría", despachador: "Despachador", costes: "Costes", documentacion: "Documentación" };
+function opciones(caja, nombre, tipo, lista, alCambiar) {
+  caja.replaceChildren(...lista.map(([valor, texto]) => h("label", { className: "opcion" }, h("input", { type: tipo, name: nombre, value: valor, onchange: e => { alCambiar(valor, e.target.checked, e.target); pintar(); } }), h("span", { textContent: texto }))));
+}
+const alterna = (lista, valor, si) => si ? [...lista, valor] : lista.filter(x => x !== valor);
+let horasNitro = "1";
+opciones($("nitro-horas"), "nitro", "radio", [["0.5", "30 min"], ["1", "1 hora"], ["2", "2 horas"]], v => { horasNitro = v; cerrarPreguntas(); });
+opciones($("motor"), "motor", "radio", Object.keys(MOTORES).map(m => [m, m]), v => { S.motor = v; });
+opciones($("proyectos"), "proyectos", "checkbox", [["DEMO", "DEMO"], ["TIENDA", "TIENDA"]], (v, si, campo) => { const n = alterna(S.proyectos, v, si); if (n.length) S.proyectos = n; else campo.checked = true; });
+opciones($("enfoque"), "enfoque", "checkbox", Object.entries(DEPARTAMENTOS), (v, si) => { S.enfoque = alterna(S.enfoque, v, si); });
+opciones($("horario"), "horario", "radio", [["siempre", "A cualquier hora"], ["franja", "Solo en un horario"]], v => { S.horario = v; if (v === "franja" && !S.franjas.length) otraFranja(); });
+opciones($("tope"), "tope", "checkbox", [["sin", "Sin tope hoy"]], (v, si) => { S.sinTope = si; });
+$("contar").onclick = () => { S.hoy = 0; S.hoyDesde = Date.now(); apunta("El gasto de hoy se cuenta desde ahora"); voz("El gasto de hoy se cuenta desde ahora"); pintar(); };
+opciones($("tema"), "tema", "radio", [["sistema", "Sistema"], ["claro", "Claro"], ["oscuro", "Oscuro"]], v => ir({ tema: v }));
+opciones($("movimiento"), "movimiento", "radio", [["si", "Con movimiento"], ["no", "Quieta"]], v => { document.documentElement.toggleAttribute("data-quieta", v === "no"); firmaTrazo = ""; });
+let idFranja = 0;
+const otraFranja = () => S.franjas.push({ id: ++idFranja, dias: ["lun", "mar", "mie", "jue", "vie"], desde: "09:00", hasta: "21:00" });
+$("franja-mas").onclick = () => { otraFranja(); pintar(); $("franjas").lastChild.querySelector("input").focus(); };
+function crearFranja(f) {
+  const campo = (props, texto) => h("label", { className: "opcion" }, h("input", props), h("span", { textContent: texto }));
+  const dias = DIAS.map(([k, letra, nombre]) => { const c = campo({ type: "checkbox", value: k, "aria-label": nombre, onchange: e => { f.dias = DIAS.map(d => d[0]).filter(d => d === k ? e.target.checked : f.dias.includes(d)); pintar(); } }, letra); return c; });
+  const hastaCampo = h("input", { type: "time", onchange: e => { f.hasta = e.target.value; pintar(); } });
+  return h("fieldset", { className: "franja" }, h("legend"), h("div", { className: "dias" }, ...dias),
+    h("div", { className: "campos" }, h("label", {}, "Desde", h("input", { type: "time", value: f.desde, onchange: e => { f.desde = e.target.value; pintar(); } })), h("label", { className: "hasta" }, "Hasta", hastaCampo)),
+    h("div", { className: "juntas" }, campo({ type: "checkbox", value: "24", onchange: e => { f.hasta = e.target.checked ? "24:00" : "23:00"; pintar(); } }, "Hasta las 24:00"), h("button", { type: "button", className: "boton", textContent: "Quitar", onclick: () => { S.franjas = S.franjas.filter(x => x !== f); if (!S.franjas.length) S.horario = "siempre"; pintar(); (S.franjas.length ? $("franja-mas") : $("horario").querySelector("input")).focus(); } })));
+}
+function pintarFranjas() {
+  $("horas").hidden = S.horario !== "franja";
+  sincroniza($("franjas"), S.franjas, f => nombreEscenario + f.id, crearFranja, (n, f, i) => {
+    pon(n.firstChild, "Franja " + (i + 1)); attr(n.querySelector(".boton"), "aria-label", "Quitar la franja " + (i + 1));
+    marcar(n.querySelector(".dias"), f.dias);
+    const fin = n.querySelector(".hasta input"), noche = f.hasta === "24:00"; n.querySelector(".hasta").hidden = noche; n.querySelector('[value="24"]').checked = noche;
+    if (!noche && fin.value !== f.hasta) fin.value = f.hasta;
+  });
+  const mal = S.horario === "franja" ? S.franjas.map((f, i) => [i + 1, errorFranja(f)]).filter(x => x[1]) : [];
+  $("franjas-error").hidden = !mal.length; pon($("franjas-error"), mal.map(x => `Franja ${x[0]}: ${x[1]}. No se aplica hasta corregirla.`).join(" "));
+}
+const textoDias = d => { const i = d.map(k => DIAS.findIndex(x => x[0] === k)); return d.length === 7 ? "Todos los días" : d.length > 2 && i.at(-1) - i[0] === d.length - 1 ? `${DIAS[i[0]][1]} a ${DIAS[i.at(-1)][1]}` : i.map(k => DIAS[k][1]).join(", "); };
+const marcar = (caja, valores) => caja.querySelectorAll("input").forEach(i => { i.checked = valores.includes(i.value); });
+
+function pintarControl() {
+  const t = S.ticket;
+  pon($("marcha"), S.latido ? `Parado desde las ${hora(S.latido.fin)}.` : S.pausa ? `En pausa hasta las ${hora(S.pausa)}.` : t?.parado ? `${t.clave} está parado. El resto de la cola sigue.` : t ? `En marcha, con ${t.clave}.` : "En marcha, esperando la próxima pasada.");
+  pon($("pausar"), S.pausa ? "Reanudar" : "Pausar 3 horas"); $("despertar").disabled = !!S.pausa || !S.conexion;
+  pon($("marcha-nota"), S.pausa ? "Reanuda para poder despertarlo." : t && !t.parado ? "Si pausas, el ticket en curso se termina igualmente." : "Despertar mira la cola ahora, sin esperar a la próxima pasada.");
+  const nitro = conNitro();
+  pon($("nitro-nota"), nitro ? `Activo. Se apaga solo a las ${hora(S.nitro)}.` : "Encadena tickets sin esperar al presupuesto. Gasta la cuota más deprisa.");
+  $("nitro-horas").hidden = nitro; pon($("nitro"), nitro ? "Apagar Nitro" : "Activar Nitro"); 
+  marcar($("nitro-horas"), [horasNitro]); marcar($("motor"), [S.motor]); marcar($("proyectos"), S.proyectos); marcar($("enfoque"), S.enfoque); marcar($("horario"), [S.horario]); marcar($("tope"), S.sinTope ? ["sin"] : []); marcar($("tema"), [tema]);
+  marcar($("movimiento"), ["quieta" in document.documentElement.dataset ? "no" : "si"]);
+  pon($("motor-nota"), MOTORES[S.motor] + (t && t.motor !== S.motor ? " Se aplica al siguiente ticket." : ""));
+  pon($("enfoque-nota"), S.enfoque.length ? `Solo coge tickets de ${enumera(S.enfoque.map(e => DEPARTAMENTOS[e]))}.` : "Sin elegir nada, coge de todos.");
+  pintarFranjas();
+  pon($("tope-nota"), `Llevas ${eq(S.hoy)} de 12,00 $eq${S.hoyDesde ? `, contando desde las ${hora(S.hoyDesde)}` : ""}.${S.sinTope ? " Hoy ese tope no frena." : ""}`);
+  $("control-aviso").hidden = S.conexion;
+  for (const seccion of $("control-campos").querySelectorAll("section:not([aria-labelledby=c4])")) seccion.querySelectorAll("button, input").forEach(b => { if (b.id !== "despertar") b.disabled = !S.conexion; });
+
+  const chips = [];
+  if (S.pausa) chips.push("En pausa hasta las " + hora(S.pausa));
+  if (nitro) chips.push("Nitro, quedan " + dura((S.nitro - Date.now()) / 1000));
+  if (S.motor !== "Claude") chips.push("Motor " + S.motor);
+  if (S.proyectos.length < 2) chips.push("Solo " + S.proyectos[0]);
+  if (S.enfoque.length) chips.push(S.enfoque.length === 1 ? "Enfoque en " + DEPARTAMENTOS[S.enfoque[0]] : `Enfoque en ${S.enfoque.length} departamentos`);
+  const fr = franjasBuenas(); if (fr.length) chips.push(fr.length > 1 ? fr.length + " franjas horarias" : `${textoDias(fr[0].dias)}, de ${fr[0].desde} a ${fr[0].hasta}`);
+  if (S.sinTope) chips.push("Sin tope hoy");
+  if (S.latido && S.conexion) chips.unshift(S.latido.error ? "Despachador con error" : "Despachador parado");
+  if (!S.conexion) chips.unshift("Sin conexión");
+  for (const caja of [$("chips"), $("chips-movil")]) sincroniza(caja, chips, c => c.split(/[ ,]/).slice(0, 2).join(), () => h("li", { className: "chip" }), pon);
+}
+$("abrir-control").onclick = () => $("control").showModal();
+$("pausar").onclick = () => { S.pausa = S.pausa ? null : Date.now() + 3 * HORA; apunta(S.pausa ? "Pausa de 3 horas" : "Reanudado"); pintar(); };
+function despertar() { if (S.latido) { S.latido = null; apunta("Despachador despierto"); } pasada(); pintar(); if (document.activeElement === document.body) $("contenido").focus({ preventScroll: true }); }
+$("despertar").onclick = despertar;
+function cerrarPreguntas() { for (const id of ["nitro", "reiniciar"]) { $(id + "-pregunta").hidden = true; attr($(id), "aria-expanded", "false"); } }
+$("control").addEventListener("close", cerrarPreguntas);
+function pregunta(boton, caja, alAceptar) {
+  const cierra = () => { cerrarPreguntas(); boton.focus(); };
+  cerrarPreguntas();
+  boton.setAttribute("aria-expanded", "true"); caja.hidden = false;
+  caja.querySelector("[data-no]").onclick = cierra; caja.querySelector("[data-si]").onclick = () => { cierra(); alAceptar(); };
+  caja.querySelector("[data-no]").focus();
+}
+$("nitro").onclick = () => {
+  if (S.nitro > Date.now()) { S.nitro = 0; apunta("Nitro apagado"); pintar(); return; }
+  const cuanto = { "0.5": "media hora", 1: "1 hora", 2: "2 horas" }[horasNitro];
+  pon($("nitro-pregunta").querySelector("p"), `Durante ${cuanto} no habrá freno por presupuesto y la cuota de la semana bajará antes. ¿Lo activo?`);
+  pregunta($("nitro"), $("nitro-pregunta"), () => { S.nitro = Date.now() + horasNitro * HORA; apunta("Nitro activado durante " + cuanto); pintar(); });
+};
+$("reiniciar").onclick = () => pregunta($("reiniciar"), $("reiniciar-pregunta"), () => { $("control").close(); apunta("Oficina reiniciada"); pintar(); avisar("Oficina reiniciada"); });
+$("cuota").onsubmit = e => {
+  e.preventDefault();
+  const leer = id => { const v = $(id).value.trim().replace("%", "").replace(",", "."); return v === "" ? null : Number(v); }, a = leer("cuota-sesion"), b = leer("cuota-semana"), vale = v => v === null || v >= 0 && v <= 100;
+  const mal = !vale(a) || !vale(b) || a === null && b === null;
+  $("cuota-sesion").setAttribute("aria-invalid", !vale(a)); $("cuota-semana").setAttribute("aria-invalid", !vale(b));
+  if (mal) { pon($("cuota-nota"), "Escribe al menos un número entre 0 y 100."); voz("Escribe al menos un número entre 0 y 100."); (vale(a) && a !== null ? $("cuota-semana") : $("cuota-sesion")).focus(); return; }
+  S.cuota = { ...(S.cuota || {}), ...(a !== null && { sesion: Math.round(a) }), ...(b !== null && { semana: Math.round(b) }), anotado: Date.now() };
+  pon($("cuota-nota"), "Anotada. Ya se ve en Consumo."); voz("Cuota anotada"); pintar();
+};
+/* Cierre al pulsar fuera donde el navegador aún no entiende closedby */
+if (!("closedBy" in HTMLDialogElement.prototype)) for (const d of document.querySelectorAll("dialog")) {
+  const fuera = e => { const r = d.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+  let abajo = false;
+  d.addEventListener("pointerdown", e => { abajo = fuera(e); });
+  d.addEventListener("pointerup", e => { if (abajo && fuera(e)) d.close(); });
+}
+
+/* --- Avance --- */
+function pasada(forzada = false) {
+  S.pasada = Date.now() + 10 * MIN;
+  if (S.ticket && !S.ticket.parado || S.pausa) { apunta(S.pausa ? "Pasada en pausa" : `Pasada: sigo con ${S.ticket.clave}`); return; }
+  if (forzada) S.freno = null; // «Avanzar» salta en el tiempo hasta que ya se puede
+  else if (!enHorario(new Date())) { apunta("Pasada: fuera de horario"); return; }
+  else if (frenado()) { apunta("Pasada: espero a tener presupuesto"); return; }
+  const clave = S.cola.find(k => S.proyectos.includes(k.split("-")[0]));
+  if (!clave) { apunta("Pasada sin nada que hacer"); return; }
+  if (S.ticket) return;
+  S.cola = S.cola.filter(k => k !== clave); S.elegida = null; S.recien = false;
+  S.ticket = viaje(clave, clave === "DEMO-15" ? CON_VUELTA : RECTA, 0, [], { inicio: Date.now(), desde: Date.now(), motor: S.motor });
+  apunta(`${clave} en marcha`);
+}
+function avanzar() {
+  const t = S.ticket;
+  if (!t) return pasada(true);
+  const i = actual(t), segunda = t.ruta.slice(0, t.pos).includes(i);
+  if (esperaVisto(t)) S.pendientes = S.pendientes.filter(p => p.clave !== t.clave);
+  const real = (Date.now() - t.desde) / 1000, simulado = Math.max(real, PREVISTO[i] * (segunda ? .3 : 1));
+  t.seg[i] += simulado; t.inicio -= (simulado - real) * 1000; // la maqueta salta en el tiempo
+  if (!segunda) t.coste[i] = Math.max(t.coste[i], COSTE_PREVISTO[i]);
+  t.pos++; t.desde = Date.now(); S.elegida = null;
+  if (t.pos >= t.ruta.length) {
+    t.fin = Date.now(); t.version = "2.15." + S.eventos.length; S.ultimo = t; S.ticket = null; S.recien = true;
+    S.publicados = [...S.publicados, t.clave];
+    S.cola = [...S.cola, ...S.esperando.filter(e => e.depende === t.clave).map(e => e.clave)]; S.esperando = S.esperando.filter(e => e.depende !== t.clave);
+    S.costes = [[t.clave, gastado(t)], ...S.costes].slice(0, 6); apunta(`${t.clave} publicado`); return;
+  }
+  const j = actual(t);
+  apunta(j < i ? `${t.clave} no pasó la validación. Vuelve a Implementa` : `${t.clave} pasa a ${ESTACIONES[j].nombre}`);
+  if (esperaVisto(t)) S.pendientes.unshift({ clave: t.clave, grupo: "humano", por: "Todo está en verde. Al ser de riesgo alto, falta tu visto bueno.", desde: 0 });
+}
+$("avanzar").onclick = () => { avanzar(); pintar(); };
+$("tira").onclick = () => { const abierta = $("via").classList.toggle("abierta"); S.elegida = null; attr($("tira"), "aria-expanded", abierta); pintarLinea(); };
+
+/* Cada segundo: relojes. Cada tres: el coste sube si hay un agente trabajando. */
+let latidos = 0;
+setInterval(() => {
+  if (document.hidden) return;
+  latidos++;
+  if (S.pausa && S.pausa <= Date.now()) { S.pausa = null; pintar(); }
+  if (!S.conexion) return;
+  const t = S.ticket;
+  if (S.freno && S.freno.hasta <= Date.now()) { S.freno = null; pintar(); }
+  if (!S.latido && S.pasada && S.pasada <= Date.now()) { pasada(); pintar(); }
+  if (t && !t.parado && !S.faltan && latidos % 3 === 0 && ESTACIONES[actual(t)].alta && gastado(t) < t.tope - .5) t.coste[actual(t)] += .01;
+  if (vista === "ahora") { pintarLinea(); pintarCuenta(); }
+  if (latidos % 30 === 0) pintarControl();
+}, 1000);
+
+/* --- Navegación por hash --- */
+const VISTAS = { ahora: "Ahora", necesita: "Te necesita", tablero: "Tablero", consumo: "Consumo" };
+const leerHash = () => new URLSearchParams(location.hash.slice(1));
+function ir(cambios) {
+  const p = new URLSearchParams({ vista, escenario: nombreEscenario, tema });
+  Object.entries(cambios).forEach(([k, v]) => p.set(k, v));
+  if (location.hash.slice(1) !== p.toString()) location.hash = p; 
+}
+document.addEventListener("click", e => {
+  const enlace = e.target.closest("[data-ir]");
+  if (!enlace || e.metaKey || e.ctrlKey) return;
+  e.preventDefault(); ir({ vista: enlace.dataset.ir });
+});
+$("salto").onclick = e => { e.preventDefault(); $("contenido").focus(); };
+$("escenario").onchange = e => ir({ escenario: e.target.value });
+$("tema-maqueta").onchange = e => ir({ tema: e.target.value });
+
+function pintar() {
+  pintarFrase(); pintarLinea(); pintarPendientes(); pintarCola(); pintarCuenta(); pintarTablero(); pintarConsumo(); pintarControl();
+  const t = S.ticket;
+  $("avanzar").disabled = !S.conexion || S.faltan || !!S.latido || !!t?.parado || !t && (!!S.pausa || !S.cola.length);
+  $("avanzar").title = $("avanzar").disabled ? "En este escenario no hay nada que avanzar" : "Mueve el ticket a la etapa siguiente";
+}
+function desdeHash() {
+  const p = leerHash(), v = p.get("vista") in VISTAS ? p.get("vista") : "ahora", pedido = p.get("escenario"), e = [...$("escenario").options].some(o => o.value === pedido) ? pedido : "trabajando";
+  tema = ["claro", "oscuro"].includes(p.get("tema")) ? p.get("tema") : "sistema";
+  const cambia = () => {
+    if (tema === "sistema") delete document.documentElement.dataset.tema; else document.documentElement.dataset.tema = tema;
+    if (e !== nombreEscenario) { S = escenario(e); nombreEscenario = e; $("aviso").hidden = true; firmaTrazo = ""; $("eventos").replaceChildren(); $("banda").classList.remove("viva"); }
+    const otra = v !== vista; vista = v;
+    document.querySelectorAll("main > section").forEach(n => { n.hidden = n.dataset.vista !== v; });
+    document.querySelectorAll(".nav a").forEach(a => { if (a.dataset.ir === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+    $("escenario").value = e; $("tema-maqueta").value = tema; document.title = VISTAS[v] + ", Oficina de agentes (maqueta)";
+    pintar(); if (otra) scrollTo(0, 0);
+    setTimeout(() => $("banda").classList.add("viva"), 100); // al cargar no se anima: la línea ya sale completa
+  };
+  const primera = !vista;
+  if (primera || quieto() || !document.startViewTransition || v === vista) cambia(); else {
+    const paso = document.startViewTransition(cambia);
+    paso.ready.catch(() => {}); // si llega otro cambio antes de acabar, el navegador se salta esta transición
+  }
+  if (primera && p.get("panel") === "control") $("control").showModal();
+  if (primera && p.get("abre") === "hitos") $("hitos").open = true;
+  if (primera && ficha(p.get("ticket"))) abrirFicha(p.get("ticket"));
+}
+addEventListener("hashchange", desdeHash);
+new ResizeObserver(() => { if (S) pintarLinea(); }).observe($("via"));
+matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => { firmaTrazo = ""; pintar(); });
+desdeHash();
+</script>
+</body>
+</html>
