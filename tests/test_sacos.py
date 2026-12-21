@@ -21,3 +21,9 @@ def test_suma_ejecuciones_y_fases_por_ticket():
 
 def test_sin_coste_se_ignora():
     assert sacos.sacos([{"clave": "ARQ-3", "coste": None}])["tickets"] == []
+
+
+def test_ejecucion_sin_resultado_no_borra_fallo():
+    regs = [{"inicio": "2026-12-21T09:00:00", "clave": "ARQ-2", "coste": 0.2, "resultado": "fallo"},
+            {"inicio": "2026-12-21T09:10:00", "clave": "ARQ-2", "coste": 0.1}]
+    assert not sacos.sacos(regs)["tickets"][0]["ok"]

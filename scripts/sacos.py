@@ -35,7 +35,8 @@ def sacos(registros: list, topes: Optional[dict] = None, max_tickets: int = 40) 
             t["talla"] = r.get("talla") or t["talla"]
             t["tipo"] = r.get("tipo") or t["tipo"]
             t["tope"] = _num(r.get("tope")) or t["tope"]
-            t["ok"] = r.get("resultado") != "fallo" and not r.get("limite")
+            if r.get("resultado") or r.get("limite"):  # sin resultado no pisa un fallo anterior
+                t["ok"] = r.get("resultado") != "fallo" and not r.get("limite")
         t["ejecuciones"].append({"inicio": r.get("inicio"), "fase": fase or "ejecución", "coste": coste,
                                  "resultado": r.get("resultado") or r.get("validacion")})
     lista = sorted(por_ticket.values(), key=lambda t: t["inicio"], reverse=True)
