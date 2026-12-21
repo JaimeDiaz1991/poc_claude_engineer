@@ -22,6 +22,7 @@ import argparse
 from functools import partial
 import datetime as dt
 import fcntl
+import html
 import json
 import os
 import re
@@ -39,6 +40,7 @@ import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
+import informe_consumo  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 
@@ -612,6 +614,25 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
+
+
+def factoria_html(ahora: Optional[dt.datetime] = None) -> str:
+    """ARQ-NET: el informe de consumo de la factoría dentro de la Oficina (GET /factoria), con enlace de vuelta.
+    Se genera al pedirlo desde los mismos datos que el informe semanal; si falla, se dice en la página."""
+    try:
+        import config_despachador
+        d = informe_consumo._despachador()
+        config = config_despachador.cargar(d.RUTA_CONFIG, os.environ)
+        factores = informe_consumo.costes.factores_desde_env(os.environ)
+        registros = d.leer_consumo(d.LOGS / "consumo.jsonl")
+        inf = informe_consumo.informe(registros, config, ahora or dt.datetime.now(), factores,
+                                      informe_consumo.estados_de_logs(d.LOGS), False)
+        cabecera = '<nav class="cabecera"><a href="/">← Oficina</a><strong>Factoría</strong></nav>'
+        return informe_consumo.a_html(inf, factores, cabecera=cabecera)
+    except Exception as e:  # noqa: BLE001 - la página nunca se queda en blanco
+        return ('<!doctype html><html lang="es"><meta charset="utf-8"><title>Factoría</title>'
+                '<body><nav><a href="/">← Oficina</a></nav>'
+                f'<p>No se pudo generar el informe: {html.escape(str(e))[:300]}</p></body></html>')
 
 
 def calendario_mes(mes: str) -> dict:
@@ -1374,6 +1395,8 @@ class Manejador(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             cuerpo, tipo = json.dumps(calendario_mes(mes)).encode(), "application/json"
+        elif ruta == "/factoria":
+            cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
         elif ruta == "/manifest.webmanifest":
             cuerpo, tipo = PAGINA.with_name("manifest.webmanifest").read_bytes(), "application/manifest+json"
         elif ruta in ("/icon-192.png", "/icon-512.png"):
