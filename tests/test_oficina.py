@@ -1245,3 +1245,16 @@ def test_desglose_saco_reparte_cada_registro_en_una_sola_categoria():
     d = oficina.desglose_saco(regs)
     assert d["categorias"] == {"bucles": 3.0, "descarte": 0.5, "soporte": 0.25, "util": 0.75}
     assert d["total"] == 4.5
+
+
+def test_lista_jira_pagina_mas_de_300_tickets_abiertos(monkeypatch):
+    """ARQ-269: con más de 300 abiertos el límite no debe marcar Jira como incompleto."""
+    import subprocess as sp
+    total = 350
+    def fake_run(cmd, **kw):
+        tramo = cmd[cmd.index("--paginate") + 1]
+        ini, cuenta = (int(x) for x in tramo.split(":"))  # --paginate desde:cuántos
+        datos = [{"key": f"ARQ-{i}"} for i in range(ini, min(ini + cuenta, total))]
+        return sp.CompletedProcess(cmd, 0, stdout=_json.dumps(datos), stderr="")
+    monkeypatch.setattr(oficina.subprocess, "run", fake_run)
+    assert len(oficina._lista_jira("ARQ", False, {})) == total
