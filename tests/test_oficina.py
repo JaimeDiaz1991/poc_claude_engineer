@@ -1230,3 +1230,18 @@ def test_factoria_sirve_el_informe_con_enlace_a_la_oficina(tmp_path, monkeypatch
     pagina = oficina.factoria_html(dt.datetime(2026, 12, 21, 12, 0))
     assert "Consumo semanal" in pagina and 'href="/"' in pagina and "No se pudo generar" not in pagina
     assert 'href="/factoria"' in _html()
+
+
+def test_desglose_saco_reparte_cada_registro_en_una_sola_categoria():
+    """El saco de la oficina: bucles > descarte > soporte > útil, sin contar dos veces."""
+    regs = [
+        {"clave": "A-1", "coste": 1.0, "vuelta": 1, "resultado": "ok"},          # bucles
+        {"clave": "A-2", "coste": 2.0, "fase": "correccion"},                     # bucles
+        {"clave": "A-3", "coste": 0.5, "resultado": "fallo"},                     # descarte
+        {"clave": "A-4", "coste": 0.25, "fase": "validacion"},                    # soporte
+        {"clave": "A-5", "coste": 0.75, "resultado": "ok", "vuelta": 0},          # útil
+        {"clave": "A-6", "coste": None, "resultado": "ok"},                       # sin dato = 0
+    ]
+    d = oficina.desglose_saco(regs)
+    assert d["categorias"] == {"bucles": 3.0, "descarte": 0.5, "soporte": 0.25, "util": 0.75}
+    assert d["total"] == 4.5
