@@ -67,6 +67,11 @@ def guardar(datos: dict, ruta: Path, ahora: dt.datetime) -> bool:
     except (OSError, ValueError):
         pass
     oficina.guardar_cuota(datos, ruta, ahora, origen="claude-code")
+    try:  # ARQ-249: historial de lecturas para el cuadre semanal
+        import cuadre
+        cuadre.anotar_lectura("claude", datos.get("semana"), ahora, "claude-code", ruta.parent / "gasto")
+    except Exception:  # noqa: BLE001
+        pass
     return True
 
 

@@ -115,6 +115,17 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 - **Importación**: `python3 scripts/importar_consumo.py [consumo.jsonl] [logs/gasto]` crea un evento `importado` por línea (id derivado de clave+inicio+fase, reimportar no duplica). Imprime `suma_micro` de consumo.jsonl y la del libro, que coinciden al micro.
 - **`logs/consumo.jsonl` no cambia**: se sigue escribiendo igual (calibración y frenos).
 
+## Cuadre semanal contra la cuota real (ARQ-249, fase 3)
+
+`python3 scripts/cuadre.py` (por defecto la semana de cuota anterior; `--actual` o `--semana AAAA-Wnn` para otra) compara el libro de gasto con la cuota real. `logs/cuota.json` solo guarda la última lectura, así que cada lectura semanal se añade también a `logs/gasto/cuota-lecturas.jsonl` (solo de añadir; la escribe `statusline-cuota.py` y el propio cuadre).
+
+- **Claude**: suma del libro en $eq entre la primera y la última lectura de la semana frente a la variación del % semanal. Da la **capacidad observada** ($eq por 1 % y por semana) y el **residuo** (cuota consumida que el libro no explica) en $eq, EUR y %.
+- **Alerta de cobertura**: si el residuo pasa del 10 %, sale en el log y, con `--ticket-tracker CLAVE`, como comentario en ese ticket.
+- **Propuesta de tarifas**: si la capacidad observada se aleja más del 5 % de la vigente, se imprime una versión nueva de `config/tarifas.json` (`capacidad_eq_semana`); nunca se aplica sola.
+- **Codex Plus**: el % de uso del plan entra en el mismo cuadre (USD y EUR del libro por 1 % de plan). Cada ejecución intenta leerlo sola del app-server de Codex (`codex app-server`, petición `account/rateLimits/read`, ventana semanal de 10080 min; si no hay `codex` o no lo expone, se omite sin error). A mano: `./scripts/despachador-control.sh codex-pct N` (o `cuadre.py --codex-pct N`); `./scripts/despachador-control.sh cuadre` lanza el cuadre.
+- **Sin dato**: con menos de 2 lecturas en la semana (o si el % no avanza) el cuadre dice «sin dato», nunca 0.
+- No está enlazado al despachador (riesgo alto): se lanza a mano o desde launchd tras el reinicio (vie 16:00). Tests: `python3 -m unittest tests.test_cuadre`.
+
 ### Coste por rol dentro de la ejecución (ARQ-252, fase 5a)
 
 Comprobación en la CLI instalada (claude 2.1.353): `-p --output-format json` da `modelUsage` y `subagent_stats` (nº por tipo), **sin coste ni tokens por subagente**. Sí quedan tokens medidos por subagente en los transcripts `~/.claude/projects/<cwd codificado>/<sesión>/subagents/agent-*.jsonl` (con `agent-*.meta.json` y su `agentType`), pero ningún coste.

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Enciende, apaga o consulta el despachador automático de tickets de Jira.
-# Uso: ./scripts/despachador-control.sh encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar
+# Uso: ./scripts/despachador-control.sh encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar | codex-pct <N> | cuadre
 set -euo pipefail
 ETIQUETA="dev.agentes-lab.despachador"
 DESTINO="$HOME/Library/LaunchAgents/$ETIQUETA.plist"
@@ -81,7 +81,13 @@ case "${1:-estado}" in
     python3 scripts/despachador.py --reanudar ;;
   consumo)
     python3 scripts/despachador.py --consumo ;;
+  codex-pct)
+    # ARQ-249: anota a mano el % semanal usado de Codex Plus y lanza el cuadre
+    [ -n "${2:-}" ] || { echo "Uso: $0 codex-pct <0-100>" >&2; exit 1; }
+    python3 scripts/cuadre.py --actual --sin-app-server --codex-pct "$2" ;;
+  cuadre)
+    python3 scripts/cuadre.py "${@:2}" ;;
   log)
     tail -n 40 logs/despachador.log ;;
-  *) echo "Uso: $0 encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar"; exit 1 ;;
+  *) echo "Uso: $0 encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar | codex-pct <N> | cuadre"; exit 1 ;;
 esac
