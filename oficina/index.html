@@ -125,6 +125,29 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 #cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}#cal-grid .dia{border:1px solid var(--line);border-radius:6px;min-height:52px;padding:2px 4px;font-size:11px;overflow-wrap:anywhere}
 #cal-grid .cab{font-weight:600;text-align:center;border:0;min-height:0}.g-bajo{background:#d7efd9;color:#14301a}.g-medio{background:#fbe7a8;color:#3d2e00}.g-alto{background:#f6b8b0;color:#4a0f08}
 @media(prefers-color-scheme:dark){.g-bajo{background:#1f4a28;color:#e4f6e6}.g-medio{background:#5c4a0a;color:#fff3cf}.g-alto{background:#6e241c;color:#ffe3df}}
+#saco{border-left:4px solid var(--oro,#e8c15a)}
+#saco h2{margin:0 0 4px;font:600 17px/1.2 Charter,Georgia,serif}
+#saco-frase{margin:0 0 10px;min-height:1.4em}
+.saco-grid{display:grid;grid-template-columns:auto 1fr 1fr;gap:18px;align-items:start}
+.saco-mini{margin:0;text-align:center;font-size:12px}
+.saco-bolsa{position:relative;width:104px;height:124px;margin:0 auto;border:2px solid var(--line);border-radius:14px 14px 30px 30px;background:var(--bg);overflow:hidden}
+.saco-nivel{position:absolute;left:0;right:0;bottom:0;transition:height .8s cubic-bezier(.2,.8,.2,1);background:linear-gradient(180deg,#facc15,#ca8a04)}
+.saco-txt{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-shadow:0 1px 6px rgba(0,0,0,.7);color:#fff}
+.saco-txt strong{font-size:20px;font-variant-numeric:tabular-nums}
+.saco-txt span{font-size:11px}
+.saco-mini figcaption{margin-top:6px;line-height:1.3}
+.saco-pipe{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.saco-pipe li{border:1px solid var(--line);border-radius:6px;padding:5px 9px;font-size:13px;color:var(--mut);transition:background .3s,color .3s}
+.saco-pipe li.hecha{color:var(--ink);border-color:var(--hecho)}
+.saco-pipe li.activa{background:var(--alerta);color:#1a1200;border-color:var(--alerta);font-weight:600}
+.saco-desg{display:grid;gap:7px;font-size:13px}
+.saco-desg div{display:grid;gap:2px}
+.saco-desg .barra{height:8px;border-radius:999px;background:var(--line);overflow:hidden}
+.saco-desg .barra i{display:block;height:100%;transition:width .6s ease}
+.saco-desg small{color:var(--mut);font-size:11px}
+.moneda-saco{position:fixed;left:0;top:0;font-size:16px;pointer-events:none;z-index:50}
+@media(max-width:1050px){.saco-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:650px){.saco-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -134,7 +157,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 </div>
 <h1>Oficina de agentes</h1>
 <nav aria-label="Secciones de la Oficina">
- <a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#meter">Consumo</a>
+ <a href="#board">Tablero</a><a href="#saco">Saco</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#meter">Consumo</a>
 </nav>
 <div class="acciones">
 <button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
@@ -184,6 +207,12 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 </section>
 <div id="racha" class="panel" role="status" aria-live="polite" hidden></div>
 <div id="prevision" class="panel">Calculando la previsión…</div>
+<section id="saco" class="panel" aria-labelledby="h-saco">
+<h2 id="h-saco">El saco de la Factoría</h2>
+<p id="saco-frase" class="mut" role="status" aria-live="polite"></p>
+<div id="saco-cuerpo" class="saco-grid"></div>
+</section>
+
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 <section id="actividad" class="panel" aria-labelledby="h-actividad">
@@ -362,6 +391,47 @@ function pintarRacha(r){const el=$("racha");if(!r){el.hidden=true;return}
  if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
   for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");
    e.style.left=Math.random()*100+"%";e.style.background=c[i%5];e.style.animationDelay=Math.random()*.6+"s";el.appendChild(e);setTimeout(()=>e.remove(),3200)}}}
+const ETAPAS_SACO=[["refinado","Refinado"],["planificado","Plan"],["construyendo","Código"],["validando","Validación"],["en_pr","PR"],["desplegado","Publicado"]];
+const CATS_SACO=[["util","Ticket útil","#7cc49a"],["soporte","Refinado, validación y retro","#6cb8d8"],["descarte","Descarte (fallos sin PR)","#b48ef0"],["bucles","Bucles de corrección","#e8a33d"]];
+let etapaSacoPrev=null;
+function fraseSaco(S){
+ const ds=S.despachador,c=S.cuota||{},nom=(ETAPAS_SACO.find(([k])=>k===S.etapa)||[])[1];
+ if(ds.nitro)return"🚀 Nitro: el saco se vacía sin pedir permiso.";
+ if(ds.modo==="trabajando")return"🪙 Monedas en vuelo"+(ds.ticket?": "+ds.ticket:"")+(nom?", ahora en "+nom.toLowerCase():"")+".";
+ if(c.semana!==undefined&&c.semana>=90)return"Queda poco saco esta semana. El despachador camina de puntillas. 🤏";
+ if(c.sesion!==undefined&&c.sesion>=90)return"Ventana de 5 h casi agotada: nos vemos tras el reinicio ☕";
+ if(ds.modo==="durmiendo")return"Saco en reposo: el despachador espera a que el presupuesto respire.";
+ return"Saco tranquilo. Nadie tira tickets, ni siquiera los lunes.";}
+function nivelSaco(pct,titulo,reinicio,color){
+ const quedan=Math.max(0,Math.min(100,100-pct)),txt=+quedan.toFixed(1);
+ return `<figure class="saco-mini"><div class="saco-bolsa" role="img" aria-label="${esc(titulo)}: queda ${txt} %"><div class="saco-nivel" style="height:${quedan}%;background:${color}"></div><div class="saco-txt"><strong>${txt} %</strong><span>queda</span></div></div><figcaption><b>${esc(titulo)}</b><br><span class="mut">${reinicio?"se reinicia "+esc(reinicio):""}</span></figcaption></figure>`;}
+function volarMonedas(desde,hasta){
+ if(matchMedia("(prefers-reduced-motion: reduce)").matches||!desde||!hasta)return;
+ const s=desde.getBoundingClientRect(),d=hasta.getBoundingClientRect();
+ const x0=s.left+s.width/2,y0=s.top+s.height*.7,x1=d.left+d.width/2,y1=d.top+Math.min(40,d.height/2);
+ for(let i=0;i<6;i++){const c=document.createElement("span");c.className="moneda-saco";c.textContent="🪙";c.setAttribute("aria-hidden","true");document.body.appendChild(c);
+  const dx=x1-x0+(Math.random()-.5)*30,dy=y1-y0;
+  const a=c.animate([{transform:`translate(${x0-8}px,${y0-8}px) scale(1)`,opacity:1},{transform:`translate(${x0-8+dx*.4}px,${y0-8+dy*.4-70}px) scale(1.2)`,opacity:1,offset:.4},{transform:`translate(${x0-8+dx}px,${y0-8+dy}px) scale(.5)`,opacity:0}],{duration:900+i*90,easing:"ease-in-out",delay:i*120});
+  a.onfinish=()=>c.remove();}}
+function pintarSaco(S){
+ const c=S.cuota||{},ds=S.despachador,cuerpo=$("saco-cuerpo");
+ $("saco-frase").textContent=fraseSaco(S);
+ const niveles=[];
+ if(c.sesion!==undefined)niveles.push(nivelSaco(c.sesion,"Sesión (5 h)",c.reinicio_sesion?"a las "+c.reinicio_sesion:"","#eab308"));
+ if(c.semana!==undefined)niveles.push(nivelSaco(c.semana,"Semana",c.reinicio_semana||"","#ca8a04"));
+ const sinDato=!niveles.length?'<p class="mut" style="grid-column:1/-1;margin:0">Sin dato de /usage todavía: el saco se llena solo cuando hay una sesión de Claude Code abierta.</p>':"";
+ const actual=ds.modo==="trabajando"?S.etapa:null,iAct=ETAPAS_SACO.findIndex(([k])=>k===actual);
+ const pipe=`<ol class="saco-pipe" aria-label="Etapa del ticket en curso">${ETAPAS_SACO.map(([k,n],i)=>`<li class="${i===iAct?"activa":iAct>i?"hecha":""}"${i===iAct?' aria-current="step"':""}>${n}</li>`).join("")}</ol>`;
+ const d=S.saco||{total:0,categorias:{}},tot=d.total||0;
+ const desg=`<div class="saco-desg">${CATS_SACO.map(([k,n,col])=>{const v=(d.categorias||{})[k]||0,p=tot?Math.round(v/tot*100):0;
+  return `<div><span>${n} · <b>${v.toFixed(2)} $eq</b> <small>(${p} %)</small></span><div class="barra" role="img" aria-label="${n}: ${p} %"><i style="width:${p}%;background:${col}"></i></div></div>`}).join("")}
+  <small class="mut">Gasto medido por ejecución (logs/consumo.jsonl), en $eq. No es tu cuota de /usage. Total: ${tot.toFixed(2)} $eq.</small></div>`;
+ const bloques=[`<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">${niveles.join("")}${sinDato}</div>`,pipe,desg];
+ cuerpo.innerHTML=bloques.map(b=>`<div>${b}</div>`).join("");
+ if(actual&&etapaSacoPrev!==null&&etapaSacoPrev!==actual){
+  const bolsa=cuerpo.querySelector(".saco-bolsa"),col=document.getElementById(iAct>=2?"col-revision":"col-en_curso")||document.getElementById("col-en_curso");
+  volarMonedas(bolsa,col);}
+ etapaSacoPrev=actual;}
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id;
  const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
@@ -382,6 +452,7 @@ function pintar(){
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
+ pintarSaco(S);
  const trab=ds.modo==="trabajando";
  const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
  if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;

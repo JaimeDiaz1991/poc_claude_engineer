@@ -476,6 +476,28 @@ _cache: dict = {"t": 0.0, "tickets": [], "consumo": "", "freno": ""}
 _cerrojo = threading.Lock()
 
 
+def desglose_saco(registros: list) -> dict:
+    """En qué se va lo gastado ($eq, de logs/consumo.jsonl). Cada registro cae en una sola
+    categoría, por prioridad: bucles (vueltas de corrección) > descarte (fallo sin PR) >
+    soporte (refinado, validación, retro) > útil (ticket que llegó a PR)."""
+    cats = {"bucles": 0.0, "descarte": 0.0, "soporte": 0.0, "util": 0.0}
+    for r in registros:
+        if not isinstance(r, dict):
+            continue
+        coste = r.get("coste")
+        coste = float(coste) if isinstance(coste, (int, float)) and not isinstance(coste, bool) else 0.0
+        if (r.get("vuelta") or 0) > 0 or r.get("fase") == "correccion":
+            cats["bucles"] += coste
+        elif r.get("resultado") == "fallo":
+            cats["descarte"] += coste
+        elif "fase" in r:
+            cats["soporte"] += coste
+        else:
+            cats["util"] += coste
+    return {"total": round(sum(cats.values()), 2),
+            "categorias": {k: round(v, 2) for k, v in cats.items()}}
+
+
 def _etapa_traza(ticket: Optional[str]) -> Optional[str]:
     """Etapa real (traza ARQ-100) del ticket en curso; None si no hay o no se puede leer."""
     if not ticket:
@@ -561,6 +583,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     except ValueError:
         pausa = ""
     motor, ollama, nitro = leer_motor(), ollama_cacheado(), nitro_restante()
+    registros_consumo = metricas_factoria.leer_registros(CONSUMO)
     diagnostico_codex = diagnostico_codex_cacheado()
     codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
     return {
@@ -574,7 +597,8 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
         "racha": racha_cacheada(ahora),
-        "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
+        "metricas_factoria": metricas_factoria.calcular(registros_consumo),
+        "saco": desglose_saco(registros_consumo),
         "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
