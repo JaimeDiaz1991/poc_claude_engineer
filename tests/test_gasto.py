@@ -119,6 +119,78 @@ class TestApuntar(Base):
         self.assertNotIn("despachador", nombres)
 
 
+def _tok(e=0, s=0, cl=0, cc=0):
+    return {"entrada": e, "salida": s, "cache_lectura": cl, "cache_creacion": cc, "razonamiento": None}
+
+
+class TestRoles(Base):
+    def test_repartir_suma_exacta(self):
+        partes = gasto.repartir_micro(1_000_001, {"a": 1, "b": 1, "c": 1})
+        self.assertEqual(sum(partes.values()), 1_000_001)
+        self.assertEqual(gasto.repartir_micro(7, {"a": 0, "b": 0}), {"a": 7, "b": 0})
+
+    def test_claude_es_reparto_estimado_y_suma_total(self):
+        roles = gasto.desglose_claude(1_234_567, {"planificador": _tok(100, 50), "programador": _tok(700, 300),
+                                                   "revisor": _tok(200, 100)})
+        self.assertTrue(all(r["fuente"] == "reparto_estimado" for r in roles))
+        self.assertEqual(sum(r["coste_nativo_micro"] for r in roles), 1_234_567)
+        self.assertIsNone(gasto.desglose_claude(None, {"x": _tok(1)}))
+        self.assertIsNone(gasto.desglose_claude(5, {}))
+
+    def test_claude_orquestador_es_el_resto(self):
+        roles = gasto.desglose_claude(1000, {"revisor": _tok(100)}, _tok(300))
+        self.assertEqual({r["rol"] for r in roles}, {"revisor", "orquestador"})
+        self.assertEqual(sum(r["coste_nativo_micro"] for r in roles), 1000)
+
+    def test_codex_por_turno_medido(self):
+        tarifas = gasto.cargar_tarifas()
+        turnos = [{"rol": "planificador", "tokens": _tok(1000, 100)}, {"rol": "programador", "tokens": _tok(5000, 900)},
+                  {"rol": "programador", "tokens": _tok(2000, 50)}]
+        total = gasto.coste_codex_micro(_tok(8000, 1050), tarifas)
+        roles = gasto.desglose_codex(total, turnos, tarifas)
+        self.assertEqual({r["rol"] for r in roles}, {"planificador", "programador"})
+        self.assertTrue(all(r["fuente"] == "medido" for r in roles))
+        self.assertEqual(sum(r["coste_nativo_micro"] for r in roles), total)
+
+    def test_uso_subagentes_lee_transcripts(self):
+        d = Path(self.tmp.name) / "subagents"
+        d.mkdir()
+        (d / "agent-1.meta.json").write_text(json.dumps({"agentType": "revisor"}))
+        msg = {"message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 4,
+                                                  "cache_read_input_tokens": 5, "cache_creation_input_tokens": 6}}}
+        (d / "agent-1.jsonl").write_text(json.dumps(msg) + "\n" + json.dumps(msg) + "\nbasura\n")
+        self.assertEqual(gasto.uso_subagentes(d)["revisor"], _tok(3, 4, 5, 6) | {"razonamiento": 0})
+        self.assertEqual(gasto.uso_subagentes(Path(self.tmp.name) / "no"), {})
+
+    def test_evento_con_roles_y_validacion(self):
+        roles = gasto.desglose_claude(1_500_000, {"a": _tok(1), "b": _tok(3)})
+        e = gasto.apuntar({**BASE, "roles": roles}, raiz=self.raiz)
+        self.assertEqual(sum(r["coste_nativo_micro"] for r in e["roles"]), e["coste_nativo_micro"])
+        mal = [{**roles[0], "coste_nativo_micro": roles[0]["coste_nativo_micro"] + 1}, roles[1]]
+        self.assertIsNone(gasto.apuntar({**BASE, "roles": mal, "ts": "2026-12-16T11:00:00"}, raiz=self.raiz))
+        falso = [{**r, "fuente": "total_cost_usd"} for r in roles]
+        self.assertIsNone(gasto.apuntar({**BASE, "roles": falso, "ts": "2026-12-16T12:00:00"}, raiz=self.raiz))
+
+    def test_roles_gasto_despachador_codex(self):
+        import types
+        import despachador as d
+        n = lambda uso: types.SimpleNamespace(coste_usd=0.5, uso=uso)
+        self.assertIsNone(d._roles_gasto("codex", n({"turnos": 7}), 500_000, ".", {}))  # num_turns entero
+        self.assertIsNone(d._roles_gasto("codex", types.SimpleNamespace(coste_usd=None, uso={}), 5, ".", {}))
+        turnos = [{"rol": "revisor", "tokens": _tok(1000, 100)}]
+        r = d._roles_gasto("codex", n({"turnos": turnos}), 500_000, ".", {})
+        self.assertEqual(r[0]["fuente"], "medido")
+        self.assertEqual(r[0]["coste_nativo_micro"], 500_000)
+
+    def test_pesos_cero_todo_a_la_primera(self):
+        roles = gasto.desglose_claude(9, {"a": _tok(), "b": _tok()})
+        self.assertEqual([r["coste_nativo_micro"] for r in roles], [9, 0])
+
+    def test_dir_subagentes(self):
+        self.assertEqual(gasto.dir_subagentes("/a/b.c", "s1", base=Path("/x")), Path("/x/-a-b-c/s1/subagents"))
+        self.assertIsNone(gasto.dir_subagentes("/a", None))
+
+
 class TestImportar(Base):
     def test_suma_igual_y_sin_duplicar(self):
         consumo = Path(self.tmp.name) / "consumo.jsonl"

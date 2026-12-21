@@ -3350,7 +3350,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                         "cache_creacion": contad.get("cacheWriteInputTokens"),
                         "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else {}
         unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope)
-        return {"origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
+        roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
+        return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
                 "fase": fase, "vuelta": vuelta, "intento": 1, "tokens": tokens_gasto,
                 "coste_nativo_micro": coste_gasto, "unidad": unidad_gasto,
                 "fuente": fuente_gasto, "minutos": registro["minutos"], "resultado": res_gasto,
@@ -4038,6 +4039,25 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     if not texto:
         raise RuntimeError("el validador de opencode no devolvió el JSON de escenarios")
     return texto
+
+
+def _roles_gasto(motor: str, normalizado, coste_gasto, ruta, salida_json) -> Optional[list]:
+    """ARQ-252: coste por rol de una ejecución. Solo con coste medido por el motor; cualquier fallo deja None.
+    Codex: solo si el motor aporta una lista de turnos con rol y tokens (hoy `num_turns` es un entero: sin roles)."""
+    try:
+        if normalizado.coste_usd is None:
+            return None
+        if motor == "codex":
+            turnos = normalizado.uso.get("turnos") if isinstance(normalizado.uso, Mapping) else None
+            if not isinstance(turnos, list) or not all(isinstance(x, Mapping) and x.get("rol") for x in turnos):
+                return None
+            return gasto.desglose_codex(coste_gasto, turnos, gasto.cargar_tarifas())
+        if motor == "claude":
+            carpeta = gasto.dir_subagentes(ruta, salida_json.get("session_id"))
+            return gasto.desglose_claude(coste_gasto, gasto.uso_subagentes(carpeta)) if carpeta else None
+    except Exception as e:
+        log(f"No se pudo desglosar el gasto por rol: {e}")
+    return None
 
 
 def _coste_gasto(motor: str, coste_usd, tope) -> tuple:
