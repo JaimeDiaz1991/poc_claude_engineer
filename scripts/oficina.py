@@ -484,6 +484,55 @@ def _etapa_traza(ticket: Optional[str]) -> Optional[str]:
         return None
 
 
+def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
+    """ARQ-74: semáforo del check `tests` del PR abierto del ticket (solo lectura con gh).
+
+    Devuelve {"ticket", "estado": verde|rojo|pendiente|sin_pr|desconocido, "url"}; None si no hay ticket.
+    """
+    if not ticket:
+        return None
+    ejecutar = ejecutar or partial(motor_cola.sh_resultado, timeout=8)
+    proyecto = motor_cola.PROYECTOS.get(ticket.rsplit("-", 1)[0])
+    base = {"ticket": ticket, "estado": "desconocido", "url": ""}
+    if proyecto is None:
+        return base
+    try:
+        codigo, salida, _ = ejecutar("gh", "pr", "list", "--state", "open", "--limit", "50",
+                                     "--json", "headRefName,url,statusCheckRollup", cwd=proyecto.repo)
+        prs = json.loads(salida or "[]") if codigo == 0 else None
+    except Exception:  # noqa: BLE001
+        prs = None
+    if not isinstance(prs, list):
+        return base
+    pr = next((p for p in prs if isinstance(p, dict) and str(p.get("headRefName", "")).startswith(ticket + "-")), None)
+    if pr is None:
+        return {**base, "estado": "sin_pr"}
+    base["url"] = pr.get("url") or ""
+    checks = [c for c in (pr.get("statusCheckRollup") or []) if isinstance(c, dict) and c.get("name") == "tests"]
+    if not checks:
+        return {**base, "estado": "pendiente"}
+    c = checks[-1]
+    if c.get("status") not in (None, "COMPLETED"):
+        return {**base, "estado": "pendiente"}
+    concl = str(c.get("conclusion") or c.get("state") or "").upper()
+    if concl in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+        return {**base, "estado": "verde"}
+    if concl in ("FAILURE", "TIMED_OUT", "CANCELLED", "ERROR", "STARTUP_FAILURE", "ACTION_REQUIRED"):
+        return {**base, "estado": "rojo"}
+    return {**base, "estado": "pendiente"}
+
+
+_cache_pr: dict = {"t": 0.0, "ticket": None, "valor": None}
+
+
+def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
+    if not ticket:
+        return None
+    if _cache_pr["ticket"] != ticket or time.time() - _cache_pr["t"] > 30:
+        _cache_pr.update(t=time.time(), ticket=ticket, valor=semaforo_pr(ticket))
+    return _cache_pr["valor"]
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
@@ -532,6 +581,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
+        "semaforo": _semaforo_cacheado(d["ticket"]) if d["modo"] == "trabajando" else None,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }

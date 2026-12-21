@@ -1168,3 +1168,21 @@ def test_proxima_apertura_fin_de_semana(monkeypatch, tmp_path):
 def test_html_tiene_panel_y_escena_de_franjas():
     html = _html()
     assert 'id="franjas"' in html and "/franjas" in html and "pijama" in html
+
+
+def _gh(prs, codigo=0):
+    import json as _j
+    return lambda *a, **k: (codigo, _j.dumps(prs), "")
+
+
+def test_semaforo_pr_estados():
+    import oficina
+    pr = lambda checks: [{"headRefName": "ARQ-74-algo", "url": "u", "statusCheckRollup": checks}]
+    ok = {"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([ok])))["estado"] == "verde"
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([{**ok, "conclusion": "FAILURE"}])))["estado"] == "rojo"
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([{"name": "tests", "status": "IN_PROGRESS"}])))["estado"] == "pendiente"
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([])))["estado"] == "pendiente"
+    assert oficina.semaforo_pr("ARQ-74", _gh([]))["estado"] == "sin_pr"
+    assert oficina.semaforo_pr("ARQ-74", _gh([], codigo=1))["estado"] == "desconocido"
+    assert oficina.semaforo_pr(None) is None
