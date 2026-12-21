@@ -404,7 +404,7 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
         else:
             candidatos.append(candidato)
     siguiente = None
-    motivo = pausa or ("Todos los tickets están en espera" if orden else "No hay tickets por hacer")
+    motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
     if candidatos and not pausa and (local or not limite):
         elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro, local)
         siguiente = elegido["clave"] if elegido else None
@@ -508,8 +508,10 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
                and (con_pr is None or t["clave"] in con_pr)]
     en_espera = [{"clave": t["clave"], "resumen": t["resumen"],
                   "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
+    # Un ticket puede estar a la vez bloqueado y XL: el total cuenta claves únicas, no filas.
+    avisos = {x["clave"] for grupo in (bloq, tallas, xl, humanos) for x in grupo}
     return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos, "en_espera": en_espera,
-            "total": len(bloq) + len(tallas) + len(xl) + len(humanos)}
+            "total": len(avisos)}
 
 
 def confirmar_talla(clave: str, talla: str) -> None:
