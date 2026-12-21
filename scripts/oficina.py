@@ -127,6 +127,55 @@ def estado_despachador(eventos: list[dict]) -> dict:
     return res
 
 
+RE_TRACEBACK = re.compile(r"^Traceback \(most recent call last\)")
+_cache_racha: dict = {"clave": None, "valor": ([], None)}
+
+
+def incidencias_log(texto: str) -> tuple[list[dt.datetime], Optional[dt.datetime]]:
+    """ARQ-71: (incidencias, primer evento). Incidencia = línea `BLOQUEADO …` (el PR cerrado por CI acaba
+    en BLOQUEADO) o un `Traceback`, que hereda la hora del último evento con fecha."""
+    incidencias, ultimo, primero = [], None, None
+    for linea in texto.splitlines():
+        m = RE_LINEA.match(linea)
+        if m:
+            ultimo = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+            primero = primero or ultimo
+            if m.group(2).startswith("BLOQUEADO "):
+                incidencias.append(ultimo)
+        elif ultimo and RE_TRACEBACK.match(linea):
+            incidencias.append(ultimo)
+    return incidencias, primero
+
+
+def racha_sin_incidencias(incidencias: list[dt.datetime], primero: Optional[dt.datetime],
+                          ahora: Optional[dt.datetime] = None) -> dict:
+    """Días desde la última incidencia y récord de rachas cerradas. Cuenta todos los proyectos
+    juntos (un solo log, un solo despachador). `record_batido`: la racha actual supera el récord."""
+    ahora = ahora or dt.datetime.now()
+    if not primero:
+        return {"dias": 0, "record": 0, "ultima": None, "record_batido": False}
+    inicio, record = primero, 0.0
+    for t in incidencias:
+        record = max(record, (t - inicio).total_seconds() / 86400)
+        inicio = max(inicio, t)
+    dias = int(max(0.0, (ahora - inicio).total_seconds() / 86400))
+    return {"dias": dias, "record": int(record),
+            "ultima": incidencias[-1].isoformat(timespec="seconds") if incidencias else None,
+            "record_batido": bool(incidencias) and dias > int(record)}
+
+
+def racha_cacheada(ahora: Optional[dt.datetime] = None) -> dict:
+    """Lee el log entero (el récord es histórico) y lo reparsea solo si cambió."""
+    try:
+        st = LOG.stat()
+        clave = (str(LOG), st.st_mtime_ns, st.st_size)
+        if _cache_racha["clave"] != clave:
+            _cache_racha.update(clave=clave, valor=incidencias_log(LOG.read_text(errors="replace")))
+    except OSError:
+        _cache_racha.update(clave=None, valor=([], None))
+    return racha_sin_incidencias(*_cache_racha["valor"], ahora=ahora)
+
+
 def proximo_ciclo(ultimo: Optional[dt.datetime], ahora: dt.datetime, intervalo: int = INTERVALO) -> dt.datetime:
     """Próxima pasada: la última marca del log + k·intervalo, la primera que cae en el futuro."""
     if ultimo is None:
@@ -473,6 +522,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
+        "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),

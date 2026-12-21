@@ -1093,6 +1093,38 @@ def test_resumen_antes_de_las_listas_y_navegacion():
     assert "scrollTop" in h and "details[open]" in h
 
 
+# ARQ-71: contador de días sin incidencias
+def _log_racha(*lineas):
+    return "\n".join(lineas)
+
+
+def test_racha_cuenta_desde_ultimo_bloqueado_y_traceback():
+    ahora = dt.datetime(2026, 12, 20, 12, 0, 0)
+    texto = _log_racha("[2026-12-01 12:00:00] Lanzando agente",
+                       "[2026-12-10 12:00:00] BLOQUEADO ARQ-1: Falló el CI del PR",
+                       "[2026-12-15 12:00:00] HECHO ARQ-2",
+                       "Traceback (most recent call last):",
+                       "  File x")
+    inc, primero = oficina.incidencias_log(texto)
+    assert len(inc) == 2
+    r = oficina.racha_sin_incidencias(inc, primero, ahora)
+    assert r["dias"] == 5 and r["record"] == 9 and not r["record_batido"]
+
+
+def test_racha_record_batido_y_sin_log():
+    ahora = dt.datetime(2026, 12, 20, 12, 0, 0)
+    inc, primero = oficina.incidencias_log("[2026-12-01 12:00:00] BLOQUEADO BOLO-1: x\n[2026-12-02 12:00:00] HECHO ARQ-2")
+    assert oficina.racha_sin_incidencias(inc, primero, ahora)["record_batido"] is True
+    assert oficina.racha_sin_incidencias(*oficina.incidencias_log(""), ahora)["dias"] == 0
+
+
+def test_estado_incluye_racha(tmp_path, monkeypatch):
+    log = tmp_path / "d.log"
+    log.write_text("[2026-12-01 12:00:00] BLOQUEADO ARQ-1: x\n")
+    monkeypatch.setattr(oficina, "LOG", log)
+    assert oficina.racha_cacheada(dt.datetime(2026, 12, 3, 12, 0, 0))["dias"] == 2
+
+
 # ARQ-69: horario configurable y escena fuera de horario
 def _cfg_franjas(tmp_path, franjas):
     ruta = tmp_path / "despachador.json"
