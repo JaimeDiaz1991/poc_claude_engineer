@@ -103,6 +103,11 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #zz{left:60px}
 #prioridad{align-items:start}
 #prevision{margin:0 0 12px;border-left:5px solid #168574;display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
+#racha{margin:0 0 12px;border-left:5px solid #10b981;display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;position:relative;overflow:hidden}
+#racha strong{font-size:22px}
+.confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
+@keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
+@media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
 #prevision strong{font-size:18px}
 #prevision a{color:inherit}
 summary{cursor:pointer;font-weight:600;padding:7px;border-radius:6px}
@@ -166,6 +171,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
  </div>
 </header>
 </section>
+<div id="racha" class="panel" role="status" aria-live="polite" hidden></div>
 <div id="prevision" class="panel">Calculando la previsión…</div>
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
@@ -299,11 +305,19 @@ $("atencion").addEventListener("click",async e=>{const b=e.target.closest("butto
   if(r.ok){huella="";await cargar()}else{$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}}
  catch(err){$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}});
 document.querySelector('nav a[href="#meter"]').addEventListener("click",()=>{$("meter").open=true});
+let rachaRecord=null;
+function pintarRacha(r){const el=$("racha");if(!r){el.hidden=true;return}
+ el.hidden=false;const d=r.dias,pl=n=>n+(n===1?" día":" días");
+ const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
+ el.innerHTML=base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":"");
+ if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
+  for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");
+   e.style.left=Math.random()*100+"%";e.style.background=c[i%5];e.style.animationDelay=Math.random()*.6+"s";el.appendChild(e);setTimeout(()=>e.remove(),3200)}}}
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id;
  const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
  const desplazamientos=[...document.querySelectorAll(".list,details ul,#log")].map(el=>[el.id,el.scrollTop]);
- const ds=S.despachador;paneles();
+ const ds=S.despachador;paneles();pintarRacha(S.racha);
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
