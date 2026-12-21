@@ -1091,3 +1091,98 @@ def test_resumen_antes_de_las_listas_y_navegacion():
     assert "<details" in h and "<summary" in h
     assert "No hay tickets pendientes" not in h
     assert "scrollTop" in h and "details[open]" in h
+
+
+# ARQ-71: contador de días sin incidencias
+def _log_racha(*lineas):
+    return "\n".join(lineas)
+
+
+def test_racha_cuenta_desde_ultimo_bloqueado_y_traceback():
+    ahora = dt.datetime(2026, 12, 20, 12, 0, 0)
+    texto = _log_racha("[2026-12-01 12:00:00] Lanzando agente",
+                       "[2026-12-10 12:00:00] BLOQUEADO ARQ-1: Falló el CI del PR",
+                       "[2026-12-15 12:00:00] HECHO ARQ-2",
+                       "Traceback (most recent call last):",
+                       "  File x")
+    inc, primero = oficina.incidencias_log(texto)
+    assert len(inc) == 2
+    r = oficina.racha_sin_incidencias(inc, primero, ahora)
+    assert r["dias"] == 5 and r["record"] == 9 and not r["record_batido"]
+
+
+def test_racha_record_batido_y_sin_log():
+    ahora = dt.datetime(2026, 12, 20, 12, 0, 0)
+    inc, primero = oficina.incidencias_log("[2026-12-01 12:00:00] BLOQUEADO BOLO-1: x\n[2026-12-02 12:00:00] HECHO ARQ-2")
+    assert oficina.racha_sin_incidencias(inc, primero, ahora)["record_batido"] is True
+    assert oficina.racha_sin_incidencias(*oficina.incidencias_log(""), ahora)["dias"] == 0
+
+
+def test_estado_incluye_racha(tmp_path, monkeypatch):
+    log = tmp_path / "d.log"
+    log.write_text("[2026-12-01 12:00:00] BLOQUEADO ARQ-1: x\n")
+    monkeypatch.setattr(oficina, "LOG", log)
+    assert oficina.racha_cacheada(dt.datetime(2026, 12, 3, 12, 0, 0))["dias"] == 2
+
+
+# ARQ-69: horario configurable y escena fuera de horario
+def _cfg_franjas(tmp_path, franjas):
+    ruta = tmp_path / "despachador.json"
+    ruta.write_text(_json.dumps({"modelo": "sonnet", "franjas": franjas}))
+    return ruta
+
+
+def test_guardar_franjas_conserva_el_resto_de_la_config(tmp_path):
+    ruta = _cfg_franjas(tmp_path, {"prohibidas": [{"dias": ["dom"]}]})
+    perm = [{"dias": ["lun", "mar"], "desde": "09:00", "hasta": "18:00"}]
+    assert oficina.guardar_franjas(perm, ruta) == perm
+    datos = _json.loads(ruta.read_text())
+    assert datos["modelo"] == "sonnet" and datos["franjas"]["prohibidas"] == [{"dias": ["dom"]}]
+    assert datos["franjas"]["permitidas"] == perm
+
+
+@pytest.mark.parametrize("malo", [
+    "x", [{"dias": ["xx"], "desde": "09:00", "hasta": "18:00"}],
+    [{"dias": ["lun"], "desde": "25:00", "hasta": "18:00"}],
+    [{"dias": ["lun"], "desde": "09:00", "hasta": "09:00"}],
+    [{"dias": [], "desde": "09:00", "hasta": "18:00"}], [{"otra": 1}]])
+def test_guardar_franjas_rechaza_invalidas_sin_escribir(tmp_path, malo):
+    ruta = _cfg_franjas(tmp_path, {})
+    antes = ruta.read_text()
+    with pytest.raises(ValueError):
+        oficina.guardar_franjas(malo, ruta)
+    assert ruta.read_text() == antes
+
+
+def test_proxima_apertura_fin_de_semana(monkeypatch, tmp_path):
+    ruta = _cfg_franjas(tmp_path, {"permitidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]})
+    monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", ruta)
+    import horarios
+    sabado = dt.datetime(2026, 12, 19, 12, 0, tzinfo=horarios.ZONA)
+    r = oficina.leer_franjas(sabado)
+    assert r["fuera"] is True and r["vuelve"] == "el lunes a las 09:00"
+    lunes = dt.datetime(2026, 12, 21, 10, 0, tzinfo=horarios.ZONA)
+    assert oficina.leer_franjas(lunes)["fuera"] is False
+
+
+def test_html_tiene_panel_y_escena_de_franjas():
+    html = _html()
+    assert 'id="franjas"' in html and "/franjas" in html and "pijama" in html
+
+
+def _gh(prs, codigo=0):
+    import json as _j
+    return lambda *a, **k: (codigo, _j.dumps(prs), "")
+
+
+def test_semaforo_pr_estados():
+    import oficina
+    pr = lambda checks: [{"headRefName": "ARQ-74-algo", "url": "u", "statusCheckRollup": checks}]
+    ok = {"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([ok])))["estado"] == "verde"
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([{**ok, "conclusion": "FAILURE"}])))["estado"] == "rojo"
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([{"name": "tests", "status": "IN_PROGRESS"}])))["estado"] == "pendiente"
+    assert oficina.semaforo_pr("ARQ-74", _gh(pr([])))["estado"] == "pendiente"
+    assert oficina.semaforo_pr("ARQ-74", _gh([]))["estado"] == "sin_pr"
+    assert oficina.semaforo_pr("ARQ-74", _gh([], codigo=1))["estado"] == "desconocido"
+    assert oficina.semaforo_pr(None) is None

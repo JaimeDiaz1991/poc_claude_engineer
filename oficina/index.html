@@ -103,6 +103,11 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #zz{left:60px}
 #prioridad{align-items:start}
 #prevision{margin:0 0 12px;border-left:5px solid #168574;display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
+#racha{margin:0 0 12px;border-left:5px solid #10b981;display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;position:relative;overflow:hidden}
+#racha strong{font-size:22px}
+.confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
+@keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
+@media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
 #prevision strong{font-size:18px}
 #prevision a{color:inherit}
 summary{cursor:pointer;font-weight:600;padding:7px;border-radius:6px}
@@ -149,6 +154,12 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <span id="enfoque-casillas"></span>
 <span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
 </fieldset>
+<fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<legend>Horario del despachador (franjas permitidas, hora de Madrid)</legend>
+<div id="franjas-filas"></div>
+<button id="franja-mas" type="button">Añadir franja</button> <button id="franja-guardar" type="button">Guardar horario</button>
+<span id="franjas-aviso" role="status">Sin franjas = a cualquier hora. El cambio se aplica en el siguiente ciclo.</span>
+</fieldset>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -166,12 +177,14 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
  </div>
 </header>
 </section>
+<div id="racha" class="panel" role="status" aria-live="polite" hidden></div>
 <div id="prevision" class="panel">Calculando la previsión…</div>
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 <section id="actividad" class="panel" aria-labelledby="h-actividad">
  <h2 id="h-actividad">Ticket activo</h2>
  <strong id="ticket" role="status">Conectando…</strong>
+ <span id="semaforo" role="status"></span>
 </section>
 </div>
  <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
@@ -201,8 +214,21 @@ const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>
 let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null,motorPrev=null;
 const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",codex:"Codex",invalido:"no válido"};
 function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
+const DIAS_FR=[["lun","Lun"],["mar","Mar"],["mie","Mié"],["jue","Jue"],["vie","Vie"],["sab","Sáb"],["dom","Dom"]];
+function filaFranja(f){const dias=f.dias||DIAS_FR.map(x=>x[0]);
+ return `<div class="franja" style="margin:4px 0">${DIAS_FR.map(([k,n])=>`<label style="margin-right:6px"><input type="checkbox" class="fr-dia" value="${k}"${dias.includes(k)?" checked":""}> ${n}</label>`).join("")} Desde <input type="time" class="fr-desde" value="${esc(f.desde||"00:00")}" aria-label="Desde"> hasta <input type="text" class="fr-hasta" size="5" pattern="\\d\\d:\\d\\d" value="${esc(f.hasta||"24:00")}" aria-label="Hasta (HH:MM, 24:00 = medianoche)"> <button type="button" class="fr-quitar">Quitar</button></div>`}
+function pintarFranjas(p){if(!p)return;const c=$("franjas-filas");if($("franjas").contains(document.activeElement))return;
+ c.innerHTML=(p.permitidas||[]).map(filaFranja).join("")}
+function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
+$("franja-mas").onclick=()=>{$("franjas-filas").insertAdjacentHTML("beforeend",filaFranja({}))};
+$("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar"))e.target.closest(".franja").remove()};
+$("franja-guardar").onclick=async()=>{
+ try{const r=await fetch("/franjas",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({permitidas:leerFranjas()})});
+  if(r.ok){huella="";document.activeElement.blur();await cargar();$("franjas-aviso").textContent="Horario guardado, desde el siguiente ciclo"}else $("franjas-aviso").textContent="Horario no válido: "+(r.statusText||"revisa días y horas")}
+ catch(e){$("franjas-aviso").textContent="No se pudo guardar el horario"}};
 function traducir(d){
  const m=d.motivo||"";
+ if(d.franjas&&d.franjas.fuera&&d.modo!=="trabajando")return["Zzz… en pijama, fuera de horario",d.franjas.vuelve?"Vuelvo "+d.franjas.vuelve:"Fuera de las franjas permitidas"];
  if(d.modo==="bloqueado")return["Ticket "+d.ticket+" bloqueado, lo devuelvo a la cola",m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
  if(d.modo==="nitro")return["Nitro: sin esperar presupuesto","Cojo el siguiente ticket en cuanto toca"];
  if(d.modo==="durmiendo"&&d.nitro&&/presupuesto|ventana|descanso|reserva/.test(m))return["Nitro activo: este aviso es de antes de activarlo","Se aplica en la próxima pasada"];
@@ -299,11 +325,19 @@ $("atencion").addEventListener("click",async e=>{const b=e.target.closest("butto
   if(r.ok){huella="";await cargar()}else{$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}}
  catch(err){$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}});
 document.querySelector('nav a[href="#meter"]').addEventListener("click",()=>{$("meter").open=true});
+let rachaRecord=null;
+function pintarRacha(r){const el=$("racha");if(!r){el.hidden=true;return}
+ el.hidden=false;const d=r.dias,pl=n=>n+(n===1?" día":" días");
+ const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
+ el.innerHTML=base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":"");
+ if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
+  for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");
+   e.style.left=Math.random()*100+"%";e.style.background=c[i%5];e.style.animationDelay=Math.random()*.6+"s";el.appendChild(e);setTimeout(()=>e.remove(),3200)}}}
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id;
  const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
  const desplazamientos=[...document.querySelectorAll(".list,details ul,#log")].map(el=>[el.id,el.scrollTop]);
- const ds=S.despachador;paneles();
+ const ds=S.despachador;paneles();pintarRacha(S.racha);
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
@@ -315,13 +349,17 @@ function pintar(){
  const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};mb.setAttribute("aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);am.hidden=!motorErr;
  if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
- pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);
+ pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);
  const trab=ds.modo==="trabajando";
  const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
  if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
+ const sf=trab&&S.semaforo&&S.semaforo.ticket===ds.ticket?S.semaforo:null;
+ const SF={verde:["🟢","check tests en verde"],rojo:["🔴","check tests en rojo"],pendiente:["🟡","check tests pendiente"],sin_pr:["⚪","sin PR todavía"],desconocido:["⚪","PR no consultable"]};
+ const sft=sf?" "+SF[sf.estado][0]+" PR: "+SF[sf.estado][1]:"";
+ if($("semaforo").textContent!==sft)$("semaforo").textContent=sft;
  $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
   const act=trab&&(id==="en_curso"||id==="revision")&&ts.some(t=>t.clave===ds.ticket);
