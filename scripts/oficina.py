@@ -19,6 +19,7 @@ despachador (ARQ-221): escribe `logs/proyectos`; lista vacía o «todos» lo bor
 from __future__ import annotations
 
 import argparse
+import base64
 from functools import partial
 import datetime as dt
 import fcntl
@@ -278,12 +279,42 @@ def _entorno_jira() -> dict:
 PAGINA_JIRA, MAX_ABIERTOS = 100, 1000  # ARQ-269: ARQ superó 300 tickets abiertos
 
 
+def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS) -> list[dict]:
+    """ARQ-269: búsqueda paginada por la API REST (search/jql con nextPageToken).
+    `jira issue list --paginate` ignora el desplazamiento cuando hay orden y repite la primera página:
+    por eso la Oficina veía 300 «abiertos» que eran 100 repetidos."""
+    texto = motor_cola.leer_config_jira(env)
+    m = re.search(r"^server:\s*(\S+)", texto or "", re.M)
+    if not m:
+        raise ValueError("Falta server en el config de jira-cli")
+    login = motor_cola.resolver_login(env, texto)
+    auth = base64.b64encode(f"{login}:{env.get('JIRA_API_TOKEN', '')}".encode()).decode()
+    datos: list[dict] = []
+    siguiente = None
+    while len(datos) < limite:
+        cuerpo = {"jql": jql, "maxResults": PAGINA_JIRA, "fields": ["*all"]}
+        if siguiente:
+            cuerpo["nextPageToken"] = siguiente
+        req = urllib.request.Request(
+            m.group(1).rstrip("/") + "/rest/api/3/search/jql", data=json.dumps(cuerpo).encode(), method="POST",
+            headers={"Authorization": f"Basic {auth}", "Content-Type": "application/json", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            pagina = json.load(r)
+        datos += pagina.get("issues", [])
+        siguiente = pagina.get("nextPageToken")
+        if pagina.get("isLast") or not siguiente or not pagina.get("issues"):
+            break
+    return datos[:limite]
+
+
 def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
-    tramos = ["0:4"] if hechas else [f"{d}:{PAGINA_JIRA}" for d in range(0, MAX_ABIERTOS, PAGINA_JIRA)]
+    if not hechas:
+        return _buscar_jira(f"project = {p} AND statusCategory != Done ORDER BY created DESC", env)
+    tramos = ["0:4"]
     datos: list[dict] = []
     # jira-cli añade proyecto y orden automáticamente a la consulta.
-    filtro = "statusCategory = Done" if hechas else "statusCategory != Done"
-    orden = ["--order-by", "updated"] if hechas else ["--order-by", "created", "--reverse"]
+    filtro = "statusCategory = Done"
+    orden = ["--order-by", "updated"]
     for tramo in tramos:
         r = subprocess.run(["jira", "issue", "list", "-p", p, "--raw", "-q", filtro, *orden, "--paginate", tramo],
                            capture_output=True, text=True, timeout=60, env=env)

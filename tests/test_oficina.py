@@ -461,6 +461,7 @@ def test_tope_de_finalizadas():
 
 def test_jira_incompleto_no_equivale_a_cola_vacia(monkeypatch):
     monkeypatch.setattr(oficina, "_entorno_jira", lambda: {})
+    monkeypatch.setattr(oficina, "_buscar_jira", lambda *a, **kw: (_ for _ in ()).throw(OSError("sin red")))
     monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **kw: oficina.subprocess.CompletedProcess([], 1))
     lote = oficina.leer_tickets()
     assert lote.incompleto and not lote
@@ -468,9 +469,12 @@ def test_jira_incompleto_no_equivale_a_cola_vacia(monkeypatch):
     assert "Jira" in cola["motivo"] and cola["siguiente"] is None
 
 
-def test_leer_tickets_pagina_abiertos_y_pide_4_hechas(monkeypatch):
+def test_leer_tickets_pide_abiertos_por_rest_y_4_hechas_por_cli(monkeypatch):
+    """ARQ-269: los abiertos van por la API REST paginada; las 4 finalizadas, por jira-cli."""
     monkeypatch.setattr(oficina, "PROYECTOS", ("ARQ",))
     monkeypatch.setattr(oficina, "_entorno_jira", lambda: {})
+    monkeypatch.setattr(oficina, "_buscar_jira",
+                        lambda jql, env, limite=0: [_it(f"A-{n}") for n in range(220)])
     llamadas = []
 
     class R:
@@ -481,22 +485,41 @@ def test_leer_tickets_pagina_abiertos_y_pide_4_hechas(monkeypatch):
 
     def run(cmd, **k):
         llamadas.append(cmd)
-        assert cmd[cmd.index("-p") + 1] == "ARQ"
-        filtro = cmd[cmd.index("-q") + 1]
-        assert filtro in ("statusCategory != Done", "statusCategory = Done")
-        abiertas = "!=" in filtro
-        assert ("--reverse" in cmd) == abiertas
-        assert cmd[cmd.index("--order-by") + 1] == ("created" if abiertas else "updated")
-        pag = cmd[cmd.index("--paginate") + 1]
-        if "Done" in " ".join(cmd) and "!=" not in " ".join(cmd):
-            return R(_json.dumps([_it("A-900", "Finalizada")]))
-        ini = int(pag.split(":")[0])
-        return R(_json.dumps([_it(f"A-{ini + i}") for i in range(100 if ini < 200 else 20)]))
+        assert cmd[cmd.index("-q") + 1] == "statusCategory = Done"
+        assert cmd[cmd.index("--paginate") + 1] == "0:4"
+        return R(_json.dumps([_it("A-900", "Finalizada")]))
     monkeypatch.setattr(oficina.subprocess, "run", run)
     ts = oficina.leer_tickets()
     assert sum(t["estado"] == "por_hacer" for t in ts) == 220 and sum(t["estado"] == "hecho" for t in ts) == 1
-    assert any(c[c.index("--paginate") + 1] == "0:4" for c in llamadas)
-    assert all(c[0] == "jira" for c in llamadas)
+    assert len(llamadas) == 1 and all(c[0] == "jira" for c in llamadas)
+
+
+def test_buscar_jira_sigue_nextpagetoken_sin_repetir(monkeypatch):
+    """ARQ-269: la paginación REST sigue el token hasta isLast y devuelve cada ticket una vez."""
+    monkeypatch.setattr(oficina, "PAGINA_JIRA", 2)
+    monkeypatch.setattr(oficina.motor_cola, "leer_config_jira", lambda env=None: "server: https://x.test\n")
+    monkeypatch.setattr(oficina.motor_cola, "resolver_login", lambda env, texto: "u@x.test")
+    paginas = [{"issues": [{"key": "A-1"}, {"key": "A-2"}], "nextPageToken": "t1", "isLast": False},
+               {"issues": [{"key": "A-3"}], "isLast": True}]
+    cuerpos = []
+
+    class Resp:
+        def __init__(self, d):
+            self.d = d
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return _json.dumps(self.d).encode()
+    monkeypatch.setattr(oficina.urllib.request, "urlopen",
+                        lambda req, timeout=0: (cuerpos.append(_json.loads(req.data)), Resp(paginas[len(cuerpos) - 1]))[1])
+    datos = oficina._buscar_jira("project = A", {"JIRA_API_TOKEN": "x"})
+    assert [d["key"] for d in datos] == ["A-1", "A-2", "A-3"]
+    assert cuerpos[1].get("nextPageToken") == "t1" and "nextPageToken" not in cuerpos[0]
 
 
 def _p(k, labels=(), prio="Medium", **kw):
@@ -1248,13 +1271,9 @@ def test_desglose_saco_reparte_cada_registro_en_una_sola_categoria():
 
 
 def test_lista_jira_pagina_mas_de_300_tickets_abiertos(monkeypatch):
-    """ARQ-269: con más de 300 abiertos el límite no debe marcar Jira como incompleto."""
-    import subprocess as sp
+    """ARQ-269: más de 300 abiertos se leen completos (sin repetir) por la API REST."""
     total = 350
-    def fake_run(cmd, **kw):
-        tramo = cmd[cmd.index("--paginate") + 1]
-        ini, cuenta = (int(x) for x in tramo.split(":"))  # --paginate desde:cuántos
-        datos = [{"key": f"ARQ-{i}"} for i in range(ini, min(ini + cuenta, total))]
-        return sp.CompletedProcess(cmd, 0, stdout=_json.dumps(datos), stderr="")
-    monkeypatch.setattr(oficina.subprocess, "run", fake_run)
+    def fake_buscar(jql, env, limite=oficina.MAX_ABIERTOS):
+        return [{"key": f"ARQ-{i}"} for i in range(min(total, limite))]
+    monkeypatch.setattr(oficina, "_buscar_jira", fake_buscar)
     assert len(oficina._lista_jira("ARQ", False, {})) == total
