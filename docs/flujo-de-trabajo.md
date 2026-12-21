@@ -102,7 +102,7 @@ flowchart TD
     B --> C[Push + PR]
     C --> R{Riesgo y autonomía}
     R -->|puede fusionarse solo| D{Check tests<br/>ruleset de main}
-    R -->|no| P[Espera a una persona] --> D
+    R -->|no| P[Una persona fusiona con los checks<br/>en verde y cierra el ticket] --> F
     D -->|falla| X[Cierra PR, borra rama,<br/>ticket bloqueado con enlace]
     D -->|pasa| E[Fusión en main]
     E --> F[publicar.yml]

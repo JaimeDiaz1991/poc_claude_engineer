@@ -38,7 +38,7 @@
 | **Qué hace la IA** | Planifica, escribe el código y sus tests, y revisa. Otro agente que no ha visto ese trabajo comprueba el resultado contra lo que pediste. |
 | **Qué hace un programa normal** | Elegir el ticket, controlar el gasto, ejecutar los tests, fusionar y publicar. Esas decisiones no se le dejan a la IA. |
 | **Cuándo intervienes** | Al pedir, y cuando el cambio es delicado: los de riesgo alto [los fusiona una persona](FACTORY_RULES.md#puerta-de-revisión-por-riesgo). |
-| **Qué obtienes** | Un pull request con sus tests y, al fusionarse, una versión publicada y el ticket cerrado. |
+| **Qué obtienes** | Un pull request con sus tests y, al fusionarse, una versión publicada. El ticket se cierra solo, salvo que lo haya fusionado una persona. |
 
 ## Arquitectura
 
