@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 import metricas_factoria  # noqa: E402
+import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -573,6 +574,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "consumo": consumo,
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(metricas_factoria.leer_registros(CONSUMO)),
+        "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
         "atencion": atencion(tickets),
