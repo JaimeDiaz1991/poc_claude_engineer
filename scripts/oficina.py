@@ -456,7 +456,40 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
 
-def atencion(tickets: list[dict]) -> dict:
+_prs_abiertas: dict = {"t": 0.0, "claves": None}  # ARQ-280: caché corta de las PR abiertas
+
+
+def _repos_proyectos() -> list:
+    """ARQ-280: cada proyecto de config/proyecto.json tiene su repo; sus PR están ahí, no en RAIZ."""
+    return [p.repo for p in motor_cola.TODOS_LOS_PROYECTOS.values()]
+
+
+def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
+    """ARQ-280: claves (ARQ-N, BOLO-N…) con una PR abierta en la rama o el título, en todos los repos.
+    None si no se puede saber (gh falla en algún repo)."""
+    ahora = time.time() if ahora is None else ahora
+    if _prs_abiertas["claves"] is not None and ahora - _prs_abiertas["t"] < 60:
+        return _prs_abiertas["claves"]
+    claves: set = set()
+    try:
+        for repo in _repos_proyectos():
+            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json", "headRefName,title", "--limit", "200"],
+                               capture_output=True, text=True, timeout=30, cwd=str(repo))
+            if r.returncode:
+                return None
+            for pr in json.loads(r.stdout or "[]"):
+                for texto in (pr.get("headRefName") or "", pr.get("title") or ""):
+                    m = re.search(r"\b([A-Z]+-\d+)\b", texto)
+                    if m:
+                        claves.add(m.group(1))
+                        break
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+    _prs_abiertas.update(t=ahora, claves=claves)
+    return claves
+
+
+def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
     # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
     vivos = [t for t in tickets if t["estado"] != "hecho" and not t.get("epica")]
@@ -469,8 +502,10 @@ def atencion(tickets: list[dict]) -> dict:
               for t in vivos if t.get("talla_propuesta")]
     xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos
           if "talla-xl" in (t.get("etiquetas") or []) and "dividido" not in (t.get("etiquetas") or [])]
+    # ARQ-280: «a la espera de una persona» solo si la PR sigue abierta (si no se sabe, como antes).
     humanos = [{"clave": t["clave"], "resumen": t["resumen"], "riesgo": t.get("riesgo")}
-               for t in vivos if "revision-humana" in (t.get("etiquetas") or [])]
+               for t in vivos if "revision-humana" in (t.get("etiquetas") or [])
+               and (con_pr is None or t["clave"] in con_pr)]
     en_espera = [{"clave": t["clave"], "resumen": t["resumen"],
                   "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
     return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos, "en_espera": en_espera,
@@ -635,7 +670,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
-        "atencion": atencion(tickets),
+        "atencion": atencion(tickets, claves_con_pr_abierta()),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),

@@ -1277,3 +1277,29 @@ def test_lista_jira_pagina_mas_de_300_tickets_abiertos(monkeypatch):
         return [{"key": f"ARQ-{i}"} for i in range(min(total, limite))]
     monkeypatch.setattr(oficina, "_buscar_jira", fake_buscar)
     assert len(oficina._lista_jira("ARQ", False, {})) == total
+
+def test_humanos_solo_si_la_pr_sigue_abierta():
+    """ARQ-280: un ticket con revision-humana y PR ya fusionada no pide nada a nadie."""
+    ts = oficina.parsear_tickets([
+        _it("A-1", "En revisión", labels=["revision-humana", "riesgo-alto"]),
+        _it("A-2", "En revisión", labels=["revision-humana"])])
+    assert [h["clave"] for h in oficina.atencion(ts, {"A-2"})["humanos"]] == ["A-2"]
+    assert [h["clave"] for h in oficina.atencion(ts, None)["humanos"]] == ["A-1", "A-2"]
+
+
+def test_claves_con_pr_abierta_lee_rama_o_titulo_en_cada_repo(monkeypatch):
+    """ARQ-280: las PR de cada proyecto están en su repo; se consulta cada uno."""
+    oficina._prs_abiertas.update(t=0.0, claves=None)
+    monkeypatch.setattr(oficina, "_repos_proyectos", lambda: ["/r/arq", "/r/bolo"])
+    salidas = {"/r/arq": _json.dumps([{"headRefName": "ARQ-7-x", "title": "algo"}]),
+               "/r/bolo": _json.dumps([{"headRefName": "rama", "title": "BOLO-12: arreglo"}])}
+    monkeypatch.setattr(oficina.subprocess, "run",
+                        lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, salidas[k["cwd"]], ""))
+    assert oficina.claves_con_pr_abierta(ahora=1000.0) == {"ARQ-7", "BOLO-12"}
+
+
+def test_claves_con_pr_abierta_sin_gh_devuelve_none(monkeypatch):
+    oficina._prs_abiertas.update(t=0.0, claves=None)
+    monkeypatch.setattr(oficina, "_repos_proyectos", lambda: ["/r/arq", "/r/bolo"])
+    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", "x"))
+    assert oficina.claves_con_pr_abierta(ahora=1000.0) is None
