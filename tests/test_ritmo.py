@@ -550,7 +550,10 @@ class TestEncadenar(unittest.TestCase):
                 frenar.append(1)
                 return 0, True
 
+            self.excluidos = []
+
             def siguiente(*a, **k):
+                self.excluidos.append(k.get("excluidos", frozenset()))
                 return cola.pop(0) if cola else None
             ahora_real = dt.datetime
 
@@ -584,6 +587,21 @@ class TestEncadenar(unittest.TestCase):
 
     def ticket(self, n):
         return {"clave": f"ARQ-{n}", "tipo": "Task", "resumen": "r", "talla": d.TALLAS["talla-xs"]}
+
+    def test_no_repite_un_ticket_recien_procesado(self):
+        base = {"tipo": "Tarea", "resumen": "x", "talla": d.TALLAS["talla-s"]}
+        self.correr([{**base, "clave": "ARQ-1"}, {**base, "clave": "ARQ-2", "refinar": True}])
+        self.assertEqual(self.excluidos, [frozenset(), {"ARQ-1"}, {"ARQ-1"}])
+
+    def test_siguiente_ticket_salta_los_excluidos(self):
+        issues = [{"key": k, "fields": {"issuetype": {"name": "Tarea"}, "labels": ["talla-s"]}}
+                  for k in ("ARQ-1", "ARQ-2")]
+        with mock.patch.object(d, "api", return_value={"issues": issues}), \
+                mock.patch.object(d, "bloqueantes_pendientes", return_value=[]), \
+                mock.patch.object(d, "enfoque_configurado", return_value=()), \
+                mock.patch.object(d, "_detalle_ticket", side_effect=lambda e, _: e), \
+                mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda cs: cs):
+            self.assertEqual(d.siguiente_ticket(excluidos=frozenset({"ARQ-1"}))["clave"], "ARQ-2")
 
     def test_encadena_hasta_cinco(self):
         self.assertEqual(len(self.correr([self.ticket(n) for n in range(8)])), 5)

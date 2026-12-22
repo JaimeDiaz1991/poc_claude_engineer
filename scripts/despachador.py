@@ -2354,16 +2354,18 @@ def enfoque_configurado() -> tuple:
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
-                     exigir_spec: bool = False, sin_cuota_claude: bool = False) -> dict | None:
+                     exigir_spec: bool = False, sin_cuota_claude: bool = False,
+                     excluidos: frozenset[str] = frozenset()) -> dict | None:
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
     Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
+    `excluidos`: claves ya procesadas en esta pasada (la búsqueda de Jira tarda en reflejar `bloqueado`).
     `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
     r = api("GET", "/rest/api/3/search/jql", params={
         "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority,issuetype", "maxResults": "100"})
     candidatos = []
     saltados: list[str] = []
     for i in r["issues"]:
-        if (i["fields"].get("issuetype") or {}).get("name") == "Epic":
+        if i["key"] in excluidos or (i["fields"].get("issuetype") or {}).get("name") == "Epic":
             continue
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
         if not bloqueantes:
@@ -2956,9 +2958,14 @@ def veredicto_revisor(texto: str) -> Optional[str]:
     estados = {"OK": "APROBADO", "APROBADO": "APROBADO", "BLOQUEADO": "BLOQUEADO",
                "CAMBIOS": "CAMBIOS NECESARIOS", "CAMBIOS NECESARIOS": "CAMBIOS NECESARIOS"}
     lineas = [linea.strip().strip("*`").strip().upper() for linea in texto.splitlines() if linea.strip()]
-    if not lineas or lineas[-1] not in estados:
+    if lineas and re.match(r"[-*\s]*SKILLS USADAS\b", lineas[-1]):  # los modelos locales la ponen tras el veredicto
+        lineas.pop()
+    if not lineas:
         return None
-    final = estados[lineas[-1]]
+    ultima = re.sub(r"^(?:\[OK\]\s*)?\W*VEREDICTO(?:\s+FINAL)?\W*:\W*", "", lineas[-1]).rstrip("*`. ")
+    if ultima not in estados:
+        return None
+    final = estados[ultima]
     previo = "\n".join(lineas[:-1]).translate(str.maketrans("", "", "*_\x60\"'"))
     declaracion = (r"(?m)^[\s>#•+{-]*(?:\d+[.)]\s*)?(?:(?:VEREDICTO|ESTADO|RESULTADO)\s*:\s*)?"
                    r"(?:OK|APROBADO|CAMBIOS(?: NECESARIOS)?|BLOQUEADO|RECHAZADO)(?:$|\s*[:.!;,—–-])")
@@ -5112,9 +5119,12 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 
     inicio_pasada = dt.datetime.now()
     hechos = 0
+    procesados: set[str] = set()
     while True:
         rc, seguir = procesar_ticket(t, config, registros)
         hechos += 1
+        if not t.get("refinar"):  # tras refinar la spec, el mismo ticket sí puede encadenarse
+            procesados.add(t["clave"])
         if not seguir:
             return rc
         # ARQ-165: encadenar otro ticket en la misma pasada si queda tiempo y cabe en el presupuesto
@@ -5128,7 +5138,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         registros = leer_consumo(CONSUMO)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
         t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
-                             exigir_spec=True, sin_cuota_claude=local)
+                             exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados))
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")

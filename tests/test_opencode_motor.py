@@ -262,6 +262,18 @@ class TestLanzarOpencode(unittest.TestCase):
                       "¿APROBADO?", '{"resultado":"bloqueado"}\nOK'):
             self.assertNotEqual(d.veredicto_revisor(texto), "APROBADO")
 
+    def test_veredicto_seguido_de_skills_o_con_prefijo(self):
+        skills = "\n\nSkills usadas: docs, search-first"
+        for texto, esperado in (("[GRAVE] x\n[OK] Veredicto: CAMBIOS NECESARIOS" + skills, "CAMBIOS NECESARIOS"),
+                                ("[OK] bien\n**Veredicto final:** APROBADO" + skills, "APROBADO"),
+                                ("[OK] bien\nAPROBADO", "APROBADO"),
+                                ("[GRAVE] falla\nVeredicto: APROBADO" + skills, None),
+                                ("CAMBIOS NECESARIOS\nVeredicto: APROBADO" + skills, None),
+                                ("Veredicto: APROBADO\nOtra cosa" + skills, None),
+                                ("Skills usadas: ninguna", None)):
+            with self.subTest(texto):
+                self.assertEqual(d.veredicto_revisor(texto), esperado)
+
     def test_correccion_externa_cierra_el_registro(self):
         salida = d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl(["Corregido", "OK"]),
                                    fases=("programador", "revisor"), contexto_plan="Plan",
