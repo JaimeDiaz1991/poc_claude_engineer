@@ -44,6 +44,23 @@ cuenta. Si el puerto está ocupado, identifica al propietario con
 `lsof -nP -iTCP:8765 -sTCP:LISTEN`. Cierra únicamente tu vista previa si la
 reconoces. El instalador conserva procesos ajenos y rechaza otro plist.
 
+## Actualización con cada versión
+
+`scripts/actualizar-runtime.sh` (lo lanza el despachador antes de cada pasada)
+actualiza la copia instalada cuando el runtime está en el último tag verificado y
+el fichero `VERSION` de la copia es otro o no existe. Copia `scripts`, `config` y
+`oficina` de ese tag, sin borrar lo que solo exista en el destino (tampoco el
+enlace `logs`), reinicia el servicio con `launchctl kickstart -k` y anota en
+`logs/despachador.log` «[runtime] oficina actualizada a vX.Y.Z». Los ficheros
+del tag sobrescriben los cambios hechos a mano en la copia; los ajustes de la
+Oficina viven en `logs` y se conservan.
+
+Si el destino no existe no hace nada: la primera instalación sigue siendo manual.
+Para usar otra carpeta, define `OFICINA_DESTINO` en el entorno del despachador.
+Si falla la copia o el reinicio, lo anota en el log, no toca `VERSION` y lo
+reintenta en la siguiente pasada; el despachador sigue funcionando. Con el
+servicio desinstalado y la carpeta aún presente, ese aviso se repite.
+
 ## Ritmo del despachador
 
 Desde la Oficina se cambian el intervalo, el descanso entre tickets y las franjas, con vista previa. Detalle y vigencia en [despachador.md](despachador.md).
