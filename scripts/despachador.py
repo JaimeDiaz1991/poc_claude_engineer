@@ -4093,11 +4093,14 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     argv = ["opencode", "run", "--standalone", "--auto", "--format", "json", "-m", MODELO_OPENCODE,
             "--agent", AGENTE_VALIDADOR_OPENCODE, mensaje]
     with open(log_agente, "w+", encoding="utf-8", errors="replace") as salida:
-        r, _ = correr_opencode(subprocess.run, aislar_validador(argv, sys.platform), salida, "validador",
-                               cwd=copia, env=entorno_validador_opencode(os.environ))
+        r, inicio = correr_opencode(subprocess.run, aislar_validador(argv, sys.platform), salida, "validador",
+                                    cwd=copia, env=entorno_validador_opencode(os.environ))
+        salida.flush()
+        salida.seek(inicio)  # solo el último intento: el error de un arranque previo anularía el veredicto
+        texto_validador = salida.read()
     if r.returncode != 0:
         raise RuntimeError(f"el validador de opencode terminó con código {r.returncode}")
-    texto = veredicto_de_opencode(log_agente.read_text(errors="replace"))
+    texto = veredicto_de_opencode(texto_validador)
     if not texto:
         raise RuntimeError("el validador de opencode no devolvió el JSON de escenarios")
     return texto

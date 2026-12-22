@@ -222,6 +222,15 @@ class TestLanzarOpencode(unittest.TestCase):
             salida = d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
         self.assertEqual((salida["veredicto"], len(llamadas)), ("APROBADO", 5))
 
+    def test_validador_ignora_el_arranque_fallido_previo(self):
+        veredicto = '{"escenarios": []}'
+        correr = self.fallar_antes(1, self.jsonl([veredicto]), [self.SIN_MODELO], [])
+        with mock.patch.object(d.time, "sleep"), mock.patch.object(d, "log"), \
+                mock.patch.object(d, "preparar_config_opencode"), \
+                mock.patch.object(d, "aislar_validador", side_effect=lambda argv, _: argv), \
+                mock.patch.object(d.subprocess, "run", side_effect=correr):
+            self.assertEqual(d.validar_con_opencode(self.ruta, "{}", self.log), veredicto)
+
     def test_arranque_sin_modelo_se_rinde(self):
         llamadas = []
         correr = self.fallar_antes(9, None, [self.SIN_MODELO], llamadas)
