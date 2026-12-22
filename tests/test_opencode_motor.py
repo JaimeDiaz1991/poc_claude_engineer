@@ -202,6 +202,42 @@ class TestLanzarOpencode(unittest.TestCase):
         self.assertEqual(salida["veredicto"], "APROBADO")
         self.assertEqual(salida["subagent_stats"]["by_type"]["revisor"], 2)
 
+    SIN_MODELO = {"type": "error", "error": {"type": "provider.no-route", "message": "Model unavailable"}}
+
+    def fallar_antes(self, veces, simular, eventos, llamadas):
+        """Las primeras `veces` llamadas salen con código 1 tras escribir `eventos`."""
+        def correr(argv, **kwargs):
+            llamadas.append(argv)
+            if len(llamadas) <= veces:
+                for evento in eventos:
+                    print(json.dumps(evento), file=kwargs["stdout"])
+                return subprocess.CompletedProcess(argv, 1)
+            return simular(argv, **kwargs)
+        return correr
+
+    def test_arranque_sin_modelo_se_repite(self):
+        llamadas = []
+        correr = self.fallar_antes(2, self.jsonl(["Plan", "Código", "OK"]), [self.SIN_MODELO], llamadas)
+        with mock.patch.object(d.time, "sleep"), mock.patch.object(d, "log"):
+            salida = d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
+        self.assertEqual((salida["veredicto"], len(llamadas)), ("APROBADO", 5))
+
+    def test_arranque_sin_modelo_se_rinde(self):
+        llamadas = []
+        correr = self.fallar_antes(9, None, [self.SIN_MODELO], llamadas)
+        with mock.patch.object(d.time, "sleep"), mock.patch.object(d, "log"), \
+                self.assertRaisesRegex(RuntimeError, "terminó con código 1"):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=correr)
+        self.assertEqual(len(llamadas), d.REINTENTOS_SIN_MODELO + 1)
+
+    def test_otros_fallos_o_trabajo_empezado_no_se_repiten(self):
+        for eventos in ([{"type": "error", "error": {"type": "otro"}}], [{"type": "step_start"}, self.SIN_MODELO], []):
+            llamadas = []
+            with self.subTest(eventos), mock.patch.object(d.time, "sleep"), mock.patch.object(d, "log"), \
+                    self.assertRaisesRegex(RuntimeError, "terminó con código 1"):
+                d.lanzar_opencode("P", self.ruta, self.log, correr=self.fallar_antes(9, None, eventos, llamadas))
+            self.assertEqual(len(llamadas), 1)
+
     def test_ignora_aprobacion_previa_y_de_herramientas(self):
         with self.assertRaisesRegex(RuntimeError, "veredicto claro"):
             d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl(["Plan", "Listo", ""]))
