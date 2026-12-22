@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from motor_codex import (
-    CARPETA_TEMPORAL, CodexAppServerAdapter, GuardError, carpeta_temporal, validar_y_guardar_salida,
+    CARPETA_TEMPORAL, CodexAppServerAdapter, GuardError, carpeta_temporal, output_schema_for,
+    validar_y_guardar_salida,
 )
 from poc.arq191_codex_probe import AppServerProbe
 
@@ -112,10 +113,17 @@ class FakeStdin:
                                       "params": {"threadId": "thread-1", "turnId": "turn-1",
                                                  "item": {"id": "comment-1", "type": "agentMessage",
                                                           "phase": "commentary", "text": commentary}}})
+            self.process.stdout.push({"jsonrpc": "2.0", "method": "item/completed",
+                                      "params": {"threadId": "thread-1", "turnId": "turn-1",
+                                                 "item": {"id": "test-1", "type": "commandExecution",
+                                                          "command": "python3 -m pytest -q",
+                                                          "status": "completed", "exitCode": 0,
+                                                          "aggregatedOutput": "2 passed"}}})
             output = ("respuesta no estructurada" if self.process.mode == "salida-invalida" else
                       '{"resultado":"ok","plan":"plan","resumen":"hecho",'
                       '"veredicto":"APROBADO","hallazgos":"","skills":[],'
-                      '"tests":[{"name":"pytest","status":"passed"}],"motivo":""}')
+                      '"tests":[{"name":"pytest","command":"python3 -m pytest -q",'
+                      '"status":"passed"}],"motivo":""}')
             self.process.stdout.push({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
                                       "params": {"threadId": "thread-1", "turnId": "turn-1",
                                                  "itemId": "item-1", "delta": output}})
@@ -211,6 +219,7 @@ def test_bounded_turn_returns_normalized_result_with_usage(tmp_path):
         "networkAccess": False, "excludeTmpdirEnvVar": True, "excludeSlashTmp": True,
     }
     assert turn_start["approvalPolicy"] == "never"
+    assert "reporter predeterminado" in turn_start["input"][0]["text"]
     assert [r["method"] for r in procesos[0].requests] == [
         "initialize", "initialized", "config/read", "thread/start", "turn/start"]
     assert procesos[0].waited
@@ -312,39 +321,54 @@ def test_complete_output_cannot_approve_a_blocked_unverified_task(tmp_path, resu
         "veredicto": "APROBADO",
         "hallazgos": hallazgos,
         "skills": [],
+        "tests": [{"name": "pytest", "command": "python3 -m pytest -q", "status": "passed"}],
+        "motivo": "",
     }
     ruta = tmp_path / "resultado.json"
 
     with pytest.raises(GuardError):
-        validar_y_guardar_salida(json.dumps(salida, ensure_ascii=False), "completa", ruta)
+        validar_y_guardar_salida(json.dumps(salida, ensure_ascii=False), "completa", ruta,
+                                 command_executions=evidencia())
 
     assert not ruta.exists()
 
 
 def completa(**cambios):
     return {"resultado": "ok", "plan": "Implementar y probar.", "resumen": "Hecho.", "veredicto": "APROBADO",
-            "hallazgos": "", "skills": [], "tests": [{"name": "pytest tests/test_a.py", "status": "passed"}],
+            "hallazgos": "", "skills": [], "tests": [{"name": "pytest tests/test_a.py",
+                                                             "command": "python3 -m pytest -q",
+                                                             "status": "passed"}],
             "motivo": "", **cambios}
+
+
+def evidencia(command="python3 -m pytest -q", output="1 passed in 0.01s"):
+    return [{"command": command, "status": "completed", "exit_code": 0, "output": output}]
 
 
 def test_complete_output_requires_some_passed_test_for_approval(tmp_path):
     ruta = tmp_path / "resultado.json"
-    for tests in ([], [{"name": "pytest", "status": "failed"}], [{"name": "pytest", "status": "not_run"}]):
+    for tests in ([], [{"name": "pytest", "command": "python3 -m pytest -q", "status": "failed"}],
+                  [{"name": "pytest", "command": "python3 -m pytest -q", "status": "not_run"}]):
         with pytest.raises(GuardError, match="sin tests pasados"):
-            validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", ruta)
+            validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", ruta,
+                                     command_executions=[])
         assert not ruta.exists()
 
 
 def test_full_suite_failing_inside_the_sandbox_does_not_reject_the_work(tmp_path):
-    tests = [{"name": "pytest tests/test_a.py", "status": "passed"}, {"name": "pytest -q", "status": "failed"}]
+    tests = [{"name": "pytest tests/test_a.py", "command": "python3 -m pytest -q tests/test_a.py",
+              "status": "passed"},
+             {"name": "pytest -q", "command": "python3 -m pytest -q", "status": "failed"}]
     ruta = tmp_path / "resultado.json"
-    validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", ruta)
+    validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", ruta,
+                             command_executions=evidencia("python3 -m pytest -q tests/test_a.py"))
     assert json.loads(ruta.read_text(encoding="utf-8"))["tests"] == tests
 
 
 def test_a_summary_that_mentions_blocked_tickets_is_not_a_blocked_result(tmp_path):
     salida = completa(resumen="El despachador salta un ticket bloqueado.")
-    assert validar_y_guardar_salida(json.dumps(salida), "completa", tmp_path / "r.json") == salida
+    assert validar_y_guardar_salida(json.dumps(salida), "completa", tmp_path / "r.json",
+                                    command_executions=evidencia()) == salida
 
 
 def test_blocked_output_takes_its_reason_from_findings_or_summary(tmp_path):
@@ -353,6 +377,95 @@ def test_blocked_output_takes_its_reason_from_findings_or_summary(tmp_path):
     for malo in ({**salida, "hallazgos": "", "resumen": " "}, {**salida, "veredicto": "APROBADO"}):
         with pytest.raises(GuardError):
             validar_y_guardar_salida(json.dumps(malo), "completa", tmp_path / "otro.json")
+
+
+def test_approval_rejects_declared_pass_without_observed_command(tmp_path):
+    ruta = tmp_path / "sin-evento.json"
+    with pytest.raises(GuardError, match="evidencia app-server"):
+        validar_y_guardar_salida(json.dumps(completa()), "completa", ruta, command_executions=[])
+    assert not ruta.exists()
+
+
+def test_approval_rejects_nonzero_observed_command(tmp_path):
+    ruta = tmp_path / "exit-no-cero.json"
+    event = [{"command": "python3 -m pytest -q", "status": "completed",
+              "exit_code": 1, "output": "1 failed"}]
+    with pytest.raises(GuardError, match="evidencia app-server"):
+        validar_y_guardar_salida(json.dumps(completa()), "completa", ruta, command_executions=event)
+    assert not ruta.exists()
+
+
+def test_approval_accepts_real_pytest_output_and_wrapper(tmp_path):
+    command = "python3 -m pytest -q tests/test_a.py"
+    output = "30 passed in 0.02s"
+    event = evidencia(f"/bin/zsh -lc '{command}'", output)
+    data = validar_y_guardar_salida(
+        json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}])),
+        "completa", tmp_path / "resultado.json", command_executions=event)
+    assert data["resultado"] == "ok"
+
+
+def test_approval_rejects_shell_chaining_or_metacharacters(tmp_path):
+    for suffix in ("|| true", "; true", "& true", "| true", "> /tmp/out", "$HOME"):
+        command = f"python3 -m pytest -q {suffix}"
+        with pytest.raises(GuardError, match="compatible"):
+            validar_y_guardar_salida(
+                json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}])),
+                "completa", tmp_path / "resultado.json", command_executions=[])
+
+
+@pytest.mark.parametrize("command", ["python3 -m pytest --setup-plan -q", "python3 -m pytest --co -q"])
+def test_approval_rejects_pytest_options_that_do_not_execute_tests(tmp_path, command):
+    with pytest.raises(GuardError, match="compatible"):
+        validar_y_guardar_salida(
+            json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}])),
+            "completa", tmp_path / "resultado.json", command_executions=[])
+
+
+def test_approval_rejects_pytest_output_that_only_collects_tests(tmp_path):
+    event = evidencia(output="collected 3 items")
+    with pytest.raises(GuardError, match="salida de pruebas"):
+        validar_y_guardar_salida(json.dumps(completa()), "completa", tmp_path / "resultado.json",
+                                 command_executions=event)
+
+
+@pytest.mark.parametrize("output", ["Ran 0 tests in 0s\n\nOK", "Ran 3 tests in 0.01s"])
+def test_approval_rejects_unittest_without_positive_run_and_ok(tmp_path, output):
+    command = "python3 -m unittest discover -s tests -q"
+    with pytest.raises(GuardError, match="salida de pruebas"):
+        validar_y_guardar_salida(
+            json.dumps(completa(tests=[{"name": "unittest", "command": command, "status": "passed"}])),
+            "completa", tmp_path / "resultado.json", command_executions=evidencia(command, output))
+
+
+def test_approval_accepts_unittest_summary(tmp_path):
+    command = "python3 -m unittest discover -s tests -q"
+    output = "Ran 2 tests in 0.01s\n\nOK"
+    result = validar_y_guardar_salida(
+        json.dumps(completa(tests=[{"name": "unittest", "command": command, "status": "passed"}])),
+        "completa", tmp_path / "resultado.json", command_executions=evidencia(command, output))
+    assert result["resultado"] == "ok"
+
+
+@pytest.mark.parametrize("command", ["node --test tests/a.test.js", "npm test"])
+@pytest.mark.parametrize("output", ["", "tests 2\npass 0\nfail 0", "tests 2\npass 1\nfail 1"])
+def test_approval_rejects_node_or_npm_without_passing_summary(tmp_path, command, output):
+    with pytest.raises(GuardError, match="(salida de pruebas|evidencia app-server)"):
+        validar_y_guardar_salida(
+            json.dumps(completa(tests=[{"name": "node", "command": command, "status": "passed"}])),
+            "completa", tmp_path / "resultado.json", command_executions=evidencia(command, output))
+
+
+@pytest.mark.parametrize(
+    ("command", "output"),
+    [("node --test tests/a.test.js", "ℹ tests 2\nℹ pass 2\nℹ fail 0"),
+     ("npm test", "# tests 2\n# pass 2\n# fail 0")],
+)
+def test_approval_accepts_node_or_npm_test_summary(tmp_path, command, output):
+    result = validar_y_guardar_salida(
+        json.dumps(completa(tests=[{"name": "node", "command": command, "status": "passed"}])),
+        "completa", tmp_path / "resultado.json", command_executions=evidencia(command, output))
+    assert result["resultado"] == "ok"
 
 
 def test_rejected_answer_is_returned_for_the_log(tmp_path):

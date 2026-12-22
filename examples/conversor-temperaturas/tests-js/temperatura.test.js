@@ -45,7 +45,7 @@ describe("unidades", () => {
   test("válidas", () => {
     const casos = {
       C: "C", F: "F", K: "K", c: "C", f: "F", k: "K",
-      " Celsius ": "C", celsius: "C", FAHRENHEIT: "F", KELVIN: "K", kelvin: "K",
+      " Celsius ": "C", celsius: "C", centigrade: "C", FAHRENHEIT: "F", KELVIN: "K", kelvin: "K",
       "°C": "C", "°F": "F", "°c": "C", " °f ": "F",
       // Alias aprobados: ordinal masculino U+00BA y símbolos ℃ / ℉
       "ºC": "C", "ºF": "F", "ºc": "C", " ºf ": "F",
@@ -101,6 +101,7 @@ describe("unidades", () => {
 
   test("alias en convertir", () => {
     assertCerca(convertir(100, " celsius ", "°F"), 212);
+    assertCerca(convertir(100, "centigrade", "°F"), 212);
     assertCerca(convertir(100, "ºC", "℉"), 212);
   });
 });

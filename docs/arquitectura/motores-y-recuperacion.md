@@ -8,6 +8,8 @@ Cada motor declara en [`motores.py`](../../scripts/motores.py) sus roles, las ta
 
 La respuesta se normaliza a una misma forma (`ResultadoMotor`). Un coste que el motor no informa queda como **desconocido, nunca como cero**; para el presupuesto se cuenta entonces el tope completo, marcado como supuesto.
 
+En Codex, la salida completa debe incluir pruebas con estado y el comando declarado para cada una. Solo se acepta `APROBADO` si al menos una prueba figura como `passed` y cada comando declarado como pasado coincide con un `item/completed` de tipo `commandExecution` del mismo turno, con estado `completed`, salida no vacía y código de salida 0. Para comparar, se desenvuelven solo wrappers exactos `/bin/zsh -lc <comando>` y `/bin/bash -lc <comando>`. Se admiten comandos simples de pytest, unittest, npm test o node --test, sin operadores, metacaracteres u opciones de consulta como help/version, collect-only o fixtures. La salida debe confirmar la ejecución: pytest informa al menos un `passed`; unittest informa `Ran N tests` con N positivo y `OK`; Node/npm informan `tests >= 1`, `pass >= 1` y `fail = 0`. Una respuesta que declara bloqueo o falta de verificación se rechaza; los bloqueos válidos incluyen un motivo. El ticket y la revisión siguen comprobando los cambios y las pruebas observables.
+
 | Motor | Estado | Particularidades |
 |---|---|---|
 | Claude | Implementado, por defecto | Tope de gasto en la propia CLI, subagentes y checkpoints por fase |

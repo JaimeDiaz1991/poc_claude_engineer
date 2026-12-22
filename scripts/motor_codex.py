@@ -12,6 +12,8 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
+import re
+import shlex
 import shutil
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -92,15 +94,109 @@ def output_schema_for(fase: str) -> dict[str, object]:
                  "tests": {"type": "array", "items": {
                      "type": "object", "properties": {
                          "name": {"type": "string"},
+                         "command": {"type": "string"},
                          "status": {"type": "string", "enum": ["passed", "failed", "not_run"]},
-                     }, "required": ["name", "status"], "additionalProperties": False,
+                     }, "required": ["name", "command", "status"], "additionalProperties": False,
                  }},
                  "motivo": {"type": "string"}}
         required = list(props)
     return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
 
-def validar_y_guardar_salida(output: str, fase: str, resultado: object) -> dict[str, object]:
+_RESULTADO_OK_CONTRADICCIONES = re.compile(
+    r"(?m)^\s*(?:bloquead[oa]|blocked)\b"
+    r"|\b(?:implementaci[oó]n|tarea|cambio|trabajo|ejecuci[oó]n)\s+(?:est[aá]\s+)?bloquead[oa]\b"
+    r"|\b(?:task|implementation|change|work|run)\s+(?:is\s+)?blocked\b"
+    r"|\b(?:not implemented|not tested|could not|unable to)\b"
+    r"|\bno (?:se )?(?:pudo|pude) (?:ejecutar|implementar|probar|verificar|editar|leer)\b"
+    r"|\bno (?:se )?implement(?:ó|o)\b"
+    r"|\bno (?:se )?(?:ejecutaron|se corrieron) (?:los )?(?:tests|pruebas)\b"
+    r"|\btests? (?:were )?not run\b"
+)
+_SHELL_METACARACTERES = frozenset(";|&<>\\$`\n\r*?[]{}()~#!'\"")
+_OPCIONES_CONSULTA_COMUNES = {
+    "--help", "-h", "-?", "--version", "-V",
+    "--collect-only", "--collectonly", "--co", "--setup-plan",
+    "--fixtures", "--fixtures-per-test",
+}
+
+
+def _interior_wrapper_shell(command: str) -> str:
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return command
+    if (len(parts) == 3 and parts[0] in {"/bin/zsh", "/bin/bash"}
+            and parts[1] == "-lc"):
+        return parts[2]
+    return command
+
+
+def _tipo_comando_test(command: str) -> str | None:
+    interior = _interior_wrapper_shell(command)
+    if any(character in _SHELL_METACARACTERES for character in interior):
+        return None
+    try:
+        words = [part.casefold() for part in shlex.split(interior)]
+    except ValueError:
+        return None
+    if not words:
+        return None
+    runner = None
+    runner_args = []
+    if words[:2] in (["python", "-m"], ["python3", "-m"]):
+        if len(words) < 3 or words[2] not in {"pytest", "unittest"}:
+            return None
+        runner, runner_args = words[2], words[3:]
+    elif words[0] in {"pytest", "py.test"}:
+        runner, runner_args = "pytest", words[1:]
+    elif words[:2] == ["npm", "test"]:
+        runner, runner_args = "npm", words[2:]
+    elif words[:3] == ["npm", "run", "test"]:
+        runner, runner_args = "npm", words[3:]
+    elif words[:2] == ["node", "--test"]:
+        runner, runner_args = "node", words[2:]
+    if runner is None:
+        return None
+    denied = set(_OPCIONES_CONSULTA_COMUNES)
+    if runner in {"npm", "node"}:
+        denied.add("-v")
+    return runner if all(argument.split("=", 1)[0] not in denied for argument in runner_args) else None
+
+
+def _comando_normalizado(command: str) -> str:
+    return " ".join(shlex.split(_interior_wrapper_shell(command)))
+
+
+def _evento_test_coincide(event: object, esperado: str) -> bool:
+    if not isinstance(event, dict):
+        return False
+    command, output = event.get("command"), event.get("output")
+    if (event.get("status") != "completed" or type(event.get("exit_code")) is not int
+            or event["exit_code"] != 0 or not isinstance(output, str) or not output.strip()
+            or not isinstance(command, str) or _tipo_comando_test(command) is None):
+        return False
+    try:
+        return _comando_normalizado(command) == esperado
+    except ValueError:
+        return False
+
+
+def _salida_test_exitosa(runner: str, output: str) -> bool:
+    if runner == "pytest":
+        return re.search(r"(?im)^\s*(?:={2,}\s*)?[1-9]\d*\s+passed\b", output) is not None
+    if runner == "unittest":
+        ran = re.search(r"(?im)^\s*Ran\s+([1-9]\d*)\s+tests?\b", output)
+        return ran is not None and re.search(r"(?im)^\s*OK(?:\s|$)", output) is not None
+    counters = {}
+    for label, amount in re.findall(r"(?im)^\s*(?:#|ℹ)?\s*(tests?|pass|fail)\s+(\d+)\s*$", output):
+        counters[label.casefold()] = int(amount)
+    return counters.get("tests", 0) >= 1 and counters.get("pass", 0) >= 1 and counters.get("fail") == 0
+
+
+def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
+                             command_executions: list[dict[str, object]] | None = None
+                             ) -> dict[str, object]:
     try:
         data = json.loads(output)
     except (TypeError, ValueError) as exc:
@@ -115,17 +211,40 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object) -> dict[
                 or not isinstance(data.get("skills"), list)
                 or any(not isinstance(skill, str) for skill in data["skills"])
                 or not isinstance(data.get("tests"), list)
-                or any(not isinstance(test, dict) or set(test) != {"name", "status"}
+                or any(not isinstance(test, dict) or set(test) != {"name", "command", "status"}
                        or not isinstance(test.get("name"), str) or not test["name"].strip()
+                       or not isinstance(test.get("command"), str) or not test["command"].strip()
                        or test.get("status") not in ("passed", "failed", "not_run")
                        for test in data["tests"])
                 or not isinstance(data.get("motivo"), str)):
             raise GuardError("Codex devolvió un resultado completo mal formado")
         if data["resultado"] == "ok":
-            # Los tests declarados son informativos: la suite completa abre sockets y falla dentro del sandbox.
-            # Quien decide es el despachador, que exige cambios reales y la ejecuta fuera (ARQ-288).
-            if data.get("veredicto") != "APROBADO" or not any(t["status"] == "passed" for t in data["tests"]):
+            pruebas_pasadas = [test for test in data["tests"] if test["status"] == "passed"]
+            if data.get("veredicto") != "APROBADO" or not pruebas_pasadas:
                 raise GuardError("Codex aprobó una tarea sin tests pasados")
+            if command_executions is None:
+                raise GuardError("falta evidencia app-server de las pruebas declaradas")
+            eventos_disponibles = list(command_executions)
+            for test in pruebas_pasadas:
+                command = test["command"]
+                runner = _tipo_comando_test(command)
+                if runner is None:
+                    raise GuardError("evidencia app-server no contiene un comando de pruebas compatible")
+                try:
+                    esperado = _comando_normalizado(command)
+                except ValueError as exc:
+                    raise GuardError("comando de prueba mal formado") from exc
+                coincidencia = next((index for index, event in enumerate(eventos_disponibles)
+                                     if _evento_test_coincide(event, esperado)), None)
+                if coincidencia is None:
+                    raise GuardError("falta evidencia app-server de un comando de prueba exitoso")
+                evento = eventos_disponibles.pop(coincidencia)
+                if (not isinstance(evento, dict) or not isinstance(evento.get("output"), str)
+                        or not _salida_test_exitosa(runner, evento["output"])):
+                    raise GuardError("la salida de pruebas no acredita que se ejecutaran y pasaran")
+            texto = f"{data['resumen']}\n{data['hallazgos']}".casefold()
+            if _RESULTADO_OK_CONTRADICCIONES.search(texto):
+                raise GuardError("Codex aprobó una tarea que describe bloqueo o falta de verificación")
         elif data.get("veredicto") != "BLOQUEADO":
             raise GuardError("Codex devolvió una tarea bloqueada con veredicto aprobado")
         else:
@@ -308,14 +427,18 @@ class CodexAppServerAdapter(AdaptadorMotor):
                 raise GuardError("falta la ruta de resultado normalizado de Codex")
             prompt_codex = (prompt + "\n\nLa factoría validará tu respuesta final como JSON estructurado "
                             "y escribirá el fichero de resultado. No escribas fuera del worktree. "
-                            "Incluye todos los campos requeridos por el esquema de salida.")
+                            "Incluye todos los campos requeridos por el esquema de salida. "
+                            "Las pruebas deben ejecutar sus cuerpos; no uses opciones de consulta. "
+                            "Para Node, usa el reporter predeterminado de `node --test`, no el reporter dot, "
+                            "para incluir el resumen con tests, pass y fail.")
             salida = probe.execute_bounded_turn(thread_id, prompt_codex, guard,
                                                 sandbox_policy=policy, cwd=str(cwd),
                                                 output_schema=output_schema_for(fase))
             respuesta_cruda = salida["output"]
             if not respuesta_cruda.strip():
                 raise GuardError("Codex completó el turno sin salida de agente")
-            data = validar_y_guardar_salida(salida["output"], fase, ruta_resultado)
+            data = validar_y_guardar_salida(salida["output"], fase, ruta_resultado,
+                                            command_executions=salida["command_executions"])
             uso = {"rol": rol, "thread_id": thread_id, "turn_id": salida["turn_id"],
                    "contadores": asdict(salida["usage"]), "model_context_window": CONTEXT_WINDOW,
                    "coste_calculado_desde_tokens": True}

@@ -230,6 +230,7 @@ class AppServerProbe:
         interrupt_ack = False
         terminal_status: str | None = None
         output_by_item: dict[str, list[str]] = {}
+        command_executions: list[dict[str, Any]] = []
         last_output_item_id: str | None = None
         last_completed_output: str | None = None
         final_output: str | None = None
@@ -340,6 +341,25 @@ class AppServerProbe:
                     last_output_item_id = item_id
                 elif method == "item/completed":
                     item = params.get("item")
+                    if isinstance(item, dict) and item.get("type") == "commandExecution":
+                        if params.get("threadId") != thread_id:
+                            raise GuardError("command execution for unknown thread")
+                        bind_turn(params.get("turnId"))
+                        command = item.get("command")
+                        status = item.get("status")
+                        exit_code = item.get("exitCode")
+                        output = item.get("aggregatedOutput")
+                        if (not isinstance(command, str) or not command.strip()
+                                or not isinstance(status, str)
+                                or (exit_code is not None and type(exit_code) is not int)
+                                or (output is not None and not isinstance(output, str))):
+                            raise GuardError("command execution event is malformed")
+                        command_executions.append({
+                            "command": command,
+                            "status": status,
+                            "exit_code": exit_code,
+                            "output": output or "",
+                        })
                     if isinstance(item, dict) and item.get("type") == "agentMessage":
                         if params.get("threadId") != thread_id:
                             raise GuardError("agent output for unknown thread")
@@ -414,7 +434,8 @@ class AppServerProbe:
                               "".join(output_by_item.get(last_output_item_id or "", [])))
                 return {"thread_id": thread_id, "turn_id": turn_id, "status": terminal_status,
                         "interrupted": protocol.interrupted, "output": final_text,
-                        "usage": protocol.guard.latest, "cost_usd": protocol.guard.cost}
+                        "usage": protocol.guard.latest, "cost_usd": protocol.guard.cost,
+                        "command_executions": command_executions}
 
     def close(self) -> None:
         try:
