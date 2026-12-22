@@ -363,14 +363,14 @@ class Talla:
 
 
 TALLAS = {
-    "talla-xs": Talla("XS", 1, 0.25, 0.60,
+    "talla-xs": Talla("XS", 1, 0.25, 1.00,
                       "Trabaja tú solo, SIN subagentes (ni planificador, ni programador, ni revisor). "
                       "Haz el cambio mínimo, pasa los tests y revisa tú mismo el diff."),
-    "talla-s": Talla("S", 2, 0.55, 1.10,
+    "talla-s": Talla("S", 2, 0.55, 1.80,
                      "Sin planificador: implementa tú o con `programador`, y UNA sola pasada de `revisor`."),
-    "talla-m": Talla("M", 3, 0.90, 1.80,
+    "talla-m": Talla("M", 3, 0.90, 2.70,
                      "Flujo completo planificador → programador → revisor, con UNA vuelta de cambios como máximo."),
-    "talla-l": Talla("L", 5, 1.60, 3.00,
+    "talla-l": Talla("L", 5, 1.60, 4.50,
                      "Flujo completo, máximo 2 vueltas de revisión. Si ves que no cabe en el tope, entrega "
                      "una primera parte útil y propón el resto como tickets nuevos en el JSON (campo «pendiente»)."),
 }

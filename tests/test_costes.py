@@ -129,8 +129,8 @@ class TestConversion(unittest.TestCase):
 
     def test_tabla_de_tallas(self):
         f = c.factores_desde_env({})
-        esperado = {"talla-xs": (0.010435, 0.025045), "talla-s": (0.022958, 0.045915),
-                    "talla-m": (0.037567, 0.075134), "talla-l": (0.066786, 0.125224)}
+        esperado = {"talla-xs": (0.010435, 0.041741), "talla-s": (0.022958, 0.075134),
+                    "talla-m": (0.037567, 0.112701), "talla-l": (0.066786, 0.187836)}
         for etiqueta, (previsto, tope) in esperado.items():
             with self.subTest(etiqueta):
                 p = c.presupuesto_de(d.TALLAS[etiqueta], f)
@@ -142,7 +142,7 @@ class TestConversion(unittest.TestCase):
         texto = c.texto_coste(0.5, d.TALLAS["talla-s"], env={})
         self.assertIn("0.0209 EUR", texto)
         self.assertIn("0.42 %", texto)
-        self.assertIn("0.0459 EUR", texto)  # el tope
+        self.assertIn("0.0751 EUR", texto)  # el tope
         self.assertEqual(c.texto_coste(0.5, d.TALLAS["talla-s"], env={"DESPACHADOR_CAPACIDAD_SEMANAL": "0"}), "")
 
 

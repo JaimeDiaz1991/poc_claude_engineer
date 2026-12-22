@@ -73,7 +73,7 @@ class TestPlantillaDe(unittest.TestCase):
 
 
 class TestCosteAcumulado(unittest.TestCase):
-    TALLA = d.TALLAS["talla-s"]  # tope 1.10
+    TALLA = d.TALLAS["talla-s"]  # tope 1.80
 
     def registros(self, *costes, clave="ARQ-1"):
         return [{"clave": clave, "inicio": f"2026-01-01T10:0{i}:00", "coste": c} for i, c in enumerate(costes)]
@@ -87,12 +87,12 @@ class TestCosteAcumulado(unittest.TestCase):
 
     def test_tope_restante(self):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
-        self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(0.5, 0.2)), 0.4)
+        self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(0.5, 0.2)), 1.1)
 
     def test_error_tope_si_no_queda(self):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
         with self.assertRaises(d.ErrorTope):
-            d.tope_restante(t, self.TALLA, self.registros(1.0, 0.1))
+            d.tope_restante(t, self.TALLA, self.registros(1.7, 0.1))
 
     def test_registros_de_correccion_no_distorsionan_la_calibracion(self):
         base = [{"clave": f"ARQ-{i}", "inicio": f"2026-01-0{i}T10:00:00", "talla": "S", "coste": 0.5}
@@ -233,7 +233,7 @@ class TestCorregirConProgramador(BaseMotor):
         self.correr({"resultado": "ok", "resumen": "x"})
         orden, kw = self.ordenes[0]
         self.assertEqual(orden[0], "claude")
-        self.assertEqual(orden[orden.index("--max-budget-usd") + 1], "0.60")  # 1.10 - 0.50
+        self.assertEqual(orden[orden.index("--max-budget-usd") + 1], "1.30")  # 1.80 - 0.50
         self.assertEqual(kw["cwd"], self.ruta)
         self.assertIn("falla test_x", orden[2])
         self.assertIn(d.DELIMITADOR_HALLAZGOS, orden[2])
@@ -274,7 +274,7 @@ class TestCorregirConProgramador(BaseMotor):
         self.assertTrue(d.leer_consumo(self.consumo)[-1]["limite"])
 
     def test_sin_presupuesto_no_lanza_nada(self):
-        d.anotar_consumo(self.consumo, {"clave": "ARQ-1", "inicio": "2026-01-01T10:05:00", "coste": 0.6})
+        d.anotar_consumo(self.consumo, {"clave": "ARQ-1", "inicio": "2026-01-01T10:05:00", "coste": 1.3})
         with mock.patch.object(d.subprocess, "run") as run, mock.patch.object(d, "sh", side_effect=self.sh_falso), \
                 mock.patch.object(d, "exigir_guardarrailes"):
             with self.assertRaises(d.ErrorTope):

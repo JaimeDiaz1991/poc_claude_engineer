@@ -6,10 +6,10 @@ Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con 
 
 | Etiqueta | Coste por defecto | Tope por ticket (`--max-budget-usd`) | Flujo del agente |
 |---|---|---|---|
-| `talla-xs` | 0,25 $eq | 0,60 | Solo, sin subagentes |
-| `talla-s` | 0,55 $eq | 1,10 | Sin planificador, una revisión |
-| `talla-m` | 0,90 $eq | 1,80 | Completo, una vuelta de cambios |
-| `talla-l` | 1,60 $eq | 3,00 | Completo, máx. 2 vueltas |
+| `talla-xs` | 0,25 $eq | 1,00 | Solo, sin subagentes |
+| `talla-s` | 0,55 $eq | 1,80 | Sin planificador, una revisión |
+| `talla-m` | 0,90 $eq | 2,70 | Completo, una vuelta de cambios |
+| `talla-l` | 1,60 $eq | 4,50 | Completo, máx. 2 vueltas |
 | `talla-xl` | — | — | No se despacha: hay que partirlo |
 
 - «$eq» es el `total_cost_usd` que devuelve `claude -p`: con suscripción no se paga, pero mide el consumo de cuota. Cada ejecución se anota en `logs/consumo.jsonl`.

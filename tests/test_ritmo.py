@@ -207,7 +207,7 @@ class TestLimiteDeUso(unittest.TestCase):
         self.assertIsNone(err)
         args = run.call_args.args[0]
         self.assertEqual(args[args.index("--model") + 1], "sonnet")
-        self.assertEqual(args[args.index("--max-budget-usd") + 1], "1.10")
+        self.assertEqual(args[args.index("--max-budget-usd") + 1], "1.80")
         self.assertIn("NORMAS DE CONSUMO", args[2])
         self.assertEqual(regs[0]["coste"], 0.5)
         self.assertEqual(regs[0]["talla"], "S")
