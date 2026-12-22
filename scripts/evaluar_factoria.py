@@ -19,12 +19,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 import despachador as motor  # noqa: E402
+import gasto  # noqa: E402
 import metricas_factoria  # noqa: E402
 
 DORADOS = AQUI.parent / "examples" / "conversor-temperaturas" / "tickets-dorados"
@@ -72,6 +74,7 @@ def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.ti
         ruta = base / d["id"]
         correr(["git", "worktree", "add", "-b", rama, str(ruta), base_sha], cwd=raiz, check=True, capture_output=True)
         t0 = reloj()
+        coste, fuente, ok, uso = tope, "tope_supuesto", False, None
         try:
             r = correr(["claude", "-p", prompt_dorado(d), "--output-format", "json", "--max-budget-usd", str(tope),
                         "--model", motor.MODELO_AGENTE, "--permission-mode", motor.modo_permisos(os.environ),
@@ -79,7 +82,10 @@ def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.ti
                         "--disallowedTools", *motor.HERRAMIENTAS_PROHIBIDAS],
                        cwd=ruta, capture_output=True, text=True, timeout=1800, env=entorno)
             try:
-                coste = float(json.loads(r.stdout)["total_cost_usd"])
+                salida = json.loads(r.stdout)
+                coste = float(salida["total_cost_usd"])
+                fuente = "total_cost_usd"
+                uso = salida.get("modelUsage")
             except (ValueError, TypeError, KeyError):
                 coste = tope  # coste desconocido: se cuenta el peor caso para que --max-coste siga frenando
             commits = correr(["git", "rev-list", "--count", f"{base_sha}..HEAD"], cwd=ruta,
@@ -94,6 +100,16 @@ def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.ti
             return {"resultado": "fallo", "verde_primera": False, "rondas_revisor": 0,
                     "minutos": round((reloj() - t0) / 60, 2), "coste": tope, "rama": rama}
         finally:
+            try:
+                gasto.apuntar({
+                    "id_clave": str(uuid.uuid4()), "origen": "evaluacion", "ticket": "sin-ticket",
+                    "motor_pagador": "claude", "modelo": motor.MODELO_AGENTE, "fase": d["id"],
+                    "talla": d["talla"], "coste_nativo_micro": gasto.a_micro(coste),
+                    "unidad": "eq_usd", "fuente": fuente, "tokens": gasto.tokens_de_model_usage(uso),
+                    "minutos": round((reloj() - t0) / 60, 2), "resultado": "ok" if ok else "fallo",
+                }, raiz=raiz / "logs" / "gasto")
+            except Exception:
+                gasto.logger.exception("No se pudo registrar la evaluación")
             correr(["git", "worktree", "remove", "--force", str(ruta)], cwd=raiz, capture_output=True)
             correr(["git", "branch", "-D", rama], cwd=raiz, capture_output=True)
             try:
