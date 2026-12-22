@@ -66,3 +66,7 @@ el despachador, la copia del código y los registros.
 ```sh
 python3.12 scripts/oficina-control.py desinstalar
 ```
+
+## Fase del ticket activo
+
+Solo se mueve el monigote de la fase, deducida de `logs/despachador.log`: «Lanzando refinado» → Planificador, «Lanzando agente» o «Lanzando corrección» → Programador, «PR abierto CLAVE-N» → Revisor (PR y CI) y «PR fusionado», publicación o «Publicado» → Publicador. La planificación y la revisión internas del agente no dejan línea propia en el log, así que cuentan como desarrollo.

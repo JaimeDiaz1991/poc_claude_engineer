@@ -1298,3 +1298,23 @@ def test_claves_con_pr_abierta_sin_gh_devuelve_none(monkeypatch):
     monkeypatch.setattr(oficina, "_repos_proyectos", lambda: ["/r/arq", "/r/bolo"])
     monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", "x"))
     assert oficina.claves_con_pr_abierta(ahora=1000.0) is None
+
+
+def test_fase_del_ticket_activo_sigue_el_log():
+    lineas = [
+        ("Lanzando agente [S, tope 2 $eq] en /x/agentes-lab-worktrees/ARQ-7 (log: /l)", "desarrollo"),
+        ("PR abierto ARQ-7 → https://x/pr/1", "ci"),
+        ("Lanzando corrección (vuelta 1) [S, tope 2 $eq] en /x/agentes-lab-worktrees/ARQ-7 (log: /l)", "desarrollo"),
+        ("PR fusionado: https://x/pr/1 (abc)", "deploy"),
+        ("Publicación en GitHub Actions (publicar.yml): espero al run de abc", "deploy"),
+        ("Publicado v1.2.0 por Actions: https://x/run", "deploy"),
+    ]
+    log = ""
+    for i, (msg, fase) in enumerate(lineas):
+        log += f"[2026-12-09 10:0{i}:00] {msg}\n"
+        assert oficina.estado_despachador(oficina.parsear_log(log))["fase"] == fase, msg
+    log += "[2026-12-09 10:09:00] HECHO ARQ-7 → v1.2.0 (https://x)\n"
+    assert oficina.estado_despachador(oficina.parsear_log(log))["fase"] is None
+    assert oficina.fase_de_linea("Lanzando refinado [S] en /x", "ARQ-7") == "planificacion"
+    anidada = "[2026-12-09 11:00:00] Lanzando agente [S] en /t/agentes-lab-worktrees/agentes-lab-b2/c1-a/ARQ-8 (log: /l)\n"
+    assert oficina.estado_despachador(oficina.parsear_log(anidada))["ticket"] == "ARQ-8"
