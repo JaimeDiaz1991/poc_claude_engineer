@@ -148,6 +148,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 .moneda-saco{position:fixed;left:0;top:0;font-size:16px;pointer-events:none;z-index:50}
 @media(max-width:1050px){.saco-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:650px){.saco-grid{grid-template-columns:1fr}}
+#franjas label{display:inline-block;margin:2px 12px 2px 0}
 </style>
 </head>
 <body>
@@ -183,10 +184,13 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
 </fieldset>
 <fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
-<legend>Horario del despachador (franjas permitidas, hora de Madrid)</legend>
-<div id="franjas-filas"></div>
-<button id="franja-mas" type="button">Añadir franja</button> <button id="franja-guardar" type="button">Guardar horario</button>
-<span id="franjas-aviso" role="status">Sin franjas = a cualquier hora. El cambio se aplica en el siguiente ciclo.</span>
+<legend>Ritmo del despachador</legend>
+<label>Buscar trabajo cada <select id="ritmo-intervalo"></select></label>
+<label>Descanso entre tickets <select id="ritmo-descanso"></select></label>
+<div id="franjas-titulo">Franjas permitidas (hora de Madrid; sin franjas = a cualquier hora)</div>
+<div id="franjas-filas" role="group" aria-labelledby="franjas-titulo"></div>
+<button id="franja-mas" type="button">Añadir franja</button> <button id="ritmo-previa" type="button">Ver vista previa</button> <button id="franja-guardar" type="button" disabled>Guardar</button>
+<div id="franjas-aviso" role="status">Pide la vista previa antes de guardar.</div>
 </fieldset>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
@@ -253,15 +257,29 @@ function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d
 const DIAS_FR=[["lun","Lun"],["mar","Mar"],["mie","Mié"],["jue","Jue"],["vie","Vie"],["sab","Sáb"],["dom","Dom"]];
 function filaFranja(f){const dias=f.dias||DIAS_FR.map(x=>x[0]);
  return `<div class="franja" style="margin:4px 0">${DIAS_FR.map(([k,n])=>`<label style="margin-right:6px"><input type="checkbox" class="fr-dia" value="${k}"${dias.includes(k)?" checked":""}> ${n}</label>`).join("")} Desde <input type="time" class="fr-desde" value="${esc(f.desde||"00:00")}" aria-label="Desde"> hasta <input type="text" class="fr-hasta" size="5" pattern="\\d\\d:\\d\\d" value="${esc(f.hasta||"24:00")}" aria-label="Hasta (HH:MM, 24:00 = medianoche)"> <button type="button" class="fr-quitar">Quitar</button></div>`}
-function pintarFranjas(p){if(!p)return;const c=$("franjas-filas");if($("franjas").contains(document.activeElement))return;
- c.innerHTML=(p.permitidas||[]).map(filaFranja).join("")}
-function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
+const RITMO={"ritmo-intervalo":["intervalo_minutos",[5,10,15,30,60]],"ritmo-descanso":["descanso_minutos",[0,15,30,60,120,240]]};
+let ritmoBase=null,ritmoSucio=false,ritmoPrevio="";
+function pintarFranjas(p,a){if(!p||!a||ritmoSucio||$("franjas").contains(document.activeElement))return;
+ for(const [id,[k,ops]] of Object.entries(RITMO))$(id).innerHTML=[...new Set([...ops,a[k]])].sort((x,y)=>x-y).map(n=>`<option value="${esc(n)}"${n===a[k]?" selected":""}>${esc(n)} min</option>`).join("");
+ $("franjas-filas").innerHTML=(p.permitidas||[]).map(filaFranja).join("");ritmoBase=leerRitmo()}
+function leerRitmo(){return {intervalo_minutos:+$("ritmo-intervalo").value,descanso_minutos:+$("ritmo-descanso").value,permitidas:leerFranjas()}}
+function cambiosRitmo(){const a=leerRitmo();return JSON.stringify(Object.fromEntries(Object.entries(a).filter(([k,v])=>!ritmoBase||JSON.stringify(v)!==JSON.stringify(ritmoBase[k]))))}
+function ritmoCambiado(){ritmoSucio=true;ritmoPrevio="";$("franja-guardar").disabled=true;$("franjas-aviso").textContent="Cambios sin guardar: pide la vista previa."}
+async function enviarRitmo(ruta,cuerpo){const r=await fetch(ruta,{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:cuerpo});
+ const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
+const frasesRitmo=d=>[...d.resumen,...d.vigencia].map(t=>`<div>${esc(t)}</div>`).join("");
 $("franja-mas").onclick=()=>{$("franjas-filas").insertAdjacentHTML("beforeend",filaFranja({}))};
-$("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar"))e.target.closest(".franja").remove()};
-$("franja-guardar").onclick=async()=>{
- try{const r=await fetch("/franjas",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({permitidas:leerFranjas()})});
-  if(r.ok){huella="";document.activeElement.blur();await cargar();$("franjas-aviso").textContent="Horario guardado, desde el siguiente ciclo"}else $("franjas-aviso").textContent="Horario no válido: "+(r.statusText||"revisa días y horas")}
- catch(e){$("franjas-aviso").textContent="No se pudo guardar el horario"}};
+$("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar")){e.target.closest(".franja").remove();ritmoCambiado();$("franja-mas").focus()}};
+$("franjas").addEventListener("input",ritmoCambiado);
+$("franja-mas").addEventListener("click",ritmoCambiado);
+$("ritmo-previa").onclick=async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");
+ if(c==="{}"){aviso.textContent="No hay cambios que aplicar.";return}
+ try{const d=await enviarRitmo("/ritmo/previa",c);if(c!==cambiosRitmo())return;ritmoPrevio=c;aviso.innerHTML=frasesRitmo(d);$("franja-guardar").disabled=false}
+ catch(e){aviso.textContent="No válido: "+e.message}};
+$("franja-guardar").onclick=async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");if(c!==ritmoPrevio)return;
+ $("franja-guardar").disabled=true;
+ try{const d=await enviarRitmo("/ritmo",c);ritmoSucio=false;ritmoPrevio="";document.activeElement.blur();huella="";await cargar();aviso.innerHTML="<div>Guardado.</div>"+frasesRitmo(d)}
+ catch(e){aviso.textContent="No se guardó: "+e.message;$("franja-guardar").disabled=false}};
 function traducir(d){
  const m=d.motivo||"";
  if(d.franjas&&d.franjas.fuera&&d.modo!=="trabajando")return["Zzz… en pijama, fuera de horario",d.franjas.vuelve?"Vuelvo "+d.franjas.vuelve:"Fuera de las franjas permitidas"];
@@ -451,7 +469,7 @@ function pintar(){
  const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};mb.setAttribute("aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);am.hidden=!motorErr;
  if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
- pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas);
+ pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas,ds.ritmo);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
  $("bars").innerHTML=bloqueDespachador(m,ds);

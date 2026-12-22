@@ -144,6 +144,12 @@ def ruta_logs(env: Mapping[str, str]) -> Path:
     return Path(env.get("DESPACHADOR_LOGS") or RAIZ_DESPACHADOR / "logs")
 
 
+def cargar_config() -> config_despachador.Config:
+    """Configuración efectiva: el fichero más los ajustes locales de la Oficina (ARQ-197)."""
+    ritmo = LOGS / "ritmo.json"
+    return config_despachador.cargar(RUTA_CONFIG, os.environ, **({"ritmo": ritmo} if ritmo.exists() else {}))
+
+
 RAIZ_WORKTREES_TEMP = Path("/tmp/agentes-lab-worktrees")
 
 
@@ -1323,7 +1329,7 @@ def jira(*args: str, esperas=None, dormir: Optional[Callable] = None) -> str:
 
 def git_fetch(remote_ref: str, cwd: Path, config=None) -> str:
     """ARQ-25: reintenta solo fetch, que es idempotente y no publica cambios."""
-    config = config or config_despachador.cargar(RUTA_CONFIG, os.environ)
+    config = config or cargar_config()
     retry = config.reintentos_fetch
     esperas = [round(retry["espera_base_s"] * retry["factor"] ** n)
                for n in range(retry["max"])]
@@ -2335,7 +2341,7 @@ def enfoque_de_fichero(ruta: Optional[Path] = None) -> Optional[tuple]:
 def enfoque_configurado() -> tuple:
     """DESPACHADOR_ENFOQUE > logs/enfoque (oficina) > «enfoque» de config/despachador.json."""
     try:
-        cfg = config_despachador.cargar(RUTA_CONFIG, os.environ).enfoque
+        cfg = cargar_config().enfoque
     except config_despachador.ErrorConfig:
         return ()  # el arranque ya avisa de la configuración rota
     if "DESPACHADOR_ENFOQUE" in os.environ:
@@ -3472,7 +3478,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     texto_plantilla = aplicar_bloques(texto_plantilla, proyecto.bloques if proyecto else ())
     plantilla = plantilla_de(texto_plantilla, "completo")
-    esquema = esquema_efectivo(config_despachador.cargar(RUTA_CONFIG, os.environ).esquema_agentes,
+    esquema = esquema_efectivo(cargar_config().esquema_agentes,
                                t.get("motor") or motor_de(os.environ))
     if esquema == "constructor":
         plantilla = prompt_constructor(plantilla)
@@ -3689,7 +3695,7 @@ def alertas_presupuesto() -> None:
     """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, ARQ-29). Nunca rompe el ciclo."""
     try:
         import informe_consumo
-        c = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        c = cargar_config()
         p = presupuesto_de_config(c)
         informe_consumo.evaluar_alertas(
             leer_consumo(CONSUMO), p.semana if p.reserva_semana is None else p.reserva_semana,
@@ -3711,7 +3717,7 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
     try:
         import informe_consumo
         informe_consumo.notificar("Despachador en pausa", f"Límite de uso con {t['clave']}",
-                                  config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+                                  cargar_config().notificar)
     except Exception:
         pass
     if not mover:  # ARQ-93: el refinado no reclama el ticket
@@ -4926,7 +4932,7 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
             try:
                 import informe_consumo
                 informe_consumo.notificar("Despachador caído: ", f"{type(e).__name__}: {e}"[:200],
-                                          config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+                                          cargar_config().notificar)
             except Exception:
                 pass
         raise
@@ -4936,7 +4942,7 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         try:
             import informe_consumo
             informe_consumo.notificar("Despachador caído: ", (_PASADA.get("motivo") or "pasada con error")[:200],
-                                      config_despachador.cargar(RUTA_CONFIG, os.environ).notificar)
+                                      cargar_config().notificar)
         except Exception:
             pass
     return rc
@@ -4958,7 +4964,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 0
     if "--estado" in sys.argv:
         try:
-            config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+            config = cargar_config()
         except config_despachador.ErrorConfig as e:
             log(f"Configuración incorrecta: {e}")
             return 1
@@ -4966,7 +4972,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 0
     if "--estimar" in sys.argv:  # solo proponer tallas (lo usa el workflow de la nube)
         try:
-            config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+            config = cargar_config()
         except config_despachador.ErrorConfig as e:
             log(f"Configuración incorrecta: {e}")
             return 1
@@ -5000,7 +5006,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     pausa = leer_pausa(PAUSA)
     en_pausa = bool(not manual and pausa and ahora < pausa and "--simular" not in sys.argv)
     try:
-        config = config_despachador.cargar(RUTA_CONFIG, os.environ)
+        config = cargar_config()
     except config_despachador.ErrorConfig as e:
         log(f"Configuración incorrecta, no arranco: {e}")
         _marca("error", f"Configuración incorrecta: {e}")

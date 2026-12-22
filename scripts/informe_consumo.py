@@ -364,7 +364,7 @@ def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> in
     d = _despachador()
     logs = a.logs or d.LOGS
     ahora = ahora or dt.datetime.now()
-    config = config_despachador.cargar(d.RUTA_CONFIG, __import__("os").environ)
+    config = d.cargar_config()
     factores = costes.factores_desde_env(__import__("os").environ)
     registros = d.leer_consumo(logs / "consumo.jsonl")
     if a.alertas:

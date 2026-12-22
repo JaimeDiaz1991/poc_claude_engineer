@@ -20,6 +20,13 @@ Login de Jira: el despachador **no lleva el correo en el código** (el repo es p
 
 El botón «⏰ Despertar ya» lanza una pasada inmediata del despachador (`launchctl kickstart gui/<uid>/dev.agentes-lab.despachador`, sin `-k`). Si ya hay una pasada en curso (cerrojo `logs/despachador.lock` tomado) no hace nada; si el servicio está apagado avisa de cómo encenderlo (`./scripts/despachador-control.sh encender`); si hay pausa manual, por límite o fuera de franja, la pasada terminará sin coger ticket y lo dice.
 
+## Ritmo desde la Oficina (ARQ-197)
+
+El panel «Ritmo del despachador» permite elegir el intervalo de sondeo (5, 10, 15, 30 o 60 min), el descanso entre tickets (0, 15, 30, 60, 120 o 240 min) y hasta 20 franjas permitidas. No toca presupuestos. Hay que pedir la vista previa (`POST /ritmo/previa`, no escribe) antes de guardar (`POST /ritmo`).
+
+- Descanso y franjas se guardan en `logs/ritmo.json`, con precedencia sobre `config/despachador.json` (las franjas prohibidas siguen saliendo de la configuración). Se aplican desde la siguiente pasada, siempre que la versión en ejecución (runtime) incluya este cambio. Un `ritmo.json` inválido es un error de configuración; para volver a la configuración versionada, bórralo.
+- El intervalo se guarda en `logs/intervalo` y en el `StartInterval` del plist instalado. Si launchd está cargado, se recarga al momento; con una pasada en curso no se guarda nada (409). Si launchd rechaza el cambio, se restaura el plist anterior.
+
 ### Modo Nitro (oficina)
 
 Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
