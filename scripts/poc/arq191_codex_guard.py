@@ -4,14 +4,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import json
+import os
+from pathlib import Path
+import shutil
+import signal
 import subprocess
+import tempfile
 from typing import Any, Iterable, Mapping
 
 CAP = Decimal("0.30")
-RESPONSE_RESERVE = Decimal("0.01")  # 20k tokens, all billed at output rate
+# ARQ-288: con 20k tokens Codex compactaba sin parar y agotaba el turno sin tocar un fichero
+CONTEXT_WINDOW = 128_000
+RESPONSE_RESERVE = Decimal(CONTEXT_WINDOW) * Decimal("0.50") / 1_000_000  # toda la ventana a precio de salida
 IN_FLIGHT_RESERVE = RESPONSE_RESERVE * 2
 STOP_AT = CAP - IN_FLIGHT_RESERVE
-CONTEXT_WINDOW = 20_000
 PRICES = {
     "input": Decimal("0.10") / 1_000_000,
     "cached": Decimal("0.01") / 1_000_000,
@@ -112,10 +118,45 @@ class BudgetGuard:
         return self.interrupt_sent
 
 
-def codex_command() -> list[str]:
+def codex_command(ajustes: Iterable[str] = ()) -> list[str]:
     """Only starts the local protocol process; callers decide when to start it."""
     return ["codex", "app-server", "--listen", "stdio://",
-            "-c", f"model_context_window={CONTEXT_WINDOW}"]
+            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes]
+
+
+# ARQ-288: conectores, plugins y servidores MCP corren FUERA del sandbox (Jira, GitHub, escritorio, node)
+FUNCIONES_VETADAS = ("apps", "plugins", "remote_plugin", "browser_use", "browser_use_external",
+                     "computer_use", "in_app_browser", "skill_mcp_dependency_install")
+
+
+AJUSTES_HEREDADOS = ("model", "model_reasoning_effort")
+
+
+def aislamiento_de_herramientas() -> list[str]:
+    return [parte for funcion in FUNCIONES_VETADAS for parte in ("--disable", funcion)]
+
+
+def ajustes_del_usuario(origen: Path) -> list[str]:
+    """Solo el modelo y su esfuerzo; ni reglas, ni MCP, ni avisos de la configuración personal."""
+    import tomllib  # aquí dentro: despachador.py se importa también con el python3 del sistema (3.9)
+    try:
+        config = tomllib.loads((origen / "config.toml").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise GuardError(f"no puedo leer la configuración de Codex: {exc}") from exc
+    return [parte for clave in AJUSTES_HEREDADOS if isinstance(config.get(clave), str)
+            for parte in ("-c", f"{clave}={json.dumps(config[clave])}")]
+
+
+def preparar_codex_home(destino: Path, origen: Path) -> Path:
+    """CODEX_HOME limpio con solo la sesión iniciada. Las reglas `allow` personales (git push, gh, cp…) hacen
+    que Codex ejecute esos comandos FUERA del sandbox, así que la factoría no las hereda (ARQ-288)."""
+    destino.mkdir(mode=0o700, parents=True, exist_ok=True)
+    credencial = origen / "auth.json"
+    if credencial.exists():
+        (destino / "auth.json").symlink_to(credencial)  # enlace: si se renueva la sesión, se renueva la del usuario
+    return destino
 
 
 class AppServerProtocol:
@@ -190,6 +231,35 @@ def read_events(lines: Iterable[str], protocol: AppServerProtocol):
 
 def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
     """Start only the protocol server; it does not create a model turn."""
-    return subprocess.Popen(codex_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, bufsize=1,
-                            env=dict(env) if env is not None else None)
+    entorno = dict(os.environ if env is None else env)
+    origen = Path(entorno.get("CODEX_HOME") or Path.home() / ".codex")
+    ajustes = ajustes_del_usuario(origen)
+    casa = Path(tempfile.mkdtemp(prefix="codex-factoria-"))
+    try:
+        entorno["CODEX_HOME"] = str(preparar_codex_home(casa / "home", origen))
+        # stderr a fichero: una tubería que nadie lee se llena y congela el turno
+        errores = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+        proceso = subprocess.Popen(codex_command(ajustes), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=errores, text=True, bufsize=1, env=entorno, start_new_session=True)
+    except BaseException:
+        shutil.rmtree(casa, ignore_errors=True)
+        raise
+    proceso.stderr = errores
+    proceso.codex_casa = casa
+    return proceso
+
+
+def cerrar_grupo(proceso: Any) -> None:
+    """Mata lo que quede del grupo del app-server y borra su CODEX_HOME temporal."""
+    casa = getattr(proceso, "codex_casa", None)
+    if casa is None:  # proceso no lanzado por start_local_app_server
+        return
+    try:
+        os.killpg(proceso.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proceso.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    shutil.rmtree(casa, ignore_errors=True)

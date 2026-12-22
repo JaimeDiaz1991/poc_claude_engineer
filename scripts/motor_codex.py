@@ -6,6 +6,7 @@ El coste desconocido, la salida inválida o el sandbox no aplicado fallan cerrad
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 import json
@@ -13,7 +14,7 @@ import math
 import os
 import shutil
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 try:  # módulo importado como scripts.motor_codex
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
@@ -83,9 +84,18 @@ def output_schema_for(fase: str) -> dict[str, object]:
                  }}}
         required = list(props)
     else:
-        props = {"resultado": {"type": "string", "enum": ["ok"]}, "plan": {"type": "string"},
-                 "resumen": {"type": "string"}, "veredicto": {"type": "string", "enum": ["APROBADO"]},
-                 "hallazgos": {"type": "string"}, "skills": {"type": "array", "items": {"type": "string"}}}
+        props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado"]},
+                 "plan": {"type": "string"}, "resumen": {"type": "string"},
+                 "veredicto": {"type": "string", "enum": ["APROBADO", "BLOQUEADO"]},
+                 "hallazgos": {"type": "string"},
+                 "skills": {"type": "array", "items": {"type": "string"}},
+                 "tests": {"type": "array", "items": {
+                     "type": "object", "properties": {
+                         "name": {"type": "string"},
+                         "status": {"type": "string", "enum": ["passed", "failed", "not_run"]},
+                     }, "required": ["name", "status"], "additionalProperties": False,
+                 }},
+                 "motivo": {"type": "string"}}
         required = list(props)
     return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
@@ -98,13 +108,30 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object) -> dict[
     if not isinstance(data, dict):
         raise GuardError("la salida estructurada de Codex no es un objeto")
     if fase == "completa":
-        if (data.get("resultado") != "ok" or data.get("veredicto") != "APROBADO"
+        if (data.get("resultado") not in ("ok", "bloqueado")
                 or not isinstance(data.get("plan"), str) or not data["plan"].strip()
                 or not isinstance(data.get("resumen"), str)
                 or not isinstance(data.get("hallazgos"), str)
                 or not isinstance(data.get("skills"), list)
-                or any(not isinstance(skill, str) for skill in data["skills"])):
-            raise GuardError("Codex devolvió un resultado incompleto o sin aprobación")
+                or any(not isinstance(skill, str) for skill in data["skills"])
+                or not isinstance(data.get("tests"), list)
+                or any(not isinstance(test, dict) or set(test) != {"name", "status"}
+                       or not isinstance(test.get("name"), str) or not test["name"].strip()
+                       or test.get("status") not in ("passed", "failed", "not_run")
+                       for test in data["tests"])
+                or not isinstance(data.get("motivo"), str)):
+            raise GuardError("Codex devolvió un resultado completo mal formado")
+        if data["resultado"] == "ok":
+            # Los tests declarados son informativos: la suite completa abre sockets y falla dentro del sandbox.
+            # Quien decide es el despachador, que exige cambios reales y la ejecuta fuera (ARQ-288).
+            if data.get("veredicto") != "APROBADO" or not any(t["status"] == "passed" for t in data["tests"]):
+                raise GuardError("Codex aprobó una tarea sin tests pasados")
+        elif data.get("veredicto") != "BLOQUEADO":
+            raise GuardError("Codex devolvió una tarea bloqueada con veredicto aprobado")
+        else:
+            data["motivo"] = next((x for x in (data["motivo"], data["hallazgos"], data["resumen"]) if x.strip()), "")
+            if not data["motivo"]:
+                raise GuardError("Codex devolvió una tarea bloqueada sin motivo")
     elif fase == "refinado":
         if (data.get("resultado") != "ok" or not isinstance(data.get("spec"), str)
                 or not data["spec"].strip() or not isinstance(data.get("escenarios"), list)):
@@ -127,8 +154,47 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object) -> dict[
     return data
 
 
-def _start_sanitized_app_server() -> Any:
-    return start_local_app_server(env=codex_child_environment())
+CARPETA_TEMPORAL = ".tmp-codex"
+# Traería reglas y servidores MCP que corren fuera del sandbox
+ERROR_CODEX_EN_REPO = "el repo tiene una carpeta .codex; Codex no se lanza"
+
+
+def _start_sanitized_app_server(tmpdir: Path | None = None) -> Any:
+    entorno = codex_child_environment()
+    if tmpdir is not None:
+        entorno.update({"TMPDIR": str(tmpdir), "TMP": str(tmpdir), "TEMP": str(tmpdir)})
+    return start_local_app_server(env=entorno)
+
+
+def _borrar_temporal(ruta: Path) -> None:
+    """Borra aunque un test dejara carpetas de solo lectura; si algo queda, error: acabaría en el commit."""
+    if ruta.is_symlink() or ruta.is_file():
+        ruta.unlink()
+        return
+    if ruta.is_dir():
+        ruta.chmod(0o700)
+    for base, carpetas, _ in os.walk(ruta):  # de arriba abajo y sin seguir enlaces
+        for nombre in carpetas:
+            if not os.path.islink(os.path.join(base, nombre)):
+                os.chmod(os.path.join(base, nombre), 0o700)
+    shutil.rmtree(ruta, ignore_errors=True)
+    if ruta.exists():
+        raise GuardError(f"no pude borrar {CARPETA_TEMPORAL}")
+
+
+@contextmanager
+def carpeta_temporal(cwd: Path) -> Iterator[Path]:
+    """Temporales dentro del worktree (el sandbox excluye los del sistema), ignorados por Git y borrados al acabar."""
+    ruta = cwd / CARPETA_TEMPORAL
+    if ruta.is_symlink():
+        raise GuardError(f"{CARPETA_TEMPORAL} es un enlace simbólico")
+    _borrar_temporal(ruta)
+    ruta.mkdir()
+    (ruta / ".gitignore").write_text("*\n", encoding="utf-8")
+    try:
+        yield ruta
+    finally:
+        _borrar_temporal(ruta)
 
 
 class CodexAppServerAdapter(AdaptadorMotor):
@@ -142,10 +208,13 @@ class CodexAppServerAdapter(AdaptadorMotor):
                  probe_factory: Callable[[Any], AppServerProbe] = AppServerProbe,
                  binary_exists: Callable[[], bool] | None = None,
                  cwd: str | os.PathLike[str] | None = None):
-        self._process_factory = process_factory or _start_sanitized_app_server
+        self._process_factory = process_factory
         self._probe_factory = probe_factory
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
         self._cwd = Path(cwd or Path.cwd()).resolve()
+
+    def _arrancar(self, tmpdir: Path | None = None) -> Any:
+        return self._process_factory() if self._process_factory else _start_sanitized_app_server(tmpdir)
 
     def diagnosticar(self) -> DiagnosticoMotor:
         """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno."""
@@ -155,7 +224,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
             return DiagnosticoMotor(False, "El directorio de trabajo de Codex no existe")
         proceso = probe = None
         try:
-            proceso = self._process_factory()
+            proceso = self._arrancar()
             probe = self._probe_factory(proceso)
             policy = sandbox_policy_for(self._cwd)
             probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy)
@@ -212,14 +281,25 @@ class CodexAppServerAdapter(AdaptadorMotor):
         except (OSError, TypeError, ValueError) as exc:
             return ResultadoMotor(1, "error", None, None, {}, str(exc))
         cwd = Path(policy["writableRoots"][0])
+        if (cwd / ".codex").exists():
+            return ResultadoMotor(1, "error", None, None, {}, ERROR_CODEX_EN_REPO)
         if not self._binary_exists():
             return ResultadoMotor(1, "error", None, None, {}, "No se encuentra el ejecutable codex")
 
+        try:
+            with carpeta_temporal(cwd) as tmpdir:
+                return self._turno(cap, policy, cwd, tmpdir, rol, prompt, contexto)
+        except (OSError, GuardError) as exc:
+            return ResultadoMotor(1, "error", None, None, {}, str(exc))
+
+    def _turno(self, cap: Decimal, policy: dict[str, object], cwd: Path, tmpdir: Path, rol: object,
+               prompt: str, contexto: Mapping[str, object]) -> ResultadoMotor:
         guard = BudgetGuard(cap)
         proceso = None
         probe = None
+        respuesta_cruda = ""
         try:
-            proceso = self._process_factory()
+            proceso = self._arrancar(tmpdir)
             probe = self._probe_factory(proceso)
             thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy)
             fase = str(contexto.get("fase") or "completa")
@@ -232,7 +312,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             salida = probe.execute_bounded_turn(thread_id, prompt_codex, guard,
                                                 sandbox_policy=policy, cwd=str(cwd),
                                                 output_schema=output_schema_for(fase))
-            if not salida["output"].strip():
+            respuesta_cruda = salida["output"]
+            if not respuesta_cruda.strip():
                 raise GuardError("Codex completó el turno sin salida de agente")
             data = validar_y_guardar_salida(salida["output"], fase, ruta_resultado)
             uso = {"rol": rol, "thread_id": thread_id, "turn_id": salida["turn_id"],
@@ -250,7 +331,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
         except Exception as exc:
             coste = float(guard.cost) if guard.latest is not None and math.isfinite(float(guard.cost)) else None
             uso = {"rol": rol, "contadores": asdict(guard.latest)} if guard.latest is not None else None
-            return ResultadoMotor(1, "error", coste, uso, {}, str(exc),
+            # Aparte de `result`: así su texto no se confunde con un error de red de la API
+            rechazada = {"respuesta_rechazada": respuesta_cruda} if respuesta_cruda else {}
+            return ResultadoMotor(1, "error", coste, uso, rechazada, str(exc),
                                   {"modelo": "codex", "returncode": 1})
         finally:
             if probe is not None:

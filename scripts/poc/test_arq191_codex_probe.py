@@ -49,7 +49,7 @@ class FakeStdin:
                                      "result": {"thread": {"id": "thread-test"}}})
         elif req["method"] == "config/read":
             self.process.stdout.add({"jsonrpc": "2.0", "id": req["id"],
-                                     "result": {"config": {"model_context_window": 20_000},
+                                     "result": {"config": {"model_context_window": 128_000},
                                                 "origins": {}}})
         else:
             raise AssertionError(f"unexpected RPC method: {req['method']}")
@@ -85,8 +85,8 @@ def test_fake_server_reads_effective_context_then_registers_thread_without_turn(
     assert sent[3]["params"]["cwd"] == str(tmp_path.resolve())
     assert result["thread_id"] == "thread-test"
     assert result["cwd"] == str(tmp_path.resolve())
-    assert result["context_window_requested"] == 20_000
-    assert result["effective_context_window"] == 20_000
+    assert result["context_window_requested"] == 128_000
+    assert result["effective_context_window"] == 128_000
     assert result["turn_started"] is False
     assert [n["method"] for n in result["notifications"]] == ["server/ready", "thread/started"]
     assert result["notifications"][0]["params"]["channel"] == "stdout"
@@ -94,7 +94,7 @@ def test_fake_server_reads_effective_context_then_registers_thread_without_turn(
     assert proc.stdin.closed and proc.waited
 
 
-@pytest.mark.parametrize("config_value", [None, 0, 19_999, "20000", True, 20_000.0])
+@pytest.mark.parametrize("config_value", [None, 0, 127_999, "128000", True, 128_000.0])
 def test_wrong_or_missing_effective_context_fails_closed_before_thread(config_value, tmp_path):
     class WrongContextProcess(FakeProcess):
         def __init__(self):
@@ -154,7 +154,7 @@ def test_probe_rejects_missing_thread_id():
                     self.stdout.add({"jsonrpc": "2.0", "id": req["id"], "result": {}})
                 elif req["method"] == "config/read":
                     self.stdout.add({"jsonrpc": "2.0", "id": req["id"],
-                                     "result": {"config": {"model_context_window": 20_000},
+                                     "result": {"config": {"model_context_window": 128_000},
                                                 "origins": {}}})
                 elif req["method"] == "thread/start":
                     self.stdout.add({"jsonrpc": "2.0", "id": req["id"], "result": {"thread": {}}})
