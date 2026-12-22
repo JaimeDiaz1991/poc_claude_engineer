@@ -66,7 +66,7 @@ header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wr
 .ocultar:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
 h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
 .mut{color:var(--mut)}
-#atencion,#cola{margin-bottom:10px}#atencion h2,#cola h2{margin:0 0 6px;font-size:15px}#atencion h3{margin:6px 0 2px;font-size:13px}
+#atencion,#cola,#flujo{margin-bottom:10px}#flujo h2{margin:0 0 6px;font-size:15px}#flujo ul{margin:0;padding-left:18px}#atencion h2,#cola h2{margin:0 0 6px;font-size:15px}#atencion h3{margin:6px 0 2px;font-size:13px}
 #atencion ul,#cola ul{margin:0;padding-left:18px}#atencion button{font:inherit;font-size:12px;padding:2px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 .t i.propuesta{border:1px dashed currentColor;font-style:italic;background:transparent}
 @media(max-width:800px){#board{grid-template-columns:1fr 1fr}#info{grid-template-columns:1fr}}
@@ -149,6 +149,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 @media(max-width:1050px){.saco-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:650px){.saco-grid{grid-template-columns:1fr}}
 #franjas label{display:inline-block;margin:2px 12px 2px 0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 </style>
 </head>
 <body>
@@ -219,6 +220,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
+<section id="flujo" class="panel" aria-labelledby="h-flujo"></section>
 <section id="actividad" class="panel" aria-labelledby="h-actividad">
  <h2 id="h-actividad">Ticket activo</h2>
  <strong id="ticket" role="status">Conectando…</strong>
@@ -358,6 +360,15 @@ function incidencia(x){
  return `<li><b>${esc(x.clave)}</b> <span aria-hidden="true">${icono}</span> <strong>${tipo}</strong> · ${gravedad}
   <span class="mut">· ${esc(antig(x.desde)||"Antigüedad desconocida")}</span><br>${esc(motivo||"Motivo no disponible")}</li>`;
 }
+const ESPERAS={checks:"los checks",revision:"la revisión",fusion:"la fusión",publicacion:"la publicación",limite:"el reinicio del límite de uso",persona:"a una persona"},
+ REVISIONES={pendiente:"pendiente",cambios_pedidos:"cambios pedidos",aprobada:"aprobada"},
+ NIVELES={verde:["🟢","a tiempo"],ambar:["🟡","lleva rato"],rojo:["🔴","atascado"]};
+function duracion(s){const m=Math.floor(s/60);return m<60?m+" min":Math.floor(m/60)+" h "+m%60+" min"}
+function filaFlujo(f){const n=NIVELES[f.nivel];
+ if(!f.fase)return `<li><b>${esc(f.clave)}</b> <span class="mut">sin datos</span></li>`;
+ return `<li><b>${esc(f.clave)}</b> ${n?`<span role="img" aria-label="${n[1]}" title="${n[1]}">${n[0]}</span> `:""}${esc(f.fase.replace("_"," "))} · ${f.segundos==null?"sin datos":duracion(f.segundos)}`+
+  (f.espera?` · esperando ${ESPERAS[f.espera]}`:"")+(f.revision?` · revisión ${REVISIONES[f.revision]}${f.vuelta?` (vuelta ${f.vuelta} de ${f.vueltas_max})`:""}`:"")+
+  (f.pr_url?` · <a href="${esc(f.pr_url)}" target="_blank" rel="noopener">PR<span class="sr"> de ${esc(f.clave)}</span></a>`:"")+`</li>`}
 function paneles(){
  const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
  // Lo que ya está en Atención no se repite como «en espera»
@@ -375,7 +386,16 @@ function paneles(){
   `<p>Siguiente: <strong style="font-size:1.25em">${esc(c.siguiente||"ninguno elegible")}</strong></p>`+
   lista("esperas","Tickets en espera",enEspera.map(x=>`<li><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+
   `<p class="mut" style="margin:0;font-size:12px">${esc(c.motivo||"Previsión con los datos actuales. Puede cambiar antes de la siguiente pasada.")}</p>`;
- document.title=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";
+}
+// Aparte de la huella de cargar(): el reloj y el semáforo cambian solos. Solo toca el DOM si cambia lo visible.
+let htmlFlujo="";
+function pintarFlujo(){
+ const flujo=S.flujo||[],total=(S.atencion||{}).total,activo=flujo.find(f=>f.clave===S.despachador.ticket&&f.fase),
+  html=`<h2 id="h-flujo">Flujo de cada ticket</h2>`+(flujo.length?`<ul>${flujo.map(filaFlujo).join("")}</ul>`:`<p class="mut">Sin tickets en marcha.</p>`);
+ if(html!==htmlFlujo){const panel=$("flujo"),foco=panel.contains(document.activeElement)&&document.activeElement.getAttribute("href");
+  panel.innerHTML=htmlFlujo=html;
+  if(foco)[...panel.querySelectorAll("a")].find(x=>x.getAttribute("href")===foco)?.focus()}
+ document.title=(total?`(${total}) ⚠ Oficina`:"Oficina")+(activo?` · ${activo.clave} ${activo.fase.replace("_"," ")}${activo.espera?" ⏳":""}`:"");
 }
 $("atencion").addEventListener("click",async e=>{const b=e.target.closest("button[data-clave]");if(!b)return;b.disabled=true;
  try{const r=await fetch("/talla",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({clave:b.dataset.clave,talla:b.dataset.talla})});
@@ -510,7 +530,7 @@ async function cargar(){if(document.hidden)return; // en segundo plano no se con
   if(!respuesta.ok)throw new Error("Servicio no disponible");
   S=await respuesta.json();
   const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
-  if(h!==huella){huella=h;pintar();anunciar()}tick();$("desconexion").hidden=true}
+  if(h!==huella){huella=h;pintar();anunciar()}pintarFlujo();tick();$("desconexion").hidden=true}
  catch(e){huella="";$("desconexion").hidden=false;$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
  const b=$("reiniciar");b.disabled=true;b.textContent="Reiniciando…";

@@ -18,6 +18,10 @@ Los textos se truncan; no se guardan secretos ni salidas crudas.
 
 - `python3 scripts/traza.py ver CLAVE-N [--json]` (código 1 si no existe) y `python3 scripts/traza.py listar`.
 - Oficina: `GET /traza/CLAVE-N.json` y el campo `etapa` del ticket en curso en `/estado.json`.
+- Oficina: el campo `flujo` de `/estado.json` (ARQ-150) da, por cada ticket en curso o en
+  revisión (sin traza legible, con `fase` nula), `clave`, `fase`, `segundos` en la fase, `nivel` (verde; ámbar desde 30 min;
+  rojo desde 60), `espera` (`checks`, `revision`, `fusion`, `publicacion`, `limite` si hay límite de uso y
+  falta trabajo del agente, `persona` si está bloqueado), `pr_url`, `revision`, `vuelta` (nº de reviews con cambios pedidos) y `vueltas_max`. Se ve en el panel «Flujo de cada ticket».
 - El comentario final de Jira incluye la línea `Traza: python3 scripts/traza.py ver CLAVE-N`.
 
 ## Reanudación

@@ -1298,3 +1298,70 @@ def test_claves_con_pr_abierta_sin_gh_devuelve_none(monkeypatch):
     monkeypatch.setattr(oficina, "_repos_proyectos", lambda: ["/r/arq", "/r/bolo"])
     monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", "x"))
     assert oficina.claves_con_pr_abierta(ahora=1000.0) is None
+
+
+def test_flujo_tickets(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(oficina.motor_cola, "LOGS", tmp_path)
+    monkeypatch.setattr(oficina.motor_cola, "PROYECTOS", {"ARQ": object()})
+    url = "https://github.com/x/y/pull/1"
+    trazas = tmp_path / "trazas"
+    trazas.mkdir()
+    for clave, etapa in (("ARQ-1", "construyendo"), ("ARQ-2", "en_pr")):
+        (trazas / f"{clave}.json").write_text(json.dumps({
+            "etapa": etapa, "historial": [{"etapa": etapa, "ts": "2026-01-01T10:00:00"}],
+            "pr_url": url if etapa == "en_pr" else None, "spec": "a@b.c"}))
+    (trazas / "ARQ-3.json").write_text("{roto")
+    tickets = [{"clave": f"ARQ-{n}", "estado": "en_curso"} for n in (1, 2, 3, 4)]
+    tickets.append({"clave": "ARQ-5", "estado": "por_hacer"})
+    pr = {"url": url, "reviewDecision": "CHANGES_REQUESTED", "reviews": [{"state": "CHANGES_REQUESTED"}]}
+    filas = oficina.flujo_tickets(tickets, dt.datetime(2026, 1, 1, 10, 45), lambda p: [pr])
+    uno, dos, tres, cuatro = filas
+    assert (uno["fase"], uno["segundos"], uno["espera"], uno["nivel"]) == ("construyendo", 2700, None, "ambar")
+    assert (dos["espera"], dos["revision"], dos["vuelta"], dos["pr_url"]) == ("revision", "cambios_pedidos", 1, url)
+    assert tres["fase"] is None and cuatro["fase"] is None
+    assert "a@b.c" not in json.dumps(filas)
+    assert (dos["vueltas_max"], dos["vuelta"]) == (2, 1)
+
+
+@pytest.mark.parametrize("estado, trabajando, espera", [
+    ("en_curso", None, "limite"),
+    ("en_curso", "ARQ-1", None),
+    ("revision", None, None),
+])
+def test_flujo_con_limite_de_uso(tmp_path, monkeypatch, estado, trabajando, espera):
+    monkeypatch.setattr(oficina.motor_cola, "LOGS", tmp_path)
+    (tmp_path / "trazas").mkdir()
+    (tmp_path / "trazas" / "ARQ-1.json").write_text(
+        '{"etapa": "construyendo", "historial": [{"etapa": "construyendo", "ts": "2026-01-01T10:00:00"}]}')
+    filas = oficina.flujo_tickets([{"clave": "ARQ-1", "estado": estado}], dt.datetime(2026, 1, 1, 10, 5),
+                                  limite={"tipo": "5h"}, trabajando=trabajando)
+    assert filas[0]["espera"] == espera
+
+
+@pytest.mark.parametrize("etapa, pr, extra, espera, nivel", [
+    ("en_pr", {"statusCheckRollup": []}, {}, "checks", "verde"),
+    ("en_pr", {"statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}, {}, "fusion", "verde"),
+    ("en_pr", "fusionada", {}, "publicacion", "verde"),
+    ("en_pr", "fusionada", {"bloqueado": True}, "persona", "verde"),
+    ("construyendo", None, {"bloqueado": True, "limite": True}, "persona", "verde"),
+    ("en_pr", None, {"limite": True}, None, "verde"),
+    ("construyendo", None, {"minutos": 60}, None, "rojo"),
+    ("desplegado", None, {"minutos": 60}, None, None),
+])
+def test_flujo_esperas(tmp_path, monkeypatch, etapa, pr, extra, espera, nivel):
+    import json
+
+    monkeypatch.setattr(oficina.motor_cola, "LOGS", tmp_path)
+    monkeypatch.setattr(oficina.motor_cola, "PROYECTOS", {"ARQ": object()})
+    url = "https://github.com/x/y/pull/1"
+    (tmp_path / "trazas").mkdir()
+    (tmp_path / "trazas" / "ARQ-1.json").write_text(json.dumps(
+        {"etapa": etapa, "historial": [{"etapa": etapa, "ts": "2026-01-01T10:00:00"}], "pr_url": url}))
+    prs = None if pr is None else [] if pr == "fusionada" else [{"url": url, **pr}]
+    ticket = {"clave": "ARQ-1", "estado": "en_curso", "bloqueado": extra.get("bloqueado", False)}
+    fila, = oficina.flujo_tickets(
+        [ticket], dt.datetime(2026, 1, 1, 10) + dt.timedelta(minutes=extra.get("minutos", 5)), lambda p: prs,
+        limite={"tipo": "5h"} if extra.get("limite") else None)
+    assert (fila["espera"], fila["nivel"]) == (espera, nivel)

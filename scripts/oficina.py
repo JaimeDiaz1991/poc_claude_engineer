@@ -604,18 +604,124 @@ def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
     if pr is None:
         return {**base, "estado": "sin_pr"}
     base["url"] = pr.get("url") or ""
+    return {**base, "estado": _estado_tests(pr)}
+
+
+def _estado_tests(pr: dict) -> str:
+    """verde|rojo|pendiente según el check `tests` de una PR de `gh pr list`."""
     checks = [c for c in (pr.get("statusCheckRollup") or []) if isinstance(c, dict) and c.get("name") == "tests"]
     if not checks:
-        return {**base, "estado": "pendiente"}
+        return "pendiente"
     c = checks[-1]
     if c.get("status") not in (None, "COMPLETED"):
-        return {**base, "estado": "pendiente"}
+        return "pendiente"
     concl = str(c.get("conclusion") or c.get("state") or "").upper()
     if concl in ("SUCCESS", "NEUTRAL", "SKIPPED"):
-        return {**base, "estado": "verde"}
+        return "verde"
     if concl in ("FAILURE", "TIMED_OUT", "CANCELLED", "ERROR", "STARTUP_FAILURE", "ACTION_REQUIRED"):
-        return {**base, "estado": "rojo"}
-    return {**base, "estado": "pendiente"}
+        return "rojo"
+    return "pendiente"
+
+
+# ARQ-150: minutos en una fase a partir de los que el semáforo pasa a ámbar y a rojo
+UMBRAL_AMBAR, UMBRAL_ROJO = 30, 60
+_cache_flujo_prs: dict = {}
+
+
+def _prs_de_flujo(proyecto) -> Optional[list]:
+    """PR abiertas del repo con checks y reviews (solo lectura, caché 30 s); None si gh falla."""
+    clave = str(proyecto.repo)
+    t, valor = _cache_flujo_prs.get(clave, (0.0, None))
+    if time.time() - t <= 30:
+        return valor
+    try:
+        codigo, salida, _ = motor_cola.sh_resultado(
+            "gh", "pr", "list", "--state", "open", "--limit", "50", "--json",
+            "headRefName,url,statusCheckRollup,reviewDecision,reviews", cwd=proyecto.repo, timeout=8)
+        valor = json.loads(salida or "[]") if codigo == 0 else None
+    except Exception:  # noqa: BLE001
+        valor = None
+    valor = valor if isinstance(valor, list) else None
+    _cache_flujo_prs[clave] = (time.time(), valor)
+    return valor
+
+
+def _flujo_ticket(t: dict, ahora: dt.datetime, prs_de) -> dict:
+    clave = t["clave"]
+    f = {"clave": clave, "fase": None, "segundos": None, "nivel": None, "espera": None,
+         "pr_url": None, "revision": None, "vuelta": 0,
+         "vueltas_max": motor_cola.VUELTAS_REVISOR}
+    try:
+        traza = traza_ticket.cargar(motor_cola.LOGS, clave)
+    except Exception:  # noqa: BLE001
+        return f
+    if traza is None:
+        return f
+    f["fase"] = traza["etapa"]
+    try:
+        desde = dt.datetime.fromisoformat(traza["historial"][-1]["ts"])
+        f["segundos"] = max(0, int((ahora - desde).total_seconds()))
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    if f["segundos"] is not None and f["fase"] != "desplegado":
+        minutos = f["segundos"] / 60
+        f["nivel"] = "rojo" if minutos >= UMBRAL_ROJO else "ambar" if minutos >= UMBRAL_AMBAR else "verde"
+    url = str(traza.get("pr_url") or "")
+    if url.startswith("https://github.com/"):
+        f["pr_url"] = url
+    if f["fase"] != "en_pr" or not f["pr_url"]:
+        return f
+    proyecto = motor_cola.PROYECTOS.get(clave.rsplit("-", 1)[0])
+    prs = prs_de(proyecto) if proyecto else None
+    if prs is None:
+        return f
+    pr = next((p for p in prs if isinstance(p, dict) and p.get("url") == url), None)
+    if pr is None:  # ya no está abierta: el despachador publica si el ticket sigue en curso
+        f["espera"] = "publicacion" if t["estado"] == "en_curso" else None
+        return f
+    decision = pr.get("reviewDecision")
+    pedidos = sum(1 for r in pr.get("reviews") or []
+                  if isinstance(r, dict) and r.get("state") == "CHANGES_REQUESTED")
+    f["vuelta"] = min(pedidos, f["vueltas_max"])
+    f["revision"] = {"CHANGES_REQUESTED": "cambios_pedidos", "APPROVED": "aprobada"}.get(decision, "pendiente")
+    checks = _estado_tests(pr)
+    if decision == "CHANGES_REQUESTED":
+        f["espera"] = "revision"
+    elif checks != "verde":
+        f["espera"] = "checks"
+    elif decision == "REVIEW_REQUIRED" or t["estado"] == "revision":
+        f["espera"] = "revision"
+    else:
+        f["espera"] = "fusion"
+    return f
+
+
+def _espera_limite(f: dict, estado_ticket: str) -> dict:
+    """Con límite de uso, lo que depende del agente (trabajar o corregir) espera al reinicio."""
+    corrige = f["espera"] == "revision" and f["revision"] == "cambios_pedidos"
+    sin_datos_pr = f["fase"] == "en_pr" and f["revision"] is None  # gh caído: no consta qué falta
+    if estado_ticket == "en_curso" and f["fase"] not in (None, "desplegado") and not sin_datos_pr and (f["espera"] is None or corrige):
+        f["espera"] = "limite"
+    return f
+
+
+def flujo_tickets(tickets: list[dict], ahora: dt.datetime, prs_de=None, limite: Optional[dict] = None,
+                  trabajando: Optional[str] = None) -> list[dict]:
+    """ARQ-150: fase, tiempo en ella, espera, PR y revisión de cada ticket en curso o en revisión.
+    Los de «por hacer» se omiten: su traza es de un intento anterior."""
+    prs_de = prs_de or _prs_de_flujo
+    filas = []
+    for t in tickets:
+        if t["estado"] not in ("en_curso", "revision"):
+            continue
+        f = _flujo_ticket(t, ahora, prs_de)
+        # el ticket con un agente en marcha no espera, aunque quede un límite anotado
+        if t.get("bloqueado") and f["fase"] not in (None, "desplegado"):
+            f["espera"] = "persona"  # el despachador no lo reanuda solo
+        elif limite and t["clave"] != trabajando:
+            f = _espera_limite(f, t["estado"])
+        filas.append(f)
+    return filas
 
 
 _cache_pr: dict = {"t": 0.0, "ticket": None, "valor": None}
@@ -658,6 +764,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     registros_consumo = metricas_factoria.leer_registros(CONSUMO)
     diagnostico_codex = diagnostico_codex_cacheado()
     codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
+    limite = leer_limite()
     return {
         "ahora": ahora.isoformat(timespec="seconds"),
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
@@ -676,10 +783,12 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
         "atencion": atencion(tickets, claves_con_pr_abierta()),
         "cuota": leer_cuota(),
-        "limite": leer_limite(),
+        "limite": limite,
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
+        "flujo": flujo_tickets(tickets, ahora, limite=limite,
+                               trabajando=d["ticket"] if d["modo"] == "trabajando" else None),
         "semaforo": _semaforo_cacheado(d["ticket"]) if d["modo"] == "trabajando" else None,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
