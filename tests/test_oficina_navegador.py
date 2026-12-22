@@ -97,7 +97,9 @@ def _estado(modo: str) -> dict:
     return {
         "despachador": {"modo": modo, "ticket": "ARQ-1" if trabaja else "", "motivo": "", "intervalo": 600,
                         "siguiente": (ahora + dt.timedelta(minutes=8)).isoformat(),
-                        "ultima_pasada": ahora.isoformat(), "motor": "claude", "nitro": False},
+                        "ultima_pasada": ahora.isoformat(), "motor": "claude", "nitro": False,
+                        "ritmo": {"intervalo_minutos": 10, "descanso_minutos": 30},
+                        "franjas": {"permitidas": [{"dias": ["lun"], "desde": "08:00", "hasta": "24:00"}]}},
         "tickets": [{"clave": "ARQ-1", "resumen": "Ticket <de> ejemplo", "talla": "S",
                      "estado": "en_curso" if trabaja else "por_hacer"}],
         "eventos": [{"ts": ahora.isoformat(), "msg": "evento de ejemplo"}],
@@ -122,7 +124,7 @@ def oficina_en_marcha(monkeypatch):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"aviso": "Despertar simulado"}')
+            self.wfile.write(b'{"aviso": "Despertar simulado", "resumen": [], "vigencia": []}')
 
     servidor = ThreadingHTTPServer(("127.0.0.1", 0), Simulada)
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
@@ -149,6 +151,13 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         navegador.js("document.getElementById('despertar').click()")
         navegador.espera("document.getElementById('estado').textContent === 'Despertar simulado'")
         assert escena["posts"] == [("/despertar", "1")]
+
+        # el ritmo lee las franjas pintadas: añadir una y pedir la vista previa envía el cambio
+        navegador.js("document.getElementById('franja-mas').click()")
+        assert navegador.js("leerRitmo().permitidas.length") == 2
+        navegador.js("document.getElementById('ritmo-previa').click()")
+        navegador.espera("!document.getElementById('franja-guardar').disabled")
+        assert escena["posts"][-1] == ("/ritmo/previa", "1")
         assert not navegador.errores
 
         escena["caida"] = True

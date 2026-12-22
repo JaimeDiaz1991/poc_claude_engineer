@@ -6,6 +6,7 @@ let ritmoBase=null,ritmoSucio=false,ritmoPrevio="";
 function pintarFranjas(p,a){if(!p||!a||ritmoSucio||$("franjas").contains(document.activeElement))return;
  for(const [id,[k,ops]] of Object.entries(RITMO))$(id).innerHTML=[...new Set([...ops,a[k]])].sort((x,y)=>x-y).map(n=>`<option value="${esc(n)}"${n===a[k]?" selected":""}>${esc(n)} min</option>`).join("");
  $("franjas-filas").innerHTML=(p.permitidas||[]).map(filaFranja).join("");ritmoBase=leerRitmo()}
+function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
 function leerRitmo(){return {intervalo_minutos:+$("ritmo-intervalo").value,descanso_minutos:+$("ritmo-descanso").value,permitidas:leerFranjas()}}
 function cambiosRitmo(){const a=leerRitmo();return JSON.stringify(Object.fromEntries(Object.entries(a).filter(([k,v])=>!ritmoBase||JSON.stringify(v)!==JSON.stringify(ritmoBase[k]))))}
 function ritmoCambiado(){ritmoSucio=true;ritmoPrevio="";$("franja-guardar").disabled=true;$("franjas-aviso").textContent="Cambios sin guardar: pide la vista previa."}
