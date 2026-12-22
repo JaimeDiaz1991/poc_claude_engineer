@@ -26,6 +26,7 @@ import fcntl
 import html
 import hashlib
 import json
+import math
 import os
 import plistlib
 import re
@@ -47,6 +48,7 @@ import metricas_factoria  # noqa: E402
 import informe_consumo  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
+import traspasos  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
@@ -126,10 +128,20 @@ def estado_despachador(eventos: list[dict]) -> dict:
         msg = e["msg"]
         if msg.startswith("Lanzando "):
             m = re.search(r"worktrees/(?:\S*/)?([A-Z][A-Z0-9]+-\d+)(?=\s|$)", msg)
-            activo = {"clave": m.group(1), "desde": e["ts"], "fase": fase_de_linea(msg, m.group(1))} if m else None
+            previo, activo = activo, None
+            if m:  # ARQ-281: el inicio y las correcciones son del viaje, no del último lanzamiento
+                mismo = previo if previo and previo["clave"] == m.group(1) else None
+                activo = {"clave": m.group(1), "desde": e["ts"], "fase": fase_de_linea(msg, m.group(1)),
+                          "inicio": mismo["inicio"] if mismo else e["ts"],
+                          "correcciones": (mismo["correcciones"] if mismo else 0)
+                          + msg.startswith("Lanzando corrección"), "gastando": True}
         elif activo and (msg.startswith(f"HECHO {activo['clave']}") or msg.startswith(f"BLOQUEADO {activo['clave']}")):
             activo = None
         elif activo:
+            if msg.startswith(f"Validando {activo['clave']} "):  # otro agente, aunque la fase siga en ci
+                activo["gastando"] = True
+            elif fase_de_linea(msg, activo["clave"]) in ("ci", "deploy"):
+                activo["gastando"] = False
             activo["fase"] = fase_de_linea(msg, activo["clave"]) or activo["fase"]
     ultimo = eventos[-1] if eventos else None
     res = {"modo": "desconocido", "motivo": "", "ticket": None, "fase": None, "ultimo_ts": None}
@@ -137,7 +149,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
         return res
     res["ultimo_ts"] = ultimo["ts"]
     if activo and (ultimo["ts"] - activo["desde"]).total_seconds() < 3600 + INTERVALO:
-        res.update(modo="trabajando", ticket=activo["clave"], fase=activo["fase"], motivo="Agente trabajando en el ticket")
+        res.update(modo="trabajando", ticket=activo["clave"], fase=activo["fase"], motivo="Agente trabajando en el ticket",
+                   inicio=activo["inicio"], correcciones=activo["correcciones"], gastando=activo["gastando"])
         return res
     # Último mensaje de «pasada» (ignora las líneas «Salto …», que son ruido de cada pasada).
     for e in reversed(eventos):
@@ -609,6 +622,154 @@ def _etapa_traza(ticket: Optional[str]) -> Optional[str]:
         return None
 
 
+RE_VERSION = re.compile(r"^v\d+\.\d+\.\d+$")
+
+
+def _numero(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+
+def leer_consumo_seguro(ruta: Path) -> tuple[list[dict], bool]:
+    """ARQ-281: (registros válidos, íntegro). No íntegro si falta el fichero o alguna línea está dañada."""
+    def finito(texto: str) -> float:
+        valor = float(texto)
+        if not math.isfinite(valor):
+            raise ValueError("número no finito")
+        return valor
+
+    try:
+        lineas = Path(ruta).read_bytes().split(b"\n")
+    except OSError:
+        return [], False
+    registros, integro = [], True
+    for linea in lineas:
+        if not linea.strip():
+            continue
+        try:
+            r = json.loads(linea.decode("utf-8"), parse_float=finito, parse_constant=finito)
+            if not isinstance(r, dict) or (r.get("coste") is not None and not _numero(r["coste"])):
+                raise ValueError("registro inesperado")
+        except (ValueError, RecursionError):
+            integro = False
+            continue
+        registros.append(r)
+    return registros, integro
+
+
+def _fecha(v) -> Optional[dt.datetime]:
+    try:
+        f = dt.datetime.fromisoformat(v)
+        return f.astimezone().replace(tzinfo=None) if f.tzinfo else f
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _fase_checkpoint(clave: str, inicio: Optional[dt.datetime]) -> Optional[str]:
+    """Fase confirmada de la ejecución vigente: la incompleta o, si ya se completó, la de esta pasada."""
+    almacen = traspasos.AlmacenEjecuciones(motor_cola.LOGS)
+
+    def registro(execution_id) -> dict:
+        r = json.loads((almacen.ruta(clave, execution_id) / "estado.json").read_text(encoding="utf-8"))
+        if r.get("ticket") != clave or r.get("execution_id") != execution_id or r.get("phase") not in traspasos.FASES:
+            raise ValueError("registro de otra ejecución")
+        return r
+
+    try:
+        puntero = almacen.raiz / clave / "incompleta.json"
+        if puntero.exists():
+            return registro(json.loads(puntero.read_text(encoding="utf-8"))["execution_id"])["phase"]
+        completadas = []
+        for archivo in (almacen.raiz / clave).glob("*/estado.json"):
+            try:
+                r = registro(archivo.parent.name)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+            fecha = _fecha(r.get("updated_at"))
+            if r["phase"] == "completada" and inicio and fecha and fecha >= inicio:
+                completadas.append(fecha)
+        return "completada" if completadas else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _etapas_traza(traza) -> list[dict]:
+    """Solo etapa conocida y hora válida: la traza guarda además textos que no se publican."""
+    try:
+        pares = [(h["etapa"], _fecha(h["ts"])) for h in traza["historial"]]
+        return [{"etapa": e, "ts": f.isoformat(timespec="seconds")} for e, f in pares
+                if e in traza_ticket.ETAPAS and f]
+    except (KeyError, TypeError):
+        return []
+
+
+def _traza_segura(clave: str) -> Optional[dict]:
+    try:
+        traza = traza_ticket.cargar(motor_cola.LOGS, clave)
+        return traza if traza and traza.get("ticket") == clave else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ultimo_publicado() -> Optional[dict]:
+    publicados = []
+    for archivo in (Path(motor_cola.LOGS) / "trazas").glob("*.json"):
+        traza = _traza_segura(archivo.stem)
+        if traza and traza["etapa"] == "desplegado":
+            etapas = _etapas_traza(traza)
+            if etapas and etapas[-1]["etapa"] == "desplegado":
+                publicados.append((etapas[-1]["ts"], archivo.stem, traza, etapas))
+    return max(publicados, key=lambda p: p[:2], default=None)
+
+
+def viaje(d: dict, tickets: list[dict], registros: list[dict], integro: bool) -> Optional[dict]:
+    """ARQ-281: viaje del ticket en curso o, si no hay, el último publicado. Lo desconocido es None."""
+    en_curso = d["modo"] == "trabajando"
+    if en_curso:
+        clave, traza = d["ticket"], _traza_segura(d["ticket"])
+        if traza and traza["etapa"] == "desplegado":  # de un viaje anterior
+            traza = None
+        etapas = _etapas_traza(traza) if traza else []
+        inicio = d.get("inicio")
+    else:
+        ultimo = _ultimo_publicado()
+        if not ultimo:
+            return None
+        _, clave, traza, etapas = ultimo
+        inicio = _fecha(etapas[0]["ts"])
+    propios = [r for r in registros if r.get("clave") == clave]
+    fiable = integro and bool(propios) and all(
+        _numero(r.get("coste")) and r.get("coste_verificado") is not False for r in propios)
+    ficha = next((t for t in tickets if t.get("clave") == clave), None)
+    talla = motor_cola.talla_de(ficha.get("etiquetas") or []) if ficha else None
+    tope = talla.tope if talla else next(
+        (r["tope"] for r in reversed(propios) if _numero(r.get("tope"))), None)
+    version = str((traza or {}).get("despliegue") or "")
+    if en_curso:
+        correcciones = d.get("correcciones")
+    else:
+        correcciones = sum(r.get("fase") == "correccion" for r in propios) if integro and propios else None
+    return {
+        "clave": clave,
+        "en_curso": en_curso,
+        "fase": _fase_checkpoint(clave, inicio) if en_curso else None,
+        "inicio": inicio.isoformat(timespec="seconds") if inicio else None,
+        "fin": None if en_curso else etapas[-1]["ts"],
+        "etapas": etapas or None,
+        "coste": round(sum(r["coste"] for r in propios), 4) if fiable else None,
+        "tope": tope,
+        "sin_contar": en_curso and bool(d.get("gastando")),
+        "correcciones": correcciones,
+        "version": version if RE_VERSION.match(version) else None,
+    }
+
+
+def _viaje_seguro(*args) -> Optional[dict]:
+    try:
+        return viaje(*args)
+    except Exception:  # noqa: BLE001 - un registro raro no puede tumbar /estado.json
+        return None
+
+
 def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
     """ARQ-74: semáforo del check `tests` del PR abierto del ticket (solo lectura con gh).
 
@@ -684,7 +845,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     except ValueError:
         pausa = ""
     motor, ollama, nitro = leer_motor(), ollama_cacheado(), nitro_restante()
-    registros_consumo = metricas_factoria.leer_registros(CONSUMO)
+    registros_consumo, consumo_integro = leer_consumo_seguro(CONSUMO)
     diagnostico_codex = diagnostico_codex_cacheado()
     codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
     return {
@@ -700,7 +861,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(registros_consumo),
         "saco": desglose_saco(registros_consumo),
-        "sacos": sacos.sacos(metricas_factoria.leer_registros(CONSUMO)),
+        "sacos": sacos.sacos(registros_consumo),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
         "atencion": atencion(tickets, claves_con_pr_abierta()),
@@ -709,6 +870,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
+        "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
         "semaforo": _semaforo_cacheado(d["ticket"]) if d["modo"] == "trabajando" else None,
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
