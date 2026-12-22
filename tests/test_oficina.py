@@ -1326,7 +1326,7 @@ def test_fase_del_ticket_activo_sigue_el_log():
 def test_la_pagina_define_las_funciones_leer_y_pintar_que_llama():
     """ARQ-285: ARQ-197 borró leerFranjas() pero leerRitmo() la seguía llamando; pintar() fallaba
     y la página mostraba «sin conexión» aunque /estado.json respondía."""
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     llamadas = set(re.findall(r"\b((?:leer|pintar)[A-Z]\w*)\(", html))
     definidas = set(re.findall(r"function\s+((?:leer|pintar)[A-Z]\w*)\s*\(", html))
     definidas |= set(re.findall(r"\b(?:const|let|var)\s+((?:leer|pintar)[A-Z]\w*)\s*=", html))
