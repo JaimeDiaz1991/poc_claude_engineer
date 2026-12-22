@@ -35,7 +35,8 @@ def servidor():
 def _post(puerto, ruta, cuerpo, cabeceras=None):
     c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=5)
     c.request("POST", ruta, body=cuerpo, headers={"X-Oficina": "1"} if cabeceras is None else cabeceras)
-    return c.getresponse().status, b""
+    r = c.getresponse()
+    return r.status, r.read()
 
 
 def test_extra_sube_el_dia_y_caduca_sin_tocar_5h_ni_semana():
@@ -84,6 +85,8 @@ def test_post_presupuesto_solo_local(servidor):
     assert not d.PRESUPUESTO_EXTRA.exists()
     assert _post(servidor, "/presupuesto", '{"extra": -1}')[0] == 400
     assert _post(servidor, "/presupuesto", cuerpo)[0] == 200
+    estado, respuesta = _post(servidor, "/presupuesto", '{"extra": 4}')
+    assert estado == 400 and "máximo de 6 $eq" in json.loads(respuesta)["error"]
 
 
 def test_la_linea_de_la_oficina_no_cuenta_como_pasada():

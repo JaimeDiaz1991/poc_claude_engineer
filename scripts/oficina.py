@@ -1297,6 +1297,10 @@ def presupuesto_hoy(ahora: dt.datetime) -> dict:
     return res
 
 
+class SobreMaximo(ValueError):
+    """El extra pedido (solo o acumulado) pasa del máximo diario; el texto se enseña en el panel."""
+
+
 def cambiar_presupuesto(datos: dict, quien: str, ahora: Optional[dt.datetime] = None) -> dict:
     """ARQ-68. {"extra": n} suma n $eq al tope de hoy; {"quitar": true} lo retira. Gasta dinero real:
     cualquier otra cosa, o pasar de EXTRA_MAXIMO acumulado, es ValueError y no escribe nada."""
@@ -1308,11 +1312,13 @@ def cambiar_presupuesto(datos: dict, quien: str, ahora: Optional[dt.datetime] = 
         total, accion = 0.0, "quitado el presupuesto extra de hoy"
     else:
         extra = datos.get("extra")
-        if type(extra) not in (int, float) or not 0 < extra <= motor_cola.EXTRA_MAXIMO:
+        if type(extra) not in (int, float) or not extra > 0:
             raise ValueError
-        total = motor_cola.leer_extra(ahora) + extra
-        if total > motor_cola.EXTRA_MAXIMO:
-            raise ValueError
+        previo = motor_cola.leer_extra(ahora)
+        if extra > motor_cola.EXTRA_MAXIMO - previo:
+            raise SobreMaximo(f"Supera el máximo de {motor_cola.EXTRA_MAXIMO:g} $eq extra por día "
+                              f"(ya concedido hoy: {previo:g} $eq)")
+        total = previo + extra
         motor_cola.PRESUPUESTO_EXTRA.parent.mkdir(parents=True, exist_ok=True)
         temporal = motor_cola.PRESUPUESTO_EXTRA.with_suffix(".tmp")
         temporal.write_text(json.dumps({"fecha": ahora.date().isoformat(), "extra": total}))
@@ -1526,12 +1532,14 @@ class Manejador(BaseHTTPRequestHandler):
             largo = int(self.headers.get("Content-Length", "0"))
             if not 0 < largo <= MAX_CUERPO:
                 raise ValueError
-            res = cambiar_presupuesto(json.loads(self.rfile.read(largo)), self.client_address[0])
+            estado, res = 200, cambiar_presupuesto(json.loads(self.rfile.read(largo)), self.client_address[0])
+        except SobreMaximo as e:
+            estado, res = 400, {"error": str(e)}
         except ValueError:
             self.send_error(400)
             return
         cuerpo = json.dumps(res).encode()
-        self.send_response(200)
+        self.send_response(estado)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()

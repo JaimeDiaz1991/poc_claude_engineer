@@ -574,7 +574,7 @@ async function ajustarHoy(cuerpo){try{const r=await fetch("/hoy",{method:"POST",
  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el contador de hoy"}
  catch(e){$("estado").textContent="No se pudo cambiar el contador de hoy"}}
 async function cambiarPresupuesto(cuerpo){try{const r=await fetch("/presupuesto",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify(cuerpo)});
- if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el presupuesto"}
+ if(r.ok){huella="";await cargar();tick()}else{const e=await r.json().catch(()=>({}));$("estado").textContent=e.error||"No se pudo cambiar el presupuesto"}}
  catch(e){$("estado").textContent="No se pudo cambiar el presupuesto"}}
 $("meter").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
  if(b.id==="presu-subir"){const p=S.presupuesto_hoy;if(confirm(`¿Subir el tope de hoy de ${p.tope.toFixed(2)} a ${(p.tope+p.incremento).toFixed(2)} $eq? Es gasto real. Caduca a medianoche; los topes de 5 h y semana siguen frenando.`))cambiarPresupuesto({extra:p.incremento});return}
