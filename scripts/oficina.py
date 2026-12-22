@@ -6,7 +6,8 @@
 
 Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
 y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. En logs solo escribe ficheros
-señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`).
+señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`,
+`presupuesto-extra-hoy`).
 `POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
 `POST /nitro` con `{"activo": true|false}` (solo desde esta máquina) activa o desactiva el Modo Nitro
 (ARQ-113): con `logs/nitro` el despachador ignora el presupuesto de ritmo.
@@ -113,6 +114,7 @@ def estado_despachador(eventos: list[dict]) -> dict:
     motivo), ocioso (nada pendiente), ocupado (otra instancia) o desconocido.
     """
     activo = None
+    eventos = [e for e in eventos if not e["msg"].startswith("Oficina (")]  # no son pasadas
     for e in eventos:
         msg = e["msg"]
         if msg.startswith("Lanzando "):
@@ -688,6 +690,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
+        "presupuesto_hoy": presupuesto_hoy(ahora),
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(registros_consumo),
         "saco": desglose_saco(registros_consumo),
@@ -1282,6 +1285,45 @@ def cambiar_hoy(datos: dict, ahora: Optional[dt.datetime] = None,
     return {"hoy_desde": leer_hoy_desde(ruta_hoy), "sin_tope_diario": ruta_sin_tope.exists()}
 
 
+def presupuesto_hoy(ahora: dt.datetime) -> dict:
+    """ARQ-68: tope de hoy (None si no hay o no se puede calcular) y extra concedido."""
+    res = {"tope": None, "extra": motor_cola.leer_extra(ahora),
+           "incremento": motor_cola.EXTRA_INCREMENTO, "maximo": motor_cola.EXTRA_MAXIMO}
+    try:
+        p = motor_cola.con_ajustes_manuales(motor_cola.con_ventanas_reales(motor_cola.presupuesto_de_config(motor_cola.cargar_config()), ahora), ahora)
+        res["tope"] = motor_cola.tope_dia(motor_cola.leer_consumo(motor_cola.CONSUMO), ahora, p)
+    except Exception:  # el panel no debe caerse por una configuración rota
+        pass
+    return res
+
+
+def cambiar_presupuesto(datos: dict, quien: str, ahora: Optional[dt.datetime] = None) -> dict:
+    """ARQ-68. {"extra": n} suma n $eq al tope de hoy; {"quitar": true} lo retira. Gasta dinero real:
+    cualquier otra cosa, o pasar de EXTRA_MAXIMO acumulado, es ValueError y no escribe nada."""
+    ahora = ahora or dt.datetime.now()
+    if not isinstance(datos, dict) or len(datos) != 1:
+        raise ValueError
+    if datos.get("quitar") is True:
+        motor_cola.PRESUPUESTO_EXTRA.unlink(missing_ok=True)
+        total, accion = 0.0, "quitado el presupuesto extra de hoy"
+    else:
+        extra = datos.get("extra")
+        if type(extra) not in (int, float) or not 0 < extra <= motor_cola.EXTRA_MAXIMO:
+            raise ValueError
+        total = motor_cola.leer_extra(ahora) + extra
+        if total > motor_cola.EXTRA_MAXIMO:
+            raise ValueError
+        motor_cola.PRESUPUESTO_EXTRA.parent.mkdir(parents=True, exist_ok=True)
+        temporal = motor_cola.PRESUPUESTO_EXTRA.with_suffix(".tmp")
+        temporal.write_text(json.dumps({"fecha": ahora.date().isoformat(), "extra": total}))
+        temporal.replace(motor_cola.PRESUPUESTO_EXTRA)
+        accion = f"presupuesto de hoy +{extra:g} $eq (extra total {total:g} $eq)"
+    with LOG.open("a") as f:
+        f.write(f"[{ahora:%Y-%m-%d %H:%M:%S}] Oficina ({quien}): {accion}\n")
+    _cache["t"] = 0.0
+    return {"extra": total}
+
+
 def leer_hoy_desde(ruta: Optional[Path] = None) -> str:
     """Hora (ISO) del último «Reiniciar hoy» de hoy, o cadena vacía."""
     ruta = HOY_DESDE if ruta is None else ruta
@@ -1369,7 +1411,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/presupuesto", "/talla", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1393,6 +1435,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/cuota":
             self._cuota()
+            return
+        if ruta == "/presupuesto":
+            self._presupuesto()
             return
         if ruta == "/hoy":
             self._hoy()
@@ -1465,6 +1510,23 @@ class Manejador(BaseHTTPRequestHandler):
             if not 0 < largo <= MAX_CUERPO:
                 raise ValueError
             res = cambiar_hoy(json.loads(self.rfile.read(largo)))
+        except ValueError:
+            self.send_error(400)
+            return
+        cuerpo = json.dumps(res).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _presupuesto(self) -> None:
+        """Cuerpo {"extra": n} o {"quitar": true} (ARQ-68); cualquier otra cosa es 400."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            res = cambiar_presupuesto(json.loads(self.rfile.read(largo)), self.client_address[0])
         except ValueError:
             self.send_error(400)
             return

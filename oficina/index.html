@@ -335,6 +335,10 @@ function bloqueCuota(c,lim){
  const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d";
  const origen=usa?"Límite alcanzado (lo detectó el despachador)":c.origen==="manual"?"Anotado a mano":"Leído de Claude Code";
  return aviso+`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">${origen} ${hace}${viejo?" · desactualizado":""}</div>`}
+function botonesPresupuesto(bt){
+ const p=S&&S.presupuesto_hoy;if(!p||p.tope==null)return"";
+ const lleno=p.extra+p.incremento>p.maximo;
+ return`<div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="presu-subir" ${bt} ${lleno?"disabled":""} title="Solo para hoy, máximo +${p.maximo} $eq. No cambia los topes de 5 h ni de semana">Subir presupuesto +${p.incremento} $eq</button>${p.extra?`<button id="presu-quitar" ${bt}>Quitar extra (+${p.extra} $eq)</button>`:""}</div>`}
 function bloqueDespachador(m,ds){
  if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>';
  const sin=!!ds.sin_tope_diario,f=m.map(x=>[x[1],+x[2],+x[3]]),cuentan=f.filter(r=>!(sin&&r[0]==="hoy")),sob=cuentan.some(r=>r[1]>r[2]),cer=cuentan.some(r=>r[1]>=.8*r[2]);
@@ -342,7 +346,7 @@ function bloqueDespachador(m,ds){
  const sub=(n,t)=>n==="hoy"&&sin?"tope ignorado":n==="hoy"&&ds.hoy_desde?"desde las "+ds.hoy_desde.slice(11,16):"de "+t.toFixed(2)+" $eq";
  const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana",sub(n,t),g>t&&!ds.nitro&&!(sin&&n==="hoy")?"#f59e0b":"#64748b")).join("");
  const bt='type="button" style="font:inherit;font-size:11px;padding:3px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer"';
- return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="hoy-reiniciar" ${bt} title="El contador de hoy cuenta desde ahora; no borra registros">Reiniciar hoy</button><button id="hoy-ignorar" ${bt} aria-pressed="${sin}" title="El despachador no aplica el tope diario; siguen la ventana de 5 h y la semana">Tope diario: ${sin?"ignorado":"activo"}</button></div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage. Con el reinicio semanal empiezan de cero hoy y la semana; las 5 h siguen el bloque real de Claude.</div>`}
+ return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="hoy-reiniciar" ${bt} title="El contador de hoy cuenta desde ahora; no borra registros">Reiniciar hoy</button><button id="hoy-ignorar" ${bt} aria-pressed="${sin}" title="El despachador no aplica el tope diario; siguen la ventana de 5 h y la semana">Tope diario: ${sin?"ignorado":"activo"}</button></div>${botonesPresupuesto(bt)}<div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage. Con el reinicio semanal empiezan de cero hoy y la semana; las 5 h siguen el bloque real de Claude.</div>`}
 function antig(iso){const d=Date.parse(iso);if(!d)return"";const h=(Date.now()-d)/3600000;return h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d"}
 function lista(id,titulo,items){
  return `<details id="${id}"><summary id="grupo-${id}">${titulo} <b>${items.length}</b></summary>`+
@@ -510,7 +514,7 @@ async function cargar(){if(document.hidden)return; // en segundo plano no se con
   const respuesta=await fetch("/estado.json",{cache:"no-store"});
   if(!respuesta.ok)throw new Error("Servicio no disponible");
   S=await respuesta.json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
+  const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.presupuesto_hoy,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
   if(h!==huella){huella=h;pintar();anunciar()}tick();$("desconexion").hidden=true}
  catch(e){huella="";$("desconexion").hidden=false;$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
 $("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
@@ -569,7 +573,12 @@ $("motor").onclick=async()=>{const ds=S?S.despachador:{},actual=ds.motor||"claud
 async function ajustarHoy(cuerpo){try{const r=await fetch("/hoy",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify(cuerpo)});
  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el contador de hoy"}
  catch(e){$("estado").textContent="No se pudo cambiar el contador de hoy"}}
+async function cambiarPresupuesto(cuerpo){try{const r=await fetch("/presupuesto",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify(cuerpo)});
+ if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el presupuesto"}
+ catch(e){$("estado").textContent="No se pudo cambiar el presupuesto"}}
 $("meter").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.id==="presu-subir"){const p=S.presupuesto_hoy;if(confirm(`¿Subir el tope de hoy de ${p.tope.toFixed(2)} a ${(p.tope+p.incremento).toFixed(2)} $eq? Es gasto real. Caduca a medianoche; los topes de 5 h y semana siguen frenando.`))cambiarPresupuesto({extra:p.incremento});return}
+ if(b.id==="presu-quitar"){cambiarPresupuesto({quitar:true});return}
  if(b.id==="hoy-reiniciar"){if(confirm("¿Reiniciar el contador de hoy? Cuenta desde ahora; no se borra ningún registro de gasto."))ajustarHoy({accion:"reiniciar"})}
  else if(b.id==="hoy-ignorar"){const ign=b.getAttribute("aria-pressed")!=="true";if(!ign||confirm("¿Ignorar el tope diario? El despachador podrá gastar más de lo previsto hoy; siguen la ventana de 5 h y la semana."))ajustarHoy({ignorar:ign})}});
 cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);

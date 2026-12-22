@@ -400,6 +400,7 @@ class Presupuesto:
     inicio_semana: Optional[dt.datetime] = None  # ARQ-142: inicio real de la semana (de /usage)
     hoy_desde: Optional[dt.datetime] = None      # ARQ-143: «Reiniciar hoy»: el contador de hoy cuenta desde aquí
     sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
+    extra_dia: float = 0.0                       # ARQ-68: $eq extra solo para hoy
     cuota_sesion_pct: Optional[float] = None     # ARQ-165: % real de la sesión (None si el dato es viejo)
     cuota_semana_pct: Optional[float] = None     # ARQ-165: % real de la semana
     reserva_sesion_pct: float = 15.0
@@ -471,6 +472,23 @@ HOY_DESDE = LOGS / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
 SIN_TOPE_DIA = LOGS / "sin-tope-diario"  # señal: no aplicar el tope de hoy
 
 
+PRESUPUESTO_EXTRA = LOGS / "presupuesto-extra-hoy"  # ARQ-68: JSON {"fecha", "extra"} en $eq
+EXTRA_INCREMENTO = 3.0  # $eq por pulsación en la Oficina
+EXTRA_MAXIMO = 6.0      # $eq extra acumulados por día natural
+
+
+def leer_extra(ahora: dt.datetime, ruta: Optional[Path] = None) -> float:
+    """ARQ-68: extra de presupuesto de hoy; 0 si no hay señal, está corrupta o es de otro día."""
+    try:
+        datos = json.loads((ruta or PRESUPUESTO_EXTRA).read_text())
+        extra = datos["extra"]
+        if datos["fecha"] != ahora.date().isoformat() or type(extra) not in (int, float):
+            return 0.0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+    return float(extra) if 0 < extra <= EXTRA_MAXIMO else 0.0  # NaN e infinito no cumplen
+
+
 def con_ajustes_manuales(p: "Presupuesto", ahora: dt.datetime) -> "Presupuesto":
     """ARQ-143: «Reiniciar hoy» (hora en logs/hoy-desde) e «Ignorar tope diario» (existe el fichero)."""
     try:
@@ -480,7 +498,10 @@ def con_ajustes_manuales(p: "Presupuesto", ahora: dt.datetime) -> "Presupuesto":
     except (OSError, ValueError):
         hoy_desde = None
     sin_tope = SIN_TOPE_DIA.exists()
-    return p if hoy_desde is None and not sin_tope else replace(p, hoy_desde=hoy_desde, sin_tope_dia=sin_tope)
+    extra = leer_extra(ahora)
+    if hoy_desde is None and not sin_tope and not extra:
+        return p
+    return replace(p, hoy_desde=hoy_desde, sin_tope_dia=sin_tope, extra_dia=extra)
 
 
 def ventanas_desde(ahora: dt.datetime, p: "Presupuesto") -> dict:
@@ -668,11 +689,12 @@ def tope_dia(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> Optio
     if p.sin_tope_dia:
         return None
     if not p.dia_dinamico:
-        return p.dia
+        return None if p.dia is None else p.dia + p.extra_dia
     sem = ventanas_desde(ahora, p)["semana"]
     dias = max(1, math.ceil((sem + dt.timedelta(days=7) - ahora).total_seconds() / 86400))
     # el gasto de hoy no reduce el tope de hoy: se suma al reparto de lo que queda
-    return gastado(registros, ventanas_desde(ahora, p)["dia"]) + max(0.0, (p.semana - gastado(registros, sem)) / dias)
+    reparto = max(0.0, (p.semana - gastado(registros, sem)) / dias)
+    return gastado(registros, ventanas_desde(ahora, p)["dia"]) + reparto + p.extra_dia
 
 
 def freno_cuota(p: Presupuesto, ahora: dt.datetime) -> Optional[tuple[str, Optional[dt.datetime]]]:
