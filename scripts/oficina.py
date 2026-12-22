@@ -5,7 +5,7 @@
     python3 scripts/oficina.py --puerto 9000
 
 Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
-y `logs/pausa-hasta`. Sirve `oficina/index.html` y `/estado.json`. En logs solo escribe ficheros
+y `logs/pausa-hasta`. Sirve `oficina/` (lista cerrada) y `/estado.json`. En logs solo escribe ficheros
 señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`).
 `POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
 `POST /nitro` con `{"activo": true|false}` (solo desde esta máquina) activa o desactiva el Modo Nitro
@@ -68,6 +68,14 @@ LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
+# Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
+ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css")),
+    ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
+                                        "saco.js", "pintado.js", "acciones.js", "arranque.js")),
+    ("application/manifest+json", ("manifest.webmanifest",)),
+    ("image/png", ("icon-192.png", "icon-512.png")),
+) for n in nombres}
 PROYECTOS = config_proyecto.cargar().claves
 INTERVALO = 600  # segundos: StartInterval de despachador.plist
 MAX_FINALIZADAS = 4
@@ -1631,10 +1639,8 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo, tipo = json.dumps(calendario_mes(mes)).encode(), "application/json"
         elif ruta == "/factoria":
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
-        elif ruta == "/manifest.webmanifest":
-            cuerpo, tipo = PAGINA.with_name("manifest.webmanifest").read_bytes(), "application/manifest+json"
-        elif ruta in ("/icon-192.png", "/icon-512.png"):
-            cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), "image/png"
+        elif ruta in ESTATICOS:
+            cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
         elif re.fullmatch(r"/traza/[A-Z][A-Z0-9]+-\d+\.json", ruta):
             try:
                 traza = traza_ticket.cargar(motor_cola.LOGS, ruta[7:-5])

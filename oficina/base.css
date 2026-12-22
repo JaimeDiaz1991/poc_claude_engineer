@@ -1,0 +1,45 @@
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-variant-numeric:tabular-nums;background:var(--fondo);color:var(--tinta);padding:14px}
+#reiniciar{float:right;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
+#reiniciar:hover,#reiniciar:focus-visible{border-color:var(--agente)}
+#reiniciar:disabled{opacity:.6;cursor:progress}
+#nitro{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
+#nitro:hover,#nitro:focus-visible{border-color:var(--motor)}
+#nitro[aria-pressed="true"]{border:2px solid var(--motor);background:var(--motor);color:var(--sobre);font-weight:600}
+#nitro:disabled{opacity:.6;cursor:progress}
+#motor{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
+#motor:hover{border-color:var(--agente)}
+#motor:focus-visible{border-color:var(--agente);outline:3px solid var(--agente);outline-offset:2px}
+#motor[aria-pressed="true"]{border:2px solid var(--agente);background:var(--agente);color:var(--sobre);font-weight:600}
+#motor:disabled{opacity:.6;cursor:progress}
+header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wrap}
+.panel{background:var(--tarjeta);border:2px solid var(--linea);border-radius:var(--r2);padding:10px 14px}
+#boss{flex:1;min-width:340px;display:flex;gap:14px;align-items:center;position:relative}
+#boss svg.fig{width:110px;flex:none}
+#bubble{background:var(--fondo);border:1px solid var(--linea);border-radius:10px;padding:6px 10px;font-size:13px;position:relative}
+#bubble small{display:block;color:var(--suave)}
+#clock{display:flex;flex-direction:column;align-items:center;min-width:160px}
+#clock svg{width:110px;height:110px}
+#clock b{font-size:22px;font-variant-numeric:tabular-nums}
+#zz{position:absolute;left:96px;top:6px;font-weight:700;color:var(--control);pointer-events:none}
+#zz span{position:absolute;opacity:.8}
+#zz span:nth-child(2){left:12px;top:-12px}#zz span:nth-child(3){left:24px;top:-24px}
+@media(prefers-reduced-motion:no-preference){#zz span{opacity:0;animation:zz 3s infinite}#zz span:nth-child(2){animation-delay:1s;left:0;top:0}#zz span:nth-child(3){animation-delay:2s;left:0;top:0}}
+@keyframes zz{0%{opacity:0;transform:translate(0,14px) scale(.6)}30%{opacity:1}100%{opacity:0;transform:translate(22px,-26px) scale(1.4)}}
+.dormido #zz{display:block}#zz{display:none}
+@media(prefers-reduced-motion:no-preference){.despierto svg.fig,.trabajando svg.fig{animation:bob .45s infinite alternate}}
+@keyframes bob{to{transform:translateY(-5px)}}
+@media(prefers-reduced-motion:no-preference){.dormido svg.fig{animation:resp 3s infinite ease-in-out}}
+@keyframes resp{50%{transform:scaleY(1.03)}}
+#board{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.col{background:var(--tarjeta);border:2px solid var(--linea);border-radius:var(--r2);overflow:hidden;min-height:300px}
+.col h2{margin:0;padding:7px 10px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;display:flex;justify-content:space-between}
+.crew{display:flex;gap:6px;justify-content:center;padding:6px 0 2px;min-height:78px}
+.crew .a{text-align:center;font-size:10px;color:var(--suave);width:64px}
+.crew svg{width:44px;display:block;margin:0 auto}
+@media(prefers-reduced-motion:no-preference){.a.on svg{animation:bob .45s infinite alternate}}.a.off svg{opacity:.45;filter:grayscale(.7)}
+.list{margin:0;padding:6px;display:flex;flex-direction:column;gap:5px;max-height:52vh;overflow:auto;list-style:none}
+.list:focus-visible,#log:focus-visible{outline:3px solid var(--agente);outline-offset:2px}
+.t{background:var(--marco);color:var(--tinta);border:1px solid var(--borde);border-radius:6px;padding:4px 7px;font-size:12px;box-shadow:0 1px 3px #0003;list-style:none}
+@media(prefers-reduced-motion:no-preference){.t.act{animation:glow 1s infinite alternate}}
+.t b{margin-right:4px}.t i{font-style:normal;float:right;font-size:10px;background:#0002;border-radius:4px;padding:0 4px}

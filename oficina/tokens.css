@@ -1,0 +1,33 @@
+/* Tokens aprobados en docs/sistema-visual.md (ARQ-273) */
+:root {
+  color-scheme: light dark;
+  /* Superficies y texto */
+  --fondo: light-dark(#f5f7fa, #1d1c22);
+  --tarjeta: light-dark(#ffffff, #2a2931);
+  --marco: light-dark(#e9edf3, #24232a);
+  --linea: light-dark(#d6dce5, #3f3d49);
+  --borde: light-dark(#7a8596, #817d90);
+  --tinta: light-dark(#1b2330, #ecebf0);
+  --suave: light-dark(#56606f, #b0adbb);
+  --sobre: light-dark(#ffffff, #1d1c22);
+  /* Significado */
+  --control: light-dark(#46536b, #c3c9d6);
+  --agente: light-dark(#1c68c4, #5aa5f5);
+  --motor: light-dark(#a8440b, #f08a4f);
+  --persona: light-dark(#6a4ce2, #ab9df5);
+  --puerta: light-dark(#006e5a, #2cc4a8);
+  --bien: light-dark(#00731a, #3fc455);
+  --mal: light-dark(#c22f30, #f27a7b);
+  /* Escalas */
+  --t1: 12px; --t2: 14px; --t3: 16px; --t4: 20px; --t5: 28px; --t6: 40px;
+  --e1: 4px; --e2: 8px; --e3: 12px; --e4: 16px; --e5: 24px; --e6: 32px; --e7: 48px;
+  --r1: 6px; --r2: 12px; --r3: 999px;
+  --rapido: 120ms; --medio: 240ms; --lento: 600ms;
+  --curva: cubic-bezier(.2, .7, .2, 1);
+  /* Elevación: en oscuro no hay sombra, la dan el borde y la superficie más clara */
+  --sombra2: 0 6px 20px light-dark(rgb(27 35 48 / .13), transparent);
+  --sombra3: 0 16px 48px light-dark(rgb(27 35 48 / .22), transparent);
+  --velo: light-dark(rgb(27 35 48 / .38), rgb(0 0 0 / .56));
+}
+:root[data-tema="claro"] { color-scheme: light; }
+:root[data-tema="oscuro"] { color-scheme: dark; }

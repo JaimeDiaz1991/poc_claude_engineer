@@ -1,6 +1,6 @@
 # Sistema visual de la Oficina
 
-La referencia para rediseñar el panel local. Se ve funcionando en la [maqueta](diseno/oficina-maqueta.html): un fichero sin dependencias ni red, con datos ficticios. Descárgalo y ábrelo en el navegador. La Oficina actual todavía no lo aplica.
+La referencia para rediseñar el panel local. Se ve funcionando en la [maqueta](diseno/oficina-maqueta.html): un fichero sin dependencias ni red, con datos ficticios. Descárgalo y ábrelo en el navegador. La Oficina actual ya usa sus colores (`oficina/tokens.css`); las medidas, componentes y vistas de la maqueta aún no.
 
 La idea que lo ordena: **toda la expresividad va en la línea del ticket en curso; lo demás es texto, espacio y filetes.** La línea sube cuando trabaja un agente, que es cuando se gasta, y baja cuando comprueba una máquina.
 

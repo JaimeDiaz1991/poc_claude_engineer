@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import oficina  # noqa: E402
+from tests import pagina_oficina  # noqa: E402
 
 
 def peticion_local(ruta, *hosts):
@@ -62,7 +63,7 @@ def test_pagina_instalable_y_aviso():
     assert 'rel="apple-touch-icon" href="/icon-192.png"' in html
     assert 'id="desconexion" role="alert"' in html
     assert "Datos desactualizados" in html
-    assert "El presupuesto de Claude no limita a opencode" in html
+    assert "El presupuesto de Claude no limita a opencode" in pagina_oficina.html()
 
 
 def test_prohibe_marcos():
@@ -74,6 +75,33 @@ def test_prohibe_marcos():
 
 
 def test_enlaces_de_prevision_con_identidad_estable():
-    html = obtener("/", "text/html; charset=utf-8").decode()
+    html = pagina_oficina.html()
     for destino in ("atencion", "cola"):
         assert f'id="prevision-{destino}" href="#{destino}"' in html
+
+
+@pytest.mark.parametrize("ruta", sorted(oficina.ESTATICOS))
+def test_sirve_cada_estatico_de_la_lista(ruta):
+    assert obtener(ruta, oficina.ESTATICOS[ruta]) == (pagina_oficina.OFICINA / ruta[1:]).read_bytes()
+
+
+def test_la_lista_cubre_todo_lo_que_carga_la_pagina():
+    ficheros = {f"/{f.name}" for f in pagina_oficina.OFICINA.iterdir() if f.suffix in (".css", ".js")}
+    pagina = (pagina_oficina.OFICINA / "index.html").read_text()
+    assert ficheros == {r for r in oficina.ESTATICOS if r.endswith((".css", ".js"))}
+    assert all(f'"{r}"' in pagina for r in ficheros)
+
+
+@pytest.mark.parametrize("ruta", ["/otro.js", "/oficina.py", "/../scripts/oficina.py", "/tokens.css/..",
+                                  "/..%2Fscripts%2Foficina.py", "//tokens.css", "/css/../tokens.css"])
+def test_ruta_fuera_de_la_lista_responde_404(ruta):
+    peticion = peticion_local(ruta, "localhost:8765")
+    oficina.Manejador.do_GET(peticion)
+    peticion.send_error.assert_called_once_with(404)
+    peticion.wfile.write.assert_not_called()
+
+
+@pytest.mark.parametrize("fichero", sorted(f for f in pagina_oficina.OFICINA.iterdir()
+                                           if f.suffix in (".css", ".js")), ids=lambda f: f.name)
+def test_css_y_js_de_la_oficina_no_pasan_de_300_lineas(fichero):
+    assert len(fichero.read_text(encoding="utf-8").splitlines()) <= 300

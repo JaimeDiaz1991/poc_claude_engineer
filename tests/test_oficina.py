@@ -4,6 +4,8 @@ import re
 import sys
 from pathlib import Path
 
+from tests import pagina_oficina
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import oficina  # noqa: E402
 
@@ -62,7 +64,7 @@ def test_parsear_tickets_estados_etiquetas_y_tope_de_finalizadas():
 
 def test_pagina_escapa_todo_dato_externo_antes_de_innerhtml():
     """Resúmenes de Jira y líneas del log son texto no fiable: la página debe escaparlos (XSS)."""
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     assert "const esc=" in html
     for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${ds.motivo}"):
         assert crudo not in html.replace("${esc(", ""), f"dato sin escapar: {crudo}"
@@ -80,13 +82,13 @@ def test_entorno_jira_sin_security_no_revienta(monkeypatch):
 
 
 def _html() -> str:
-    return (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    return pagina_oficina.html()
 
 
 def test_pagina_accesible_y_con_tema_declarado():
     """ARQ-87: guías de modern-web-guidance (accesibilidad, tema, movimiento, rendimiento)."""
     h = _html()
-    assert '<meta name="color-scheme" content="light dark">' in h and "color-scheme:light dark" in h
+    assert '<meta name="color-scheme" content="light dark">' in h and "color-scheme: light dark" in h
     assert "<h1>" in h and "<main>" in h and 'role="status"' in h and 'aria-live="polite"' in h
     assert 'role="timer"' in h and h.count('aria-hidden="true"') >= 4  # SVG decorativos fuera del árbol
     assert 'role="list"' in h and "<li" in h and 'tabindex="0"' in h  # listas y scroll con teclado
@@ -292,7 +294,7 @@ def test_leer_limite_activo_pasado_o_invalido(tmp_path):
 
 
 def test_pagina_muestra_limite_alcanzado_en_la_cuota():
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     assert "S.limite" in html and "alcanzado · se reinicia" in html and "lo detectó el despachador" in html  # ARQ-144
 
 
@@ -313,19 +315,19 @@ def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
 
 
 def test_pagina_permite_reiniciar_hoy_e_ignorar_tope_diario():
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     assert 'id="hoy-reiniciar"' in html and 'id="hoy-ignorar"' in html and '"/hoy"' in html  # ARQ-143
     assert "confirm(" in html and "ds.hoy_desde" in html and "ds.sin_tope_diario" in html
     assert "empiezan de cero hoy y la semana" in html and "bloque real de Claude" in html
 
 
 def test_pagina_muestra_cuando_se_libera_el_presupuesto():
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     assert "se libera" in html and "Se libera" in html and "liberacion(ds.motivo)" in html  # ARQ-137
 
 
 def test_pagina_presupuesto_en_dos_bloques_con_anillos():
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     assert "Cuota de Claude (/usage)" in html and ">Despachador<" in html  # dos bloques separados
     assert "stroke-dasharray" in html and "Math.min(100" in html           # anillos que nunca pasan del 100 %
     assert "Leído de Claude Code" in html and "desactualizado" in html     # la cuota real lleva origen y fecha
@@ -356,7 +358,7 @@ def test_estado_con_nitro_sin_ticket_no_dice_presupuesto_agotado():
 
 
 def test_mensaje_presupuesto_solo_dice_pasado_si_el_gasto_supera_el_tope():
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     assert "g>tope" in html and "no cabe en lo que queda de" in html
     # el motivo de «día» ya no se traduce siempre como «me he pasado»
     assert 'test(m))return["Zzz… me he pasado' not in html
@@ -575,7 +577,7 @@ def test_atencion_cuenta_cada_ticket_una_vez():
 
 def test_en_espera_no_repite_lo_que_ya_sale_en_atencion():
     """ARQ-282: el contador y la lista usan la cola sin los tickets de Atención."""
-    h = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    h = pagina_oficina.html()
     assert "enEspera=c.esperando.filter(x=>!enAtencion.has(x.clave))" in h
     assert "${enEspera.length} en espera" in h and '"Tickets en espera",enEspera.map(' in h
 
@@ -743,7 +745,7 @@ def test_post_despertar_http_usa_despertar(servidor, monkeypatch):
 
 
 def test_pagina_tiene_boton_despertar():
-    h = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    h = pagina_oficina.html()
     assert 'id="despertar"' in h and "⏰ Despertar ya" in h and '"/despertar"' in h and "Despertando…" in h
 
 
@@ -1324,7 +1326,7 @@ def test_fase_del_ticket_activo_sigue_el_log():
 def test_la_pagina_define_las_funciones_leer_y_pintar_que_llama():
     """ARQ-285: ARQ-197 borró leerFranjas() pero leerRitmo() la seguía llamando; pintar() fallaba
     y la página mostraba «sin conexión» aunque /estado.json respondía."""
-    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    html = pagina_oficina.html()
     llamadas = set(re.findall(r"\b((?:leer|pintar)[A-Z]\w*)\(", html))
     definidas = set(re.findall(r"function\s+((?:leer|pintar)[A-Z]\w*)\s*\(", html))
     definidas |= set(re.findall(r"\b(?:const|let|var)\s+((?:leer|pintar)[A-Z]\w*)\s*=", html))

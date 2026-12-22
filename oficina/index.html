@@ -9,147 +9,10 @@
 <link rel="icon" href="/icon-192.png">
 <meta name="theme-color" content="#272350">
 <title>Oficina de agentes</title>
-<style>
-:root{--bg:#f4f1ea;--ink:#2b2a33;--card:#fff;--line:#d9d3c4;--mut:#5f5c69;color-scheme:light dark}
-@media(prefers-color-scheme:dark){:root{--bg:#1d1c22;--ink:#ecebf0;--card:#2a2931;--line:#44424f;--mut:#a4a1b0}}
-*{box-sizing:border-box}
-body{margin:0;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:14px}
-#reiniciar{float:right;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
-#reiniciar:hover,#reiniciar:focus-visible{border-color:#7c5cff}
-#reiniciar:disabled{opacity:.6;cursor:progress}
-#nitro{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
-#nitro:hover,#nitro:focus-visible{border-color:#f97316}
-#nitro[aria-pressed="true"]{border:2px solid #f97316;background:#9a3412;color:#fff;font-weight:600}
-#nitro:disabled{opacity:.6;cursor:progress}
-#motor{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
-#motor:hover{border-color:#0ea5e9}
-#motor:focus-visible{border-color:#0ea5e9;outline:3px solid #0ea5e9;outline-offset:2px}
-#motor[aria-pressed="true"]{border:2px solid #0ea5e9;background:#075985;color:#fff;font-weight:600}
-#motor:disabled{opacity:.6;cursor:progress}
-header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wrap}
-.panel{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px 14px}
-#boss{flex:1;min-width:340px;display:flex;gap:14px;align-items:center;position:relative}
-#boss svg.fig{width:110px;flex:none}
-#bubble{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px;position:relative}
-#bubble small{display:block;color:var(--mut)}
-#clock{display:flex;flex-direction:column;align-items:center;min-width:160px}
-#clock svg{width:110px;height:110px}
-#clock b{font-size:22px;font-variant-numeric:tabular-nums}
-#zz{position:absolute;left:96px;top:6px;font-weight:700;color:#7c5cff;pointer-events:none}
-#zz span{position:absolute;opacity:.8}
-#zz span:nth-child(2){left:12px;top:-12px}#zz span:nth-child(3){left:24px;top:-24px}
-@media(prefers-reduced-motion:no-preference){#zz span{opacity:0;animation:zz 3s infinite}#zz span:nth-child(2){animation-delay:1s;left:0;top:0}#zz span:nth-child(3){animation-delay:2s;left:0;top:0}}
-@keyframes zz{0%{opacity:0;transform:translate(0,14px) scale(.6)}30%{opacity:1}100%{opacity:0;transform:translate(22px,-26px) scale(1.4)}}
-.dormido #zz{display:block}#zz{display:none}
-@media(prefers-reduced-motion:no-preference){.despierto svg.fig,.trabajando svg.fig{animation:bob .45s infinite alternate}}
-@keyframes bob{to{transform:translateY(-5px)}}
-@media(prefers-reduced-motion:no-preference){.dormido svg.fig{animation:resp 3s infinite ease-in-out}}
-@keyframes resp{50%{transform:scaleY(1.03)}}
-#board{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.col{background:var(--card);border:2px solid var(--line);border-radius:14px;overflow:hidden;min-height:300px}
-.col h2{margin:0;padding:7px 10px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;display:flex;justify-content:space-between}
-.crew{display:flex;gap:6px;justify-content:center;padding:6px 0 2px;min-height:78px}
-.crew .a{text-align:center;font-size:10px;color:var(--mut);width:64px}
-.crew svg{width:44px;display:block;margin:0 auto}
-@media(prefers-reduced-motion:no-preference){.a.on svg{animation:bob .45s infinite alternate}}.a.off svg{opacity:.45;filter:grayscale(.7)}
-.list{margin:0;padding:6px;display:flex;flex-direction:column;gap:5px;max-height:52vh;overflow:auto;list-style:none}
-.list:focus-visible,#log:focus-visible{outline:3px solid #7c5cff;outline-offset:2px}
-.t{background:#ffe27a;color:#222;border-radius:6px;padding:4px 7px;font-size:12px;box-shadow:0 1px 3px #0003;list-style:none}
-@media(prefers-reduced-motion:no-preference){.t.act{animation:glow 1s infinite alternate}}
-.t b{margin-right:4px}.t i{font-style:normal;float:right;font-size:10px;background:#0002;border-radius:4px;padding:0 4px}
-.t.bloq{background:#d8d8dc}.t.act{outline:3px solid #0ea5e9}
-.t.hecho{background:#9fe3a8}
-@keyframes pop{from{transform:scale(.7);opacity:0}}@keyframes glow{to{outline-color:#7dd3fc}}
-.mas{color:var(--mut);text-align:center;font-size:11px}
-#info{margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
-#log{font:12px ui-monospace,monospace;max-height:150px;overflow:auto}#log p{margin:0;padding:1px 0}
-.ocultar:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
-h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--mut);margin-bottom:2px}
-.mut{color:var(--mut)}
-#atencion,#cola{margin-bottom:10px}#atencion h2,#cola h2{margin:0 0 6px;font-size:15px}#atencion h3{margin:6px 0 2px;font-size:13px}
-#atencion ul,#cola ul{margin:0;padding-left:18px}#atencion button{font:inherit;font-size:12px;padding:2px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
-.t i.propuesta{border:1px dashed currentColor;font-style:italic;background:transparent}
-@media(max-width:800px){#board{grid-template-columns:1fr 1fr}#info{grid-template-columns:1fr}}
-body{overflow-wrap:anywhere}
-button:focus-visible,.list:focus-visible,#log:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-.list:focus-visible{outline-offset:-3px}
-#salud{clear:both;padding-top:10px}
-#salud h2,#actividad h2{margin:0 0 6px;font-size:15px}
-#prioridad{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-bottom:12px}
-#prioridad #atencion{margin:0}
-#actividad{border-left:5px solid #7c5cff}
-#ticket{font-size:16px}
-#meter{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin-bottom:12px}
-#meter>div>div{flex-wrap:wrap}
-.crew{flex-wrap:wrap}
-@media(max-width:650px){
- #board,#prioridad,#meter{grid-template-columns:1fr}
- #boss{min-width:0;flex-basis:100%}
- #boss svg.fig{width:72px}
- #clock{width:100%;flex-direction:row;justify-content:center;gap:12px}
- #clock svg{width:80px;height:80px}
-}
-body{max-width:1520px;margin:auto}
-h1{font-size:22px;letter-spacing:-.6px}
-nav,.acciones{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-nav{margin-bottom:10px}
-nav a{color:inherit;text-decoration:none;padding:6px 10px;background:var(--card);border-radius:8px;font-weight:600}
-nav a:hover,summary:hover{background:color-mix(in srgb,#7c5cff 13%,var(--card))}
-nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-.acciones button{margin:0!important}
-#boss svg.fig{width:64px}
-#clock{flex-direction:row;gap:10px;justify-content:center}
-#clock svg{width:68px;height:68px}
-#zz{left:60px}
-#prioridad{align-items:start}
-#prevision{margin:0 0 12px;border-left:5px solid #168574;display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
-#racha{margin:0 0 12px;border-left:5px solid #10b981;display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;position:relative;overflow:hidden}
-#racha strong{font-size:22px}
-.confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
-@keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
-@media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
-#prevision strong{font-size:18px}
-#prevision a{color:inherit}
-summary{cursor:pointer;font-weight:600;padding:7px;border-radius:6px}
-summary b{float:right;padding:0 8px;border-radius:6px;background:var(--bg)}
-details ul{max-height:42vh;overflow:auto}
-details li{padding:7px 0;border-top:1px solid var(--line)}
-#meter{display:block}
-#meter>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-#meter>div>div>div>div{flex-wrap:wrap}
-#cola p{margin:4px 0}
-@media(min-width:1050px){nav{float:left}.acciones{justify-content:flex-end}}
-@media(max-width:650px){#meter>div{grid-template-columns:1fr}#clock svg{width:52px;height:52px}
-nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{width:50px}
-#prioridad{gap:8px}#prevision{gap:4px 10px}}
-#cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}#cal-grid .dia{border:1px solid var(--line);border-radius:6px;min-height:52px;padding:2px 4px;font-size:11px;overflow-wrap:anywhere}
-#cal-grid .cab{font-weight:600;text-align:center;border:0;min-height:0}.g-bajo{background:#d7efd9;color:#14301a}.g-medio{background:#fbe7a8;color:#3d2e00}.g-alto{background:#f6b8b0;color:#4a0f08}
-@media(prefers-color-scheme:dark){.g-bajo{background:#1f4a28;color:#e4f6e6}.g-medio{background:#5c4a0a;color:#fff3cf}.g-alto{background:#6e241c;color:#ffe3df}}
-#saco{border-left:4px solid var(--oro,#e8c15a)}
-#saco h2{margin:0 0 4px;font:600 17px/1.2 Charter,Georgia,serif}
-#saco-frase{margin:0 0 10px;min-height:1.4em}
-.saco-grid{display:grid;grid-template-columns:auto 1fr 1fr;gap:18px;align-items:start}
-.saco-mini{margin:0;text-align:center;font-size:12px}
-.saco-bolsa{position:relative;width:104px;height:124px;margin:0 auto;border:2px solid var(--line);border-radius:14px 14px 30px 30px;background:var(--bg);overflow:hidden}
-.saco-nivel{position:absolute;left:0;right:0;bottom:0;transition:height .8s cubic-bezier(.2,.8,.2,1);background:linear-gradient(180deg,#facc15,#ca8a04)}
-.saco-txt{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-shadow:0 1px 6px rgba(0,0,0,.7);color:#fff}
-.saco-txt strong{font-size:20px;font-variant-numeric:tabular-nums}
-.saco-txt span{font-size:11px}
-.saco-mini figcaption{margin-top:6px;line-height:1.3}
-.saco-pipe{list-style:none;margin:0;padding:0;display:grid;gap:6px}
-.saco-pipe li{border:1px solid var(--line);border-radius:6px;padding:5px 9px;font-size:13px;color:var(--mut);transition:background .3s,color .3s}
-.saco-pipe li.hecha{color:var(--ink);border-color:var(--hecho)}
-.saco-pipe li.activa{background:var(--alerta);color:#1a1200;border-color:var(--alerta);font-weight:600}
-.saco-desg{display:grid;gap:7px;font-size:13px}
-.saco-desg div{display:grid;gap:2px}
-.saco-desg .barra{height:8px;border-radius:999px;background:var(--line);overflow:hidden}
-.saco-desg .barra i{display:block;height:100%;transition:width .6s ease}
-.saco-desg small{color:var(--mut);font-size:11px}
-.moneda-saco{position:fixed;left:0;top:0;font-size:16px;pointer-events:none;z-index:50}
-@media(max-width:1050px){.saco-grid{grid-template-columns:1fr 1fr}}
-@media(max-width:650px){.saco-grid{grid-template-columns:1fr}}
-#franjas label{display:inline-block;margin:2px 12px 2px 0}
-</style>
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/base.css">
+<link rel="stylesheet" href="/paneles.css">
+<link rel="stylesheet" href="/saco.css">
 </head>
 <body>
 <div id="desconexion" role="alert" hidden style="padding:12px;border:2px solid #e97c31;border-radius:10px">
@@ -172,18 +35,18 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <section id="salud" aria-labelledby="h-salud">
 <h2 id="h-salud">Salud del despachador</h2>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
-<div id="avisomotor" hidden role="status" aria-live="polite" style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #0ea5e9;border-radius:8px;font-size:13px"></div>
-<fieldset id="proyectos" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<div id="avisomotor" hidden role="status" aria-live="polite" style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--agente);border-radius:8px;font-size:13px"></div>
+<fieldset id="proyectos" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px">
 <legend>Proyectos que atiende el despachador</legend>
 <span id="proyectos-casillas"></span>
 <span id="proyectos-aviso" role="status">El cambio se aplica en el siguiente ciclo.</span>
 </fieldset>
-<fieldset id="enfoque" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<fieldset id="enfoque" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px">
 <legend>Enfoque por departamento (etiquetas de Jira)</legend>
 <span id="enfoque-casillas"></span>
 <span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
 </fieldset>
-<fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+<fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px">
 <legend>Ritmo del despachador</legend>
 <label>Buscar trabajo cada <select id="ritmo-intervalo"></select></label>
 <label>Descanso entre tickets <select id="ritmo-descanso"></select></label>
@@ -192,7 +55,7 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 <button id="franja-mas" type="button">Añadir franja</button> <button id="ritmo-previa" type="button">Ver vista previa</button> <button id="franja-guardar" type="button" disabled>Guardar</button>
 <div id="franjas-aviso" role="status">Pide la vista previa antes de guardar.</div>
 </fieldset>
-<div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid #f97316;border-radius:8px;font-size:13px"></div>
+<div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--motor);border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
  <div id="boss" class="panel dormido">
@@ -201,8 +64,8 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
   <div id="bubble">Conectando…</div>
  </div>
  <div id="clock" class="panel">
-  <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--line)" stroke-width="9"/>
-   <circle id="ring" cx="60" cy="60" r="52" fill="none" stroke="#7c5cff" stroke-width="9" stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="0" transform="rotate(-90 60 60)"/>
+  <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52" fill="none" stroke="var(--linea)" stroke-width="9"/>
+   <circle id="ring" cx="60" cy="60" r="52" fill="none" stroke="var(--agente)" stroke-width="9" stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="0" transform="rotate(-90 60 60)"/>
    <text x="60" y="56" text-anchor="middle" font-size="26" id="bell">⏰</text>
    <text x="60" y="82" text-anchor="middle" font-size="12" fill="currentColor" id="ringtxt">próxima pasada</text></svg>
   <b id="cd" role="timer" aria-label="Tiempo hasta la próxima pasada del despachador">--:--</b>
@@ -236,344 +99,14 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
   <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
 </main>
-<script>
-const AGENTE_FASE={planificacion:"Planificador",desarrollo:"Programador",ci:"Revisor",deploy:"Publicador"};
-const COLS=[["por_hacer","Por hacer","#4b5563",[]],["en_curso","En curso","#0369a1",[["Planificador","#7c5cff"],["Programador","#0ea5e9"]]],
- ["revision","En revisión","#b45309",[["Revisor","#f59e0b"]]],["hecho","Finalizada","#047857",[["Publicador","#10b981"]]]];
-const fig=(c,w=44)=>`<svg viewBox="0 0 56 90" aria-hidden="true"><circle cx="28" cy="16" r="12" fill="#f2c9a0" stroke="#333" stroke-width="2"/><circle cx="23" cy="14" r="1.8" fill="#333"/><circle cx="33" cy="14" r="1.8" fill="#333"/><path d="M23 20q5 4 10 0" stroke="#333" fill="none" stroke-width="1.6"/><path d="M16 10q12-14 24 0" fill="${c}" stroke="#333" stroke-width="2"/><rect x="14" y="30" width="28" height="32" rx="8" fill="${c}" stroke="#333" stroke-width="2"/><rect x="8" y="64" width="40" height="8" rx="3" fill="#8b6b4a" stroke="#333" stroke-width="2"/><path d="M22 72v14M34 72v14" stroke="#333" stroke-width="3"/></svg>`;
-function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despierto
- const dorm=modo==="dormido",c="#6b7280";
- const ojos=dorm?`<path d="M63 40q4 4 8 0M79 40q4 4 8 0" stroke="#333" fill="none" stroke-width="2.5"/>`:`<circle cx="67" cy="40" r="3" fill="#333"/><circle cx="83" cy="40" r="3" fill="#333"/>`;
- const boca=dorm?`<ellipse cx="75" cy="54" rx="4" ry="3" fill="#333"/>`:`<path d="M68 52q7 7 14 0" stroke="#333" fill="none" stroke-width="2.5"/>`;
- const gorro=dorm?`<path d="M58 30Q75 -4 98 22l-6 6Q75 10 62 34z" fill="#7c5cff" stroke="#333" stroke-width="2"/><circle cx="98" cy="24" r="5" fill="#fff" stroke="#333" stroke-width="2"/>`:`<path d="M60 30q15-24 30 0" fill="${c}" stroke="#333" stroke-width="2"/>`;
- return `<rect x="4" y="86" width="102" height="20" rx="5" fill="#8b6b4a" stroke="#333" stroke-width="2"/><rect x="4" y="76" width="102" height="14" rx="6" fill="#e8e4ff" stroke="#333" stroke-width="2"/>
- <circle cx="75" cy="42" r="22" fill="#f2c9a0" stroke="#333" stroke-width="2"/>${gorro}${ojos}${boca}
- <rect x="10" y="50" width="42" height="28" rx="10" fill="${c}" stroke="#333" stroke-width="2"/>`+(dorm?"":`<text x="14" y="16" font-size="22">☕</text>`);
-}
-const $=id=>document.getElementById(id);
-const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null,motorPrev=null;
-const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",codex:"Codex",invalido:"no válido"};
-function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
-const DIAS_FR=[["lun","Lun"],["mar","Mar"],["mie","Mié"],["jue","Jue"],["vie","Vie"],["sab","Sáb"],["dom","Dom"]];
-function filaFranja(f){const dias=f.dias||DIAS_FR.map(x=>x[0]);
- return `<div class="franja" style="margin:4px 0">${DIAS_FR.map(([k,n])=>`<label style="margin-right:6px"><input type="checkbox" class="fr-dia" value="${k}"${dias.includes(k)?" checked":""}> ${n}</label>`).join("")} Desde <input type="time" class="fr-desde" value="${esc(f.desde||"00:00")}" aria-label="Desde"> hasta <input type="text" class="fr-hasta" size="5" pattern="\\d\\d:\\d\\d" value="${esc(f.hasta||"24:00")}" aria-label="Hasta (HH:MM, 24:00 = medianoche)"> <button type="button" class="fr-quitar">Quitar</button></div>`}
-const RITMO={"ritmo-intervalo":["intervalo_minutos",[5,10,15,30,60]],"ritmo-descanso":["descanso_minutos",[0,15,30,60,120,240]]};
-let ritmoBase=null,ritmoSucio=false,ritmoPrevio="";
-function pintarFranjas(p,a){if(!p||!a||ritmoSucio||$("franjas").contains(document.activeElement))return;
- for(const [id,[k,ops]] of Object.entries(RITMO))$(id).innerHTML=[...new Set([...ops,a[k]])].sort((x,y)=>x-y).map(n=>`<option value="${esc(n)}"${n===a[k]?" selected":""}>${esc(n)} min</option>`).join("");
- $("franjas-filas").innerHTML=(p.permitidas||[]).map(filaFranja).join("");ritmoBase=leerRitmo()}
-function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
-function leerRitmo(){return {intervalo_minutos:+$("ritmo-intervalo").value,descanso_minutos:+$("ritmo-descanso").value,permitidas:leerFranjas()}}
-function cambiosRitmo(){const a=leerRitmo();return JSON.stringify(Object.fromEntries(Object.entries(a).filter(([k,v])=>!ritmoBase||JSON.stringify(v)!==JSON.stringify(ritmoBase[k]))))}
-function ritmoCambiado(){ritmoSucio=true;ritmoPrevio="";$("franja-guardar").disabled=true;$("franjas-aviso").textContent="Cambios sin guardar: pide la vista previa."}
-async function enviarRitmo(ruta,cuerpo){const r=await fetch(ruta,{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:cuerpo});
- const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
-const frasesRitmo=d=>[...d.resumen,...d.vigencia].map(t=>`<div>${esc(t)}</div>`).join("");
-$("franja-mas").onclick=()=>{$("franjas-filas").insertAdjacentHTML("beforeend",filaFranja({}))};
-$("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar")){e.target.closest(".franja").remove();ritmoCambiado();$("franja-mas").focus()}};
-$("franjas").addEventListener("input",ritmoCambiado);
-$("franja-mas").addEventListener("click",ritmoCambiado);
-$("ritmo-previa").onclick=async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");
- if(c==="{}"){aviso.textContent="No hay cambios que aplicar.";return}
- try{const d=await enviarRitmo("/ritmo/previa",c);if(c!==cambiosRitmo())return;ritmoPrevio=c;aviso.innerHTML=frasesRitmo(d);$("franja-guardar").disabled=false}
- catch(e){aviso.textContent="No válido: "+e.message}};
-$("franja-guardar").onclick=async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");if(c!==ritmoPrevio)return;
- $("franja-guardar").disabled=true;
- try{const d=await enviarRitmo("/ritmo",c);ritmoSucio=false;ritmoPrevio="";document.activeElement.blur();huella="";await cargar();aviso.innerHTML="<div>Guardado.</div>"+frasesRitmo(d)}
- catch(e){aviso.textContent="No se guardó: "+e.message;$("franja-guardar").disabled=false}};
-function traducir(d){
- const m=d.motivo||"";
- if(d.franjas&&d.franjas.fuera&&d.modo!=="trabajando")return["Zzz… en pijama, fuera de horario",d.franjas.vuelve?"Vuelvo "+d.franjas.vuelve:"Fuera de las franjas permitidas"];
- if(d.modo==="bloqueado")return["Ticket "+d.ticket+" bloqueado, lo devuelvo a la cola",m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
- if(d.modo==="nitro")return["Nitro: sin esperar presupuesto","Cojo el siguiente ticket en cuanto toca"];
- if(d.modo==="durmiendo"&&d.nitro&&/presupuesto|ventana|descanso|reserva/.test(m))return["Nitro activo: este aviso es de antes de activarlo","Se aplica en la próxima pasada"];
- if(d.modo==="durmiendo"){
-  const q=m.match(/presupuesto de (día|ventana de 5 h|semana) \(([\d.]+) \+ ([\d.]+) > ([\d.]+)/);
-  if(q){const g=+q[2],med=+q[3],tope=+q[4],c=q[1]==="día"?"hoy":q[1]==="semana"?"esta semana":"la ventana de 5 h";
-   if(g>tope)return["Zzz… me he pasado del presupuesto de "+c,"Gastado "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq."+(liberacion(m)?" Se libera "+liberacion(m)+".":" Reviso Jira en cada pasada")];
-   return["Zzz… el siguiente ticket (~"+med.toFixed(2)+" $eq) no cabe en lo que queda de "+c,"Llevo "+g.toFixed(2)+" de "+tope.toFixed(2)+" $eq."+(liberacion(m)?" Se libera "+liberacion(m)+".":" Reviso Jira en cada pasada")];}
-  if(/descanso/.test(m))return["Zzz… descanso entre tickets","Me lo he ganado"];
-  return["Zzz… espero: "+m,""];}
- if(d.modo==="ocioso")return["En reposo","Última pasada sin asignación"];
- if(d.modo==="trabajando")return[d.ticket?"Vigilando al agente en "+d.ticket:"Trabajando sin clave conocida","Un ticket a la vez"];
- if(d.modo==="celebrando")return["¡Ticket publicado! 🎉",m];
- if(d.modo==="ocupado")return["Otra instancia está en ello","Salgo sin molestar"];
- return["Sin datos del despachador aún",""];}
-const dos=n=>String(n).padStart(2,"0");
-function tick(){
- if(!S)return;const ds=S.despachador,now=Date.now(),sig=new Date(ds.siguiente).getTime();
- let r=Math.max(0,Math.round((sig-now)/1000));
- $("cd").textContent=dos(Math.floor(r/60))+":"+dos(r%60);
- const an=$("avisonitro");an.hidden=!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando");if(!an.hidden)an.textContent="🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")";
- const al=$("avisolatido"),lt=S.latido,hh=x=>{const q=new Date(x);return dos(q.getHours())+":"+dos(q.getMinutes())};
- al.hidden=!(lt&&(lt.error||lt.viejo));if(!al.hidden){const e=lt.error;al.style.border="2px solid "+(e?"#ef4444":"#f59e0b");const aviso=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)";if(al.textContent!==aviso)al.textContent=aviso}
- const frac=Math.min(1,r/ds.intervalo);$("ring").style.strokeDashoffset=326.7*(1-frac);
- const despierto=ds.modo==="trabajando"||ds.modo==="celebrando"||r<=15;
- $("bell").textContent=r<=15?"🔔":"⏰";
- $("ringtxt").textContent=r<=15?"¡despierta!":"próxima pasada";
- const b=$("boss");b.className="panel "+(despierto?"despierto":"dormido")+(ds.modo==="trabajando"?" trabajando":"");
- const k=despierto?"d":"z";if(k!==modoCol){modoCol=k;$("bossfig").innerHTML=boss(despierto?"despierto":"dormido");}
- if(r<=15&&ds.modo!=="trabajando"){$("bubble").innerHTML="¡Ring! Voy a mirar Jira…<small>Pasada en curso</small>";}
-}
-function anillo(pct,centro,nombre,sub,color){const C=138.2,p=Math.max(0,Math.min(100,pct));
- return`<div style="text-align:center;width:72px"><svg width="64" height="64" viewBox="0 0 56 56" role="img" aria-label="${esc(nombre)}: ${esc(centro)}, ${esc(sub)}"><circle cx="28" cy="28" r="22" fill="none" stroke="var(--line)" stroke-width="6"/><circle cx="28" cy="28" r="22" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(p*C/100).toFixed(1)} ${C}" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">${esc(centro)}</text></svg><div style="font-size:11px;font-weight:600">${esc(nombre)}</div><div class="mut" style="font-size:10px">${esc(sub)}</div></div>`}
-function hora(iso){const t=new Date(iso),ahora=new Date(),h=t.toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"});
- return t.toDateString()===ahora.toDateString()?"a las "+h:"el "+t.toLocaleDateString("es-ES",{day:"numeric",month:"short"})+" a las "+h}
-function bloqueCuota(c,lim){
- // un límite alcanzado solo manda si es más reciente que el dato de /usage (si no, /usage ya lo refleja)
- const usa=lim&&!(c&&c.anotado&&Date.parse(c.anotado)>Date.parse(lim.detectado||0));
- const aviso=usa?`<div style="font-size:12px;font-weight:600;margin:2px 0 6px;color:#ef4444">⛔ Límite ${lim.tipo==="5h"?"de 5 h":lim.tipo==="semana"?"semanal":"de uso"} alcanzado · se reinicia ${esc(hora(lim.reinicio))}</div>`:"";
- const d={...(c||{})};
- if(usa&&lim.tipo==="5h"){d.sesion=100;d.reinicio_sesion=hora(lim.reinicio).replace(/^a las /,"")}
- if(usa&&lim.tipo==="semana"){d.semana=100;d.reinicio_semana=hora(lim.reinicio).replace(/^a las /,"")}
- const hay=d.sesion!==undefined||d.semana!==undefined;
- if(!hay)return aviso+'<div class="mut" style="font-size:11px">Sin dato todavía. Se rellena solo cuando hay una sesión de Claude Code abierta.</div>';
- const col=v=>v>=95?"#ef4444":v>=80?"#f59e0b":"#10b981";
- const h=(Date.now()-Date.parse(c&&c.anotado||lim&&lim.detectado))/3600000,viejo=!(h<6)&&!usa;
- const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>d[k]!==undefined).map(([k,n])=>anillo(d[k],Math.round(d[k])+" %",n,d["reinicio_"+k]?"se reinicia "+d["reinicio_"+k]:"",viejo?"#94a3b8":col(d[k]))).join("");
- const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d";
- const origen=usa?"Límite alcanzado (lo detectó el despachador)":c.origen==="manual"?"Anotado a mano":"Leído de Claude Code";
- return aviso+`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">${origen} ${hace}${viejo?" · desactualizado":""}</div>`}
-function bloqueDespachador(m,ds){
- if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>';
- const sin=!!ds.sin_tope_diario,f=m.map(x=>[x[1],+x[2],+x[3]]),cuentan=f.filter(r=>!(sin&&r[0]==="hoy")),sob=cuentan.some(r=>r[1]>r[2]),cer=cuentan.some(r=>r[1]>=.8*r[2]);
- const v=sob?(ds.nitro?"🚀 Nitro: sin límite de ritmo":"⏸ Ritmo agotado"+(liberacion(ds.motivo)?": se libera "+liberacion(ds.motivo):": espera")):cer?"Cerca del ritmo":"✓ Con margen";
- const sub=(n,t)=>n==="hoy"&&sin?"tope ignorado":n==="hoy"&&ds.hoy_desde?"desde las "+ds.hoy_desde.slice(11,16):"de "+t.toFixed(2)+" $eq";
- const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana",sub(n,t),g>t&&!ds.nitro&&!(sin&&n==="hoy")?"#f59e0b":"#64748b")).join("");
- const bt='type="button" style="font:inherit;font-size:11px;padding:3px 9px;border-radius:7px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer"';
- return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="hoy-reiniciar" ${bt} title="El contador de hoy cuenta desde ahora; no borra registros">Reiniciar hoy</button><button id="hoy-ignorar" ${bt} aria-pressed="${sin}" title="El despachador no aplica el tope diario; siguen la ventana de 5 h y la semana">Tope diario: ${sin?"ignorado":"activo"}</button></div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage. Con el reinicio semanal empiezan de cero hoy y la semana; las 5 h siguen el bloque real de Claude.</div>`}
-function antig(iso){const d=Date.parse(iso);if(!d)return"";const h=(Date.now()-d)/3600000;return h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d"}
-function lista(id,titulo,items){
- return `<details id="${id}"><summary id="grupo-${id}">${titulo} <b>${items.length}</b></summary>`+
-  (items.length?`<ul tabindex="0" aria-labelledby="grupo-${id}" id="lista-${id}">${items.join("")}</ul>`:`<p class="mut">Nada pendiente</p>`)+"</details>";
-}
-function falloCI(motivo){return /^(Falló el CI\b|El CI no arrancó\b)/i.test(motivo.replace(/^(?:⛔|⚠️?)\s*/,"").trim())}
-function incidencia(x){
- const motivo=(x.motivo||"").replace(/^(?:⛔|⚠️?)\s*/,"").trim();
- let icono="🔒",tipo="Bloqueo",gravedad="Gravedad media";
- if(falloCI(motivo)){
-  icono="❌";tipo="Fallo de CI";gravedad="Gravedad alta";
- }else if(/^El revisor (sigue pidiendo cambios|pide cambios|pidió cambios|tiene una petición de cambios vigente)/i.test(motivo)){
-  icono="↩";tipo="Cambios solicitados";
- }
- return `<li><b>${esc(x.clave)}</b> <span aria-hidden="true">${icono}</span> <strong>${tipo}</strong> · ${gravedad}
-  <span class="mut">· ${esc(antig(x.desde)||"Antigüedad desconocida")}</span><br>${esc(motivo||"Motivo no disponible")}</li>`;
-}
-function paneles(){
- const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
- // Lo que ya está en Atención no se repite como «en espera»
- const enAtencion=new Set([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[])].map(x=>x.clave)),
-  enEspera=c.esperando.filter(x=>!enAtencion.has(x.clave));
- $("prevision").innerHTML=`<span>Próximo ticket</span><strong>${esc(c.siguiente||"Ninguno elegible")}</strong>
-  <a id="prevision-atencion" href="#atencion">${a.total} avisos</a><a id="prevision-cola" href="#cola">${enEspera.length} en espera</a>
-  <span class="mut">${esc(c.motivo||"Previsión actual")}</span>`;
- $("atencion").innerHTML=`<h2 id="h-atencion">Necesita tu atención</h2>`+
-  lista("bloqueos","Bloqueados",[...a.bloqueados].sort((a,b)=>falloCI(b.motivo||"")-falloCI(a.motivo||"")).map(incidencia))+
-  lista("tallas","Tallas por confirmar",a.tallas.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button></li>`))+
-  lista("grandes","XL por partir",a.xl.map(x=>`<li><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`))+
-  lista("humanos","PR a la espera de una persona",(a.humanos||[]).map(x=>`<li><b>${esc(x.clave)}</b> ${x.riesgo?`[riesgo ${esc(x.riesgo)}] `:""}${esc(x.resumen)}</li>`));
- $("cola").innerHTML=`<h2 id="h-cola">Cola del despachador</h2>`+(S.despachador.motor==="opencode"?"<p>El presupuesto de Claude no limita a opencode. Se mantienen los descansos por fallo.</p>":S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
-  `<p>Siguiente: <strong style="font-size:1.25em">${esc(c.siguiente||"ninguno elegible")}</strong></p>`+
-  lista("esperas","Tickets en espera",enEspera.map(x=>`<li><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+
-  `<p class="mut" style="margin:0;font-size:12px">${esc(c.motivo||"Previsión con los datos actuales. Puede cambiar antes de la siguiente pasada.")}</p>`;
- document.title=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";
-}
-$("atencion").addEventListener("click",async e=>{const b=e.target.closest("button[data-clave]");if(!b)return;b.disabled=true;
- try{const r=await fetch("/talla",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({clave:b.dataset.clave,talla:b.dataset.talla})});
-  if(r.ok){huella="";await cargar()}else{$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}}
- catch(err){$("estado").textContent="No se pudo confirmar la talla";b.disabled=false}});
-document.querySelector('nav a[href="#meter"]').addEventListener("click",()=>{$("meter").open=true});
-let calMes=new Date().toISOString().slice(0,7);
-async function calendario(){try{const r=await fetch("/calendario.json?mes="+calMes);if(!r.ok)throw 0;const c=await r.json();
- $("cal-mes").textContent=c.mes;
- const cab=["L","M","X","J","V","S","D"].map(d=>`<div class="dia cab" role="columnheader">${d}</div>`).join("");
- const vacios='<div></div>'.repeat(c.primer_dia_semana);
- $("cal-grid").innerHTML=cab+vacios+c.dias.map(d=>{const n=+d.fecha.slice(8);
-  const t=[d.versiones.map(v=>"🏷 "+v),d.bloqueos.map(()=>"⛔ bloqueo"),d.reinicio_cuota.map(k=>"🔄 cuota "+k),d.hitos.map(h=>"📌 "+h)].flat();
-  const g=d.gasto>0?"$"+d.gasto.toFixed(2):"";
-  return`<div class="dia g-${esc(d.nivel_gasto)}" role="gridcell"><b>${n}</b> ${esc(g)}${t.map(x=>"<div>"+esc(x)+"</div>").join("")}</div>`}).join("");
- const f=c.franjas||{},txt=l=>(l||[]).map(x=>(x.dias||[]).join("/")+" "+x.desde+"–"+x.hasta).join(", ");
-  $("cal-franjas").textContent="Franjas — permitidas: "+(txt(f.permitidas)||"todas")+" · prohibidas: "+(txt(f.prohibidas)||"ninguna");
- }catch(e){$("cal-grid").textContent="No se pudo cargar el calendario"}}
-function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.UTC(a,m-1+n,1));calMes=d.toISOString().slice(0,7);calendario()}
-$("calendario").addEventListener("toggle",e=>{if(e.target.open)calendario()});$("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
-function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
- if(!x||!x.tickets||!x.tickets.length){el.innerHTML='<p class="mut">Sin datos de consumo.</p>';return}
- const max=Math.max(...x.tickets.map(t=>t.coste),.01);
- const sac=t=>{const h=Math.round(24+56*t.coste/max),w=Math.round(h*.8),c=t.ok?"#16a34a":"#dc2626",ty=t.tope?Math.max(4,90-Math.round(h*Math.min(1,t.tope/Math.max(t.coste,t.tope)))):null;
-  return`<li style="list-style:none;display:inline-block;margin:4px;text-align:center;font-size:11px"><svg viewBox="0 0 80 90" width="70" role="img" aria-label="${esc(t.clave)}: ${t.coste.toFixed(2)} $eq, ${t.ok?"correcto":"fallo"}${t.supera_tope?", supera el tope":""}"><path d="M${40-w/2} 88 q-4-${h*.6} 6-${h*.8} l${w/2-10} -6 l${w/2-10} 6 q10 ${h*.2} 6 ${h*.8}z" fill="${c}" stroke="#333" stroke-width="2"/>${t.tope?`<line x1="2" x2="78" y1="${ty}" y2="${ty}" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4 3"/>`:""}</svg><div><b>${esc(t.clave)}</b> ${t.coste.toFixed(2)} $eq${t.supera_tope?" ⚠":""}</div>
-  <details><summary>${t.ejecuciones.length} ejec.</summary><ul>${t.ejecuciones.map(e=>`<li>${esc((e.inicio||"").slice(5,16))} ${esc(e.fase)} ${(+e.coste).toFixed(2)}</li>`).join("")}</ul></details></li>`};
- const res=o=>Object.entries(o).map(([k,v])=>esc(k)+": "+v.toFixed(2)).join(" · ");
- el.innerHTML=`<ul style="padding:0;margin:0">${x.tickets.map(sac).join("")}</ul><p class="mut" style="font-size:11px">Línea discontinua = tope de la talla. Verde ok, rojo fallo. El coste no se registra por subagente.</p><p>Por proyecto — ${res(x.resumen.por_proyecto)}</p><p>Por talla — ${res(x.resumen.por_talla)}</p><p>Por tipo — ${res(x.resumen.por_tipo)}</p>`}
-let rachaRecord=null;
-function pintarRacha(r){const el=$("racha");if(!r){el.hidden=true;return}
- el.hidden=false;const d=r.dias,pl=n=>n+(n===1?" día":" días");
- const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
- el.innerHTML=base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":"");
- if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
-  for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");
-   e.style.left=Math.random()*100+"%";e.style.background=c[i%5];e.style.animationDelay=Math.random()*.6+"s";el.appendChild(e);setTimeout(()=>e.remove(),3200)}}}
-const ETAPAS_SACO=[["refinado","Refinado"],["planificado","Plan"],["construyendo","Código"],["validando","Validación"],["en_pr","PR"],["desplegado","Publicado"]];
-const CATS_SACO=[["util","Ticket útil","#7cc49a"],["soporte","Refinado, validación y retro","#6cb8d8"],["descarte","Descarte (fallos sin PR)","#b48ef0"],["bucles","Bucles de corrección","#e8a33d"]];
-let etapaSacoPrev=null;
-function fraseSaco(S){
- const ds=S.despachador,c=S.cuota||{},nom=(ETAPAS_SACO.find(([k])=>k===S.etapa)||[])[1];
- if(ds.nitro)return"🚀 Nitro: el saco se vacía sin pedir permiso.";
- if(ds.modo==="trabajando")return"🪙 Monedas en vuelo"+(ds.ticket?": "+ds.ticket:"")+(nom?", ahora en "+nom.toLowerCase():"")+".";
- if(c.semana!==undefined&&c.semana>=90)return"Queda poco saco esta semana. El despachador camina de puntillas. 🤏";
- if(c.sesion!==undefined&&c.sesion>=90)return"Ventana de 5 h casi agotada: nos vemos tras el reinicio ☕";
- if(ds.modo==="durmiendo")return"Saco en reposo: el despachador espera a que el presupuesto respire.";
- return"Saco tranquilo. Nadie tira tickets, ni siquiera los lunes.";}
-function nivelSaco(pct,titulo,reinicio,color){
- const quedan=Math.max(0,Math.min(100,100-pct)),txt=+quedan.toFixed(1);
- return `<figure class="saco-mini"><div class="saco-bolsa" role="img" aria-label="${esc(titulo)}: queda ${txt} %"><div class="saco-nivel" style="height:${quedan}%;background:${color}"></div><div class="saco-txt"><strong>${txt} %</strong><span>queda</span></div></div><figcaption><b>${esc(titulo)}</b><br><span class="mut">${reinicio?"se reinicia "+esc(reinicio):""}</span></figcaption></figure>`;}
-function volarMonedas(desde,hasta){
- if(matchMedia("(prefers-reduced-motion: reduce)").matches||!desde||!hasta)return;
- const s=desde.getBoundingClientRect(),d=hasta.getBoundingClientRect();
- const x0=s.left+s.width/2,y0=s.top+s.height*.7,x1=d.left+d.width/2,y1=d.top+Math.min(40,d.height/2);
- for(let i=0;i<6;i++){const c=document.createElement("span");c.className="moneda-saco";c.textContent="🪙";c.setAttribute("aria-hidden","true");document.body.appendChild(c);
-  const dx=x1-x0+(Math.random()-.5)*30,dy=y1-y0;
-  const a=c.animate([{transform:`translate(${x0-8}px,${y0-8}px) scale(1)`,opacity:1},{transform:`translate(${x0-8+dx*.4}px,${y0-8+dy*.4-70}px) scale(1.2)`,opacity:1,offset:.4},{transform:`translate(${x0-8+dx}px,${y0-8+dy}px) scale(.5)`,opacity:0}],{duration:900+i*90,easing:"ease-in-out",delay:i*120});
-  a.onfinish=()=>c.remove();}}
-function pintarSaco(S){
- const c=S.cuota||{},ds=S.despachador,cuerpo=$("saco-cuerpo");
- $("saco-frase").textContent=fraseSaco(S);
- const niveles=[];
- if(c.sesion!==undefined)niveles.push(nivelSaco(c.sesion,"Sesión (5 h)",c.reinicio_sesion?"a las "+c.reinicio_sesion:"","#eab308"));
- if(c.semana!==undefined)niveles.push(nivelSaco(c.semana,"Semana",c.reinicio_semana||"","#ca8a04"));
- const sinDato=!niveles.length?'<p class="mut" style="grid-column:1/-1;margin:0">Sin dato de /usage todavía: el saco se llena solo cuando hay una sesión de Claude Code abierta.</p>':"";
- const actual=ds.modo==="trabajando"?S.etapa:null,iAct=ETAPAS_SACO.findIndex(([k])=>k===actual);
- const pipe=`<ol class="saco-pipe" aria-label="Etapa del ticket en curso">${ETAPAS_SACO.map(([k,n],i)=>`<li class="${i===iAct?"activa":iAct>i?"hecha":""}"${i===iAct?' aria-current="step"':""}>${n}</li>`).join("")}</ol>`;
- const d=S.saco||{total:0,categorias:{}},tot=d.total||0;
- const desg=`<div class="saco-desg">${CATS_SACO.map(([k,n,col])=>{const v=(d.categorias||{})[k]||0,p=tot?Math.round(v/tot*100):0;
-  return `<div><span>${n} · <b>${v.toFixed(2)} $eq</b> <small>(${p} %)</small></span><div class="barra" role="img" aria-label="${n}: ${p} %"><i style="width:${p}%;background:${col}"></i></div></div>`}).join("")}
-  <small class="mut">Gasto medido por ejecución (logs/consumo.jsonl), en $eq. No es tu cuota de /usage. Total: ${tot.toFixed(2)} $eq.</small></div>`;
- const bloques=[`<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">${niveles.join("")}${sinDato}</div>`,pipe,desg];
- cuerpo.innerHTML=bloques.map(b=>`<div>${b}</div>`).join("");
- if(actual&&etapaSacoPrev!==null&&etapaSacoPrev!==actual){
-  const bolsa=cuerpo.querySelector(".saco-bolsa"),col=document.getElementById(iAct>=2?"col-revision":"col-en_curso")||document.getElementById("col-en_curso");
-  volarMonedas(bolsa,col);}
- etapaSacoPrev=actual;}
-function pintar(){
- const foco=document.activeElement,grupo=foco.closest("details")?.id;
- const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
- const desplazamientos=[...document.querySelectorAll(".list,details ul,#log")].map(el=>[el.id,el.scrollTop]);
- const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarRacha(S.racha);
- if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
-  let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
-  if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
-  a=esc(a);b=esc(b);
-  $("bubble").innerHTML=a+(b?`<small>${b}</small>`:"");
-  if(despertando){const m=ds.ultima_pasada+"|"+((S.latido||{}).fin||"");
-   if(marca===null)marca=m;if(m===marca)$("bubble").textContent="Despertando…";else despertando=false}}
- const nb=$("nitro");nb.setAttribute("aria-pressed",ds.nitro?"true":"false");nb.textContent=ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro";
- const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};mb.setAttribute("aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");mb.textContent="Motor: "+(NOMBRE_MOTOR[mo]||mo);
- const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);am.hidden=!motorErr;
- if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
- pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas,ds.ritmo);
- const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
- $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
- $("bars").innerHTML=bloqueDespachador(m,ds);
- pintarSaco(S);
- const trab=ds.modo==="trabajando";
- const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
- if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
- const sf=trab&&S.semaforo&&S.semaforo.ticket===ds.ticket?S.semaforo:null;
- const SF={verde:["🟢","check tests en verde"],rojo:["🔴","check tests en rojo"],pendiente:["🟡","check tests pendiente"],sin_pr:["⚪","sin PR todavía"],desconocido:["⚪","PR no consultable"]};
- const sft=sf?" "+SF[sf.estado][0]+" PR: "+SF[sf.estado][1]:"";
- if($("semaforo").textContent!==sft)$("semaforo").textContent=sft;
- $("board").innerHTML=COLS.map(([id,nom,col,crew])=>{
-  const ts=S.tickets.filter(t=>t.estado===id);
-  const shown=id==="por_hacer"?ts.slice(0,10):ts;
-  return`<div class="col"><h2 style="background:${col};color:#fff"><span>${nom}</span><span aria-label="${ts.length} tickets">${ts.length}</span></h2>
-  <div class="crew">${crew.map(([n,c])=>{const act=trab&&AGENTE_FASE[ds.fase]===n;return`<div class="a ${act?"on":"off"}">${fig(c)}${n}${act?" trabajando":" <span aria-hidden=\"true\">💤</span><span class=\"ocultar\"> inactivo</span>"}</div>`}).join("")}</div>
-  <ul id="col-${id}" class="list" role="list" tabindex="0" aria-label="Tickets en ${nom}">${shown.map(t=>`<li class="t ${t.bloqueado?"bloq":""} ${trab&&t.clave===ds.ticket?"act":""} ${id}" title="${esc(t.resumen)}"><b>${esc(t.clave)}</b>${trab&&ds.ticket&&t.clave===ds.ticket?" <strong>Activo</strong>":""}${t.bloqueado?`<span aria-hidden="true">🔒</span><span class="ocultar">bloqueado</span>`:""}${t.talla?(t.talla_propuesta?`<i class="propuesta">talla ${esc(t.talla)}?</i>`:`<i>talla ${esc(t.talla)}</i>`):""}<div>${esc(t.resumen.slice(0,48))}${t.resumen.length>48?"…":""}</div></li>`).join("")}
-  ${ts.length>shown.length?`<li class="mas">+${ts.length-shown.length} más</li>`:""}</ul></div>`}).join("");
- for(const id of abiertos)if($(id))$(id).open=true;
- if(!foco.isConnected){
-  const nuevo=foco.id?$(foco.id):[...document.querySelectorAll("button[data-clave],.list")].find(el=>
-   foco.dataset.clave?el.dataset.clave===foco.dataset.clave:el.getAttribute("aria-label")===foco.getAttribute("aria-label"));
-  (nuevo||$("grupo-"+grupo))?.focus({preventScroll:true});
- }
- $("log").innerHTML=S.eventos.slice().reverse().map(e=>`<p><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</p>`).join("");
- for(const [id,y] of desplazamientos)if($(id))$(id).scrollTop=y;
-}
-function anunciar(){const ds=S.despachador;
- if(nitroPrev!==null&&ds.nitro!==nitroPrev)$("estado").textContent=ds.nitro?"Modo Nitro activado":"Modo Nitro desactivado";
- nitroPrev=ds.nitro;
- const mo=ds.motor||"claude";if(motorPrev!==null&&mo!==motorPrev)$("estado").textContent="Motor del despachador: "+(NOMBRE_MOTOR[mo]||mo)+", desde la próxima pasada";
- motorPrev=mo;if(ds.modo===modoPrev)return;
- if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
-async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
- try{
-  const respuesta=await fetch("/estado.json",{cache:"no-store"});
-  if(!respuesta.ok)throw new Error("Servicio no disponible");
-  S=await respuesta.json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
-  if(h!==huella){huella=h;pintar();anunciar()}tick();$("desconexion").hidden=true}
- catch(e){huella="";$("desconexion").hidden=false;$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
-$("reiniciar").onclick=async()=>{if(!confirm("¿Reiniciar el servidor de la oficina?"))return;
- const b=$("reiniciar");b.disabled=true;b.textContent="Reiniciando…";
- try{await fetch("/reiniciar",{method:"POST",headers:{"X-Oficina":"1"}})}catch(e){}
- for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500)); // espera a que el servidor nuevo responda y recarga
-  try{if((await fetch("/estado.json",{cache:"no-store"})).ok){location.reload();return}}catch(e){}}
- b.disabled=false;b.textContent="↻ Reiniciar";$("bubble").textContent="El servidor no volvió: relánzalo a mano"};
-$("despertar").onclick=async()=>{const b=$("despertar"),st=$("estado");b.disabled=true;
- let msg;try{const r=await fetch("/despertar",{method:"POST",headers:{"X-Oficina":"1"}});let d={};try{d=await r.json()}catch(e){}
-  if(r.status===409)msg="Ya hay una pasada en curso";
-  else if(r.status===503)msg="El despachador está apagado: ./scripts/despachador-control.sh encender";
-  else if(r.ok){msg=d.aviso||"Despertando al despachador…";despertando=true;marca=S?S.despachador.ultima_pasada+"|"+((S.latido||{}).fin||""):null;setTimeout(()=>{despertando=false},60000)}
-  else msg="No se pudo despertar al despachador ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
- st.textContent=msg;if(despertando)$("bubble").textContent="Despertando…";
- huella="";cargar();setTimeout(()=>{b.disabled=false},10000)};
-for(const [id,ruta,cuerpo,ok] of [["pausar","/pausar",'{"horas":3}',"Despachador en pausa 3 h"],["reanudar","/reanudar",null,"Pausa quitada"]])
- $(id).onclick=async()=>{const b=$(id),st=$("estado");b.disabled=true;let msg;
-  try{const r=await fetch(ruta,{method:"POST",headers:{"X-Oficina":"1"},body:cuerpo});msg=r.ok?ok:"No se pudo ("+r.status+")"}catch(e){msg="No llego al servidor de la oficina"}
-  st.textContent=msg;huella="";cargar();setTimeout(()=>{b.disabled=false},3000)};
-$("nitro").onclick=async()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
- if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. Se apaga solo a las 2 h. ¿Activarlo?"))return;
- const b=$("nitro");b.disabled=true;
- try{const r=await fetch("/nitro",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({activo})});
-  if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el Modo Nitro"}
- catch(e){$("estado").textContent="No se pudo cambiar el Modo Nitro"}
- b.disabled=false};
-function pintarProyectos(p){if(!p)return;
- const c=$("proyectos-casillas");if(c.contains(document.activeElement))return; // no robar el foco al refrescar
- c.innerHTML=p.disponibles.map(k=>`<label style="margin-right:12px"><input type="checkbox" class="proy" value="${esc(k)}"${p.activos.includes(k)?" checked":""}> ${esc(k)}</label>`).join("");
- $("proyectos-aviso").textContent="Activos: "+p.activos.join(", ")+(p.origen==="logs/proyectos"?" (elegidos aquí)":" (todos)")+(p.valido?"":". logs/proyectos no es válido: el despachador atiende todos")+". El cambio se aplica en el siguiente ciclo."}
-function pintarEnfoque(p){if(!p)return;
- const c=$("enfoque-casillas");if(c.contains(document.activeElement))return;
- c.innerHTML=p.disponibles.map(k=>`<label style="margin-right:12px"><input type="checkbox" class="enf" value="${esc(k)}"${p.activos.includes(k)?" checked":""}> ${esc(k)}</label>`).join("");
- $("enfoque-aviso").textContent=(p.activos.length?"Solo Claude con: "+p.activos.join(", "):"Sin enfoque (todos los departamentos)")+(p.origen==="logs/enfoque"?" (elegido aquí)":" (config/despachador.json)")+". Urgentes (Highest) y arregla-main pasan siempre. El cambio se aplica en el siguiente ciclo."}
-$("enfoque-casillas").onchange=async()=>{
- const enfoque=[...document.querySelectorAll("#enfoque-casillas .enf:checked")].map(i=>i.value);
- try{const r=await fetch("/enfoque",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({enfoque})});
-  if(r.ok){huella="";document.activeElement.blur();await cargar();$("estado").textContent="Enfoque actualizado, desde el siguiente ciclo"}else $("estado").textContent="No se pudo cambiar el enfoque"}
- catch(e){$("estado").textContent="No se pudo cambiar el enfoque"}};
-$("proyectos-casillas").onchange=async()=>{
- const proyectos=[...document.querySelectorAll("#proyectos-casillas .proy:checked")].map(i=>i.value);
- try{const r=await fetch("/proyectos",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({proyectos})});
-  if(r.ok){huella="";document.activeElement.blur();await cargar();$("estado").textContent="Proyectos del despachador actualizados, desde el siguiente ciclo"}else $("estado").textContent="No se pudieron cambiar los proyectos"}
- catch(e){$("estado").textContent="No se pudieron cambiar los proyectos"}};
-$("motor").onclick=async()=>{const ds=S?S.despachador:{},actual=ds.motor||"claude";
- const motores=["claude",...(ds.codex&&ds.codex.disponible?["codex"]:[]),"opencode"];
- const motor=motores[(motores.indexOf(actual)+1+motores.length)%motores.length]; // desde «invalido» vuelve a Claude
- if(motor==="opencode"&&!ds.ollama&&!confirm("Ollama no responde en esta máquina: con opencode el despachador no cogerá tickets hasta que arranque. ¿Cambiar a opencode igualmente?"))return;
- const b=$("motor");b.disabled=true;
- try{const r=await fetch("/motor",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify({motor})});
-  if(r.ok){huella="";await cargar();tick()}else if(r.status===503){let d={};try{d=await r.json()}catch(e){};$("estado").textContent="No se puede activar Codex: "+((d.codex||{}).detalle||"diagnóstico no disponible")}
-  else $("estado").textContent="No se pudo cambiar el motor"}
- catch(e){$("estado").textContent="No se pudo cambiar el motor"}
- b.disabled=false;b.focus()};
-async function ajustarHoy(cuerpo){try{const r=await fetch("/hoy",{method:"POST",headers:{"X-Oficina":"1","Content-Type":"application/json"},body:JSON.stringify(cuerpo)});
- if(r.ok){huella="";await cargar();tick()}else $("estado").textContent="No se pudo cambiar el contador de hoy"}
- catch(e){$("estado").textContent="No se pudo cambiar el contador de hoy"}}
-$("meter").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
- if(b.id==="hoy-reiniciar"){if(confirm("¿Reiniciar el contador de hoy? Cuenta desde ahora; no se borra ningún registro de gasto."))ajustarHoy({accion:"reiniciar"})}
- else if(b.id==="hoy-ignorar"){const ign=b.getAttribute("aria-pressed")!=="true";if(!ign||confirm("¿Ignorar el tope diario? El despachador podrá gastar más de lo previsto hoy; siguen la ventana de 5 h y la semana."))ajustarHoy({ignorar:ign})}});
-cargar();setInterval(cargar,5000);setInterval(()=>{if(!document.hidden)tick()},1000);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)cargar()});
-</script>
+<script src="/datos.js"></script>
+<script src="/ritmo.js"></script>
+<script src="/despachador.js"></script>
+<script src="/atencion.js"></script>
+<script src="/historico.js"></script>
+<script src="/saco.js"></script>
+<script src="/pintado.js"></script>
+<script src="/acciones.js"></script>
+<script src="/arranque.js"></script>
 </body>
 </html>
