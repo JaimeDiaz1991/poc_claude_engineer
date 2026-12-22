@@ -23,7 +23,7 @@ FUENTES_ROL = ("medido", "reparto_estimado")  # ARQ-252: fuente del coste de cad
 CLAVES_TOKENS = ("entrada", "salida", "cache_lectura", "cache_creacion", "razonamiento")
 CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket", "departamentos",
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
-          "resultado", "causa", "roles")
+          "resultado", "causa", "roles", "estimacion_micro")
 logger = logging.getLogger("gasto")
 
 

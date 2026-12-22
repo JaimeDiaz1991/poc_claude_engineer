@@ -134,3 +134,13 @@ Comprobación en la CLI instalada (claude 2.1.353): `-p --output-format json` da
 - **Claude**: el coste se reparte en proporción a los tokens de cada subagente (`gasto.uso_subagentes` + `gasto.desglose_claude`) y se marca `reparto_estimado`. Nunca `medido`. El orquestador solo aparece si se pasan los tokens totales.
 - **Codex**: el rol sale de su turno (`gasto.desglose_codex`), sin estimar: fuente `medido` (el redondeo al micro se absorbe para que la suma cuadre). Requiere una lista de turnos con `rol` y `tokens` en el uso del motor; hoy Codex solo expone `num_turns` (un entero), así que mientras no haya esa fuente `roles` queda `null`.
 - Sin transcripts o sin coste conocido, `roles` es `null`.
+
+### Auditoría semanal de gasto (ARQ-250)
+
+Ejecuta `python3 scripts/informe_consumo.py --por motor`. También admite `fase`, `departamento` o `cubo` para elegir la primera tabla. Combina con `--semana-pasada`, `--html informe.html` o `--json`. La Oficina muestra el cruce de motor pagador y cubo en **/factoria**.
+
+El despachador añade al libro una marca sin coste con origen y fase `cierre` por intento. La auditoría agrupa las llamadas anteriores del ticket hasta esa marca, incluso entre semanas, y atribuye el gasto a la semana de la llamada. Con resultado `fusionado`, la cadena útil es entregado y las correcciones, vueltas y validaciones son retrabajo. Los errores, topes, límites y cadenas descartadas son perdido con su causa. Una publicación fallida tras fusionar conserva la entrega. El histórico sin cierre y los PR pendientes de revisión humana quedan pendientes. Para reflejar un cierre externo se puede añadir con `gasto.apuntar` una marca con ticket, origen y fase `cierre`, resultado `fusionado` o `abandonado` y causa, antes del siguiente intento.
+
+- EUR y cuota por PR dividen el gasto semanal total de motor y talla entre las fusiones representadas en sus llamadas. Claude usa capacidad configurada y Codex el USD por punto observado en el cuadre. El error porcentual compara el coste nativo de llamadas con fusión frente a la suma de las estimaciones del despachador por PR, en la escala de presupuesto de cada motor. Si una cadena cruza semanas, solo entra el tramo semanal.
+- Perdido y retrabajo se expresan sobre EUR del motor. El Pareto acumula sobre todos los tickets o causas antes de cortar en 10 y 5. Las etiquetas de departamento se reparten a partes iguales y los roles en proporción a su coste nativo.
+- Caché mide lecturas sobre entrada registrada. Estimados cuenta eventos con tope supuesto. El residuo procede del cuadre de Claude. El guion indica dato ausente. Con menos de cinco tickets distintos por fila solo se muestran cifras descriptivas, sin conclusión.

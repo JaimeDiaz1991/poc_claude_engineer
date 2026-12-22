@@ -897,6 +897,9 @@ def factoria_html(ahora: Optional[dt.datetime] = None) -> str:
         inf = informe_consumo.informe(registros, config, ahora or dt.datetime.now(), factores,
                                       informe_consumo.estados_de_logs(d.LOGS), False)
         cabecera = '<nav class="cabecera"><a href="/">← Oficina</a><strong>Factoría</strong></nav>'
+        panel = informe_consumo.auditoria(d.LOGS, ahora or dt.datetime.now())
+        inf["auditoria"] = {"semana": panel["semana"],
+                            "secciones": {"motor y cubo": panel["secciones"]["motor y cubo"]}}
         return informe_consumo.a_html(inf, factores, cabecera=cabecera)
     except Exception as e:  # noqa: BLE001 - la página nunca se queda en blanco
         return ('<!doctype html><html lang="es"><meta charset="utf-8"><title>Factoría</title>'
