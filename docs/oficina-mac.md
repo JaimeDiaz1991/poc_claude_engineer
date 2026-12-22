@@ -87,3 +87,9 @@ python3.12 scripts/oficina-control.py desinstalar
 ## Fase del ticket activo
 
 Solo se mueve el monigote de la fase, deducida de `logs/despachador.log`: «Lanzando refinado» → Planificador, «Lanzando agente» o «Lanzando corrección» → Programador, «PR abierto CLAVE-N» → Revisor (PR y CI) y «PR fusionado», publicación o «Publicado» → Publicador. La planificación y la revisión internas del agente no dejan línea propia en el log, así que cuentan como desarrollo.
+
+## Ficheros de la página
+
+`oficina/index.html` lleva la estructura; el CSS (`tokens.css` y uno por zona) y el JS (datos, pintado por sección y acciones) van aparte, con menos de 300 líneas cada uno. Son scripts clásicos que comparten ámbito: el orden de las etiquetas `<script>` importa y `arranque.js` va el último. El servidor solo entrega los ficheros de la lista `ESTATICOS` de `scripts/oficina.py` (añade ahí cualquier fichero nuevo); el resto responde 404. `tests/test_oficina_navegador.py` abre la página en Chrome sin dependencias y se omite si no hay Chrome.
+
+Tras actualizar la copia instalada hay que reiniciar el servidor de la Oficina: un proceso antiguo sirve el HTML nuevo pero responde 404 al CSS y al JS (el botón «Reiniciar» tampoco funcionaría).
