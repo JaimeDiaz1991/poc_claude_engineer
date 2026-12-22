@@ -1,5 +1,6 @@
 """Tests de scripts/oficina.py: lectura del log del despachador, próximo ciclo y tickets."""
 import datetime as dt
+import re
 import sys
 from pathlib import Path
 
@@ -1318,3 +1319,13 @@ def test_fase_del_ticket_activo_sigue_el_log():
     assert oficina.fase_de_linea("Lanzando refinado [S] en /x", "ARQ-7") == "planificacion"
     anidada = "[2026-12-09 11:00:00] Lanzando agente [S] en /t/agentes-lab-worktrees/agentes-lab-b2/c1-a/ARQ-8 (log: /l)\n"
     assert oficina.estado_despachador(oficina.parsear_log(anidada))["ticket"] == "ARQ-8"
+
+
+def test_la_pagina_define_las_funciones_leer_y_pintar_que_llama():
+    """ARQ-285: ARQ-197 borró leerFranjas() pero leerRitmo() la seguía llamando; pintar() fallaba
+    y la página mostraba «sin conexión» aunque /estado.json respondía."""
+    html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
+    llamadas = set(re.findall(r"\b((?:leer|pintar)[A-Z]\w*)\(", html))
+    definidas = set(re.findall(r"function\s+((?:leer|pintar)[A-Z]\w*)\s*\(", html))
+    definidas |= set(re.findall(r"\b(?:const|let|var)\s+((?:leer|pintar)[A-Z]\w*)\s*=", html))
+    assert llamadas - definidas == set()
