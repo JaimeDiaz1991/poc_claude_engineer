@@ -93,3 +93,11 @@ Solo se mueve el monigote de la fase, deducida de `logs/despachador.log`: «Lanz
 `oficina/index.html` lleva la estructura; el CSS (`tokens.css` y uno por zona) y el JS (datos, pintado por sección y acciones) van aparte, con menos de 300 líneas cada uno. Son scripts clásicos que comparten ámbito: el orden de las etiquetas `<script>` importa y `arranque.js` va el último. El servidor solo entrega los ficheros de la lista `ESTATICOS` de `scripts/oficina.py` (añade ahí cualquier fichero nuevo); el resto responde 404. `tests/test_oficina_navegador.py` abre la página en Chrome sin dependencias y se omite si no hay Chrome.
 
 Tras actualizar la copia instalada hay que reiniciar el servidor de la Oficina: un proceso antiguo sirve el HTML nuevo pero responde 404 al CSS y al JS (el botón «Reiniciar» tampoco funcionaría).
+
+## Actualización en pantalla (ARQ-275)
+
+La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
+(la ETag no tiene en cuenta `ahora` ni los segundos de Nitro). `oficina/dom.js` actualiza por clave solo lo que
+cambia, conserva foco y desplegables y anima los tickets que se mueven (no con «reducir movimiento»). Los botones
+muestran pendiente, hecho o error; pausar, activar Nitro y cambiar de motor ofrecen «Deshacer». Si fallan las
+consultas, se avisa con la hora del último dato.

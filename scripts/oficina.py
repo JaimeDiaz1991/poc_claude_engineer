@@ -24,6 +24,7 @@ from functools import partial
 import datetime as dt
 import fcntl
 import html
+import hashlib
 import json
 import os
 import plistlib
@@ -72,7 +73,7 @@ PAGINA = RAIZ / "oficina" / "index.html"
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "pintado.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -712,6 +713,14 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
+
+
+def etiqueta_estado(datos: dict) -> str:
+    """ARQ-275: ETag de /estado.json sin lo que cambia solo por el paso del tiempo (el cuerpo no cambia)."""
+    despachador = datos.get("despachador", {})
+    estable = {**datos, "ahora": None,  # los minutos de Nitro sí se muestran; los segundos no
+               "despachador": {**despachador, "nitro_restante": (despachador.get("nitro_restante") or 0) // 60}}
+    return '"%s"' % hashlib.sha256(json.dumps(estable, sort_keys=True).encode()).hexdigest()[:32]
 
 
 def factoria_html(ahora: Optional[dt.datetime] = None) -> str:
@@ -1627,8 +1636,17 @@ class Manejador(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         ruta = self.path.split("?")[0]
+        etiqueta = None
         if ruta == "/estado.json":
-            cuerpo, tipo = json.dumps(estado()).encode(), "application/json"
+            datos = estado()
+            etiqueta = etiqueta_estado(datos)
+            if self.headers.get("If-None-Match") == etiqueta:
+                self.send_response(304)
+                self.send_header("ETag", etiqueta)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            cuerpo, tipo = json.dumps(datos).encode(), "application/json"
         elif ruta in ("/", "/index.html"):
             cuerpo, tipo = PAGINA.read_bytes(), "text/html; charset=utf-8"
         elif ruta == "/calendario.json":
@@ -1656,6 +1674,8 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", tipo)
         self.send_header("Cache-Control", "no-store")
+        if etiqueta:
+            self.send_header("ETag", etiqueta)
         self.end_headers()
         self.wfile.write(cuerpo)
 

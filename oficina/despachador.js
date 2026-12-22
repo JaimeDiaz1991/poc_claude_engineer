@@ -20,17 +20,17 @@ const dos=n=>String(n).padStart(2,"0");
 function tick(){
  if(!S)return;const ds=S.despachador,now=Date.now(),sig=new Date(ds.siguiente).getTime();
  let r=Math.max(0,Math.round((sig-now)/1000));
- $("cd").textContent=dos(Math.floor(r/60))+":"+dos(r%60);
- const an=$("avisonitro");an.hidden=!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando");if(!an.hidden)an.textContent="🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")";
+ texto($("cd"),dos(Math.floor(r/60))+":"+dos(r%60));
+ const an=$("avisonitro");oculto(an,!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando"));if(!an.hidden)texto(an,"🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")");
  const al=$("avisolatido"),lt=S.latido,hh=x=>{const q=new Date(x);return dos(q.getHours())+":"+dos(q.getMinutes())};
- al.hidden=!(lt&&(lt.error||lt.viejo));if(!al.hidden){const e=lt.error;al.style.border="2px solid "+(e?"var(--mal)":"var(--motor)");const aviso=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)";if(al.textContent!==aviso)al.textContent=aviso}
- const frac=Math.min(1,r/ds.intervalo);$("ring").style.strokeDashoffset=326.7*(1-frac);
+ oculto(al,!(lt&&(lt.error||lt.viejo)));if(!al.hidden){const e=lt.error;const aviso=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)";if(al.textContent!==aviso){al.textContent=aviso;al.style.border="2px solid "+(e?"var(--mal)":"var(--motor)")}}
+ const frac=Math.min(1,r/ds.intervalo);const trazo=String(326.7*(1-frac));if($("ring").dataset.trazo!==trazo){$("ring").dataset.trazo=trazo;$("ring").style.strokeDashoffset=trazo}
  const despierto=ds.modo==="trabajando"||ds.modo==="celebrando"||r<=15;
- $("bell").textContent=r<=15?"🔔":"⏰";
- $("ringtxt").textContent=r<=15?"¡despierta!":"próxima pasada";
- const b=$("boss");b.className="panel "+(despierto?"despierto":"dormido")+(ds.modo==="trabajando"?" trabajando":"");
+ texto($("bell"),r<=15?"🔔":"⏰");
+ texto($("ringtxt"),r<=15?"¡despierta!":"próxima pasada");
+ const b=$("boss");atr(b,"class","panel "+(despierto?"despierto":"dormido")+(ds.modo==="trabajando"?" trabajando":""));
  const k=despierto?"d":"z";if(k!==modoCol){modoCol=k;$("bossfig").innerHTML=boss(despierto?"despierto":"dormido");}
- if(r<=15&&ds.modo!=="trabajando"){$("bubble").innerHTML="¡Ring! Voy a mirar Jira…<small>Pasada en curso</small>";}
+ if(r<=15&&ds.modo!=="trabajando"){poner($("bubble"),"¡Ring! Voy a mirar Jira…<small>Pasada en curso</small>");}
 }
 function anillo(pct,centro,nombre,sub,color){const C=138.2,p=Math.max(0,Math.min(100,pct));
  return`<div style="text-align:center;width:72px"><svg width="64" height="64" viewBox="0 0 56 56" role="img" aria-label="${esc(nombre)}: ${esc(centro)}, ${esc(sub)}"><circle cx="28" cy="28" r="22" fill="none" stroke="var(--linea)" stroke-width="6"/><circle cx="28" cy="28" r="22" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(p*C/100).toFixed(1)} ${C}" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">${esc(centro)}</text></svg><div style="font-size:11px;font-weight:600">${esc(nombre)}</div><div class="mut" style="font-size:10px">${esc(sub)}</div></div>`}

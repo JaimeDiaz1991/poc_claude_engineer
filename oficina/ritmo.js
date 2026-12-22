@@ -4,8 +4,9 @@ function filaFranja(f){const dias=f.dias||DIAS_FR.map(x=>x[0]);
 const RITMO={"ritmo-intervalo":["intervalo_minutos",[5,10,15,30,60]],"ritmo-descanso":["descanso_minutos",[0,15,30,60,120,240]]};
 let ritmoBase=null,ritmoSucio=false,ritmoPrevio="";
 function pintarFranjas(p,a){if(!p||!a||ritmoSucio||$("franjas").contains(document.activeElement))return;
- for(const [id,[k,ops]] of Object.entries(RITMO))$(id).innerHTML=[...new Set([...ops,a[k]])].sort((x,y)=>x-y).map(n=>`<option value="${esc(n)}"${n===a[k]?" selected":""}>${esc(n)} min</option>`).join("");
- $("franjas-filas").innerHTML=(p.permitidas||[]).map(filaFranja).join("");ritmoBase=leerRitmo()}
+ const fijar=(el,html)=>{if(el.pintado!==html){el.pintado=html;el.innerHTML=html}};
+ for(const [id,[k,ops]] of Object.entries(RITMO))fijar($(id),[...new Set([...ops,a[k]])].sort((x,y)=>x-y).map(n=>`<option value="${esc(n)}"${n===a[k]?" selected":""}>${esc(n)} min</option>`).join(""));
+ fijar($("franjas-filas"),(p.permitidas||[]).map(filaFranja).join(""));ritmoBase=leerRitmo()}
 function leerFranjas(){return [...document.querySelectorAll("#franjas-filas .franja")].map(r=>({dias:[...r.querySelectorAll(".fr-dia:checked")].map(i=>i.value),desde:r.querySelector(".fr-desde").value,hasta:r.querySelector(".fr-hasta").value}))}
 function leerRitmo(){return {intervalo_minutos:+$("ritmo-intervalo").value,descanso_minutos:+$("ritmo-descanso").value,permitidas:leerFranjas()}}
 function cambiosRitmo(){const a=leerRitmo();return JSON.stringify(Object.fromEntries(Object.entries(a).filter(([k,v])=>!ritmoBase||JSON.stringify(v)!==JSON.stringify(ritmoBase[k]))))}
@@ -17,11 +18,11 @@ $("franja-mas").onclick=()=>{$("franjas-filas").insertAdjacentHTML("beforeend",f
 $("franjas-filas").onclick=e=>{if(e.target.classList.contains("fr-quitar")){e.target.closest(".franja").remove();ritmoCambiado();$("franja-mas").focus()}};
 $("franjas").addEventListener("input",ritmoCambiado);
 $("franja-mas").addEventListener("click",ritmoCambiado);
-$("ritmo-previa").onclick=async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");
- if(c==="{}"){aviso.textContent="No hay cambios que aplicar.";return}
- try{const d=await enviarRitmo("/ritmo/previa",c);if(c!==cambiosRitmo())return;ritmoPrevio=c;aviso.innerHTML=frasesRitmo(d);$("franja-guardar").disabled=false}
- catch(e){aviso.textContent="No válido: "+e.message}};
-$("franja-guardar").onclick=async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");if(c!==ritmoPrevio)return;
- $("franja-guardar").disabled=true;
- try{const d=await enviarRitmo("/ritmo",c);ritmoSucio=false;ritmoPrevio="";document.activeElement.blur();huella="";await cargar();aviso.innerHTML="<div>Guardado.</div>"+frasesRitmo(d)}
- catch(e){aviso.textContent="No se guardó: "+e.message;$("franja-guardar").disabled=false}};
+$("ritmo-previa").onclick=()=>{const b=$("ritmo-previa");accion(b,async()=>{const c=cambiosRitmo(),aviso=$("franjas-aviso");
+ if(c==="{}"){aviso.textContent="No hay cambios que aplicar.";return true}
+ try{const d=await enviarRitmo("/ritmo/previa",c);if(c!==cambiosRitmo())return false;ritmoPrevio=c;aviso.innerHTML=frasesRitmo(d);$("franja-guardar").disabled=false;return true}
+ catch(e){aviso.textContent="No válido: "+e.message;return false}})};
+$("franja-guardar").onclick=()=>{const b=$("franja-guardar"),c=cambiosRitmo(),aviso=$("franjas-aviso");if(c!==ritmoPrevio)return;
+ accion(b,async()=>{
+  try{const d=await enviarRitmo("/ritmo",c);ritmoSucio=false;ritmoPrevio="";b.blur();huella="";await cargar();b.disabled=true;aviso.innerHTML="<div>Guardado.</div>"+frasesRitmo(d);return true}
+  catch(e){aviso.textContent="No se guardó: "+e.message;return false}})};

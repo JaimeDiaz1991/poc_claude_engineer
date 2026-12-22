@@ -165,3 +165,64 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         navegador.espera("!document.getElementById('desconexion').hidden")
     finally:
         navegador.cerrar()
+
+
+def test_actualiza_solo_lo_que_cambia(tmp_path, monkeypatch, oficina_en_marcha):
+    """ARQ-275: 304 sin cambios de DOM, foco y desplegables, tickets que se mueven y aviso de caída."""
+    url, escena = oficina_en_marcha
+    fijo = _estado("dormido")
+    fijo["atencion"] = {"bloqueados": [], "tallas": [{"clave": "ARQ-2", "resumen": "otra", "talla": "S"}],
+                        "xl": [], "total": 1}
+    monkeypatch.setattr(oficina, "estado", lambda: json.loads(json.dumps(fijo)))
+    navegador = Navegador(tmp_path / "perfil")
+    try:
+        navegador.orden("Page.navigate", url=url)
+        navegador.espera("document.querySelector('#col-por_hacer [data-key=ARQ-1]') !== null")
+        navegador.js("cargar()")
+        navegador.js("""document.getElementById('tallas').open = true;
+            window.boton = document.querySelector('button[data-clave]'); boton.focus();
+            window.cambios = []; window.estados = [];
+            const real = window.fetch;
+            window.fetch = async (...a) => { const r = await real(...a); estados.push(r.status); return r };
+            window.ojo = new MutationObserver(m => cambios.push(...m.filter(x =>
+                !(x.target.closest ? x.target : x.target.parentElement).closest('#clock'))));
+            ojo.observe(document.body, {subtree: true, childList: true, attributes: true, characterData: true})""")
+        navegador.js("cargar()")
+        assert navegador.js("estados") == [304]
+        assert navegador.js("cambios.map(c => c.target.id + ' ' + c.type + ' ' + c.attributeName)") == []
+
+        fijo["tickets"][0]["estado"] = "en_curso"
+        fijo["atencion"]["total"] = 2
+        navegador.js("cargar()")
+        assert navegador.js("document.querySelector('#col-en_curso [data-key=ARQ-1]') !== null")
+        assert navegador.js("document.querySelectorAll('.viajero').length") == 1
+        assert navegador.js("document.getElementById('tallas').open && document.activeElement === boton")
+
+        navegador.orden("Emulation.setEmulatedMedia",
+                        features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+        navegador.js("document.querySelectorAll('.viajero').forEach(v => v.remove())")
+        fijo["tickets"][0]["estado"] = "revision"
+        navegador.js("cargar()")
+        assert navegador.js("document.querySelector('#col-revision [data-key=ARQ-1]') !== null")
+        assert navegador.js("document.querySelectorAll('.viajero').length") == 0
+
+        navegador.js("boton.click()")
+        navegador.espera("boton.dataset.estado === 'hecho'")
+        assert navegador.js("document.activeElement === boton")
+        assert not navegador.errores
+
+        # dos cambios seguidos de casillas: el segundo no se pierde
+        fijo["despachador"]["proyectos"] = {"disponibles": ["ARQ", "BOLO"], "activos": ["ARQ", "BOLO"], "valido": True}
+        navegador.js("cargar()")
+        navegador.js("""window.enviados = []; const antes = window.fetch;
+            window.fetch = (u, o) => { if (u === '/proyectos') enviados.push(o.body); return antes(u, o) };
+            const [a, b] = document.querySelectorAll('#proyectos-casillas input'); a.click(); b.click()""")
+        navegador.espera("document.getElementById('proyectos').dataset.estado === 'hecho'")
+        assert navegador.js("enviados.at(-1)") == '{"proyectos":[]}'
+
+        escena["caida"] = True
+        navegador.js("cargar()")
+        assert navegador.js("document.getElementById('frescura').textContent").startswith(
+            "▲ Sin conexión · último dato: ")
+    finally:
+        navegador.cerrar()

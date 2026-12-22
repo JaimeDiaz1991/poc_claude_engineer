@@ -368,7 +368,7 @@ def test_aviso_nitro_visible_con_cuenta_atras():
     """ARQ-116: al activar Nitro se ve «se aplicará en la próxima pasada (mm:ss)»; no solo para lectores."""
     h = _html()
     assert 'id="avisonitro"' in h and 'id="avisonitro" class' not in h
-    assert "se aplicará en la próxima pasada (" in h and "an.hidden=" in h
+    assert "se aplicará en la próxima pasada (" in h and "oculto(an," in h
 
 
 def _latido(tmp_path, fin, resultado="hecho", motivo=""):
@@ -1133,7 +1133,7 @@ def test_resumen_antes_de_las_listas_y_navegacion():
     assert h.index('id="prevision"') < h.index('id="atencion"')
     assert "<details" in h and "<summary" in h
     assert "No hay tickets pendientes" not in h
-    assert "scrollTop" in h and "details[open]" in h
+    assert "function fundir(" in h and 'CONSERVAR=["open"' in h  # ARQ-275: lo abierto y el desplazamiento se conservan
 
 
 # --- ARQ-67: POST /pausar y /reanudar ---
@@ -1331,3 +1331,13 @@ def test_la_pagina_define_las_funciones_leer_y_pintar_que_llama():
     definidas = set(re.findall(r"function\s+((?:leer|pintar)[A-Z]\w*)\s*\(", html))
     definidas |= set(re.findall(r"\b(?:const|let|var)\s+((?:leer|pintar)[A-Z]\w*)\s*=", html))
     assert llamadas - definidas == set()
+
+
+def test_etiqueta_estado_ignora_solo_lo_que_cambia_por_el_tiempo():
+    """ARQ-275: la ETag no depende de «ahora» ni de los segundos de Nitro."""
+    def datos(ahora, restante, total=0):
+        return {"ahora": ahora, "despachador": {"nitro_restante": restante}, "atencion": {"total": total}}
+    base = oficina.etiqueta_estado(datos("a", 119))
+    assert oficina.etiqueta_estado(datos("b", 61)) == base
+    assert oficina.etiqueta_estado(datos("a", 59)) != base
+    assert oficina.etiqueta_estado(datos("a", 119, 1)) != base
