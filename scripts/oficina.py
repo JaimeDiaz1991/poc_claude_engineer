@@ -658,10 +658,11 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
             proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
             rojos = {k for k, proyecto in motor_cola.PROYECTOS.items()
                      if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
-            _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
+            _cache.update(t=time.time(), leido=ahora.isoformat(timespec="seconds"), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
                           incompleto=getattr(lote, "incompleto", False))
         rojos, incompleto = _cache.get("rojos", set()), _cache.get("incompleto", False)
         tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
+        leido = _cache.get("leido")  # cuándo se ejecutó de verdad el --estado que se muestra
     try:
         eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
     except OSError:
@@ -688,6 +689,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
+        "consumo_leido": leido,
+        "consumo_ultimo": max((str(r["inicio"]) for r in registros_consumo
+                               if isinstance(r, dict) and r.get("inicio")), default=None),
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(registros_consumo),
         "saco": desglose_saco(registros_consumo),

@@ -27,6 +27,10 @@ El panel «Ritmo del despachador» permite elegir el intervalo de sondeo (5, 10,
 - Descanso y franjas se guardan en `logs/ritmo.json`, con precedencia sobre `config/despachador.json` (las franjas prohibidas siguen saliendo de la configuración). Se aplican desde la siguiente pasada, siempre que la versión en ejecución (runtime) incluya este cambio. Un `ritmo.json` inválido es un error de configuración; para volver a la configuración versionada, bórralo.
 - El intervalo se guarda en `logs/intervalo` y en el `StartInterval` del plist instalado. Si launchd está cargado, se recarga al momento; con una pasada en curso no se guarda nada (409). Si launchd rechaza el cambio, se restaura el plist anterior.
 
+### Consumo y presupuesto (oficina, ARQ-198)
+
+El panel «Consumo y presupuesto» es de solo consulta y muestra origen y fecha de cada dato: la cuota de `/usage` (`logs/cuota.json`, leída de Claude Code o anotada a mano), el límite alcanzado (`logs/limite.json`) y el gasto frente a los topes del ritmo y el freno actual (`despachador.py --estado`, con la hora de la consulta y del último registro de `logs/consumo.jsonl`). «Reiniciar hoy» y «Tope diario» no están en el panel, sino en el grupo de controles «Tope diario del despachador».
+
 ### Modo Nitro (oficina)
 
 Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.

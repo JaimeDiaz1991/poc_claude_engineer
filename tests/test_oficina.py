@@ -293,7 +293,7 @@ def test_leer_limite_activo_pasado_o_invalido(tmp_path):
 
 def test_pagina_muestra_limite_alcanzado_en_la_cuota():
     html = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text()
-    assert "S.limite" in html and "alcanzado · se reinicia" in html and "lo detectó el despachador" in html  # ARQ-144
+    assert "S.limite" in html and "alcanzado · se reinicia" in html and "logs/limite.json" in html  # ARQ-144
 
 
 def test_estado_incluye_nitro(tmp_path, monkeypatch):
@@ -1329,3 +1329,41 @@ def test_la_pagina_define_las_funciones_leer_y_pintar_que_llama():
     definidas = set(re.findall(r"function\s+((?:leer|pintar)[A-Z]\w*)\s*\(", html))
     definidas |= set(re.findall(r"\b(?:const|let|var)\s+((?:leer|pintar)[A-Z]\w*)\s*=", html))
     assert llamadas - definidas == set()
+
+
+def test_panel_de_consumo_es_de_solo_lectura():
+    h = _html()
+    panel = h[h.index('<details id="meter"'):h.index('<details id="calendario"')]
+    funciones = h[h.index("function fecha("):h.index("function pintar(){")].split("function antig")[0]
+    for control in ("<button", "<input", "<select", "hoy-reiniciar", "hoy-ignorar"):
+        assert control not in panel and control not in funciones  # ARQ-198
+
+
+def test_botones_del_tope_diario_tienen_manejador_en_su_contenedor():
+    h = _html()
+    grupo = h[h.index('<fieldset id="tope-diario"'):]
+    grupo = grupo[:grupo.index("</fieldset>")]
+    assert 'id="hoy-reiniciar"' in grupo and 'id="hoy-ignorar"' in grupo
+    assert '$("tope-diario").addEventListener("click",' in h
+    assert '$("meter").addEventListener("click",' not in h
+
+
+def test_panel_de_consumo_muestra_origen_y_fecha_de_cada_dato():
+    h = _html()
+    for texto in ("logs/cuota.json", "logs/limite.json", "logs/consumo.jsonl", "fecha(c.anotado)",
+                  "fecha(lim.detectado)", "fecha(leido)", "fecha(ultimo)",
+                  "bloqueDespachador(m,ds,S.consumo_leido,S.consumo_ultimo,S.freno)"):
+        assert texto in h
+
+
+def test_estado_fecha_el_consumo_observado(tmp_path, monkeypatch):
+    consumo = tmp_path / "consumo.jsonl"
+    consumo.write_text('{"inicio": "2026-12-20T10:00:00"}\n{"inicio": "2026-12-21T09:00:00"}\n')
+    monkeypatch.setattr(oficina, "CONSUMO", consumo)
+    monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
+    monkeypatch.setattr(oficina, "PAUSA", tmp_path / "no-pausa")
+    monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
+    monkeypatch.setitem(oficina._cache, "leido", "2026-12-22T10:00:00")
+    e = oficina.estado()
+    assert e["consumo_leido"] == "2026-12-22T10:00:00"
+    assert e["consumo_ultimo"] == "2026-12-21T09:00:00"
