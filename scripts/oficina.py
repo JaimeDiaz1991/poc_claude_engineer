@@ -26,6 +26,7 @@ import fcntl
 import html
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -34,6 +35,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -435,7 +437,7 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
 def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=None):
     d = motor_cola
     try:
-        config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ)
+        config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
         pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
         hasta = d.leer_pausa(PAUSA)
@@ -645,7 +647,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     except OSError:
         eventos = []
     d = estado_despachador(eventos)
-    sig = proximo_ciclo(d["ultimo_ts"], ahora)
+    sig = proximo_ciclo(d["ultimo_ts"], ahora, leer_intervalo())
     pausa = PAUSA.read_text().strip() if PAUSA.exists() else ""
     try:  # el fichero se queda con la última pausa: solo cuenta si todavía no ha pasado
         if pausa and dt.datetime.fromisoformat(pausa) <= ahora:
@@ -661,7 +663,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
-                        "siguiente": sig.isoformat(timespec="seconds"), "intervalo": INTERVALO, "pausa_hasta": pausa,
+                        "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
                         "nitro": nitro > 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
@@ -690,7 +692,7 @@ def factoria_html(ahora: Optional[dt.datetime] = None) -> str:
     try:
         import config_despachador
         d = informe_consumo._despachador()
-        config = config_despachador.cargar(d.RUTA_CONFIG, os.environ)
+        config = d.cargar_config()
         factores = informe_consumo.costes.factores_desde_env(os.environ)
         registros = d.leer_consumo(d.LOGS / "consumo.jsonl")
         inf = informe_consumo.informe(registros, config, ahora or dt.datetime.now(), factores,
@@ -767,7 +769,8 @@ def motivo_pausa(ahora: Optional[dt.datetime] = None) -> str:
         if lim:
             return f"límite de uso hasta {lim['reinicio'][11:16]}"
         import config_despachador
-        cfg = config_despachador.cargar(CONFIG_DESPACHADOR if CONFIG_DESPACHADOR.exists() else None, os.environ)
+        cfg = config_despachador.cargar(CONFIG_DESPACHADOR if CONFIG_DESPACHADOR.exists() else None, os.environ,
+                                       ritmo=motor_cola.LOGS / "ritmo.json")
         if not horarios.en_franja(ahora.astimezone(), cfg.franjas):
             return "fuera de franja"
     except Exception:  # noqa: BLE001 - el aviso es informativo; nunca debe impedir despertar
@@ -954,11 +957,19 @@ def cambiar_enfoque(enfoque, ruta: Optional[Path] = None) -> list[str]:
 DIAS_ES = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
-def _franjas_config() -> dict:
+def _franjas_config(logs: Optional[Path] = None, config: Optional[Path] = None) -> dict:
+    """Franjas efectivas para mostrar; un fichero roto no rompe la página."""
     try:
-        return json.loads(CONFIG_DESPACHADOR.read_text()).get("franjas") or {}
+        franjas = json.loads((config or CONFIG_DESPACHADOR).read_text()).get("franjas") or {}
     except (OSError, ValueError, AttributeError):
-        return {}
+        franjas = {}
+    try:
+        local = json.loads(((logs or motor_cola.LOGS) / "ritmo.json").read_text())
+        if "franjas_permitidas" in local:
+            franjas = {**franjas, "permitidas": local["franjas_permitidas"]}
+    except (OSError, ValueError, TypeError):
+        pass
+    return franjas
 
 
 def proxima_apertura(ahora: dt.datetime, franjas: dict) -> str:
@@ -989,26 +1000,157 @@ def leer_franjas(ahora: Optional[dt.datetime] = None) -> dict:
     return res
 
 
-def guardar_franjas(permitidas, ruta: Optional[Path] = None) -> list:
-    """Valida y escribe solo franjas.permitidas en config/despachador.json; ValueError si no vale."""
-    import config_despachador
-    if not isinstance(permitidas, list) or len(permitidas) > 20:
-        raise ValueError("permitidas debe ser una lista")
-    ruta = CONFIG_DESPACHADOR if ruta is None else ruta
+INTERVALOS = (5, 10, 15, 30, 60)  # minutos
+DESCANSOS = (0, 15, 30, 60, 120, 240)
+MAX_FRANJAS = 20
+PLIST = Path.home() / "Library" / "LaunchAgents" / f"{SERVICIO}.plist"
+_cerrojo_ritmo = threading.Lock()
+
+
+class Ocupado(RuntimeError):
+    """Hay una pasada en curso: no se puede recargar launchd."""
+
+
+def leer_intervalo(logs: Optional[Path] = None) -> int:
+    """Segundos entre pasadas según logs/intervalo (lo mismo que usa despachador-control.sh)."""
     try:
-        datos = json.loads(ruta.read_text())
-        franjas = dict(datos.get("franjas") or {})
-        franjas["permitidas"] = permitidas
-        config_despachador._franjas(franjas, "franjas")
-    except config_despachador.ErrorConfig as e:
-        raise ValueError(str(e)) from e
-    except (OSError, AttributeError) as e:
-        raise ValueError("config/despachador.json no se puede leer") from e
-    datos["franjas"] = franjas
+        minutos = int(((logs or motor_cola.LOGS) / "intervalo").read_text().strip())
+    except (OSError, ValueError):
+        return INTERVALO
+    return minutos * 60 if minutos > 0 else INTERVALO
+
+
+def leer_ritmo_actual(logs: Optional[Path] = None, config: Optional[Path] = None) -> dict:
+    logs = logs or motor_cola.LOGS
+    descanso = 0
+    for ruta in (config or CONFIG_DESPACHADOR, logs / "ritmo.json"):
+        try:
+            descanso = json.loads(ruta.read_text()).get("descanso_minutos", descanso)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return {"intervalo_minutos": leer_intervalo(logs) // 60, "descanso_minutos": descanso}
+
+
+def _validar_ritmo(datos, logs: Path, config: Path) -> dict:
+    import config_despachador
+    import horarios
+    claves = ("intervalo_minutos", "descanso_minutos", "permitidas")
+    if not isinstance(datos, dict) or not datos or set(datos) - set(claves):
+        raise ValueError("indica solo intervalo, descanso o franjas")
+    for clave, opciones in (("intervalo_minutos", INTERVALOS), ("descanso_minutos", DESCANSOS)):
+        if clave in datos and (type(datos[clave]) is not int or datos[clave] not in opciones):
+            raise ValueError(f"{clave}: elige entre {', '.join(map(str, opciones))}")
+    if "permitidas" in datos:
+        perm = datos["permitidas"]
+        if not isinstance(perm, list) or len(perm) > MAX_FRANJAS:
+            raise ValueError(f"las franjas son una lista de {MAX_FRANJAS} como máximo")
+        for f in perm:
+            if not isinstance(f, dict) or set(f) != {"dias", "desde", "hasta"} or not f["dias"]:
+                raise ValueError("cada franja necesita días, desde y hasta")
+            if f["desde"] == f["hasta"]:
+                raise ValueError("«desde» y «hasta» no pueden ser iguales")
+        config_despachador._franjas({"permitidas": perm}, "franjas")
+        franjas = {**_franjas_config(logs, config), "permitidas": perm}
+        ahora = dt.datetime.now().astimezone()
+        if not horarios.en_franja(ahora, franjas) and not proxima_apertura(ahora, franjas):
+            raise ValueError("con esas franjas el despachador no abriría en los próximos 7 días")
+    config_despachador.leer_ritmo(logs / "ritmo.json")  # un fichero roto no se pisa a ciegas
+    return datos
+
+
+def previa_ritmo(datos, logs: Optional[Path] = None, config: Optional[Path] = None) -> dict:
+    """Valida y describe el efecto sin escribir nada."""
+    logs, config = logs or motor_cola.LOGS, config or CONFIG_DESPACHADOR
+    datos = _validar_ritmo(datos, logs, config)
+    resumen, vigencia = [], []
+    if "intervalo_minutos" in datos:
+        n = datos["intervalo_minutos"]
+        resumen.append(f"Buscará trabajo cada {n} minutos (hasta {24 * 60 // n} pasadas al día).")
+        vigencia.append("Intervalo: al guardar si el despachador está encendido; si no, al encenderlo.")
+    if "descanso_minutos" in datos:
+        n = datos["descanso_minutos"]
+        nitro = nitro_restante(logs / "nitro") > 0
+        if n and (nitro or leer_motor(logs / "motor") == "opencode"):
+            modo = "el Modo Nitro" if nitro else "el motor opencode"
+            resumen.append(f"El descanso de {n} minutos entre tickets no se aplicará mientras siga activo "
+                           f"{modo}; solo frena con el motor Claude sin Nitro.")
+        else:
+            resumen.append(f"Descansará {n} minutos entre tickets." if n else "No descansará entre tickets.")
+    if "permitidas" in datos:
+        tramos = [f"{', '.join(f['dias'])} de {f['desde']} a {f['hasta']}" for f in datos["permitidas"]]
+        resumen.append("Trabajará solo en: " + "; ".join(tramos) + " (hora de Madrid)."
+                       if tramos else "Podrá trabajar a cualquier hora.")
+        if _franjas_config(logs, config).get("prohibidas"):
+            resumen.append("Las franjas prohibidas de la configuración se siguen respetando.")
+    if "descanso_minutos" in datos or "permitidas" in datos:
+        vigencia.append("Descanso y franjas: desde la siguiente pasada, cuando la versión del "
+                        "despachador en ejecución incluya estos ajustes.")
+    return {"resumen": resumen, "vigencia": vigencia}
+
+
+def _escribir_atomico(ruta: Path, contenido: bytes) -> None:
     tmp = ruta.with_name(ruta.name + ".tmp")
-    tmp.write_text(json.dumps(datos, indent=2, ensure_ascii=False) + "\n")
+    tmp.write_bytes(contenido)
     os.replace(tmp, ruta)
-    return permitidas
+
+
+def _recargar(segundos: int, plist: Path, ejecutar, uid: int) -> None:
+    """Cambia StartInterval y recarga si estaba cargado; si falla, deja el plist como estaba."""
+    def launchctl(*args):
+        try:
+            return ejecutar(["launchctl", *args], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError) as e:
+            return subprocess.CompletedProcess(args, 1, "", str(e))
+
+    estado = launchctl("print", f"gui/{uid}/{SERVICIO}")
+    cargado = estado.returncode == 0
+    if cargado and re.search(r"state = running", estado.stdout or ""):
+        raise Ocupado("hay una pasada en curso; inténtalo cuando termine")
+    if not plist.exists():
+        if cargado:
+            raise RuntimeError("no se encuentra el plist instalado")
+        return  # «encender» lo creará con logs/intervalo
+    try:
+        anterior = plist.read_bytes()
+        datos = plistlib.loads(anterior)
+        datos["StartInterval"] = segundos
+        _escribir_atomico(plist, plistlib.dumps(datos))
+    except (OSError, ValueError, TypeError, ExpatError) as e:
+        raise RuntimeError("no se pudo actualizar el plist") from e
+    if not cargado:
+        return
+    launchctl("bootout", f"gui/{uid}/{SERVICIO}")
+    if launchctl("bootstrap", f"gui/{uid}", str(plist)).returncode == 0:
+        return
+    _escribir_atomico(plist, anterior)
+    if launchctl("bootstrap", f"gui/{uid}", str(plist)).returncode == 0:
+        raise RuntimeError("launchd rechazó el cambio; se mantiene el intervalo anterior")
+    raise RuntimeError("launchd no recargó el despachador: ejecuta «despachador-control.sh encender»")
+
+
+def guardar_ritmo(datos, logs: Optional[Path] = None, config: Optional[Path] = None,
+                  plist: Optional[Path] = None, ejecutar=subprocess.run, uid: Optional[int] = None) -> dict:
+    logs, config = logs or motor_cola.LOGS, config or CONFIG_DESPACHADOR
+    with _cerrojo_ritmo:
+        respuesta = previa_ritmo(datos, logs, config)
+        logs.mkdir(parents=True, exist_ok=True)
+        minutos = datos.get("intervalo_minutos")
+        if minutos is not None and minutos * 60 != leer_intervalo(logs):
+            # el cerrojo se mantiene durante la recarga para que no empiece otra pasada
+            with open(logs / "despachador.lock", "a") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as e:
+                    raise Ocupado("hay una pasada en curso; inténtalo cuando termine") from e
+                _recargar(minutos * 60, plist or PLIST, ejecutar, os.getuid() if uid is None else uid)
+                _escribir_atomico(logs / "intervalo", f"{minutos}\n".encode())
+        local = {("franjas_permitidas" if k == "permitidas" else k): v
+                 for k, v in datos.items() if k != "intervalo_minutos"}
+        if local:
+            import config_despachador
+            local = {**config_despachador.leer_ritmo(logs / "ritmo.json"), **local}
+            _escribir_atomico(logs / "ritmo.json", (json.dumps(local, indent=2) + "\n").encode())
+    return respuesta
 
 
 def ollama_responde(abrir=urllib.request.urlopen) -> bool:
@@ -1207,7 +1349,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/franjas", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1226,8 +1368,8 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/enfoque":
             self._enfoque()
             return
-        if ruta == "/franjas":
-            self._franjas()
+        if ruta in ("/ritmo", "/ritmo/previa"):
+            self._ritmo(ruta == "/ritmo")
             return
         if ruta == "/cuota":
             self._cuota()
@@ -1390,21 +1532,25 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
-    def _franjas(self) -> None:
-        """Cuerpo {"permitidas": [{"dias": [...], "desde": "HH:MM", "hasta": "HH:MM"}]}; inválido: 400 con motivo."""
+    def _ritmo(self, guardar: bool) -> None:
+        """POST /ritmo/previa y /ritmo (ARQ-197): {"resumen", "vigencia"} o {"error"}."""
+        estado = 200
         try:
             largo = int(self.headers.get("Content-Length", "0"))
             if not 0 < largo <= MAX_CUERPO:
                 raise ValueError("cuerpo no válido")
             datos = json.loads(self.rfile.read(largo))
-            if not isinstance(datos, dict):
-                raise ValueError("cuerpo no válido")
-            perm = guardar_franjas(datos.get("permitidas"))
+            res = guardar_ritmo(datos) if guardar else previa_ritmo(datos)
+        except Ocupado as e:
+            estado, res = 409, {"error": str(e)}
         except (ValueError, TypeError) as e:
-            self.send_error(400, str(e)[:200].replace("\n", " "))
-            return
-        cuerpo = json.dumps({"permitidas": perm}).encode()
-        self.send_response(200)
+            estado, res = 400, {"error": str(e)[:200]}
+        except RuntimeError as e:
+            estado, res = 503, {"error": str(e)[:200]}
+        except OSError:
+            estado, res = 500, {"error": "no se pudo guardar el ajuste"}
+        cuerpo = json.dumps(res).encode()
+        self.send_response(estado)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()

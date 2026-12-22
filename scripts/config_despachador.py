@@ -274,9 +274,33 @@ def _leer_fichero(ruta: Optional[Path]) -> dict:
         raise ErrorConfig(f"{ruta}: JSON mal escrito en la línea {e.lineno}, columna {e.colno} ({e.msg})") from e
 
 
-def cargar(ruta: Optional[Path], env: Mapping[str, str]) -> Config:
+def leer_ritmo(ruta: Path) -> dict:
+    """ARQ-197: ajustes locales (logs/ritmo.json). Si no existe, {}; si está mal, ErrorConfig."""
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise ErrorConfig(f"{ruta}: no se puede leer ({e}); bórralo para volver a la configuración") from e
+    return _objeto(datos, str(ruta), ("descanso_minutos", "franjas_permitidas"))
+
+
+def _con_ritmo(datos: dict, ruta: Path) -> dict:
+    local = leer_ritmo(ruta)
+    datos = dict(datos)
+    if "descanso_minutos" in local:
+        datos["descanso_minutos"] = local["descanso_minutos"]
+    if "franjas_permitidas" in local:
+        franjas = _objeto(datos.get("franjas", {}), "franjas", CLAVES_FRANJAS)
+        datos["franjas"] = {**franjas, "permitidas": local["franjas_permitidas"]}
+    return datos
+
+
+def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] = None) -> Config:
     """Perfil del plan, pisado por el fichero (si existe) y este por las variables de entorno."""
     datos = _leer_fichero(ruta)
+    if ritmo is not None:
+        datos = _con_ritmo(datos, ritmo)
     plan = datos.get("plan", PLAN_POR_DEFECTO)
     if not isinstance(plan, str) or plan not in PERFILES:
         raise ErrorConfig(f"{ruta}: plan desconocido {plan!r} (válidos: {', '.join(PERFILES)})")

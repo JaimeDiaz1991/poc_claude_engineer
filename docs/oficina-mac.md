@@ -44,6 +44,10 @@ cuenta. Si el puerto está ocupado, identifica al propietario con
 `lsof -nP -iTCP:8765 -sTCP:LISTEN`. Cierra únicamente tu vista previa si la
 reconoces. El instalador conserva procesos ajenos y rechaza otro plist.
 
+## Ritmo del despachador
+
+Desde la Oficina se cambian el intervalo, el descanso entre tickets y las franjas, con vista previa. Detalle y vigencia en [despachador.md](despachador.md).
+
 ## Recuperación
 
 Si la aplicación no abre, espera al menos diez segundos para que launchd
