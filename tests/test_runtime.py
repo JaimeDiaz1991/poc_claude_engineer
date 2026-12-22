@@ -1,7 +1,9 @@
 """ARQ-164: runtime aislado del despachador (logs, actualizador por tag y plantilla del plist)."""
 import importlib.util
 import os
+import plistlib
 import shutil
+import site
 import subprocess
 import sys
 import unittest
@@ -238,6 +240,46 @@ class TestActualizarRuntime(unittest.TestCase):
         self.assert_oficina_en("v0.9.0")
         self.assertIn("falla la copia", self.log())
         self.assertEqual(self.reinicios(), [])
+
+    @unittest.skipUnless(shutil.which("zsh"), "hace falta zsh")
+    def test_comando_del_plist_ejecuta_el_script_del_runtime_y_no_el_del_clon(self):
+        """ARQ-286: clon en otra rama y script que se sustituye a sí mismo al mover el runtime."""
+        base = Path(self.tmp.name).resolve()
+        runtime = self.runtime = base / "agentes-lab-runtime"
+        # PYTHONUSERBASE: al cambiar HOME no se pierde un pytest instalado con --user
+        self.env.update(HOME=str(base), DESPACHADOR_RUNTIME=str(runtime), PYTHONUSERBASE=site.getuserbase())
+        self.actualizar()
+        # Python >= 3.11 de mentira para resolver_python, sea cual sea el que corre los tests
+        python = base / "bin" / "python311"
+        python.write_text('#!/bin/sh\n[ "$1" = -c ] && exit 0\nexec "%s" "$@"\n' % sys.executable)
+        python.chmod(0o755)
+        # plist tal como lo genera despachador-control.sh (el launchctl es el falso)
+        r = correr(["zsh", str(SCRIPTS / "despachador-control.sh"), "intervalo", "5"],
+                   env=dict(self.env, DESPACHADOR_PYTHON=str(python)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        plist = base / "Library" / "LaunchAgents" / "dev.agentes-lab.despachador.plist"
+        comando = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+
+        self.git(self.repo, "switch", "-q", "-c", "otra-rama")
+        (self.repo / "scripts" / "actualizar-runtime.sh").write_text('echo clon >> "$HOME/marca"\n')
+        (self.src / "scripts" / "actualizar-runtime.sh").write_text('echo nuevo >> "$HOME/marca"\n')
+        (self.src / "scripts" / "despachador.py").write_text(
+            "import os, sys\nif not sys.argv[1:]:  # --simular no cuenta\n"
+            "    open(os.environ['HOME'] + '/marca', 'a').write('despachador\\n')\n")
+        self.publicar("v1.0.1")
+        self.instalar_oficina_antigua()  # se actualiza después del checkout: el script llega al final
+
+        def pasada():
+            r = correr(comando, cwd=str(runtime), env=self.env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stderr, "")
+            return (base / "marca").read_text().split()
+
+        self.assertEqual(pasada(), ["despachador"])
+        self.assertEqual(self.version_runtime(), "v1.0.1")
+        self.assert_oficina_en("v1.0.1")
+        # la siguiente pasada usa ya el script del tag nuevo
+        self.assertEqual(pasada(), ["despachador", "nuevo", "despachador"])
 
     def test_log_con_ruta_absoluta_aunque_logs_sea_relativo(self):
         base = Path(self.tmp.name).resolve()

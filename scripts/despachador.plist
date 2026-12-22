@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Plantilla (ARQ-164): despachador-control.sh encender sustituye __HOME__ y __PYTHON__ -->
+<!-- Plantilla (ARQ-164): despachador-control.sh encender sustituye __HOME__ y __PYTHON__.
+     ARQ-286: se ejecuta el actualizar-runtime.sh del runtime (último tag verificado), nunca el del clon de trabajo.
+     bash -c carga el script entero en memoria: mover el runtime no altera la ejecución en curso. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>dev.agentes-lab.despachador</string>
@@ -8,7 +10,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>bash "__HOME__/agentes-lab/scripts/actualizar-runtime.sh"; exec "__PYTHON__" "__HOME__/agentes-lab-runtime/scripts/despachador.py"</string>
+    <string>a="__HOME__/agentes-lab-runtime/scripts/actualizar-runtime.sh"; bash -c "$(cat "$a")" "$a"; exec "__PYTHON__" "__HOME__/agentes-lab-runtime/scripts/despachador.py"</string>
   </array>
   <key>WorkingDirectory</key><string>__HOME__/agentes-lab-runtime</string>
   <key>EnvironmentVariables</key>
