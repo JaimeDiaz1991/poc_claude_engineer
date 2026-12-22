@@ -138,7 +138,10 @@ def aislamiento_de_herramientas() -> list[str]:
 
 def ajustes_del_usuario(origen: Path) -> list[str]:
     """Solo el modelo y su esfuerzo; ni reglas, ni MCP, ni avisos de la configuración personal."""
-    import tomllib  # aquí dentro: despachador.py se importa también con el python3 del sistema (3.9)
+    try:
+        import tomllib
+    except ImportError:  # Python 3.9 del Mac
+        import tomli as tomllib
     try:
         config = tomllib.loads((origen / "config.toml").read_text(encoding="utf-8"))
     except FileNotFoundError:

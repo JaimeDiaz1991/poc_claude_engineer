@@ -11,7 +11,7 @@ CERO_ABSOLUTO = {"C": -273.15, "F": -459.67, "K": 0.0, "R": 0.0}
 # "℃" (U+2103) y "℉" (U+2109) son los símbolos Unicode de grado Celsius y Fahrenheit.
 # Debe coincidir con ALIAS en web/temperatura.js.
 _ALIAS = {
-    "c": "C", "celsius": "C", "°c": "C", "ºc": "C", "\u2103": "C",
+    "c": "C", "celsius": "C", "centigrade": "C", "°c": "C", "ºc": "C", "\u2103": "C",
     "f": "F", "fahrenheit": "F", "°f": "F", "ºf": "F", "\u2109": "F",
     "k": "K", "kelvin": "K",
     # Rankine sin alias con grado ("°R"/"ºR"): decisión de ARQ-4

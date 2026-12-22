@@ -32,7 +32,7 @@ class TestUnidades(unittest.TestCase):
         casos = {
             "C": "C", "F": "F", "K": "K",
             "c": "C", "f": "F", "k": "K",
-            " Celsius ": "C", "celsius": "C",
+            " Celsius ": "C", "celsius": "C", "centigrade": "C",
             "FAHRENHEIT": "F", "KELVIN": "K", "kelvin": "K",
             "°C": "C", "°F": "F", "°c": "C", " °f ": "F",
             # Ordinal masculino (teclado español) y símbolos Unicode de grado
@@ -71,6 +71,7 @@ class TestUnidades(unittest.TestCase):
 
     def test_alias_en_convertir(self):
         self.assertAlmostEqual(convertir(100, " celsius ", "°F"), 212.0, places=9)
+        self.assertAlmostEqual(convertir(100, "centigrade", "°F"), 212.0, places=9)
 
 
 class TestTipos(unittest.TestCase):
