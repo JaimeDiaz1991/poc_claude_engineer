@@ -2140,7 +2140,8 @@ def proyecto_de_clave(clave: str) -> str:
 
 def aplicar_topes_diarios(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                           p: Presupuesto) -> list[dict]:
-    iniciados = tickets_iniciados_hoy(registros, ahora)
+    """El tope es de Claude: lo que hizo opencode (coste 0) no gasta cupo."""
+    iniciados = tickets_iniciados_hoy([r for r in registros if r.get("motor") != "opencode"], ahora)
     conteo = {}
     for clave in iniciados:
         proyecto = proyecto_de_clave(clave)
@@ -2389,7 +2390,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         return None
     ahora = ahora or dt.datetime.now()
     antes_topes = len(candidatos)
-    candidatos = aplicar_topes_diarios(candidatos, list(registros), ahora, p)
+    if not (solo_opencode or sin_cuota_claude):  # el motor local no gasta el cupo diario de Claude
+        candidatos = aplicar_topes_diarios(candidatos, list(registros), ahora, p)
     if antes_topes and not candidatos:
         motivo = "tope de tickets diario"
         log("Topes diarios de tickets alcanzados.")
@@ -2747,6 +2749,7 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/version"
 MODELO_OPENCODE = "ollama/nemotron-bolt-64k:latest"
 TALLAS_OPENCODE = contrato_motores.CONTRATOS["opencode"].tallas  # alias de compatibilidad
 VUELTAS_REVISOR = 2
+REINTENTOS_SIN_MODELO, ESPERA_SIN_MODELO = 2, 3          # arranques de opencode sin el proveedor cargado
 ETIQUETA_OPENCODE = "motor-opencode"                     # la pone una persona (ARQ-35)
 SECCIONES_OPENCODE = ("OBJETIVO", "FICHEROS", "HECHO CUANDO")
 SIEMPRE_PERMITIDOS = ("tests/",)                         # además de los FICHEROS del ticket
@@ -2862,6 +2865,46 @@ def preparar_agentes_opencode(carpeta: Path) -> Path:
         destino = agentes_dir / f"factory-{rol}.md"
         destino.write_text(fuente.read_text(encoding="utf-8"), encoding="utf-8")
     return config_dir
+
+
+def opencode_sin_modelo(lineas) -> bool:
+    """OpenCode a veces arranca antes de cargar el proveedor local y sale con «provider.no-route» sin
+    haber hecho nada: es el único fallo que se puede repetir sin riesgo de duplicar trabajo."""
+    sin_ruta = False
+    for linea in lineas:
+        try:
+            evento = json.loads(linea)
+        except ValueError:
+            continue
+        if not isinstance(evento, dict):
+            continue
+        if evento.get("type") != "error":
+            return False  # ya había empezado a trabajar
+        error = evento.get("error")
+        sin_ruta = sin_ruta or (isinstance(error, dict) and error.get("type") == "provider.no-route")
+    return sin_ruta
+
+
+def correr_opencode(correr: Callable, argv: list[str], salida, rol: str, *, cwd: Path, env: Mapping[str, str]):
+    """Lanza opencode sobre `salida` (abierta en w+) y repite solo si arrancó sin el modelo.
+    Devuelve el proceso y la posición donde empieza la salida del último intento."""
+    intento = 0
+    while True:
+        inicio = salida.tell()
+        r = correr(argv, cwd=cwd, stdout=salida, stderr=subprocess.STDOUT, text=True,
+                   timeout=TIEMPO_MAX_AGENTE, env=env)
+        if r.returncode == 0 or intento == REINTENTOS_SIN_MODELO:
+            return r, inicio
+        salida.flush()
+        fin = salida.tell()
+        salida.seek(inicio)
+        repetible = opencode_sin_modelo(salida)
+        salida.seek(fin)
+        if not repetible:
+            return r, inicio
+        intento += 1
+        log(f"opencode ({rol}) arrancó sin el modelo {MODELO_OPENCODE}; reintento {intento}.")
+        time.sleep(ESPERA_SIN_MODELO)
 
 
 def texto_final_opencode(lineas) -> str:
@@ -2989,10 +3032,8 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
             if agente in ("programador", "revisor") and not texto_plan.strip():
                 raise traspasos.ErrorRegistro("falta el plan de esta ejecución; traspaso detenido")
             argv = orden_opencode(agente, prompt, MODELO_OPENCODE, plan, hallazgos, hay, texto_plan, texto_hallazgos)
-            inicio_fase = salida.tell()
-            r = correr(argv, cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True,
-                       timeout=TIEMPO_MAX_AGENTE,
-                       env=entorno_opencode(os.environ, config_dir=config_opencode))
+            r, inicio_fase = correr_opencode(correr, argv, salida, agente, cwd=ruta,
+                                             env=entorno_opencode(os.environ, config_dir=config_opencode))
             if r.returncode != 0:
                 raise RuntimeError(f"opencode ({agente}) terminó con código {r.returncode}. Ver {log_agente}")
             salida.flush()
@@ -4051,10 +4092,9 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     # --standalone: servidor propio con este entorno; el servicio en segundo plano tiene el suyo (con secretos)
     argv = ["opencode", "run", "--standalone", "--auto", "--format", "json", "-m", MODELO_OPENCODE,
             "--agent", AGENTE_VALIDADOR_OPENCODE, mensaje]
-    with open(log_agente, "w") as salida:
-        r = subprocess.run(aislar_validador(argv, sys.platform), cwd=copia, stdout=salida,
-                           stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-                           env=entorno_validador_opencode(os.environ))
+    with open(log_agente, "w+", encoding="utf-8", errors="replace") as salida:
+        r, _ = correr_opencode(subprocess.run, aislar_validador(argv, sys.platform), salida, "validador",
+                               cwd=copia, env=entorno_validador_opencode(os.environ))
     if r.returncode != 0:
         raise RuntimeError(f"el validador de opencode terminó con código {r.returncode}")
     texto = veredicto_de_opencode(log_agente.read_text(errors="replace"))

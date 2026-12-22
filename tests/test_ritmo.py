@@ -1,6 +1,7 @@
 """Tests del ritmo y presupuesto del despachador."""
 import datetime as dt
 import json
+import os
 from tests.agente_simulado import completar_fases
 import tempfile
 import unittest
@@ -473,6 +474,30 @@ class TestTopesYPesosDiarios(unittest.TestCase):
                 mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda cs: cs):
             self.assertIsNone(d.siguiente_ticket(registros, d.Presupuesto(tope_diario_total=1), ahora, salida=salida))
         self.assertEqual(salida, {"motivo": "tope de tickets diario", "hay_candidatos": True})
+
+    def test_lo_hecho_por_opencode_no_gasta_cupo_de_claude(self):
+        ahora = T(2026, 12, 18, 12)
+        local = {**reg(T(2026, 12, 18, 8), 0.0, "ARQ-1"), "motor": "opencode"}
+        p = d.Presupuesto(tope_diario_total=1, tope_diario_por_proyecto={"ARQ": 1})
+        self.assertEqual(d.aplicar_topes_diarios([{"clave": "ARQ-2"}], [local], ahora, p), [{"clave": "ARQ-2"}])
+        mixto = [local, reg(T(2026, 12, 18, 9), 0.2, "ARQ-1")]
+        self.assertEqual(d.aplicar_topes_diarios([{"clave": "ARQ-2"}], mixto, ahora, p), [])
+
+    def test_el_tope_agotado_por_claude_no_frena_a_opencode(self):
+        ahora = T(2026, 12, 18, 12)
+        registros = [reg(T(2026, 12, 18, 8), 0.2, "ARQ-1")]
+        issue = {"key": "BOLO-2", "fields": {
+            "issuetype": {"name": "Tarea"}, "labels": ["talla-s", "motor-opencode"],
+            "description": "OBJETIVO: x\nFICHEROS: a.py\nHECHO CUANDO: y"}}
+        p = d.Presupuesto(tope_diario_total=1)
+        for motor, opciones in (("opencode", {"sin_cuota_claude": True}), ("claude", {"solo_opencode": True})):
+            with self.subTest(opciones), mock.patch.dict(os.environ, {"DESPACHADOR_MOTOR": motor}), \
+                    mock.patch.object(d, "api", return_value={"issues": [issue]}), \
+                    mock.patch.object(d, "bloqueantes_pendientes", return_value=[]), \
+                    mock.patch.object(d, "enfoque_configurado", return_value=()), \
+                    mock.patch.object(d, "_detalle_ticket", side_effect=lambda e, _: e), \
+                    mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda cs: cs):
+                self.assertEqual(d.siguiente_ticket(registros, p, ahora, **opciones)["clave"], "BOLO-2")
 
     def test_pesos_reparten_sin_cambiar_prioridades_y_excluyen_cero(self):
         c = [{"clave": "ARQ-1", "prioridad": "High"},
