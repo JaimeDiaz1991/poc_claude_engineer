@@ -17,7 +17,7 @@ Los textos se truncan; no se guardan secretos ni salidas crudas.
 ## Consulta
 
 - `python3 scripts/traza.py ver CLAVE-N [--json]` (código 1 si no existe) y `python3 scripts/traza.py listar`.
-- Oficina: `GET /traza/CLAVE-N.json` y el campo `etapa` del ticket en curso en `/estado.json`.
+- Oficina: `GET /traza/CLAVE-N.json` y en `/estado.json` el campo `etapa` del ticket en curso y las horas de `viaje.etapas`.
 - El comentario final de Jira incluye la línea `Traza: python3 scripts/traza.py ver CLAVE-N`.
 
 ## Reanudación

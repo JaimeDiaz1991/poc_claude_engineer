@@ -69,19 +69,19 @@ Las formas de las estaciones siguen la gramática común: externo con borde disc
 
 ## De dónde sale cada dato
 
-«Pendiente» significa que `/estado.json` no lo da todavía; la vista cae a «sin dato», como enseña el escenario «Faltan datos». Los campos están comprobados con `scripts/oficina.py`.
+«Pendiente» significa que `/estado.json` no lo da todavía; la vista cae a «sin dato», como enseña el escenario «Faltan datos». Los campos están comprobados con `scripts/oficina.py`. En `viaje`, un dato ausente o dañado es `null`, nunca 0.
 
 | Dato de la maqueta | Campo de `/estado.json` |
 |---|---|
 | Trabajando, en reposo, parado | `despachador.modo`, `despachador.motivo` |
 | Ticket en curso y su ficha | `despachador.ticket` y su entrada en `tickets` |
 | Etapa a grandes rasgos | `etapa` (refinado, planificado, construyendo, validando, en_pr, desplegado) |
-| Qué agente trabaja: planifica, implementa o revisa | Pendiente |
-| Hora de inicio y duración de cada etapa | Pendiente (la [traza](traza.md) guarda las horas, pero no se publican) |
-| Coste en vivo y tope del ticket | Pendiente |
-| Número de correcciones del ticket | Pendiente |
+| Qué agente trabaja: planifica, implementa o revisa | `viaje.fase`: la última fase confirmada (iniciada, planificada, implementada, revisada, completada), no la que está ocurriendo |
+| Hora de inicio y duración de cada etapa | `viaje.inicio` y `viaje.etapas[]` (`etapa`, `ts`), de la [traza](traza.md); la duración es la diferencia entre horas |
+| Coste y tope del ticket | `viaje.coste` (solo ejecuciones terminadas) y `viaje.tope`; `viaje.sin_contar` avisa de que hay un agente en marcha cuyo gasto aún no se conoce |
+| Número de correcciones del ticket | `viaje.correcciones` |
 | PR y CI | `semaforo` |
-| Último ticket publicado, con sus tiempos y versión | Pendiente |
+| Último ticket publicado, con sus tiempos y versión | `viaje`, cuando `viaje.en_curso` es falso: `viaje.clave`, `viaje.inicio`, `viaje.fin`, `viaje.etapas[]` y `viaje.version` |
 | Despachador parado o con error | `latido` (`viejo`, `error`, `fin`, `motivo`) |
 | Lo que te necesita y en espera | `atencion` (`bloqueados`, `humanos`, `tallas`, `xl`, `en_espera`). `humanos` solo trae tickets con la PR abierta |
 | Antigüedad | `atencion.bloqueados[].desde`; en los demás grupos, pendiente |
