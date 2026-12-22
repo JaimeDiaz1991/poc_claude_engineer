@@ -145,3 +145,14 @@ def test_http_previa_y_claves_extra(tmp_path, monkeypatch):
     finally:
         servidor.shutdown()
         servidor.server_close()
+
+
+@pytest.mark.parametrize("fichero,contenido,anuncio", [
+    ("motor", "opencode", "no se aplicará mientras siga activo el motor opencode"),
+    ("nitro", "", "no se aplicará mientras siga activo el Modo Nitro"),
+    ("motor", "claude", "Descansará 60 minutos"),
+])
+def test_previa_descanso_segun_motor_y_nitro(entorno, fichero, contenido, anuncio):
+    (entorno["logs"] / fichero).write_text(contenido)
+    r = oficina.previa_ritmo({"descanso_minutos": 60}, logs=entorno["logs"], config=entorno["config"])
+    assert anuncio in r["resumen"][0]

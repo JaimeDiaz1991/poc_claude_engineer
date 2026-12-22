@@ -1069,7 +1069,13 @@ def previa_ritmo(datos, logs: Optional[Path] = None, config: Optional[Path] = No
         vigencia.append("Intervalo: al guardar si el despachador está encendido; si no, al encenderlo.")
     if "descanso_minutos" in datos:
         n = datos["descanso_minutos"]
-        resumen.append(f"Descansará {n} minutos entre tickets." if n else "No descansará entre tickets.")
+        nitro = nitro_restante(logs / "nitro") > 0
+        if n and (nitro or leer_motor(logs / "motor") == "opencode"):
+            modo = "el Modo Nitro" if nitro else "el motor opencode"
+            resumen.append(f"El descanso de {n} minutos entre tickets no se aplicará mientras siga activo "
+                           f"{modo}; solo frena con el motor Claude sin Nitro.")
+        else:
+            resumen.append(f"Descansará {n} minutos entre tickets." if n else "No descansará entre tickets.")
     if "permitidas" in datos:
         tramos = [f"{', '.join(f['dias'])} de {f['desde']} a {f['hasta']}" for f in datos["permitidas"]]
         resumen.append("Trabajará solo en: " + "; ".join(tramos) + " (hora de Madrid)."
