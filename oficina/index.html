@@ -117,6 +117,8 @@ details li{padding:7px 0;border-top:1px solid var(--line)}
 #meter{display:block}
 #meter>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 #meter>div>div>div>div{flex-wrap:wrap}
+.alerta-lim{color:#b91c1c}
+@media(prefers-color-scheme:dark){.alerta-lim{color:#fca5a5}}
 .proc{font-size:11px;margin-top:4px;overflow-wrap:anywhere}
 #cola p{margin:4px 0}
 @media(min-width:1050px){nav{float:left}.acciones{justify-content:flex-end}}
@@ -309,7 +311,7 @@ function traducir(d){
  return["Sin datos del despachador aún",""];}
 const dos=n=>String(n).padStart(2,"0");
 function tick(){
- if(!S)return;const ds=S.despachador,now=Date.now(),sig=new Date(ds.siguiente).getTime();
+ if(!S)return;pintarCuota();const ds=S.despachador,now=Date.now(),sig=new Date(ds.siguiente).getTime();
  let r=Math.max(0,Math.round((sig-now)/1000));
  $("cd").textContent=dos(Math.floor(r/60))+":"+dos(r%60);
  const an=$("avisonitro");an.hidden=!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando");if(!an.hidden)an.textContent="🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")";
@@ -332,7 +334,7 @@ function procDespachador(leido,ultimo){return`<div class="mut proc">Origen: desp
 function bloqueCuota(c,lim){
  // un límite alcanzado solo manda si es más reciente que el dato de /usage (si no, /usage ya lo refleja)
  const usa=lim&&!(c&&c.anotado&&Date.parse(c.anotado)>Date.parse(lim.detectado||0));
- const aviso=usa?`<div style="font-size:12px;font-weight:600;margin:2px 0 6px;color:#ef4444">⛔ Límite ${lim.tipo==="5h"?"de 5 h":lim.tipo==="semana"?"semanal":"de uso"} alcanzado · se reinicia ${esc(hora(lim.reinicio))}</div>`:"";
+ const aviso=usa?`<div class="alerta-lim" style="font-size:12px;font-weight:600;margin:2px 0 6px">⛔ Límite ${lim.tipo==="5h"?"de 5 h":lim.tipo==="semana"?"semanal":"de uso"} alcanzado · se reinicia ${esc(hora(lim.reinicio))}</div>`:"";
  const d={...(c||{})};
  if(usa&&lim.tipo==="5h"){d.sesion=100;d.reinicio_sesion=hora(lim.reinicio).replace(/^a las /,"")}
  if(usa&&lim.tipo==="semana"){d.semana=100;d.reinicio_semana=hora(lim.reinicio).replace(/^a las /,"")}
@@ -340,8 +342,10 @@ function bloqueCuota(c,lim){
  const procLim=usa?`<div class="mut proc">Límite: origen logs/limite.json (despachador) · detectado: ${fecha(lim.detectado)}. El 100 % de ${lim.tipo==="5h"?"la sesión":lim.tipo==="semana"?"la semana":"uso"} sale de aquí, no de /usage.</div>`:"";
  if(!hay)return aviso+procLim+'<div class="mut" style="font-size:11px">Sin dato todavía. Se rellena solo cuando hay una sesión de Claude Code abierta.</div>';
  const col=v=>v>=95?"#ef4444":v>=80?"#f59e0b":"#10b981";
- const h=(Date.now()-Date.parse(c&&c.anotado||lim&&lim.detectado))/3600000,viejo=!(h<6)&&!usa;
- const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>d[k]!==undefined).map(([k,n])=>anillo(d[k],Math.round(d[k])+" %",n,d["reinicio_"+k]?"se reinicia "+d["reinicio_"+k]:"",viejo?"#94a3b8":col(d[k]))).join("");
+ const h=(Date.now()-Date.parse(c&&c.anotado||lim&&lim.detectado))/3600000,viejo=!(h<6)&&!!(c&&c.anotado||!usa);
+ // con un límite activo solo es vigente la cifra que sale de él; el resto conserva la antigüedad de la cuota
+ const delLim=k=>usa&&k===(lim.tipo==="5h"?"sesion":lim.tipo==="semana"?"semana":"");
+ const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>d[k]!==undefined).map(([k,n])=>{const antes=viejo&&!delLim(k);return anillo(d[k],Math.round(d[k])+" %",n,[d["reinicio_"+k]?"se reinicia "+d["reinicio_"+k]:"",antes&&usa?"desactualizado":""].filter(Boolean).join(" · "),antes?"#94a3b8":col(d[k]))}).join("");
  const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d";
  const origen=!(c&&c.anotado)?"":`<div class="mut proc">Origen: ${c.origen==="manual"?"Anotado a mano":"Leído de Claude Code"} (logs/cuota.json) · anotado: ${fecha(c.anotado)} (${hace})${viejo?" · desactualizado":""}</div>`;
  return aviso+`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div>${origen}${procLim}`}
@@ -349,7 +353,7 @@ function bloqueDespachador(m,ds,leido,ultimo,freno){
  if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>'+procDespachador(leido,ultimo);
  const sin=!!ds.sin_tope_diario,f=m.map(x=>[x[1],+x[2],+x[3]]),cuentan=f.filter(r=>!(sin&&r[0]==="hoy")),sob=cuentan.some(r=>r[1]>r[2]),cer=cuentan.some(r=>r[1]>=.8*r[2]);
  const v=sob?(ds.nitro?"🚀 Nitro: sin límite de ritmo":"⏸ Ritmo agotado"+(liberacion(ds.motivo)?": se libera "+liberacion(ds.motivo):": espera")):cer?"Cerca del ritmo":"✓ Con margen";
- const sub=(n,t)=>n==="hoy"&&sin?"tope ignorado":n==="hoy"&&ds.hoy_desde?"desde las "+ds.hoy_desde.slice(11,16):"de "+t.toFixed(2)+" $eq";
+ const sub=(n,t)=>"de "+t.toFixed(2)+" $eq"+(n!=="hoy"?"":sin?", tope ignorado":ds.hoy_desde?", desde las "+ds.hoy_desde.slice(11,16):"");
  const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana",sub(n,t),g>t&&!ds.nitro&&!(sin&&n==="hoy")?"#f59e0b":"#64748b")).join("");
  return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div class="mut proc">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage.</div>${procDespachador(leido,ultimo)}${freno?`<div class="proc">${esc(freno)}</div>`:""}`}
 function antig(iso){const d=Date.parse(iso);if(!d)return"";const h=(Date.now()-d)/3600000;return h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d"}
@@ -464,6 +468,9 @@ function pintarSaco(S){
   const bolsa=cuerpo.querySelector(".saco-bolsa"),col=document.getElementById(iAct>=2?"col-revision":"col-en_curso")||document.getElementById("col-en_curso");
   volarMonedas(bolsa,col);}
  etapaSacoPrev=actual;}
+// la antigüedad de la cuota cambia aunque los datos no: tick() la recalcula y solo toca el DOM si varía
+let cuotaPintada="";
+function pintarCuota(){const q=bloqueCuota(S.cuota,S.limite);if(q!==cuotaPintada){cuotaPintada=q;$("cuota").innerHTML=q}}
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id;
  const abiertos=[...document.querySelectorAll("details[open]")].map(d=>d.id);
@@ -482,7 +489,7 @@ function pintar(){
  if(!am.hidden)am.textContent=mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.";
  pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas,ds.ritmo);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
- $("cuota").innerHTML=bloqueCuota(S.cuota,S.limite);
+ pintarCuota();
  $("bars").innerHTML=bloqueDespachador(m,ds,S.consumo_leido,S.consumo_ultimo,S.freno);
  const ign=!!ds.sin_tope_diario,bi=$("hoy-ignorar");bi.setAttribute("aria-pressed",ign);bi.textContent="Tope diario: "+(ign?"ignorado":"activo");
  pintarSaco(S);

@@ -1364,6 +1364,23 @@ def test_estado_fecha_el_consumo_observado(tmp_path, monkeypatch):
     monkeypatch.setattr(oficina, "PAUSA", tmp_path / "no-pausa")
     monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
     monkeypatch.setitem(oficina._cache, "leido", "2026-12-22T10:00:00")
+    monkeypatch.delitem(oficina._cache, "firma", raising=False)  # sin firma previa no se relee
     e = oficina.estado()
     assert e["consumo_leido"] == "2026-12-22T10:00:00"
     assert e["consumo_ultimo"] == "2026-12-21T09:00:00"
+
+
+def test_estado_relee_el_consumo_al_cambiar_el_registro_sin_esperar_la_cache(tmp_path, monkeypatch):
+    consumo = tmp_path / "consumo.jsonl"
+    consumo.write_text("{}\n")
+    st = consumo.stat()
+    monkeypatch.setattr(oficina, "CONSUMO", consumo)
+    monkeypatch.setattr(oficina, "LOG", tmp_path / "no.log")
+    monkeypatch.setattr(oficina, "PAUSA", tmp_path / "no-pausa")
+    monkeypatch.setattr(oficina, "leer_consumo", lambda: ("hoy 6.00/10", ""))
+    for clave, valor in (("t", __import__("time").time()), ("consumo", "hoy 1.00/10"), ("freno", ""),
+                         ("leido", "2026-12-22T10:00:00"), ("firma", (st.st_mtime_ns, st.st_size))):
+        monkeypatch.setitem(oficina._cache, clave, valor)
+    assert oficina.estado()["consumo"] == "hoy 1.00/10"
+    consumo.write_text("{}\n{}\n")
+    assert oficina.estado()["consumo"] == "hoy 6.00/10"

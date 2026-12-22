@@ -652,14 +652,22 @@ def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
     with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
+        try:
+            st = CONSUMO.stat()
+            firma = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            firma = None
         if time.time() - _cache["t"] > 30:
             consumo, freno = leer_consumo()
             lote = leer_tickets()
             proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
             rojos = {k for k, proyecto in motor_cola.PROYECTOS.items()
                      if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
-            _cache.update(t=time.time(), leido=ahora.isoformat(timespec="seconds"), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
+            _cache.update(t=time.time(), leido=ahora.isoformat(timespec="seconds"), tickets=lote, consumo=consumo, freno=freno, rojos=rojos, firma=firma,
                           incompleto=getattr(lote, "incompleto", False))
+        elif _cache.get("firma", firma) != firma:  # hay consumo nuevo: no esperar a que caduque la caché
+            consumo, freno = leer_consumo()
+            _cache.update(consumo=consumo, freno=freno, firma=firma, leido=ahora.isoformat(timespec="seconds"))
         rojos, incompleto = _cache.get("rojos", set()), _cache.get("incompleto", False)
         tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
         leido = _cache.get("leido")  # cuándo se ejecutó de verdad el --estado que se muestra
