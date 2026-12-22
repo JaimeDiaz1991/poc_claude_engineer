@@ -22,7 +22,7 @@ function volarMonedas(desde,hasta){
   a.onfinish=()=>c.remove();}}
 function pintarSaco(S){
  const c=S.cuota||{},ds=S.despachador,cuerpo=$("saco-cuerpo");
- $("saco-frase").textContent=fraseSaco(S);
+ texto($("saco-frase"),fraseSaco(S));
  const niveles=[];
  if(c.sesion!==undefined)niveles.push(nivelSaco(c.sesion,"Sesión (5 h)",c.reinicio_sesion?"a las "+c.reinicio_sesion:"","#eab308"));
  if(c.semana!==undefined)niveles.push(nivelSaco(c.semana,"Semana",c.reinicio_semana||"","#ca8a04"));
@@ -34,7 +34,7 @@ function pintarSaco(S){
   return `<div><span>${n} · <b>${v.toFixed(2)} $eq</b> <small>(${p} %)</small></span><div class="barra" role="img" aria-label="${n}: ${p} %"><i style="width:${p}%;background:${col}"></i></div></div>`}).join("")}
   <small class="mut">Gasto medido por ejecución (logs/consumo.jsonl), en $eq. No es tu cuota de /usage. Total: ${tot.toFixed(2)} $eq.</small></div>`;
  const bloques=[`<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">${niveles.join("")}${sinDato}</div>`,pipe,desg];
- cuerpo.innerHTML=bloques.map(b=>`<div>${b}</div>`).join("");
+ poner(cuerpo,bloques.map(b=>`<div>${b}</div>`).join(""));
  if(actual&&etapaSacoPrev!==null&&etapaSacoPrev!==actual){
   const bolsa=cuerpo.querySelector(".saco-bolsa"),col=document.getElementById(iAct>=2?"col-revision":"col-en_curso")||document.getElementById("col-en_curso");
   volarMonedas(bolsa,col);}

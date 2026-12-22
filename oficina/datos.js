@@ -22,11 +22,22 @@ function anunciar(){const ds=S.despachador;
  const mo=ds.motor||"claude";if(motorPrev!==null&&mo!==motorPrev)$("estado").textContent="Motor del despachador: "+(NOMBRE_MOTOR[mo]||mo)+", desde la próxima pasada";
  motorPrev=mo;if(ds.modo===modoPrev)return;
  if(modoPrev)$("estado").textContent="Despachador: "+traducir(ds)[0].replace(/^Zzz… /,"");modoPrev=ds.modo}
-async function cargar(){if(document.hidden)return; // en segundo plano no se consulta
+let ultimoDato=null,enVuelo=null,repetir=false;
+function frescura(ok){
+ const hora=ultimoDato?ultimoDato.toLocaleTimeString("es-ES"):"sin dato";
+ oculto($("desconexion"),ok);
+ atr($("frescura"),"class",ok?"al-dia":"caido");
+ texto($("frescura"),ok?"● Datos al día":"▲ Sin conexión · último dato: "+hora);
+}
+async function consultar(){
  try{
-  const respuesta=await fetch("/estado.json",{cache:"no-store"});
-  if(!respuesta.ok)throw new Error("Servicio no disponible");
-  S=await respuesta.json();
-  const h=JSON.stringify([S.despachador,S.consumo,S.freno,S.cola,S.atencion,S.cuota,S.limite,S.latido,S.tickets,S.eventos]); // sin «ahora»: solo repinta si algo cambió
-  if(h!==huella){huella=h;pintar();anunciar()}tick();$("desconexion").hidden=true}
- catch(e){huella="";$("desconexion").hidden=false;$("bubble").textContent="No llego al servidor de la oficina"}} // huella vacía: al volver, repinta aunque los datos sean los mismos
+  // «huella» es el ETag de lo pintado: vacía (tras una acción o una caída) obliga a repintar
+  const respuesta=await fetch("/estado.json",{cache:"no-store",headers:huella?{"If-None-Match":huella}:{},signal:AbortSignal.timeout(30000)});
+  if(respuesta.status!==304){
+   if(!respuesta.ok)throw new Error("Servicio no disponible");
+   S=await respuesta.json();huella=respuesta.headers.get("ETag")||"";pintar();anunciar();tick()}
+  ultimoDato=new Date();frescura(true)}
+ catch(e){huella="";frescura(false);texto($("bubble"),"No llego al servidor de la oficina")}}
+function cargar(){if(document.hidden)return Promise.resolve(); // en segundo plano no se consulta
+ if(enVuelo){repetir=true;return enVuelo} // una consulta a la vez: una respuesta vieja no pisa a una nueva
+ return enVuelo=(async()=>{do{repetir=false;await consultar()}while(repetir);enVuelo=null})()}

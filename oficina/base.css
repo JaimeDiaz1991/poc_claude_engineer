@@ -43,3 +43,18 @@ header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wr
 .t{background:var(--marco);color:var(--tinta);border:1px solid var(--borde);border-radius:6px;padding:4px 7px;font-size:12px;box-shadow:0 1px 3px #0003;list-style:none}
 @media(prefers-reduced-motion:no-preference){.t.act{animation:glow 1s infinite alternate}}
 .t b{margin-right:4px}.t i{font-style:normal;float:right;font-size:10px;background:#0002;border-radius:4px;padding:0 4px}
+/* ARQ-275: frescura de los datos, estado de los botones, aviso y movimiento */
+#frescura{margin:-6px 0 8px;font-size:12px;color:var(--suave)}
+#frescura.caido{color:var(--tinta);font-weight:600}
+[data-estado]::after{font-size:11px;font-weight:600;margin-left:6px}
+[data-estado="pendiente"]::after{content:"⋯ enviando"}
+[data-estado="hecho"]::after{content:"✓ hecho"}
+[data-estado="error"]::after{content:"✗ error"}
+[data-estado="pendiente"]{cursor:progress}
+[data-estado="error"]{outline:2px dashed var(--mal);outline-offset:2px}
+#aviso{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:20;display:flex;gap:12px;align-items:center;max-width:92vw;padding:10px 14px;background:var(--tarjeta);color:var(--tinta);border:2px solid var(--borde);border-radius:10px;box-shadow:0 4px 16px #0004}
+#aviso[hidden],#deshacer[hidden]{display:none}
+#deshacer{font:inherit;font-size:13px;min-height:28px;padding:4px 10px;border:1px solid var(--borde);border-radius:8px;background:transparent;color:inherit;cursor:pointer}
+.t.viajero{position:fixed;margin:0;z-index:15;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){#bars circle,#cuota circle{transition:stroke-dasharray .5s ease}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}

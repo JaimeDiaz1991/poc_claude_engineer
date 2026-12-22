@@ -20,6 +20,7 @@
  Reintento automático cada 5 segundos. Si persiste, ejecuta <code>python3 "$HOME/Library/Application Support/Oficina de agentes/scripts/oficina-control.py" estado</code> y sigue el diagnóstico.
 </div>
 <h1>Oficina de agentes</h1>
+<p id="frescura" role="status" tabindex="-1">Conectando…</p>
 <nav aria-label="Secciones de la Oficina">
  <a href="#board">Tablero</a><a href="#saco">Saco</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#meter">Consumo</a><a href="/factoria">Factoría</a>
 </nav>
@@ -99,7 +100,9 @@
   <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
 </main>
+<div id="aviso" hidden><span id="aviso-texto" aria-hidden="true"></span><button type="button" id="deshacer">Deshacer</button></div>
 <script src="/datos.js"></script>
+<script src="/dom.js"></script>
 <script src="/ritmo.js"></script>
 <script src="/despachador.js"></script>
 <script src="/atencion.js"></script>
