@@ -34,10 +34,10 @@ Fuente: [`scripts/despachador.py`](../../scripts/despachador.py)
 
 | Etiqueta | Coste estimado ($eq) | Tope ($eq) | Flujo |
 |---|---|---|---|
-| `talla-xs` | 0,25 | 0,60 | Trabaja tú solo, SIN subagentes (ni planificador, ni programador, ni revisor). Haz el cambio mínimo, pasa los tests y revisa tú mismo el diff. |
-| `talla-s` | 0,55 | 1,10 | Sin planificador: implementa tú o con `programador`, y UNA sola pasada de `revisor`. |
-| `talla-m` | 0,90 | 1,80 | Flujo completo planificador → programador → revisor, con UNA vuelta de cambios como máximo. |
-| `talla-l` | 1,60 | 3,00 | Flujo completo, máximo 2 vueltas de revisión. Si ves que no cabe en el tope, entrega una primera parte útil y propón el resto como tickets nuevos en el JSON (campo «pendiente»). |
+| `talla-xs` | 0,25 | 1,00 | Trabaja tú solo, SIN subagentes (ni planificador, ni programador, ni revisor). Haz el cambio mínimo, pasa los tests y revisa tú mismo el diff. |
+| `talla-s` | 0,55 | 1,80 | Sin planificador: implementa tú o con `programador`, y UNA sola pasada de `revisor`. |
+| `talla-m` | 0,90 | 2,70 | Flujo completo planificador → programador → revisor, con UNA vuelta de cambios como máximo. |
+| `talla-l` | 1,60 | 4,50 | Flujo completo, máximo 2 vueltas de revisión. Si ves que no cabe en el tope, entrega una primera parte útil y propón el resto como tickets nuevos en el JSON (campo «pendiente»). |
 
 ## Checkpoints de una ejecución
 

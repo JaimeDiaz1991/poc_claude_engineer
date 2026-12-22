@@ -1640,17 +1640,17 @@ class TestCalibracion(unittest.TestCase):
         self.assertEqual(self.S.coste_medio, 0.55)
 
     def test_aviso_con_dos_de_tres_en_el_tope(self):
-        r = [reg("A-1", 1.1, 1), reg("A-2", 0.2, 2), reg("A-3", 0.2, 3)]
+        r = [reg("A-1", 1.8, 1), reg("A-2", 0.2, 2), reg("A-3", 0.2, 3)]
         with mock.patch.object(d, "log") as log:
             d.aviso_talla(r, self.S)
             log.assert_not_called()
-            d.aviso_talla(r + [reg("A-4", 1.2, 4)], self.S)
-            d.aviso_talla(r[:1] + [reg("A-4", 1.2, 4)], self.S)
+            d.aviso_talla(r + [reg("A-4", 1.9, 4)], self.S)
+            d.aviso_talla(r[:1] + [reg("A-4", 1.9, 4)], self.S)
         self.assertIn("posible talla mal asignada", log.call_args.args[0])
         self.assertIn("A-4", log.call_args.args[0])
 
     def test_aviso_mismo_ticket_varias_veces_en_el_tope(self):
-        r = [reg("A-1", 1.1, i) for i in (1, 2, 3)]
+        r = [reg("A-1", 1.8, i) for i in (1, 2, 3)]
         with mock.patch.object(d, "log") as log:
             d.aviso_talla(r[:1], self.S)
             log.assert_not_called()
@@ -1664,7 +1664,7 @@ class TestCalibracion(unittest.TestCase):
         self.assertNotIn("medida", vacia)
         llena = d.tabla_consumo([reg(f"A-{i}", c, i) for i, c in ((1, 0.2), (2, 0.3), (3, 0.4))])
         fila = next(x for x in llena.splitlines() if x.startswith("S "))
-        for esperado in ("0.30", "0.10", "medida", "1.10", "27%"):
+        for esperado in ("0.30", "0.10", "medida", "1.80", "17%"):
             self.assertIn(esperado, fila)
 
     def test_opcion_consumo_sin_api(self):
@@ -1719,7 +1719,7 @@ class TestRegistroDeEjecucion(unittest.TestCase):
 
     def test_main_guarda_los_campos_nuevos(self):
         r = self.ejecutar_main()
-        self.assertEqual((r["resultado"], r["verde_primera"], r["rondas_revisor"], r["tope"]), ("ok", True, 1, 1.10))
+        self.assertEqual((r["resultado"], r["verde_primera"], r["rondas_revisor"], r["tope"]), ("ok", True, 1, 1.80))
         self.assertIn("tokens", r)
 
     def test_main_con_tests_en_rojo(self):

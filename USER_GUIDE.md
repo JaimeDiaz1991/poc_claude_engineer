@@ -98,10 +98,10 @@ Cada ticket necesita una etiqueta de talla. La talla fija el coste estimado, el 
 
 | Etiqueta | Coste estimado | Tope | Flujo |
 |---|---|---|---|
-| `talla-xs` | 0,25 $eq | 0,60 $eq | Un solo agente, sin subagentes |
-| `talla-s` | 0,55 $eq | 1,10 $eq | Sin planificador, una revisión |
-| `talla-m` | 0,90 $eq | 1,80 $eq | Flujo completo, una vuelta de cambios |
-| `talla-l` | 1,60 $eq | 3,00 $eq | Flujo completo, máximo 2 vueltas |
+| `talla-xs` | 0,25 $eq | 1,00 $eq | Un solo agente, sin subagentes |
+| `talla-s` | 0,55 $eq | 1,80 $eq | Sin planificador, una revisión |
+| `talla-m` | 0,90 $eq | 2,70 $eq | Flujo completo, una vuelta de cambios |
+| `talla-l` | 1,60 $eq | 4,50 $eq | Flujo completo, máximo 2 vueltas |
 | `talla-xl` | — | — | No se despacha: hay que dividirlo |
 
 - **Asignar talla:** si un ticket no tiene, se puede proponer una (`talla-propuesta-x`). Para confirmarla, cámbiala por `talla-x`.

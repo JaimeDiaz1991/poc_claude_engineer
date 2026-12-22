@@ -43,9 +43,9 @@ flowchart TB
 
 | Talla | Ejecuciones | Terminan bien | p25 | Mediana | p75 | Tope | Duración mediana |
 |---|---|---|---|---|---|---|---|
-| XS | 34 | 24 | 0,16 | 0,25 | 0,34 | 0,60 | 1,6 min |
-| S | 41 | 29 | 0,23 | 0,40 | 0,49 | 1,10 | 2,4 min |
-| M | 49 | 28 | 0,62 | 0,97 | 1,18 | 1,80 | 5,5 min |
+| XS | 34 | 24 | 0,16 | 0,25 | 0,34 | 1,00 | 1,6 min |
+| S | 41 | 29 | 0,23 | 0,40 | 0,49 | 1,80 | 2,4 min |
+| M | 49 | 28 | 0,62 | 0,97 | 1,18 | 2,70 | 5,5 min |
 
 Importes en `$eq` por ejecución del agente, sin validación ni correcciones. La talla L solo tiene 2 ejecuciones: no se publica.
 

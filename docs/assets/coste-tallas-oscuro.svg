@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 266" width="960" height="266" role="img" aria-labelledby="t d">
 <!-- GENERADO por scripts/documentacion.py: no lo edites a mano. -->
 <title id="t">Coste por ejecución según la talla</title>
-<desc id="d">XS: mediana 0,25 $eq, tope 0,60 $eq, 34 ejecuciones; S: mediana 0,40 $eq, tope 1,10 $eq, 41 ejecuciones; M: mediana 0,97 $eq, tope 1,80 $eq, 49 ejecuciones</desc>
+<desc id="d">XS: mediana 0,25 $eq, tope 1,00 $eq, 34 ejecuciones; S: mediana 0,40 $eq, tope 1,80 $eq, 41 ejecuciones; M: mediana 0,97 $eq, tope 2,70 $eq, 49 ejecuciones</desc>
 <style>text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}</style>
 <rect width="960" height="266" rx="14" fill="#1d1c22"/>
 <text x="32" y="42" font-size="21" fill="#ecebf0" font-weight="700" text-anchor="start">Cuánto cuesta una ejecución, por talla</text>
@@ -17,16 +17,16 @@
 <text x="100" y="112" font-size="16" fill="#ecebf0" font-weight="700" text-anchor="end">XS</text>
 <rect x="159.87" y="97" width="33.6" height="20" rx="4" fill="#5aa5f5" stroke="none" stroke-width="1.5" fill-opacity=".45"/>
 <circle cx="176.67" cy="107" r="6" fill="#5aa5f5" stroke="#1d1c22" stroke-width="2"/>
-<path d="M242 93v28" stroke="#f27a7b" stroke-width="3"/>
+<path d="M316.67 93v28" stroke="#f27a7b" stroke-width="3"/>
 <text x="722" y="112" font-size="13" fill="#b0adbb" font-weight="400" text-anchor="start">mediana 0,25 $eq · 24 de 34 bien</text>
 <text x="100" y="158" font-size="16" fill="#ecebf0" font-weight="700" text-anchor="end">S</text>
 <rect x="172.93" y="143" width="48.53" height="20" rx="4" fill="#5aa5f5" stroke="none" stroke-width="1.5" fill-opacity=".45"/>
 <circle cx="204.67" cy="153" r="6" fill="#5aa5f5" stroke="#1d1c22" stroke-width="2"/>
-<path d="M335.33 139v28" stroke="#f27a7b" stroke-width="3"/>
+<path d="M466 139v28" stroke="#f27a7b" stroke-width="3"/>
 <text x="722" y="158" font-size="13" fill="#b0adbb" font-weight="400" text-anchor="start">mediana 0,40 $eq · 29 de 41 bien</text>
 <text x="100" y="204" font-size="16" fill="#ecebf0" font-weight="700" text-anchor="end">M</text>
 <rect x="245.73" y="189" width="104.53" height="20" rx="4" fill="#5aa5f5" stroke="none" stroke-width="1.5" fill-opacity=".45"/>
 <circle cx="311.07" cy="199" r="6" fill="#5aa5f5" stroke="#1d1c22" stroke-width="2"/>
-<path d="M466 185v28" stroke="#f27a7b" stroke-width="3"/>
+<path d="M634 185v28" stroke="#f27a7b" stroke-width="3"/>
 <text x="722" y="204" font-size="13" fill="#b0adbb" font-weight="400" text-anchor="start">mediana 0,97 $eq · 28 de 49 bien</text>
 </svg>
