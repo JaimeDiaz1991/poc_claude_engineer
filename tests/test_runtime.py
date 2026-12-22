@@ -104,10 +104,23 @@ class TestActualizarRuntime(unittest.TestCase):
         shutil.copy(SCRIPTS / "actualizar-runtime.sh", self.src / "scripts")
         # despachador de mentira: --simular termina bien
         (self.src / "scripts" / "despachador.py").write_text("import sys\nsys.exit(0)\n")
+        for carpeta in ("config", "oficina"):
+            (self.src / carpeta).mkdir()
+        (self.src / "config" / "c.json").write_text("{}\n")
+        (self.src / "oficina" / "index.html").write_text("v1\n")
         self.publicar("v1.0.0")
         self.git(base, "clone", "-q", str(self.origen), str(self.repo))
         self.env = dict(os.environ, DESPACHADOR_RUNTIME=str(self.runtime),
-                        DESPACHADOR_LOGS=str(self.logs), DESPACHADOR_PYTHON=sys.executable)
+                        DESPACHADOR_LOGS=str(self.logs), DESPACHADOR_PYTHON=sys.executable,
+                        # nunca la Oficina real ni el launchctl real
+                        OFICINA_DESTINO=str(base / "Oficina de agentes"))
+        self.oficina = base / "Oficina de agentes"
+        self.llamadas = base / "launchctl.txt"
+        falso = base / "bin" / "launchctl"
+        falso.parent.mkdir()
+        falso.write_text('#!/bin/sh\necho "$*" >> "%s"\nexit "${LAUNCHCTL_SALIDA:-0}"\n' % self.llamadas)
+        falso.chmod(0o755)
+        self.env["PATH"] = str(falso.parent) + os.pathsep + self.env["PATH"]
 
     def actualizar(self):
         r = correr(["bash", str(self.repo / "scripts" / "actualizar-runtime.sh")], cwd="/", env=self.env)
@@ -156,6 +169,75 @@ class TestActualizarRuntime(unittest.TestCase):
         self.publicar("v1.0.2")  # un tag posterior sí se prueba
         self.actualizar()
         self.assertEqual(self.version_runtime(), "v1.0.2")
+
+    def instalar_oficina_antigua(self):
+        (self.oficina / "oficina").mkdir(parents=True)
+        (self.oficina / "oficina" / "index.html").write_text("vieja\n")
+        (self.oficina / "propio.txt").write_text("mio\n")
+        self.logs.mkdir(exist_ok=True)
+        (self.oficina / "logs").symlink_to(self.logs)
+        (self.oficina / "VERSION").write_text("v0.9.0\n")
+
+    def reinicios(self):
+        return self.llamadas.read_text().splitlines() if self.llamadas.exists() else []
+
+    def assert_oficina_en(self, tag):
+        self.assertEqual((self.oficina / "VERSION").read_text().strip(), tag)
+
+    def test_tag_nuevo_actualiza_la_oficina_sin_borrar(self):
+        self.instalar_oficina_antigua()
+        self.actualizar()
+        self.assert_oficina_en("v1.0.0")
+        self.assertEqual((self.oficina / "oficina" / "index.html").read_text(), "v1\n")
+        for f in ("scripts/despachador.py", "config/c.json", "propio.txt"):
+            self.assertTrue((self.oficina / f).is_file(), f)
+        self.assertTrue((self.oficina / "logs").is_symlink())
+        self.assertEqual(self.reinicios(), ["kickstart -k gui/%d/dev.agentes-lab.oficina" % os.getuid()])
+        self.assertIn("[runtime] oficina actualizada a v1.0.0", self.log())
+
+    def test_runtime_al_dia_y_oficina_atrasada(self):
+        self.actualizar()
+        self.instalar_oficina_antigua()
+        self.actualizar()
+        self.assert_oficina_en("v1.0.0")
+        self.actualizar()  # ya al día: ni copia ni reinicia
+        self.assertEqual(len(self.reinicios()), 1)
+
+    def test_sin_destino_no_instala_nada(self):
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.0.0")
+        self.assertFalse(self.oficina.exists())
+        self.assertEqual(self.reinicios(), [])
+
+    def test_tag_sin_verificar_no_toca_la_oficina(self):
+        self.actualizar()
+        self.instalar_oficina_antigua()
+        self.publicar("v1.0.1", ok=False)
+        for _ in range(2):  # el fallo y la pasada que ya no lo reintenta
+            self.actualizar()
+            self.assert_oficina_en("v0.9.0")
+            self.assertEqual((self.oficina / "oficina" / "index.html").read_text(), "vieja\n")
+        self.assertEqual(self.reinicios(), [])
+
+    def test_fallo_al_reiniciar_se_anota_y_se_reintenta(self):
+        self.instalar_oficina_antigua()
+        self.env["LAUNCHCTL_SALIDA"] = "1"
+        self.actualizar()  # comprueba que sale con 0
+        self.assertEqual(self.version_runtime(), "v1.0.0")
+        self.assert_oficina_en("v0.9.0")
+        self.assertIn("falla el reinicio", self.log())
+        del self.env["LAUNCHCTL_SALIDA"]
+        self.actualizar()
+        self.assert_oficina_en("v1.0.0")
+
+    def test_fallo_al_copiar_se_anota_y_no_rompe_el_runtime(self):
+        self.instalar_oficina_antigua()
+        (self.oficina / "config").write_text("un fichero donde va una carpeta\n")
+        self.actualizar()
+        self.assertEqual(self.version_runtime(), "v1.0.0")
+        self.assert_oficina_en("v0.9.0")
+        self.assertIn("falla la copia", self.log())
+        self.assertEqual(self.reinicios(), [])
 
     def test_log_con_ruta_absoluta_aunque_logs_sea_relativo(self):
         base = Path(self.tmp.name).resolve()
