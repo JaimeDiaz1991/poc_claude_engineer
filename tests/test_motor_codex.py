@@ -1,9 +1,16 @@
 """Tests offline del adaptador Codex; nunca invocan un turno real."""
 
 import json
+import io
 from collections import deque
+from types import SimpleNamespace
 
-from motor_codex import CodexAppServerAdapter
+import pytest
+
+from motor_codex import (
+    CARPETA_TEMPORAL, CodexAppServerAdapter, GuardError, carpeta_temporal, validar_y_guardar_salida,
+)
+from poc.arq191_codex_probe import AppServerProbe
 
 
 def usage(*, output=0, input_=100):
@@ -35,7 +42,7 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id, "result": {}})
         elif method == "config/read":
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
-                                      "result": {"config": {"model_context_window": 20_000}}})
+                                      "result": {"config": {"model_context_window": 128_000}}})
         elif method == "thread/start":
             params = request["params"]
             roots = params.get("runtimeWorkspaceRoots", [])
@@ -107,7 +114,8 @@ class FakeStdin:
                                                           "phase": "commentary", "text": commentary}}})
             output = ("respuesta no estructurada" if self.process.mode == "salida-invalida" else
                       '{"resultado":"ok","plan":"plan","resumen":"hecho",'
-                      '"veredicto":"APROBADO","hallazgos":"","skills":[]}')
+                      '"veredicto":"APROBADO","hallazgos":"","skills":[],'
+                      '"tests":[{"name":"pytest","status":"passed"}],"motivo":""}')
             self.process.stdout.push({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
                                       "params": {"threadId": "thread-1", "turnId": "turn-1",
                                                  "itemId": "item-1", "delta": output}})
@@ -121,7 +129,7 @@ class FakeStdin:
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "thread/tokenUsage/updated",
                                           "params": {"threadId": "thread-1", "turnId": "turn-1",
                                                      "tokenUsage": {"last": raw, "total": raw,
-                                                                    "modelContextWindow": 20_000}}})
+                                                                    "modelContextWindow": 128_000}}})
             if self.process.mode != "sin-uso" and self.process.mode not in ("umbral", "uso-invalido"):
                 self.process.stdout.push({"jsonrpc": "2.0", "method": "turn/completed",
                                           "params": {"threadId": "thread-1",
@@ -277,6 +285,169 @@ def test_codex_rejects_unstructured_output_and_unsafe_effective_sandbox(tmp_path
     assert resultado.estado == "error"
     assert "sandbox" in resultado.error
     assert [r["method"] for r in procesos_inseguros[0].requests][-1] == "thread/start"
+
+
+@pytest.mark.parametrize(
+    ("resumen", "hallazgos"),
+    [
+        (
+            "bloqueado: las llamadas al entorno fallaron al intentar ejecutar pwd",
+            "No se pudo implementar ni verificar el ticket; no se ejecutaron tests.",
+        ),
+        (
+            "No se hizo ningún cambio porque faltaban permisos.",
+            "No se implementó ni se probó nada.",
+        ),
+        (
+            "Implementación bloqueada por falta de acceso al worktree.",
+            "No se revisó el diff ni se ejecutaron tests.",
+        ),
+    ],
+)
+def test_complete_output_cannot_approve_a_blocked_unverified_task(tmp_path, resumen, hallazgos):
+    salida = {
+        "resultado": "ok",
+        "plan": "Implementar el cambio, ejecutar tests y revisar el diff.",
+        "resumen": resumen,
+        "veredicto": "APROBADO",
+        "hallazgos": hallazgos,
+        "skills": [],
+    }
+    ruta = tmp_path / "resultado.json"
+
+    with pytest.raises(GuardError):
+        validar_y_guardar_salida(json.dumps(salida, ensure_ascii=False), "completa", ruta)
+
+    assert not ruta.exists()
+
+
+def completa(**cambios):
+    return {"resultado": "ok", "plan": "Implementar y probar.", "resumen": "Hecho.", "veredicto": "APROBADO",
+            "hallazgos": "", "skills": [], "tests": [{"name": "pytest tests/test_a.py", "status": "passed"}],
+            "motivo": "", **cambios}
+
+
+def test_complete_output_requires_some_passed_test_for_approval(tmp_path):
+    ruta = tmp_path / "resultado.json"
+    for tests in ([], [{"name": "pytest", "status": "failed"}], [{"name": "pytest", "status": "not_run"}]):
+        with pytest.raises(GuardError, match="sin tests pasados"):
+            validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", ruta)
+        assert not ruta.exists()
+
+
+def test_full_suite_failing_inside_the_sandbox_does_not_reject_the_work(tmp_path):
+    tests = [{"name": "pytest tests/test_a.py", "status": "passed"}, {"name": "pytest -q", "status": "failed"}]
+    ruta = tmp_path / "resultado.json"
+    validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", ruta)
+    assert json.loads(ruta.read_text(encoding="utf-8"))["tests"] == tests
+
+
+def test_a_summary_that_mentions_blocked_tickets_is_not_a_blocked_result(tmp_path):
+    salida = completa(resumen="El despachador salta un ticket bloqueado.")
+    assert validar_y_guardar_salida(json.dumps(salida), "completa", tmp_path / "r.json") == salida
+
+
+def test_blocked_output_takes_its_reason_from_findings_or_summary(tmp_path):
+    salida = completa(resultado="bloqueado", veredicto="BLOQUEADO", hallazgos="Falta la API.", tests=[])
+    assert validar_y_guardar_salida(json.dumps(salida), "completa", tmp_path / "r.json")["motivo"] == "Falta la API."
+    for malo in ({**salida, "hallazgos": "", "resumen": " "}, {**salida, "veredicto": "APROBADO"}):
+        with pytest.raises(GuardError):
+            validar_y_guardar_salida(json.dumps(malo), "completa", tmp_path / "otro.json")
+
+
+def test_rejected_answer_is_returned_for_the_log(tmp_path):
+    motor, _ = adapter(tmp_path, "salida-invalida")
+    r = motor.ejecutar(roles=("programador",), prompt="x", presupuesto_usd=0.30,
+                       contexto={"rol": "programador", "cwd": str(tmp_path), "resultado": tmp_path / "r.json"})
+    assert r.estado == "error"
+    assert r.salida == {"respuesta_rechazada": "respuesta no estructurada"}
+
+
+def test_temporary_folder_lives_in_the_worktree_and_is_removed(tmp_path, monkeypatch):
+    vistos = []
+
+    def arrancar(env):
+        carpeta = tmp_path / CARPETA_TEMPORAL
+        vistos.append((env["TMPDIR"], (carpeta / ".gitignore").read_text(encoding="utf-8")))
+        raise OSError("sin proceso")
+
+    monkeypatch.setattr("motor_codex.start_local_app_server", arrancar)
+    r = CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path).ejecutar(
+        roles=("programador",), prompt="x", presupuesto_usd=0.30,
+        contexto={"rol": "programador", "cwd": str(tmp_path), "resultado": tmp_path / "r.json"})
+    assert r.estado == "error"
+    assert vistos == [(str(tmp_path.resolve() / CARPETA_TEMPORAL), "*\n")]
+    assert not (tmp_path / CARPETA_TEMPORAL).exists()
+
+
+def test_temporary_folder_with_read_only_leftovers_is_removed(tmp_path):
+    for _ in range(2):
+        with carpeta_temporal(tmp_path) as ruta:
+            (ruta / "ro" / "sub").mkdir(parents=True)
+            (ruta / "ro" / "sub" / "f.txt").write_text("x", encoding="utf-8")
+            (ruta / "ro" / "sub").chmod(0o555)
+            (ruta / "ro").chmod(0o555)
+            ruta.chmod(0o555)
+        assert not (tmp_path / CARPETA_TEMPORAL).exists()
+
+
+def test_temporary_folder_replaced_by_a_file_is_removed(tmp_path):
+    with carpeta_temporal(tmp_path) as ruta:
+        (ruta / ".gitignore").unlink()
+        ruta.rmdir()
+        ruta.write_text("x", encoding="utf-8")
+    assert not (tmp_path / CARPETA_TEMPORAL).exists()
+
+
+def test_repo_with_its_own_codex_config_is_not_launched(tmp_path):
+    (tmp_path / ".codex").mkdir()
+    motor, procesos = adapter(tmp_path)
+    r = motor.ejecutar(roles=("programador",), prompt="x", presupuesto_usd=0.30,
+                       contexto={"rol": "programador", "cwd": str(tmp_path), "resultado": tmp_path / "r.json"})
+    assert r.estado == "error" and ".codex" in r.error and not procesos
+
+
+def test_temporary_folder_never_follows_a_symlink(tmp_path):
+    destino = tmp_path / "importante"
+    destino.mkdir()
+    (destino / "a.txt").write_text("a", encoding="utf-8")
+    (tmp_path / CARPETA_TEMPORAL).symlink_to(destino)
+    with pytest.raises(GuardError):
+        with carpeta_temporal(tmp_path):
+            pass
+    assert (destino / "a.txt").exists()
+
+
+def test_closed_app_server_stdout_reports_exit_status_and_stderr():
+    process = SimpleNamespace(
+        stdin=SimpleNamespace(write=lambda _line: None, flush=lambda: None),
+        stdout=FakeStdout(),
+        stderr=io.StringIO("sandbox startup failed"),
+        poll=lambda: 17,
+    )
+    probe = AppServerProbe(process)
+
+    with pytest.raises(GuardError, match=r"exit code 17.*sandbox startup failed"):
+        probe.request("initialize", {})
+
+
+def test_complete_output_accepts_a_well_formed_blocked_result(tmp_path):
+    salida = {
+        "resultado": "bloqueado",
+        "plan": "Implementar el cambio y comprobarlo.",
+        "resumen": "No se pudo completar el cambio.",
+        "veredicto": "BLOQUEADO",
+        "hallazgos": "La herramienta de terminal no estuvo disponible.",
+        "skills": [],
+        "tests": [],
+        "motivo": "Codex no pudo ejecutar comandos en el worktree.",
+    }
+    ruta = tmp_path / "resultado-bloqueado.json"
+
+    validada = validar_y_guardar_salida(json.dumps(salida, ensure_ascii=False), "completa", ruta)
+
+    assert validada == salida
+    assert json.loads(ruta.read_text(encoding="utf-8")) == salida
 
 
 def test_threshold_requests_interrupt_and_waits_for_ack_and_terminal(tmp_path):

@@ -551,6 +551,7 @@ class ErrorTope(RuntimeError):
 
 
 MIN_TOPE_VUELTA = 0.05  # $eq: con menos remanente no se lanza una vuelta
+MIN_TOPE_VUELTA_CODEX = 0.20  # su reserva en curso es 0,128 $: con menos se cortaría al empezar
 
 
 def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
@@ -3369,7 +3370,10 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         uso_codex = normalizado.uso or {}
         contadores = uso_codex.get("contadores") if isinstance(uso_codex, Mapping) else None
         tokens = contadores.get("total") if isinstance(contadores, Mapping) else None
-        log_agente.write_text(str(salida_json.get("result") or ""), encoding="utf-8")
+        texto_codex = salida_json.get("result")
+        if not texto_codex and salida_json.get("respuesta_rechazada"):
+            texto_codex = f"RESPUESTA RECHAZADA ({normalizado.error}):\n{salida_json['respuesta_rechazada']}"
+        log_agente.write_text(str(texto_codex or ""), encoding="utf-8")
     else:
         try:
             tokens = costes.ejecucion_desde_log(log_agente)["tokens"]
@@ -3504,6 +3508,73 @@ def prompt_codex_roles(prompt: str) -> str:
     return prompt
 
 
+# ARQ-288: el sandbox de Codex no escribe en los metadatos de Git ni abre sockets
+NORMA_CODEX = (
+    "\n\n## Reparto con la factoría (manda sobre cualquier otra norma, también las del repo)\n"
+    "- NO hagas commit: tu entorno no puede escribir en Git. Deja los cambios en el worktree y la factoría hace el "
+    "commit. No es motivo de bloqueo.\n"
+    "- NO ejecutes la suite completa: tu entorno no abre sockets ni navegador y fallaría por eso. La ejecuta la factoría "
+    "después y, si algo queda en rojo, te lo devuelve. Tampoco es motivo de bloqueo.\n"
+    "- Sí escribe tests para cada criterio y ejecuta los ficheros de tests que cubren el código que tocas, incluidos los "
+    "que ya existían y usan las funciones que cambias.\n"
+)
+_ORDENES_CODEX = (
+    (re.compile(r"(?m)^(\d+)\. Comprueba que pasan [^\n]*"),
+     r"\1. Comprueba que pasan los tests relacionados con tu cambio. El veredicto del revisor va en el campo "
+     r"`veredicto` del JSON."),
+    (re.compile(r"(?m)^(\d+)\. Los tests deben seguir en verde[^\n]*"),
+     r"\1. Comprueba que pasan los tests relacionados con los hallazgos."),
+    (re.compile(r"(?m)^(\d+)\. Haz commit de [^\n]*"),
+     r"\1. No hagas commit: lo hace la factoría. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies "
+     r"el archivo VERSION de la raíz, no despliegues y no muevas el ticket a otro estado."),
+    (re.compile(r"(?m)^(\d+)\. Con el commit hecho y veredicto APROBADO[^\n]*"),
+     r"\1. Los checkpoints los registra la factoría al recibir tu respuesta."),
+    (re.compile(r"(?m)^Al terminar, escribe SIEMPRE este archivo JSON: [^\n]*"),
+     "Al terminar, responde con el objeto JSON (no escribas ningún fichero de resultado: lo guarda la factoría):"),
+    (re.compile(r"Si corregiste los hallazgos y hiciste commit"), "Si corregiste los hallazgos"),
+)
+
+
+def adaptar_ordenes_codex(plantilla: str) -> str:
+    """Quita de la plantilla (antes de rellenarla con datos del ticket) lo que el sandbox de Codex no permite."""
+    for patron, texto in _ORDENES_CODEX:
+        plantilla = patron.sub(texto, plantilla)
+    return plantilla
+
+
+def puntero_git(ruta: Path) -> Optional[bytes]:
+    """Contenido de `.git` si es el puntero de un worktree; None si es un repo normal."""
+    fichero = Path(ruta) / ".git"
+    if fichero.is_symlink():
+        raise RuntimeError(f"{fichero} es un enlace simbólico")
+    return fichero.read_bytes() if fichero.is_file() else None
+
+
+def repo_anidado(ruta: Path) -> Optional[str]:
+    """Primer `.git` por debajo de la raíz: Git ejecutaría su configuración (fsmonitor) y perdería sus ficheros."""
+    for base, carpetas, ficheros in os.walk(ruta):
+        for nombre in carpetas + ficheros:
+            if nombre.lower() == ".git" and Path(base) != Path(ruta):
+                return str((Path(base) / nombre).relative_to(ruta))
+    return None
+
+
+def confirmar_trabajo_codex(t: dict, ruta: Path, puntero: Optional[bytes]) -> None:
+    """Commit de lo que Codex dejó en el worktree. Sin cambios no hay nada que aprobar (ARQ-288)."""
+    if puntero_git(ruta) != puntero:  # otro .git podría traer hooks o filtros que se ejecutarían sin sandbox
+        raise RuntimeError("Codex cambió el puntero .git del worktree; no se hace commit")
+    anidado = repo_anidado(ruta)
+    if anidado:
+        raise RuntimeError(f"Codex creó un repositorio Git dentro del worktree ({anidado}); no se hace commit")
+    if not sh("git", "status", "--porcelain", cwd=ruta):
+        if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta) != "0":
+            return  # reintento: el commit ya se hizo en un intento anterior
+        raise ErrorSinCambios("Codex dijo haber terminado pero no cambió ningún fichero.")
+    sh("git", "add", "-A", cwd=ruta)
+    titulo = " ".join(str(t.get("resumen") or "cambios del ticket").split())[:100]
+    sh("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", f"{t['clave']}: {titulo}", cwd=ruta)
+
+
 # ARQ-222: va tras las normas de consumo, que en XS y S mandan trabajar sin subagentes
 NORMA_CHECKPOINTS = (
     "- Los checkpoints son obligatorios en TODAS las tallas, también sin subagentes: son fases del trabajo, no "
@@ -3534,6 +3605,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     t["plantilla_hallazgos"] = plantilla_de(texto_plantilla, "hallazgos")
     talla = t.get("talla") or TALLAS["talla-m"]
     motor = t.get("motor") or motor_de(os.environ)
+    if motor == "codex":
+        plantilla = adaptar_ordenes_codex(plantilla)
     tope_motor = presupuesto_efectivo_motor(motor, talla.tope)
     if tope_motor != talla.tope:
         talla = replace(talla, tope=tope_motor)
@@ -3625,6 +3698,9 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste, t["clave"])
     if estado_claude:
         prompt += NORMA_CHECKPOINTS
+    if es_codex:
+        prompt += NORMA_CODEX
+    puntero = puntero_git(ruta) if es_codex else None
     salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
@@ -3635,6 +3711,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         raise traspasos.ErrorRegistro("el agente no devolvió el plan requerido; no se continúa con contexto vacío")
     t["plan"] = datos["plan"]
     if estado_codex is not None:
+        confirmar_trabajo_codex(t, ruta, puntero)
         guardar_checkpoint_codex(almacen_codex, estado_codex, datos)
     if estado_claude:
         estado_final = almacen.leer(t["clave"], estado_claude["execution_id"], t.get("rama") or rama, str(ruta))
@@ -3681,6 +3758,9 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     correr = correr or sh
     talla = t.get("talla") or TALLAS["talla-m"]
     tope = tope_restante(t, talla, leer_consumo(CONSUMO))  # ErrorTope: no se lanza nada
+    es_codex = (t.get("motor") or motor_de(os.environ)) == "codex"
+    if es_codex and tope < MIN_TOPE_VUELTA_CODEX:
+        raise ErrorTope(f"Quedan {tope:.2f} $ para {t['clave']}: Codex necesita {MIN_TOPE_VUELTA_CODEX:.2f} para corregir.")
     t["vueltas"] = vuelta
     sha_antes = correr("git", "rev-parse", "HEAD", cwd=ruta)
 
@@ -3691,10 +3771,15 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
 
     # Plantilla capturada antes de lanzar al agente (no se lee del worktree: pudo modificarla)
     plantilla = t.get("plantilla_hallazgos") or PROMPT_HALLAZGOS_POR_DEFECTO
+    if es_codex:
+        plantilla = adaptar_ordenes_codex(plantilla)
     prompt = prompt_hallazgos(plantilla, t, hallazgos, origen, vuelta, resultado) + guia_factoria(t["clave"]) + normas_de_consumo(
         talla, t.get("etiquetas"), ajuste_de(t, talla).get("contexto"), ajuste_de(t, talla), t["clave"])
     if t.get("motor") == "opencode" or motor_de(os.environ) == "opencode":
         t["findings"] = acotar(hallazgos)
+    if es_codex:
+        prompt += NORMA_CODEX
+    puntero = puntero_git(ruta) if es_codex else None
     lanzar(t, ruta, prompt, talla, tope, log_vuelta, resultado, fase="correccion", vuelta=vuelta, origen=origen)
 
     if not resultado.exists():
@@ -3706,6 +3791,8 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
         raise RuntimeError("El programador no pudo corregir: " + datos.get("motivo", "sin motivo"))
     if datos.get("resultado") == "rechazado":
         raise ErrorSinCambios("El programador rechazó todos los hallazgos con esta justificación:\n" + texto_rechazos)
+    if es_codex:
+        confirmar_trabajo_codex(t, ruta, puntero)
     sha = correr("git", "rev-parse", "HEAD", cwd=ruta)
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")

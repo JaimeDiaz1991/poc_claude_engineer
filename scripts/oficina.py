@@ -1541,6 +1541,11 @@ def reiniciar() -> None:
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
+class Servidor(ThreadingHTTPServer):
+    """La página pide unos 20 ficheros a la vez; con la cola de 5 por defecto se cortan conexiones."""
+    request_queue_size = 128
+
+
 class Manejador(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Frame-Options", "DENY")
@@ -1850,7 +1855,7 @@ def main() -> None:
     ap.add_argument("--puerto", type=int, default=8765)
     a = ap.parse_args()
     print(f"Oficina en http://127.0.0.1:{a.puerto}  (Ctrl+C para salir)")
-    ThreadingHTTPServer(("127.0.0.1", a.puerto), Manejador).serve_forever()
+    Servidor(("127.0.0.1", a.puerto), Manejador).serve_forever()
 
 
 if __name__ == "__main__":

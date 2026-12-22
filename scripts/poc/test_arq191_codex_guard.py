@@ -1,11 +1,15 @@
 import json
+import os
+import time
+from pathlib import Path
 from decimal import Decimal
 
 import pytest
 
 from scripts.poc.arq191_codex_guard import (
     AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, PRICES,
-    STOP_AT, Usage, codex_command,
+    STOP_AT, Usage, ajustes_del_usuario, cerrar_grupo, codex_command, preparar_codex_home,
+    start_local_app_server,
 )
 
 
@@ -39,9 +43,9 @@ def test_repeated_cumulative_snapshots_are_not_double_counted():
 
 
 def test_limit_triggers_single_interrupt_with_headroom():
-    assert STOP_AT == Decimal("0.28")
+    assert STOP_AT == Decimal("0.172")
     p = AppServerProtocol(BudgetGuard(), "th-1", "tu-1")
-    # 560k output tokens cost $0.28; snapshots use cumulative totals.
+    # 560k output tokens cost $0.28, above STOP_AT and below CAP; snapshots use cumulative totals.
     raw = usage(out=560_000, reasoning=100_000)
     req = p.consume(event(raw))
     assert req == {"jsonrpc": "2.0", "id": 1, "method": "turn/interrupt",
@@ -95,11 +99,64 @@ def test_cache_write_counter_omission_uses_schema_default_zero():
 
 
 def test_context_is_explicit_and_reserves_a_maximum_response():
-    assert CONTEXT_WINDOW == 20_000
+    assert CONTEXT_WINDOW == 128_000
+    assert "model_context_window=128000" in codex_command()
+    assert STOP_AT + 2 * Decimal(CONTEXT_WINDOW) * PRICES["output"] == Decimal("0.30")
+
+
+def test_command_disables_connectors_and_plugins():
     cmd = codex_command()
-    assert cmd[-2:] == ["-c", "model_context_window=20000"]
-    assert Decimal(CONTEXT_WINDOW) * PRICES["output"] == Decimal("0.01")
-    assert STOP_AT + Decimal("0.02") == Decimal("0.30")
+    for funcion in ("apps", "plugins", "computer_use", "browser_use"):
+        assert cmd[cmd.index(funcion) - 1] == "--disable"
+
+
+def test_only_model_settings_are_inherited(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        'model = "m"\nmodel_reasoning_effort = "high"\nnotify = ["x"]\n[mcp_servers.a]\ncommand = "x"\n',
+        encoding="utf-8")
+    assert ajustes_del_usuario(tmp_path) == ["-c", 'model="m"', "-c", 'model_reasoning_effort="high"']
+    assert ajustes_del_usuario(tmp_path / "no-existe") == []
+    (tmp_path / "config.toml").write_text("esto no es toml", encoding="utf-8")
+    with pytest.raises(GuardError):
+        ajustes_del_usuario(tmp_path)
+
+
+def test_factory_codex_home_only_has_the_login(tmp_path):
+    origen = tmp_path / "personal"
+    (origen / "rules").mkdir(parents=True)
+    (origen / "rules" / "default.rules").write_text("allow", encoding="utf-8")
+    (origen / "config.toml").write_text("", encoding="utf-8")
+    (origen / "auth.json").write_text("{}", encoding="utf-8")
+    casa = preparar_codex_home(tmp_path / "casa", origen)
+    assert [p.name for p in casa.iterdir()] == ["auth.json"]
+    assert (casa / "auth.json").resolve() == (origen / "auth.json").resolve()
+
+
+def test_real_process_uses_clean_home_and_leaves_nothing_behind(tmp_path):
+    origen, bin_ = tmp_path / "personal", tmp_path / "bin"
+    origen.mkdir()
+    bin_.mkdir()
+    (origen / "auth.json").write_text("{}", encoding="utf-8")
+    falso = bin_ / "codex"
+    # Un nieto que sobreviviría al cierre y más stderr del que cabe en una tubería
+    falso.write_text("#!/bin/sh\nsleep 60 &\necho \"$! $CODEX_HOME\"\nhead -c 300000 /dev/zero | tr '\\0' x >&2\n"
+                     "echo fin\ncat >/dev/null\n", encoding="utf-8")
+    falso.chmod(0o755)
+    proceso = start_local_app_server({"PATH": f"{bin_}:/usr/bin:/bin", "CODEX_HOME": str(origen)})
+    nieto, casa = proceso.stdout.readline().split()
+    assert proceso.stdout.readline() == "fin\n"
+    assert casa != str(origen) and Path(casa).is_dir()
+    proceso.stdin.close()
+    cerrar_grupo(proceso)
+    assert not Path(casa).exists() and (origen / "auth.json").exists()
+    for _ in range(50):
+        try:
+            os.kill(int(nieto), 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("el proceso nieto sigue vivo")
 
 
 def test_json_lines_emits_interrupt_request():

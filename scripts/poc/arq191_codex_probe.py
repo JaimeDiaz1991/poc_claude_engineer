@@ -14,16 +14,16 @@ from typing import Any, Callable
 try:  # Funciona como script y como módulo importado desde la raíz del repo.
     from .arq191_codex_guard import (
         AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
-        codex_command, start_local_app_server,
+        cerrar_grupo, codex_command, start_local_app_server,
     )
 except ImportError:  # pragma: no cover - ruta del CLI directo
     from arq191_codex_guard import (
         AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
-        codex_command, start_local_app_server,
+        cerrar_grupo, codex_command, start_local_app_server,
     )
 
 RESPONSE_TIMEOUT_SECONDS = 10.0
-GUARDED_TURN_TIMEOUT_SECONDS = 600.0
+GUARDED_TURN_TIMEOUT_SECONDS = 1800.0
 DEFAULT_REPO_CWD = Path(__file__).resolve().parents[2]
 
 
@@ -36,6 +36,29 @@ class AppServerProbe:
         self.notifications: list[dict[str, Any]] = []
         self._stdout_buffer = bytearray()
         self.effective_context_window: int | None = None
+
+    def _stdout_closed_error(self, phase: str) -> GuardError:
+        details = []
+        poll = getattr(self.process, "poll", None)
+        try:
+            returncode = poll() if callable(poll) else None
+        except OSError:
+            returncode = None
+        if returncode is not None:
+            details.append(f"exit code {returncode}")
+            stderr = getattr(self.process, "stderr", None)
+            try:
+                if stderr is not None and stderr.seekable():
+                    stderr.seek(0)
+                text = stderr.read() if stderr is not None else ""
+            except (OSError, ValueError):
+                text = ""
+            if isinstance(text, bytes):
+                text = text.decode("utf-8", errors="replace")
+            if isinstance(text, str) and text.strip():
+                details.append(f"stderr: {text.strip()[-2000:]}")
+        suffix = f" ({'; '.join(details)})" if details else ""
+        return GuardError(f"app-server stdout closed {phase}{suffix}")
 
     def _readline(self, deadline: float) -> str:
         # Use the file descriptor directly so select's timeout also applies when
@@ -50,7 +73,7 @@ class AppServerProbe:
                 raise GuardError("timed out waiting for app-server response")
             chunk = os.read(self.process.stdout.fileno(), 4096)
             if not chunk:
-                raise GuardError("app-server stdout closed before response")
+                raise self._stdout_closed_error("before response")
             self._stdout_buffer.extend(chunk)
         line, _, rest = self._stdout_buffer.partition(b"\n")
         self._stdout_buffer = bytearray(rest)
@@ -67,7 +90,7 @@ class AppServerProbe:
         while True:
             line = self._readline(deadline)
             if not line:
-                raise GuardError("app-server stdout closed before response")
+                raise self._stdout_closed_error("before response")
             try:
                 message = json.loads(line)
             except (TypeError, json.JSONDecodeError) as exc:
@@ -227,7 +250,7 @@ class AppServerProbe:
                 raise GuardError("timed out waiting for bounded turn completion")
             line = self._readline(deadline)
             if not line:
-                raise GuardError("app-server stdout closed during turn")
+                raise self._stdout_closed_error("during turn")
             try:
                 message = json.loads(line)
             except (TypeError, json.JSONDecodeError) as exc:
@@ -402,6 +425,8 @@ class AppServerProbe:
             except (subprocess.TimeoutExpired, TimeoutError):
                 self.process.terminate()
                 self.process.wait(timeout=2)
+            finally:
+                cerrar_grupo(self.process)
 
 
 def run_probe(process_factory: Callable[[], Any] = start_local_app_server,

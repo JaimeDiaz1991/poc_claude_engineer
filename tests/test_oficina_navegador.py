@@ -9,7 +9,6 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -126,7 +125,7 @@ def oficina_en_marcha(monkeypatch):
             self.end_headers()
             self.wfile.write(b'{"aviso": "Despertar simulado", "resumen": [], "vigencia": []}')
 
-    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Simulada)
+    servidor = oficina.Servidor(("127.0.0.1", 0), Simulada)
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{servidor.server_address[1]}/", escena
     servidor.shutdown()
