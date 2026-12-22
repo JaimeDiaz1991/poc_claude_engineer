@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # ARQ-164: actualiza el runtime del despachador (worktree detached en el último tag vX.Y.Z)
 # solo si ese tag pasa los tests y `despachador.py --simular` con el Python del runtime.
+# ARQ-284: con el runtime en el último tag, actualiza también la copia instalada de la Oficina.
 # Compatible con bash 3.2 (macOS). Siempre sale con 0: el plist sigue con el despachador.
 # Variables: DESPACHADOR_RUNTIME (def. ~/agentes-lab-runtime), DESPACHADOR_LOGS (def. <repo>/logs),
-#            DESPACHADOR_PYTHON (def. python3).
+#            DESPACHADOR_PYTHON (def. python3),
+#            OFICINA_DESTINO (def. ~/Library/Application Support/Oficina de agentes).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME="${DESPACHADOR_RUNTIME:-$HOME/agentes-lab-runtime}"
 LOGS="${DESPACHADOR_LOGS:-$REPO/logs}"
 PY="${DESPACHADOR_PYTHON:-python3}"
+OFICINA="${OFICINA_DESTINO:-$HOME/Library/Application Support/Oficina de agentes}"
 mkdir -p "$LOGS"
 LOGS="$(cd "$LOGS" && pwd)"   # ruta absoluta: el log no depende del directorio de trabajo
 LOG="$LOGS/despachador.log"
@@ -39,7 +42,29 @@ ACTUAL=""
 if [ -e "$RUNTIME/.git" ]; then
   ACTUAL="$(git -C "$RUNTIME" describe --tags --exact-match 2>/dev/null || true)"
 fi
-[ "$ACTUAL" = "$ULTIMO" ] && exit 0
+# Copia scripts, config y oficina del tag (ya verificado) sobre la copia instalada y reinicia su
+# servicio. No instala ni borra. VERSION se escribe al final: si algo falla, la siguiente pasada reintenta.
+oficina_fallo() {
+  log "oficina no actualizada a $ULTIMO ($1); se reintentará en la siguiente pasada"
+}
+
+actualizar_oficina() {
+  [ -d "$OFICINA" ] || return 0
+  [ "$(cat "$OFICINA/VERSION" 2>/dev/null || true)" = "$ULTIMO" ] && return 0
+  mkdir "$TMP/oficina" 2>>"$LOG" || { oficina_fallo "no se pudo preparar la copia"; return 0; }
+  { git -C "$REPO" archive "$ULTIMO" scripts config oficina | tar -xf - -C "$TMP/oficina"; } 2>>"$LOG" \
+    || { oficina_fallo "no se pudieron extraer los ficheros del tag"; return 0; }
+  cp -R "$TMP/oficina/." "$OFICINA/" 2>>"$LOG" || { oficina_fallo "falla la copia"; return 0; }
+  launchctl kickstart -k "gui/$(id -u)/dev.agentes-lab.oficina" >>"$LOG" 2>&1 \
+    || { oficina_fallo "falla el reinicio del servicio"; return 0; }
+  echo "$ULTIMO" 2>>"$LOG" > "$OFICINA/VERSION" || { oficina_fallo "no se pudo escribir VERSION"; return 0; }
+  log "oficina actualizada a $ULTIMO"
+}
+
+if [ "$ACTUAL" = "$ULTIMO" ]; then
+  actualizar_oficina
+  exit 0
+fi
 
 if [ -f "$FALLIDOS" ] && grep -qx "$ULTIMO" "$FALLIDOS"; then
   exit 0   # ya falló: no se reintenta hasta que se borre la línea o salga otro tag
@@ -71,4 +96,5 @@ else
   git -C "$REPO" worktree add --detach "$RUNTIME" "$ULTIMO" >/dev/null 2>&1 || fallo "no se pudo crear el runtime"
 fi
 log "runtime actualizado a $ULTIMO (antes: ${ACTUAL:-ninguno})"
+actualizar_oficina
 exit 0
