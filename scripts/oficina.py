@@ -88,6 +88,24 @@ def parsear_log(texto: str) -> list[dict]:
     return eventos
 
 
+# ARQ-73: líneas del log que cambian la fase del ticket activo.
+MARCAS_DEPLOY = ("PR fusionado", "PR de opencode fusionado", "Publicación en GitHub Actions",
+                 "Sin publicar.yml", "Job deploy", "Publicado v")
+
+
+def fase_de_linea(msg: str, clave: str) -> Optional[str]:
+    """Fase que abre esta línea del log para el ticket `clave`; None si no la cambia."""
+    if msg.startswith("Lanzando refinado"):
+        return "planificacion"
+    if msg.startswith(("Lanzando agente", "Lanzando corrección")):
+        return "desarrollo"
+    if msg.startswith(f"PR abierto {clave} "):
+        return "ci"
+    if msg.startswith(MARCAS_DEPLOY):
+        return "deploy"
+    return None
+
+
 def estado_despachador(eventos: list[dict]) -> dict:
     """Qué hace el despachador según las últimas líneas del log.
 
@@ -97,18 +115,20 @@ def estado_despachador(eventos: list[dict]) -> dict:
     activo = None
     for e in eventos:
         msg = e["msg"]
-        if msg.startswith("Lanzando agente"):
-            m = re.search(r"worktrees/([A-Z][A-Z0-9]+-\d+)", msg)
-            activo = {"clave": m.group(1), "desde": e["ts"]} if m else None
+        if msg.startswith("Lanzando "):
+            m = re.search(r"worktrees/(?:\S*/)?([A-Z][A-Z0-9]+-\d+)(?=\s|$)", msg)
+            activo = {"clave": m.group(1), "desde": e["ts"], "fase": fase_de_linea(msg, m.group(1))} if m else None
         elif activo and (msg.startswith(f"HECHO {activo['clave']}") or msg.startswith(f"BLOQUEADO {activo['clave']}")):
             activo = None
+        elif activo:
+            activo["fase"] = fase_de_linea(msg, activo["clave"]) or activo["fase"]
     ultimo = eventos[-1] if eventos else None
-    res = {"modo": "desconocido", "motivo": "", "ticket": None, "ultimo_ts": None}
+    res = {"modo": "desconocido", "motivo": "", "ticket": None, "fase": None, "ultimo_ts": None}
     if not ultimo:
         return res
     res["ultimo_ts"] = ultimo["ts"]
     if activo and (ultimo["ts"] - activo["desde"]).total_seconds() < 3600 + INTERVALO:
-        res.update(modo="trabajando", ticket=activo["clave"], motivo="Agente trabajando en el ticket")
+        res.update(modo="trabajando", ticket=activo["clave"], fase=activo["fase"], motivo="Agente trabajando en el ticket")
         return res
     # Último mensaje de «pasada» (ignora las líneas «Salto …», que son ruido de cada pasada).
     for e in reversed(eventos):
@@ -660,7 +680,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
     return {
         "ahora": ahora.isoformat(timespec="seconds"),
-        "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"],
+        "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"], "fase": d["fase"],
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
