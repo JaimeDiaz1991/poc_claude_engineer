@@ -6,6 +6,8 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import auditoria_gasto as a
 import gasto
@@ -142,7 +144,8 @@ class Auditoria(unittest.TestCase):
                 self.assertEqual(fila["cubo"], cubo)
 
 
-def test_opencode_pr_abierto_espera_cierre(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fallo", ["rev-parse", "auto-merge"])
+def test_opencode_pr_abierto_espera_cierre(tmp_path, monkeypatch, fallo):
     from unittest.mock import Mock
     import despachador as d
 
@@ -155,7 +158,13 @@ def test_opencode_pr_abierto_espera_cierre(tmp_path, monkeypatch):
     monkeypatch.setattr(d, "siguiente_ticket", Mock(return_value=t))
     monkeypatch.setattr(d, "reclamar_seguro", lambda t: True)
     monkeypatch.setattr(d, "preparar_worktree", lambda t: (tmp_path, "rama"))
-    monkeypatch.setattr(d, "sh", Mock(return_value=""))
+
+    def git(*args, **kwargs):
+        if fallo == "rev-parse" and args == ("git", "rev-parse", "HEAD"):
+            raise RuntimeError("HEAD no disponible")
+        return ""
+
+    monkeypatch.setattr(d, "sh", git)
     monkeypatch.setattr(d, "publicar_pr_abierto", Mock(return_value=("1.0", url)))
     monkeypatch.setattr(d, "publicar_pr_opencode", Mock(side_effect=RuntimeError("CI pendiente")))
     assert d.intentar_con_opencode(Mock(), [], dt.datetime.now()) == 0

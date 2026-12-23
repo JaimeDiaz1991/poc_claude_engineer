@@ -4003,8 +4003,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
         except Exception as e:
             log(f"PR abierto ({url_pr}) pero Jira no se actualizó: {e}")
         log(f"PR abierto {t['clave']} → {url_pr}; esperando checks para auto-merge")
-        sha_head = sh("git", "rev-parse", "HEAD", cwd=ruta)
         try:
+            sha_head = sh("git", "rev-parse", "HEAD", cwd=ruta)
             sha_merge = publicar_pr_opencode(t, ruta, rama, version, url_pr, sha_head)
         except Exception as error:
             if isinstance(error, ErrorPublicacion):
