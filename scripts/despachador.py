@@ -4868,8 +4868,42 @@ def e2e_sin_ejecutar(datos: dict) -> bool:
     return False
 
 
+def _resolver_gasto_humano():
+    """Conserva la fecha del intento para separar reintentos posteriores."""
+    raiz = LOGS / "gasto"
+    for ruta in raiz.glob("revision-*.json"):
+        try:
+            url, evento = json.loads(ruta.read_text(encoding="utf-8"))
+            if not re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+/pull/\d+", url):
+                continue
+            codigo, salida, _ = sh_resultado("gh", "pr", "view", url, "--json", "state", timeout=10)
+            if codigo:
+                continue
+            resultado = {"MERGED": "fusionado", "CLOSED": "abandonado"}.get(json.loads(salida)["state"])
+            if resultado and gasto.apuntar(dict(evento, resultado=resultado, causa=resultado), raiz=raiz):
+                ruta.unlink()
+        except Exception as exc:
+            log(f"No se pudo resolver el gasto de {ruta.name}: {exc}")
+
+
 def _cerrar_gasto(t, final, registros, causa=""):
-    if t.get("revision_humana"):
+    if t.get("revision_humana") and not t.get("pr_fusionado"):
+        url = t.get("pr_revision")
+        if url:
+            try:
+                ruta = LOGS / "gasto" / ("revision-" + hashlib.sha256(url.encode()).hexdigest() + ".json")
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                evento = dict(ticket=t["clave"], proyecto=t["clave"].split("-")[0],
+                              motor_ticket=t.get("motor") or motor_de(os.environ),
+                              talla=getattr(t.get("talla"), "nombre", None),
+                              estimacion_micro=gasto.a_micro(coste_estimado(t["talla"], registros))
+                              if t.get("talla") else None, ts=dt.datetime.now().isoformat(),
+                              origen="cierre", fase="cierre")
+                temporal = ruta.with_suffix(".tmp")
+                temporal.write_text(json.dumps([url, evento]), encoding="utf-8")
+                temporal.replace(ruta)
+            except Exception as exc:
+                log(f"No se pudo registrar la revisión de gasto: {exc}")
         return
     estado = "fusionado" if t.get("pr_fusionado") or final == "ok" else final
     _apuntar_gasto(t, lambda: {
@@ -5140,6 +5174,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     except BlockingIOError:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
+
+    if "--simular" not in sys.argv:
+        _resolver_gasto_humano()
 
     try:  # ARQ-182: el motor se fija una vez por pasada; los motor_de(os.environ) posteriores lo ven
         motor = resolver_motor(os.environ)
@@ -5466,6 +5503,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         t["revision_humana"] = True
         pr = re.search(r"https://\S+/pull/\d+", str(e))
         if pr:  # sin «despliegue»: está a la espera de una persona, no publicado
+            t["pr_revision"] = pr.group()
             _traza(t, "en_pr", pr_url=pr.group(), **_traza_datos_publicados(t, ruta))
         _marca("hecho", "PR a la espera de revisión humana", t["clave"])
         esperar_humano(t, str(e))

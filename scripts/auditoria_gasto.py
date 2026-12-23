@@ -63,7 +63,7 @@ def _motor(eventos, motor, cuadre):
     return datos
 
 
-def _rendimiento(eventos, tarifas, cuadre):
+def _rendimiento(eventos, tarifas, cuadre, completos):
     motor = eventos[0].get("motor_pagador")
     prs = {e["pr"]: e.get("previsto") for e in eventos if e["pr"]}
     capacidad = tarifas["motores"].get(motor, {}).get("capacidad_eq_semana")
@@ -71,7 +71,7 @@ def _rendimiento(eventos, tarifas, cuadre):
         capacidad = 100 * cuadre["codex"]["usd_por_pct"]
     coste = _suma(eventos, "coste_nativo_micro")
     previsto = sum(prs.values()) if motor in ("claude", "codex") and None not in prs.values() else None
-    real = _suma([e for e in eventos if e["pr"]], "coste_nativo_micro")
+    real = _suma([e for pr in prs for e in completos[pr]], "coste_nativo_micro")
     return {"PR": len(prs), "EUR/PR": _ratio(_suma(eventos, "eur_micro"), len(prs) * 1e6, 1),
             "% cuota/PR": _ratio(coste, capacidad * len(prs) * 1e6 if capacidad else None),
             "% error estimación": _ratio(real - previsto, previsto) if previsto and real is not None else None}
@@ -79,7 +79,10 @@ def _rendimiento(eventos, tarifas, cuadre):
 
 def informe(libro, semana, tarifas, cuadre, por="motor"):
     grupos = defaultdict(lambda: defaultdict(list))
+    completos = defaultdict(list)
     for e in clasificar(libro):
+        if e["pr"]:
+            completos[e["pr"]].append(e)
         if gasto.semana_cuota(datetime.fromisoformat(e["ts"])) != semana:
             continue
         motor = e.get("motor_pagador") or "sin motor"
@@ -111,7 +114,7 @@ def informe(libro, semana, tarifas, cuadre, por="motor"):
             if dim == "motor":
                 fila.update(_motor(eventos, clave, cuadre))
             if dim == "motor y talla":
-                fila.update(_rendimiento(eventos, tarifas, cuadre))
+                fila.update(_rendimiento(eventos, tarifas, cuadre, completos))
             filas.append(fila)
         filas.sort(key=lambda f: (f["EUR"] is not None, f["EUR"] or 0), reverse=True)
         if dim in ("ticket", "causa"):

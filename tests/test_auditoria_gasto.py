@@ -80,3 +80,28 @@ class Auditoria(unittest.TestCase):
             cierre, = gasto.leer_libro(Path(tmp) / "gasto")
             self.assertEqual(cierre["resultado"], "fusionado")
             self.assertGreater(cierre["estimacion_micro"], 0)
+
+    def test_estimacion_entre_semanas(self):
+        s = self.informe([dict(E, ts="2026-12-14T11:00:00"), E, dict(C, estimacion_micro=2400000)])
+        fila = s["motor y talla"][0]
+        self.assertEqual((fila["EUR"], fila["% error estimación"]), (1, 0))
+
+    def test_resolver_revision(self):
+        from unittest.mock import patch
+        import despachador as d
+        for estado, cubo in [("MERGED", "entregado"), ("CLOSED", "perdido")]:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(d, "LOGS", Path(tmp)):
+                raiz = Path(tmp) / "gasto"
+                gasto.apuntar(dict(E, ts="2020-01-01T00:00:00"), raiz=raiz)
+                d._cerrar_gasto(dict(clave="T-1", talla=d.TALLAS["talla-m"], revision_humana=True,
+                                     pr_revision="https://github.com/org/repo/pull/42"), "ok", [])
+                with patch.object(d, "sh_resultado", side_effect=[
+                        (1, "", ""), (0, '{"state":"OPEN"}', ""), (0, '{"state":"' + estado + '"}', "")]) as gh:
+                    d._resolver_gasto_humano()
+                    d._resolver_gasto_humano()
+                    self.assertEqual(a.clasificar(gasto.leer_libro(raiz))[0]["cubo"], "pendiente")
+                    d._resolver_gasto_humano()
+                    d._resolver_gasto_humano()
+                    self.assertEqual(gh.call_count, 3)
+                fila, = a.clasificar(gasto.leer_libro(raiz))
+                self.assertEqual(fila["cubo"], cubo)
