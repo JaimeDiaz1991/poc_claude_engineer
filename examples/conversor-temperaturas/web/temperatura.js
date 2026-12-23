@@ -10,6 +10,7 @@ export const CERO_ABSOLUTO = Object.freeze({ C: -273.15, F: -459.67, K: 0, R: 0 
 // Map y no objeto literal: así "constructor" o "__proto__" no resuelven por el prototipo.
 // Debe coincidir con _ALIAS en src/temperatura.py.
 const ALIAS = new Map([
+  ["grado celsius", "C"], ["grados celsius", "C"],
   ["c", "C"], ["celsius", "C"], ["centigrade", "C"], ["°c", "C"], ["ºc", "C"], ["℃", "C"],
   ["f", "F"], ["fahrenheit", "F"], ["°f", "F"], ["ºf", "F"], ["℉", "F"],
   ["k", "K"], ["kelvin", "K"],

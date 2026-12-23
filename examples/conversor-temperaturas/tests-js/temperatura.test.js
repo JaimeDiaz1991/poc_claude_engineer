@@ -100,6 +100,8 @@ describe("unidades", () => {
   });
 
   test("alias en convertir", () => {
+    assertCerca(convertir(0, "Grado Celsius", "Fahrenheit"), 32);
+    assertCerca(convertir(100, " grados Celsius ", "Fahrenheit"), 212);
     assertCerca(convertir(100, " celsius ", "°F"), 212);
     assertCerca(convertir(100, "centigrade", "°F"), 212);
     assertCerca(convertir(100, "ºC", "℉"), 212);
