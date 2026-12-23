@@ -94,6 +94,10 @@ Solo se mueve el monigote de la fase, deducida de `logs/despachador.log`: «Lanz
 
 Tras actualizar la copia instalada hay que reiniciar el servidor de la Oficina: un proceso antiguo sirve el HTML nuevo pero responde 404 al CSS y al JS (el botón «Reiniciar» tampoco funcionaría).
 
+## Portada (ARQ-276)
+
+Arriba, una frase dice si el despachador trabaja, espera (con motivo y hora) o está parado, y cuántas cosas te esperan. Debajo, la línea recorre las nueve estaciones del ticket en curso o, si no hay, del último publicado. Pulsa una estación para ver qué ocurre en ella. Avisa al 80 % del tope de gasto o del tiempo máximo del agente. Lo que no se sabe se escribe «sin dato». El código está en `oficina/portada.js` (textos) y `oficina/linea.js` (dibujo).
+
 ## Actualización en pantalla (ARQ-275)
 
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo

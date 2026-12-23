@@ -1,6 +1,6 @@
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details")?.id,antes=sitios();
- const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarRacha(S.racha);
+ const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarRacha(S.racha);pintarPortada();
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");
@@ -19,12 +19,6 @@ function pintar(){
  poner($("bars"),bloqueDespachador(m,ds));
  pintarSaco(S);
  const trab=ds.modo==="trabajando";
- const actividad=trab?(ds.ticket||"Trabajando sin clave conocida"):"Sin ticket activo";
- if($("ticket").textContent!==actividad)$("ticket").textContent=actividad;
- const sf=trab&&S.semaforo&&S.semaforo.ticket===ds.ticket?S.semaforo:null;
- const SF={verde:["🟢","check tests en verde"],rojo:["🔴","check tests en rojo"],pendiente:["🟡","check tests pendiente"],sin_pr:["⚪","sin PR todavía"],desconocido:["⚪","PR no consultable"]};
- const sft=sf?" "+SF[sf.estado][0]+" PR: "+SF[sf.estado][1]:"";
- if($("semaforo").textContent!==sft)$("semaforo").textContent=sft;
  poner($("board"),COLS.map(([id,nom,col,crew])=>{
   const ts=S.tickets.filter(t=>t.estado===id);
   const shown=id==="por_hacer"?ts.slice(0,10):ts;

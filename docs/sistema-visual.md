@@ -1,6 +1,6 @@
 # Sistema visual de la Oficina
 
-La referencia para rediseñar el panel local. Se ve funcionando en la [maqueta](diseno/oficina-maqueta.html): un fichero sin dependencias ni red, con datos ficticios. Descárgalo y ábrelo en el navegador. La Oficina actual ya usa sus colores (`oficina/tokens.css`); las medidas, componentes y vistas de la maqueta aún no.
+La referencia para rediseñar el panel local. Se ve funcionando en la [maqueta](diseno/oficina-maqueta.html): un fichero sin dependencias ni red, con datos ficticios. Descárgalo y ábrelo en el navegador. La Oficina actual ya usa sus colores (`oficina/tokens.css`); la portada (frase de estado y línea del ticket) sigue la maqueta desde ARQ-276. El resto de vistas aún no.
 
 La idea que lo ordena: **toda la expresividad va en la línea del ticket en curso; lo demás es texto, espacio y filetes.** La línea sube cuando trabaja un agente, que es cuando se gasta, y baja cuando comprueba una máquina.
 
@@ -77,6 +77,8 @@ Las formas de las estaciones siguen la gramática común: externo con borde disc
 | Ticket en curso y su ficha | `despachador.ticket` y su entrada en `tickets` |
 | Etapa a grandes rasgos | `etapa` (refinado, planificado, construyendo, validando, en_pr, desplegado) |
 | Qué agente trabaja: planifica, implementa o revisa | `viaje.fase`: la última fase confirmada (iniciada, planificada, implementada, revisada, completada), no la que está ocurriendo |
+| Qué ocurre ahora y desde cuándo | `viaje.paso` (refinado, agente, correccion, validacion, pr, publicacion) y `viaje.paso_desde`, deducidos del log. Dentro de «agente» manda `viaje.fase`; con Codex, «iniciada» no dice en qué fase va, porque las confirma todas al acabar |
+| Motor, modelo y tiempo máximo | `viaje.motor`, `viaje.modelo` (solo si ya hay una ejecución de este viaje anotada) y `viaje.limite_min` |
 | Hora de inicio y duración de cada etapa | `viaje.inicio` y `viaje.etapas[]` (`etapa`, `ts`), de la [traza](traza.md); la duración es la diferencia entre horas |
 | Coste y tope del ticket | `viaje.coste` (solo ejecuciones terminadas) y `viaje.tope`; `viaje.sin_contar` avisa de que hay un agente en marcha cuyo gasto aún no se conoce |
 | Número de correcciones del ticket | `viaje.correcciones` |

@@ -1004,10 +1004,11 @@ def test_pagina_tiene_boton_motor_accesible():
 
 def test_prioridad_operativa_y_nombres_de_regiones():
     h = _html()
-    orden = ("salud", "atencion", "actividad", "meter", "cola", "board")
+    orden = ("portada", "salud", "atencion", "meter", "cola", "board")
     posiciones = [h.index(f'id="{nombre}"') for nombre in orden]
     assert posiciones == sorted(posiciones)
-    for nombre in orden[:3]:
+    assert '<section id="portada" aria-labelledby="ticket">' in h and '<h2 id="ticket">' in h
+    for nombre in orden[1:3]:
         assert f'aria-labelledby="h-{nombre}"' in h
         assert f'<h2 id="h-{nombre}">' in h
 

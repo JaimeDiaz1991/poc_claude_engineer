@@ -115,3 +115,50 @@ def test_estado_publica_viaje_aunque_consumo_este_corrupto(logs, monkeypatch):
     monkeypatch.setitem(oficina._cache, "tickets", [])
     datos = oficina.estado(ahora)
     assert datos["viaje"]["fase"] == "planificada" and datos["viaje"]["coste"] is None
+
+
+# --- ARQ-276: qué ocurre ahora, con qué motor y si la pasada sigue viva ---
+AGENTE = f"Lanzando agente [S, tope 1.80 $eq] en /x/repo-worktrees/{CLAVE} (log: x)"
+CORRECCION = f"Lanzando corrección (vuelta 1) en /x/repo-worktrees/{CLAVE}"
+VALIDA = f"Validando {CLAVE} con Codex (log: x)"
+
+
+@pytest.mark.parametrize("lineas, paso, minuto", [
+    ([AGENTE], "agente", 1),
+    ([AGENTE, VALIDA], "validacion", 2),
+    ([AGENTE, VALIDA, CORRECCION], "correccion", 3),
+    ([AGENTE, VALIDA, CORRECCION, VALIDA], "validacion", 4),
+    ([AGENTE, VALIDA, f"PR abierto {CLAVE} → https://x/pull/1"], "pr", 3),
+    ([AGENTE, "PR fusionado: https://x/pull/1 (abc)", "Publicado v1.2.3"], "publicacion", 2),
+])
+def test_paso_y_desde_cuando(logs, lineas, paso, minuto):
+    v = oficina.viaje(_estado_d("Motor: codex (logs/motor)", *lineas), [], [], True)
+    assert (v["paso"], v["paso_desde"], v["motor"]) == (paso, f"2026-01-01T10:0{minuto}:00", "codex")
+    assert v["limite_min"] == (None if paso in ("pr", "publicacion") else 60)
+
+
+def test_modelo_solo_de_este_viaje(logs):
+    r = {"clave": CLAVE, "coste": 0.1, "motor": "claude", "modelo": "sonnet"}
+    d = _estado_d("Motor: claude (logs/motor)", AGENTE)
+    assert oficina.viaje(d, [], [{**r, "inicio": "2025-12-31T10:00:00"}], True)["modelo"] is None
+    assert oficina.viaje(d, [], [{**r, "inicio": "2026-01-01T10:01:00"}], True)["modelo"] == "sonnet"
+    assert oficina.viaje(_estado_d(AGENTE), [], [], True)["motor"] is None
+
+
+@pytest.mark.parametrize("fin", [
+    f"LÍMITE DE USO (desconocido) con {CLAVE}: pausa hasta 2026-01-01 18:02. You've hit your usage limit",
+    "Motor: codex (logs/motor)",  # otra pasada tiene el cerrojo: la anterior murió
+])
+def test_una_pasada_cortada_no_sigue_trabajando(fin):
+    assert _estado_d(AGENTE)["modo"] == "trabajando"
+    assert _estado_d(AGENTE, fin)["modo"] != "trabajando"
+
+
+@pytest.mark.parametrize("linea, motivo", [
+    ("En pausa por límite de uso hasta 2026-01-01 18:02.", "límite de uso hasta 2026-01-01 18:02"),
+    (f"LÍMITE DE USO (5h) con {CLAVE}: pausa hasta 2026-01-01 18:02. x", "límite de uso hasta 2026-01-01 18:02"),
+    ("Despachador en pausa manual hasta 2026-01-02 10:44.", "pausa manual hasta 2026-01-02 10:44"),
+])
+def test_la_pausa_dice_motivo_y_hora(linea, motivo):
+    d = _estado_d("No hay tickets pendientes", linea, "Salto 3 tickets con dependencias")
+    assert (d["modo"], d["motivo"]) == ("durmiendo", motivo)

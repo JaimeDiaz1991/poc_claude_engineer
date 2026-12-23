@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/base.css">
 <link rel="stylesheet" href="/paneles.css">
 <link rel="stylesheet" href="/saco.css">
+<link rel="stylesheet" href="/portada.css">
 </head>
 <body>
 <div id="desconexion" role="alert" hidden style="padding:12px;border:2px solid #e97c31;border-radius:10px">
@@ -33,6 +34,16 @@
 <button id="motor" type="button" aria-pressed="false" title="Cambia entre los motores disponibles desde la próxima pasada. Codex aparece solo si su diagnóstico es correcto.">Motor: Claude</button>
 </div>
 <main>
+<section id="portada" aria-labelledby="ticket">
+<div id="saludo"></div>
+<div id="banda">
+<div id="ficha"><div><p id="antes" class="mut"></p><h2 id="ticket">Conectando…</h2></div><dl id="ficha-datos"></dl></div>
+<div id="cerca"></div>
+<div id="via"><svg id="trazo" aria-hidden="true"></svg><ol id="estaciones" aria-label="Recorrido del ticket"></ol><p id="cartel"></p></div>
+<div id="coste"></div>
+<div id="detalle"></div>
+</div>
+</section>
 <section id="salud" aria-labelledby="h-salud">
 <h2 id="h-salud">Salud del despachador</h2>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
@@ -83,11 +94,6 @@
 
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
-<section id="actividad" class="panel" aria-labelledby="h-actividad">
- <h2 id="h-actividad">Ticket activo</h2>
- <strong id="ticket" role="status">Conectando…</strong>
- <span id="semaforo" role="status"></span>
-</section>
 </div>
  <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
 <details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-nav"><button type="button" id="cal-prev" aria-label="Mes anterior">‹</button> <span id="cal-mes" aria-live="polite"></span> <button type="button" id="cal-next" aria-label="Mes siguiente">›</button></div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
@@ -108,6 +114,8 @@
 <script src="/atencion.js"></script>
 <script src="/historico.js"></script>
 <script src="/saco.js"></script>
+<script src="/linea.js"></script>
+<script src="/portada.js"></script>
 <script src="/pintado.js"></script>
 <script src="/acciones.js"></script>
 <script src="/arranque.js"></script>
