@@ -43,6 +43,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
+from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
 import informe_consumo  # noqa: E402
@@ -56,7 +57,6 @@ PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
 ENFOQUE_FICHERO = RAIZ / "logs" / "enfoque"  # misma señal que scripts/despachador.py
-DEPARTAMENTOS = ("innovacion", "investigacion", "seguridad", "factoria", "despachador", "costes", "documentacion")
 PROYECTOS_FICHERO = RAIZ / "logs" / "proyectos"  # ARQ-221: misma señal que scripts/despachador.py
 MOTORES = motor_cola.MOTORES  # catálogo y lista blanca del contrato compartido
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
@@ -897,6 +897,9 @@ def factoria_html(ahora: Optional[dt.datetime] = None) -> str:
         inf = informe_consumo.informe(registros, config, ahora or dt.datetime.now(), factores,
                                       informe_consumo.estados_de_logs(d.LOGS), False)
         cabecera = '<nav class="cabecera"><a href="/">← Oficina</a><strong>Factoría</strong></nav>'
+        panel = informe_consumo.auditoria(d.LOGS, ahora or dt.datetime.now())
+        inf["auditoria"] = {"semana": panel["semana"],
+                            "secciones": {"motor y cubo": panel["secciones"]["motor y cubo"]}}
         return informe_consumo.a_html(inf, factores, cabecera=cabecera)
     except Exception as e:  # noqa: BLE001 - la página nunca se queda en blanco
         return ('<!doctype html><html lang="es"><meta charset="utf-8"><title>Factoría</title>'

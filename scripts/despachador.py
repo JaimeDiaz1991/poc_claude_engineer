@@ -899,7 +899,8 @@ def _apuntar_gasto(t: dict, construir=None, **campos) -> None:
             campos["origen"] = "nube"
         gasto.apuntar({"proyecto": str(t.get("clave", "")).split("-")[0], "ticket": t.get("clave"),
                        "motor_ticket": t.get("motor") or motor_de(os.environ),
-                       "departamentos": t.get("etiquetas") or [], **campos}, raiz=LOGS / "gasto")
+                       "talla": getattr(t.get("talla"), "nombre", None),
+                       "departamentos": gasto.departamentos_de(t.get("etiquetas")), **campos}, raiz=LOGS / "gasto")
     except Exception as e:
         log(f"No se pudo apuntar el gasto de {t.get('clave')}: {e}")
 
@@ -3427,7 +3428,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         tokens_gasto = {"entrada": contad.get("inputTokens"), "salida": contad.get("outputTokens"),
                         "cache_lectura": contad.get("cachedInputTokens"),
                         "cache_creacion": contad.get("cacheWriteInputTokens"),
-                        "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else {}
+                        "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else gasto.tokens_de_model_usage(
+                            salida_json.get("modelUsage"))
         unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope)
         roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
         return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
@@ -3935,6 +3937,7 @@ def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str) -> str:
 def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: str, sha: str) -> str:
     """Fusiona tras la puerta y reutiliza el ciclo normal de publicación y cierre en Jira."""
     sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama)
+    t["pr_fusionado"] = True
     try:
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
         cerrar_en_jira(t, version, url_pr)
@@ -4038,6 +4041,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
             sh("git", "push", "origin", "--delete", rama, cwd=ruta, check=False)
         return 0
     finally:
+        if final != "ok" or t.get("pr_fusionado"):
+            _cerrar_gasto(t, final, registros)
         anotar_resultado(t, final, verificado, registros)
         if ruta is not None and final == "ok":
             limpiar(t, ruta, rama)
@@ -4491,6 +4496,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     puerta_de_riesgo(t, ruta, rama, url_pr)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
     sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
+    t["pr_fusionado"] = True
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
     # A partir de aquí el código ya está en main: cualquier fallo es ErrorPublicacion
     # (no se cierra el PR ni se devuelve el ticket a «Tareas por hacer»)
@@ -4869,6 +4875,50 @@ def e2e_sin_ejecutar(datos: dict) -> bool:
     return False
 
 
+def _resolver_gasto_humano():
+    """Conserva la fecha del intento para separar reintentos posteriores."""
+    raiz = LOGS / "gasto"
+    for ruta in raiz.glob("revision-*.json"):
+        try:
+            url, evento = json.loads(ruta.read_text(encoding="utf-8"))
+            if not re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+/pull/\d+", url):
+                continue
+            codigo, salida, _ = sh_resultado("gh", "pr", "view", url, "--json", "state", timeout=10)
+            if codigo:
+                continue
+            resultado = {"MERGED": "fusionado", "CLOSED": "abandonado"}.get(json.loads(salida)["state"])
+            if resultado and gasto.apuntar(dict(evento, resultado=resultado, causa=resultado), raiz=raiz):
+                ruta.unlink()
+        except Exception as exc:
+            log(f"No se pudo resolver el gasto de {ruta.name}: {exc}")
+
+
+def _cerrar_gasto(t, final, registros, causa=""):
+    if t.get("revision_humana") and not t.get("pr_fusionado"):
+        url = t.get("pr_revision")
+        if url:
+            try:
+                ruta = LOGS / "gasto" / ("revision-" + hashlib.sha256(url.encode()).hexdigest() + ".json")
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                evento = dict(ticket=t["clave"], proyecto=t["clave"].split("-")[0],
+                              motor_ticket=t.get("motor") or motor_de(os.environ),
+                              talla=getattr(t.get("talla"), "nombre", None),
+                              estimacion_micro=gasto.a_micro(coste_estimado(t["talla"], registros))
+                              if t.get("talla") else None, ts=dt.datetime.now().isoformat(),
+                              origen="cierre", fase="cierre")
+                temporal = ruta.with_suffix(".tmp")
+                temporal.write_text(json.dumps([url, evento]), encoding="utf-8")
+                temporal.replace(ruta)
+            except Exception as exc:
+                log(f"No se pudo registrar la revisión de gasto: {exc}")
+        return
+    estado = "fusionado" if t.get("pr_fusionado") or final == "ok" else final
+    _apuntar_gasto(t, lambda: {
+        "estimacion_micro": gasto.a_micro(coste_estimado(t["talla"], registros))
+        if t.get("talla") else None
+    }, origen="cierre", fase="cierre", resultado=estado, causa=causa or estado)
+
+
 def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[dict], causa: str = "") -> None:
     if "inicio" not in t:  # el agente no dejó registro
         return
@@ -5132,6 +5182,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log("Ya hay un despachador trabajando; salgo.")
         return 0
 
+    if "--simular" not in sys.argv:
+        _resolver_gasto_humano()
+
     try:  # ARQ-182: el motor se fija una vez por pasada; los motor_de(os.environ) posteriores lo ven
         motor = resolver_motor(os.environ)
         contrato_motores.preflight(motor)
@@ -5296,6 +5349,8 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         anotar_coste_real(t, log_agente)
         if final == "fallo":
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
+        if final != "ok":
+            _cerrar_gasto(t, final, [], final)
         if ruta is not None:
             limpiar(t, ruta, rama)
     # No se encadena: la búsqueda de Jira puede tardar en ver la etiqueta y repetir el refinado.
@@ -5433,6 +5488,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 t["rama"] = rama
                 exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
                 if previa:  # no hay trabajo que reutilizar: la traza no puede seguir en una etapa ya perdida
+                    _apuntar_gasto(t, origen="cierre", fase="cierre", resultado="fallo", causa="caída")
                     _traza_iniciar(t, repetir=True)
                 _traza(t, "planificado")
                 _traza(t, "construyendo")
@@ -5454,6 +5510,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         t["revision_humana"] = True
         pr = re.search(r"https://\S+/pull/\d+", str(e))
         if pr:  # sin «despliegue»: está a la espera de una persona, no publicado
+            t["pr_revision"] = pr.group()
             _traza(t, "en_pr", pr_url=pr.group(), **_traza_datos_publicados(t, ruta))
         _marca("hecho", "PR a la espera de revisión humana", t["clave"])
         esperar_humano(t, str(e))
@@ -5479,6 +5536,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         if final == "fallo" and causa != "red":
             _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
+        _cerrar_gasto(t, final, registros, causa)
         if ruta is not None:
             limpiar(t, ruta, rama, rescatar=final != "ok")
     return 0, True

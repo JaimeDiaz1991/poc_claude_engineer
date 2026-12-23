@@ -1272,6 +1272,7 @@ def test_factoria_sirve_el_informe_con_enlace_a_la_oficina(tmp_path, monkeypatch
     monkeypatch.setattr(real, "leer_consumo", lambda ruta: [])
     pagina = oficina.factoria_html(dt.datetime(2026, 12, 21, 12, 0))
     assert "Consumo semanal" in pagina and 'href="/"' in pagina and "No se pudo generar" not in pagina
+    assert "motor y cubo" in pagina
     assert 'href="/factoria"' in _html()
 
 
