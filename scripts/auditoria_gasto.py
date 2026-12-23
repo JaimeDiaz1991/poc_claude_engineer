@@ -69,10 +69,13 @@ def _rendimiento(eventos, tarifas, cuadre, completos):
     capacidad = tarifas["motores"].get(motor, {}).get("capacidad_eq_semana")
     if motor == "codex" and cuadre.get("codex", {}).get("usd_por_pct"):
         capacidad = 100 * cuadre["codex"]["usd_por_pct"]
-    coste = _suma(eventos, "coste_nativo_micro")
+    cadena = [e for pr in prs for e in completos[pr]]
+    fusionados = [e for e in cadena if e.get("motor_pagador") == motor
+                  and e.get("talla") == eventos[0].get("talla")]
     previsto = sum(prs.values()) if motor in ("claude", "codex") and None not in prs.values() else None
-    real = _suma([e for pr in prs for e in completos[pr]], "coste_nativo_micro")
-    return {"PR": len(prs), "EUR/PR": _ratio(_suma(eventos, "eur_micro"), len(prs) * 1e6, 1),
+    real = _suma(cadena, "coste_nativo_micro")
+    coste = _suma(fusionados, "coste_nativo_micro")
+    return {"PR": len(prs), "EUR/PR": _ratio(_suma(fusionados, "eur_micro"), len(prs) * 1e6, 1),
             "% cuota/PR": _ratio(coste, capacidad * len(prs) * 1e6 if capacidad else None),
             "% error estimación": _ratio(real - previsto, previsto) if previsto and real is not None else None}
 

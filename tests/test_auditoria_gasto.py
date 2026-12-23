@@ -41,6 +41,13 @@ class Auditoria(unittest.TestCase):
         self.assertEqual(s["fase y rol"][0]["EUR"], 0.8)
         self.assertEqual(s["departamento"][0]["EUR"], 0.5)
 
+    def test_pr_repartido_entre_semanas(self):
+        anterior = dict(E, ts="2026-12-14T11:00:00")
+        pendiente = dict(E, ticket="T-2", eur_micro=500000, coste_nativo_micro=600000)
+        r, = self.informe([anterior, E, C, pendiente])["motor y talla"]
+        self.assertEqual((r["EUR"], r["PR"]), (1.5, 1))
+        self.assertEqual((r["EUR/PR"], r["% cuota/PR"], r["% error estimación"]), (2, 2, 140))
+
     def test_pareto(self):
         libro = []
         for i in range(12):
