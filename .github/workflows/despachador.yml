@@ -175,3 +175,22 @@ jobs:
           path: ${{ runner.temp }}/logs
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Registrar gasto en Jira
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: python3 -E -s scripts/gasto_actions.py "$RUNNER_TEMP/logs/gasto"
+
+      - name: Guardar gasto
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gasto-nube-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/logs/gasto/*.jsonl
+          retention-days: 7
+          if-no-files-found: ignore

@@ -18,13 +18,19 @@ from typing import Optional
 RAIZ_REPO = Path(__file__).resolve().parent.parent
 RUTA_TARIFAS = RAIZ_REPO / "config" / "tarifas.json"
 REINICIO = (4, 16)  # viernes 16:00, como Config.reinicio del despachador
+DEPARTAMENTOS = ("innovacion", "investigacion", "seguridad", "factoria", "despachador", "costes", "documentacion")
 FUENTES = ("total_cost_usd", "tokens_x_precio", "tope_supuesto")
 FUENTES_ROL = ("medido", "reparto_estimado")  # ARQ-252: fuente del coste de cada rol
 CLAVES_TOKENS = ("entrada", "salida", "cache_lectura", "cache_creacion", "razonamiento")
 CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket", "departamentos",
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
-          "resultado", "causa", "roles")
+          "resultado", "causa", "roles", "estimacion_micro")
 logger = logging.getLogger("gasto")
+
+
+def departamentos_de(etiquetas) -> list[str]:
+    """Filtra etiquetas operativas y conserva cada departamento una sola vez."""
+    return [dep for dep in DEPARTAMENTOS if dep in (etiquetas or ())]
 
 
 def a_micro(valor) -> Optional[int]:

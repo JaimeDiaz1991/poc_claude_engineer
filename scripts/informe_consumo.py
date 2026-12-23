@@ -6,7 +6,7 @@ autocontenido (CSS y SVG inline, sin URLs externas ni JS). Solo vale en local: A
 Las funciones del núcleo son puras: reciben los datos por parámetro. Un ticket sin talla o sin coste
 va a `sin_dato`, nunca se cuenta como 0.
 
-  informe_consumo.py [--semana-pasada] [--logs DIR] [--json] [--html [RUTA]] [--alertas]
+  informe_consumo.py [--por motor|fase|departamento|cubo] [--semana-pasada] [--logs DIR] [--json] [--html [RUTA]] [--alertas]
 """
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ from typing import Callable, Optional
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 import config_despachador  # noqa: E402
+import auditoria_gasto
+import gasto
+import cuadre
 import costes  # noqa: E402
 import metricas_factoria  # noqa: E402
 
@@ -258,6 +261,21 @@ def _pct(x) -> str:
     return "-" if x is None else f"{x:.0f} %"
 
 
+def auditoria(logs, ahora, por="motor"):
+    raiz = logs / "gasto"
+    semana = gasto.semana_cuota(ahora)
+    return auditoria_gasto.informe(gasto.leer_libro(raiz), semana, gasto.cargar_tarifas(),
+                                   cuadre.cuadrar(semana, raiz), por)
+
+
+def _tablas(inf):
+    datos = inf.get("auditoria", {})
+    for nombre, filas in datos.get("secciones", {}).items():
+        titulo = f"Gasto semanal {datos['semana']} por {nombre}"
+        yield titulo, list(filas[0]) if filas else ["Sin datos"], [
+            ["—" if v is None else str(v) for v in fila.values()] for fila in filas]
+
+
 def a_texto(inf: dict) -> str:
     p = inf["presupuesto"]
     l = [f"Semana {inf['semana_inicio']} -> {inf['semana_fin']}",
@@ -277,6 +295,8 @@ def a_texto(inf: dict) -> str:
     l.append("⚠️ e2e sin ejecutar: " + (", ".join(inf.get("avisos_e2e", [])) or "ninguno"))
     l.append("Sin dato: " + (", ".join(inf["sin_dato"]) or "ninguno"))
     l.append("Factoría: " + ", ".join(f"{k}={v}" for k, v in inf.get("factoria", {}).items()))
+    for titulo, columnas, filas in _tablas(inf):
+        l.extend([titulo, " | ".join(columnas), *(" | ".join(f) for f in filas)])
     return "\n".join(l)
 
 
@@ -333,6 +353,7 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
         ("Sin presupuesto / sin dato", "",
          _tabla(["Ticket"], [(c,) for c in inf["sin_dato"]]) if inf["sin_dato"] else "<p>Ninguno.</p>"),
     ]
+    sec[:0] = [(titulo, "", _tabla(columnas, filas)) for titulo, columnas, filas in _tablas(inf)]
     cuerpo = "".join(f"<section><h2>{e(t)}</h2>{g}{tb}</section>" for t, g, tb in sec)
     return ("<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -342,7 +363,7 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
             "@media(prefers-color-scheme:light){:root{--bg:#f2f1ec;--ink:#1d2228;--card:#fff;--line:#d6d3ca;--mut:#5b636d;--activo:#1d6e8f;--alerta:#a8650f}}"
             "body{font:15px/1.5 ui-sans-serif,-apple-system,\"Helvetica Neue\",sans-serif;max-width:52rem;margin:1rem auto;padding:0 1rem;background:var(--bg);color:var(--ink)}"
             "h1,h2{font-family:Charter,Georgia,serif;font-weight:600}h1{font-size:24px}h2{font-size:18px}"
-            "section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:12px 0}"
+            "section{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:12px 0}"
             ".cabecera{display:flex;gap:12px;align-items:center;margin-bottom:8px}.cabecera a{color:var(--activo)}"
             "table{border-collapse:collapse;margin:.5rem 0;width:100%}td,th{border-bottom:1px solid var(--line);padding:.25rem .5rem;text-align:left}"
             "</style></head><body>"
@@ -356,6 +377,7 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
 def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--semana-pasada", action="store_true")
+    ap.add_argument("--por", choices=auditoria_gasto.DIMENSIONES)
     ap.add_argument("--logs", type=Path)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--html", nargs="?", const="", metavar="RUTA")
@@ -375,6 +397,8 @@ def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> in
                         inicio, logs / "alertas-semana.json", config.ticket_tracker, None, print)
         return 0
     inf = informe(registros, config, ahora, factores, estados_de_logs(logs), a.semana_pasada)
+    if a.por:
+        inf["auditoria"] = auditoria(logs, ahora - dt.timedelta(weeks=int(a.semana_pasada)), a.por)
     if a.html is not None:
         ruta = Path(a.html) if a.html else logs / "informe-semanal.html"
         ruta.parent.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,7 @@
 # Ritmo, presupuesto y consumo
 
+Con **Nitro** activo se ignoran los presupuestos de ritmo y ambos límites de `tope_diario` (total y por proyecto). Los tickets iniciados siguen contando al apagarlo. En `config/despachador.json`, `nitro_horas` admite horas positivas (también fracciones) desde la última modificación de la señal. Si falta, dura 2 h. El repositorio usa `null` y la Oficina muestra «sin caducidad». El botón de apagado borra `logs/nitro`. Se mantienen el tope por ticket, las pausas manual y por límite real de uso, las franjas, los bloqueos, la puerta de riesgo y el CI.
+
 ### Ritmo y presupuesto (tallas)
 
 Para no agotar la cuota semanal de Claude, el despachador solo coge tickets con **etiqueta de talla** y solo si su coste estimado cabe en el presupuesto:
@@ -134,3 +136,19 @@ Comprobación en la CLI instalada (claude 2.1.353): `-p --output-format json` da
 - **Claude**: el coste se reparte en proporción a los tokens de cada subagente (`gasto.uso_subagentes` + `gasto.desglose_claude`) y se marca `reparto_estimado`. Nunca `medido`. El orquestador solo aparece si se pasan los tokens totales.
 - **Codex**: el rol sale de su turno (`gasto.desglose_codex`), sin estimar: fuente `medido` (el redondeo al micro se absorbe para que la suma cuadre). Requiere una lista de turnos con `rol` y `tokens` en el uso del motor; hoy Codex solo expone `num_turns` (un entero), así que mientras no haya esa fuente `roles` queda `null`.
 - Sin transcripts o sin coste conocido, `roles` es `null`.
+
+### Recogida diaria de Actions (ARQ-248)
+
+Ejecuta `python3 scripts/recoger_gasto.py` a diario desde el repositorio con `gh` autenticado y acceso de lectura a Actions. Los artefactos `gasto-revision_pr-<run>-<intento>` y `gasto-nube-<run>-<intento>` caducan a los siete días. El script lee los ZIP en memoria y añade a `logs/gasto/` solo los identificadores nuevos. Se puede repetir tras un fallo.
+
+La revisión toma la clave de la rama o del título. Si falta, usa `sin-ticket`. Para cada evento con ticket, Actions intenta guardar la propiedad Jira `gasto-<id>`. Los fallos de registro y descarga solo dejan avisos. Las evaluaciones reales conservan su informe y añaden un evento `evaluacion` por dorado con `sin-ticket`. Las simulaciones no consumen cuota y se excluyen.
+
+### Auditoría semanal de gasto (ARQ-250)
+
+Ejecuta `python3 scripts/informe_consumo.py --por motor`. También admite `fase`, `departamento` o `cubo` para elegir la primera tabla. Combina con `--semana-pasada`, `--html informe.html` o `--json`. La Oficina muestra el cruce de motor pagador y cubo en **/factoria**.
+
+El despachador añade al libro una marca sin coste con origen y fase `cierre` por intento. La auditoría agrupa las llamadas anteriores del ticket hasta esa marca, incluso entre semanas, y atribuye el gasto a la semana de la llamada. Con resultado `fusionado`, la cadena útil es entregado y las correcciones, vueltas y validaciones son retrabajo. Los errores, topes, límites y cadenas descartadas son perdido con su causa. Una publicación fallida tras fusionar conserva la entrega. El histórico sin cierre y los PR pendientes de revisión humana quedan pendientes. El despachador guarda los PR enviados a revisión humana en logs/gasto/revision-*.json y consulta GitHub en las siguientes pasadas reales. Al confirmar la fusión o el cierre sin fusión, registra fusionado o abandonado con la fecha del intento. El error de estimación compara la previsión con el coste completo del PR, incluso si cruza el reinicio semanal.
+
+- EUR y cuota por PR dividen el gasto completo de ese motor y talla para las PR fusionadas con actividad en la semana entre el número de esas PR. Claude usa capacidad configurada y Codex el USD por punto observado en el cuadre. El error porcentual compara el coste nativo de llamadas con fusión frente a la suma de las estimaciones del despachador por PR, en la escala de presupuesto de cada motor. Si una cadena cruza semanas, el cálculo por PR incluye la cadena completa.
+- Perdido y retrabajo se expresan sobre EUR del motor. El Pareto acumula sobre todos los tickets o causas antes de cortar en 10 y 5. El gasto se reparte entre los departamentos distintos del catálogo de la Oficina, o se asigna a «sin departamento» si ninguno coincide, y los roles en proporción a su coste nativo.
+- Caché mide lecturas sobre entrada registrada. Estimados cuenta eventos con tope supuesto. El residuo procede del cuadre de Claude. El guion indica dato ausente. Con menos de cinco tickets distintos por fila (cinco PR distintas en motor y talla) solo se muestran cifras descriptivas, sin conclusión.
