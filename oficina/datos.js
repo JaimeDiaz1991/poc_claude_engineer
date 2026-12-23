@@ -27,6 +27,7 @@ function frescura(ok){
  const hora=ultimoDato?ultimoDato.toLocaleTimeString("es-ES"):"sin dato";
  oculto($("desconexion"),ok);
  atr($("frescura"),"class",ok?"al-dia":"caido");
+ if(S)pintarSaludo(ok);
  texto($("frescura"),ok?"● Datos al día":"▲ Sin conexión · último dato: "+hora);
 }
 async function consultar(){

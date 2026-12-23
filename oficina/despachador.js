@@ -20,6 +20,7 @@ const dos=n=>String(n).padStart(2,"0");
 function tick(){
  if(!S)return;const ds=S.despachador,now=Date.now(),sig=new Date(ds.siguiente).getTime();
  let r=Math.max(0,Math.round((sig-now)/1000));
+ tickPortada();
  texto($("cd"),dos(Math.floor(r/60))+":"+dos(r%60));
  const an=$("avisonitro");oculto(an,!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando"));if(!an.hidden)texto(an,"🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")");
  const al=$("avisolatido"),lt=S.latido,hh=x=>{const q=new Date(x);return dos(q.getHours())+":"+dos(q.getMinutes())};

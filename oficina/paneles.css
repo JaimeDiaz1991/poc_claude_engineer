@@ -15,16 +15,14 @@ body{overflow-wrap:anywhere}
 button:focus-visible,.list:focus-visible,#log:focus-visible{outline:3px solid var(--agente);outline-offset:2px}
 .list:focus-visible{outline-offset:-3px}
 #salud{clear:both;padding-top:10px}
-#salud h2,#actividad h2{margin:0 0 6px;font-size:15px}
-#prioridad{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-bottom:12px}
+#salud h2{margin:0 0 6px;font-size:15px}
+#prioridad{margin-bottom:12px}
 #prioridad #atencion{margin:0}
-#actividad{border-left:5px solid var(--agente)}
-#ticket{font-size:16px}
 #meter{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin-bottom:12px}
 #meter>div>div{flex-wrap:wrap}
 .crew{flex-wrap:wrap}
 @media(max-width:650px){
- #board,#prioridad,#meter{grid-template-columns:1fr}
+ #board,#meter{grid-template-columns:1fr}
  #boss{min-width:0;flex-basis:100%}
  #boss svg.fig{width:72px}
  #clock{width:100%;flex-direction:row;justify-content:center;gap:12px}
@@ -42,7 +40,6 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #clock{flex-direction:row;gap:10px;justify-content:center}
 #clock svg{width:68px;height:68px}
 #zz{left:60px}
-#prioridad{align-items:start}
 #prevision{margin:0 0 12px;border-left:5px solid var(--puerta);display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
 #racha{margin:0 0 12px;border-left:5px solid var(--bien);display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;position:relative;overflow:hidden}
 #racha strong{font-size:22px}

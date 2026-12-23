@@ -73,9 +73,9 @@ MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -117,15 +117,36 @@ def fase_de_linea(msg: str, clave: str) -> Optional[str]:
     return None
 
 
+def paso_de_linea(msg: str, clave: str) -> Optional[str]:
+    """ARQ-276: paso del viaje que abre esta línea; más fino que la fase (separa corrección y validación)."""
+    if msg.startswith("Lanzando corrección"):
+        return "correccion"
+    if msg.startswith(f"Validando {clave} "):
+        return "validacion"
+    return {"planificacion": "refinado", "desarrollo": "agente", "ci": "pr", "deploy": "publicacion"}.get(
+        fase_de_linea(msg, clave))
+
+
+RE_MOTOR = re.compile(r"Motor: ([a-z]+) \(logs/motor\)")  # la escribe cada pasada tras tomar el cerrojo
+
+
+def _fin_de_viaje(msg: str, clave: str) -> bool:
+    """¿El ticket ya no está en marcha? También si la pasada se cortó o ha empezado otra (solo hay una a la vez)."""
+    return (msg.startswith((f"HECHO {clave}", f"BLOQUEADO {clave}")) or bool(RE_MOTOR.match(msg))
+            or msg.startswith("LÍMITE DE USO") and f" con {clave}:" in msg)
+
+
 def estado_despachador(eventos: list[dict]) -> dict:
     """Qué hace el despachador según las últimas líneas del log.
 
     modo: trabajando (agente lanzado sin HECHO/BLOQUEADO posterior), durmiendo (espera por un
     motivo), ocioso (nada pendiente), ocupado (otra instancia) o desconocido.
     """
-    activo = None
+    activo = motor = None
     for e in eventos:
         msg = e["msg"]
+        if m := RE_MOTOR.match(msg):
+            motor = m.group(1)
         if msg.startswith("Lanzando "):
             m = re.search(r"worktrees/(?:\S*/)?([A-Z][A-Z0-9]+-\d+)(?=\s|$)", msg)
             previo, activo = activo, None
@@ -134,8 +155,9 @@ def estado_despachador(eventos: list[dict]) -> dict:
                 activo = {"clave": m.group(1), "desde": e["ts"], "fase": fase_de_linea(msg, m.group(1)),
                           "inicio": mismo["inicio"] if mismo else e["ts"],
                           "correcciones": (mismo["correcciones"] if mismo else 0)
-                          + msg.startswith("Lanzando corrección"), "gastando": True}
-        elif activo and (msg.startswith(f"HECHO {activo['clave']}") or msg.startswith(f"BLOQUEADO {activo['clave']}")):
+                          + msg.startswith("Lanzando corrección"), "gastando": True,
+                          "motor": motor, "paso": paso_de_linea(msg, m.group(1)), "paso_desde": e["ts"]}
+        elif activo and _fin_de_viaje(msg, activo["clave"]):
             activo = None
         elif activo:
             if msg.startswith(f"Validando {activo['clave']} "):  # otro agente, aunque la fase siga en ci
@@ -143,6 +165,9 @@ def estado_despachador(eventos: list[dict]) -> dict:
             elif fase_de_linea(msg, activo["clave"]) in ("ci", "deploy"):
                 activo["gastando"] = False
             activo["fase"] = fase_de_linea(msg, activo["clave"]) or activo["fase"]
+            paso = paso_de_linea(msg, activo["clave"])
+            if paso and paso != activo["paso"]:
+                activo.update(paso=paso, paso_desde=e["ts"])
     ultimo = eventos[-1] if eventos else None
     res = {"modo": "desconocido", "motivo": "", "ticket": None, "fase": None, "ultimo_ts": None}
     if not ultimo:
@@ -150,7 +175,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
     res["ultimo_ts"] = ultimo["ts"]
     if activo and (ultimo["ts"] - activo["desde"]).total_seconds() < 3600 + INTERVALO:
         res.update(modo="trabajando", ticket=activo["clave"], fase=activo["fase"], motivo="Agente trabajando en el ticket",
-                   inicio=activo["inicio"], correcciones=activo["correcciones"], gastando=activo["gastando"])
+                   inicio=activo["inicio"], correcciones=activo["correcciones"], gastando=activo["gastando"],
+                   motor=activo["motor"], paso=activo["paso"], paso_desde=activo["paso_desde"])
         return res
     # Último mensaje de «pasada» (ignora las líneas «Salto …», que son ruido de cada pasada).
     for e in reversed(eventos):
@@ -158,8 +184,12 @@ def estado_despachador(eventos: list[dict]) -> dict:
         if msg.startswith("Salto "):
             continue
         m = re.match(r"Hay (\d+) tickets, pero espero: (.*)", msg)
+        pausa = re.match(r"(?:En pausa por límite de uso|LÍMITE DE USO .*?: pausa|Despachador en (pausa manual)) hasta "
+                         r"(\d{4}-\d\d-\d\d \d\d:\d\d)", msg)
         if m:
             res.update(modo="durmiendo", motivo=m.group(2), pendientes=int(m.group(1)))
+        elif pausa:
+            res.update(modo="durmiendo", motivo=f"{pausa.group(1) or 'límite de uso'} hasta {pausa.group(2)}")
         elif msg.startswith("No hay tickets pendientes"):
             res.update(modo="ocioso", motivo="No hay tickets pendientes")
         elif msg.startswith("Ya hay un despachador"):
@@ -744,6 +774,11 @@ def viaje(d: dict, tickets: list[dict], registros: list[dict], integro: bool) ->
     tope = talla.tope if talla else next(
         (r["tope"] for r in reversed(propios) if _numero(r.get("tope"))), None)
     version = str((traza or {}).get("despliegue") or "")
+    ultimo_propio = propios[-1] if propios else {}
+    paso, desde = d.get("paso"), d.get("paso_desde")
+    motor = d.get("motor") if en_curso else ultimo_propio.get("motor")
+    if en_curso and not (inicio and (_fecha(ultimo_propio.get("inicio")) or dt.datetime.min) >= inicio):
+        ultimo_propio = {}  # lo anotado es de un viaje anterior: no dice con qué modelo va este
     if en_curso:
         correcciones = d.get("correcciones")
     else:
@@ -760,6 +795,12 @@ def viaje(d: dict, tickets: list[dict], registros: list[dict], integro: bool) ->
         "sin_contar": en_curso and bool(d.get("gastando")),
         "correcciones": correcciones,
         "version": version if RE_VERSION.match(version) else None,
+        # ARQ-276: qué ocurre ahora según el log, y con qué
+        "paso": paso if en_curso else None,
+        "paso_desde": desde.isoformat(timespec="seconds") if en_curso and desde else None,
+        "limite_min": motor_cola.TIEMPO_MAX_AGENTE // 60 if en_curso and d.get("gastando") else None,
+        "motor": motor if motor in MOTORES else None,
+        "modelo": str(ultimo_propio["modelo"])[:40] if ultimo_propio.get("modelo") else None,
     }
 
 
