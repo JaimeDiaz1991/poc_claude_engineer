@@ -49,6 +49,9 @@ def test_informe_avisa_de_datos_simulados():
 def test_ejecutor_real_usa_rama_desechable_y_la_borra(tmp_path):
     registro = []
     r = ev.ejecutor_real(tmp_path, correr=_correr(registro))(ev.cargar_dorados()[0])
+    evento, = ev.gasto.leer_libro(tmp_path / "logs" / "gasto")
+    assert evento["origen"] == "evaluacion" and evento["ticket"] == "sin-ticket"
+    assert evento["coste_nativo_micro"] == 250000
     llamadas = [c for c, _ in registro]
     assert r["resultado"] == "ok" and r["coste"] == 0.25 and r["rama"].startswith("dorado/")
     assert any(c[:3] == ["git", "worktree", "add"] for c in llamadas)

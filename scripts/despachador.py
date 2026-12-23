@@ -890,6 +890,8 @@ def _apuntar_gasto(t: dict, construir=None, **campos) -> None:
     try:
         if construir is not None:
             campos = {**construir(), **campos}
+        if os.environ.get("DESPACHADOR_EN_ACTIONS"):
+            campos["origen"] = "nube"
         gasto.apuntar({"proyecto": str(t.get("clave", "")).split("-")[0], "ticket": t.get("clave"),
                        "motor_ticket": t.get("motor") or motor_de(os.environ),
                        "departamentos": t.get("etiquetas") or [], **campos}, raiz=LOGS / "gasto")

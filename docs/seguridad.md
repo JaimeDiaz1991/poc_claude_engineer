@@ -31,3 +31,7 @@ gh api repos/OWNER/REPO/statuses/SHA -f context=validacion-aceptacion -f state=s
 ```
 
 El token que publique el status necesita permiso `statuses: write`.
+
+### Gasto de revisión
+
+El paso de gasto de `revision-claude.yml` usa el código del commit base y publica métricas sin el texto de Claude. Para replicarlas en Jira necesita `JIRA_LOGIN` y `JIRA_API_TOKEN` disponibles para ese workflow. Los secretos exclusivos del environment del despachador no están disponibles en la revisión. Si faltan, se conserva el [artefacto de gasto](ritmo-y-presupuesto.md#recogida-diaria-de-actions-arq-248).

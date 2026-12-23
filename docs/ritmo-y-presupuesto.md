@@ -134,3 +134,9 @@ Comprobación en la CLI instalada (claude 2.1.353): `-p --output-format json` da
 - **Claude**: el coste se reparte en proporción a los tokens de cada subagente (`gasto.uso_subagentes` + `gasto.desglose_claude`) y se marca `reparto_estimado`. Nunca `medido`. El orquestador solo aparece si se pasan los tokens totales.
 - **Codex**: el rol sale de su turno (`gasto.desglose_codex`), sin estimar: fuente `medido` (el redondeo al micro se absorbe para que la suma cuadre). Requiere una lista de turnos con `rol` y `tokens` en el uso del motor; hoy Codex solo expone `num_turns` (un entero), así que mientras no haya esa fuente `roles` queda `null`.
 - Sin transcripts o sin coste conocido, `roles` es `null`.
+
+### Recogida diaria de Actions (ARQ-248)
+
+Ejecuta `python3 scripts/recoger_gasto.py` a diario desde el repositorio con `gh` autenticado y acceso de lectura a Actions. Los artefactos `gasto-revision_pr-<run>-<intento>` y `gasto-nube-<run>-<intento>` caducan a los siete días. El script lee los ZIP en memoria y añade a `logs/gasto/` solo los identificadores nuevos. Se puede repetir tras un fallo.
+
+La revisión toma la clave de la rama o del título. Si falta, usa `sin-ticket`. Para cada evento con ticket, Actions intenta guardar la propiedad Jira `gasto-<id>`. Los fallos de registro y descarga solo dejan avisos. Las evaluaciones reales conservan su informe y añaden un evento `evaluacion` por dorado con `sin-ticket`. Las simulaciones no consumen cuota y se excluyen.
