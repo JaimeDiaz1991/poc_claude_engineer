@@ -108,6 +108,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -2502,29 +2503,161 @@ def proponer_tallas(aceptar_auto: bool) -> None:
             log(f"No pude proponer talla a {clave}: {e}")
 
 
+_ESTADOS_RECLAMABLES = {"to do", "por hacer", "tareas por hacer"}
+_ESTADOS_RECLAMADOS = {"in progress", "en curso"}
+MARCA_RECLAMO = "El equipo de agentes toma este ticket"
+_TIPO_RECLAMO = "agentes-lab:reclamo"
+HORAS_HUERFANO = 3
+
+
+class ReclamoNoConfirmado(Exception):
+    """La propiedad del ticket es incierta y no se debe repetir la escritura."""
+
+
+def _estado_reclamo(clave: str) -> tuple[str, Optional[str]]:
+    campos = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "status,assignee"})["fields"]
+    estado = campos["status"]["name"].casefold()
+    return estado, (campos.get("assignee") or {}).get("accountId")
+
+
+def _ultimo_cambio_titularidad(clave: str) -> Optional[dict]:
+    """Lee el último evento que cambió el estado o el responsable."""
+    ruta = f"/rest/api/3/issue/{clave}/changelog"
+    tamano = 50
+    pagina = api("GET", ruta, params={"maxResults": tamano})
+    total = pagina.get("total")
+
+    def leer_pagina(inicio):
+        respuesta = api("GET", ruta, params={"startAt": inicio, "maxResults": tamano})
+        if respuesta.get("total") != total or respuesta.get("startAt") != inicio:
+            raise ReclamoNoConfirmado(f"El historial de {clave} cambió mientras se verificaba")
+        return respuesta
+
+    if not pagina["isLast"]:
+        pagina = leer_pagina(max(0, total - tamano))
+        if not pagina["isLast"]:
+            raise ReclamoNoConfirmado(f"El historial de {clave} avanzó mientras se verificaba")
+    while True:
+        for cambio in reversed(pagina["values"]):
+            if any(i["field"] in ("status", "assignee") for i in cambio["items"]):
+                return cambio
+        inicio = pagina.get("startAt", 0)
+        if not inicio:
+            return None
+        pagina = leer_pagina(max(0, inicio - tamano))
+
+
+def _ultimo_reclamo_del_historial(clave: str, cuenta: str) -> dict:
+    """El último cambio de estado debe ser nuestro y sin una reasignación posterior."""
+    cambio = _ultimo_cambio_titularidad(clave)
+    if cambio and (cambio.get("author") or {}).get("accountId") == cuenta:
+        for item in cambio["items"]:
+            if (item["field"] == "status"
+                    and (item.get("fromString") or "").casefold() in _ESTADOS_RECLAMABLES
+                    and (item.get("toString") or "").casefold() in _ESTADOS_RECLAMADOS):
+                return cambio
+    return {}
+
+
+def _id_en_historial(cambio: dict) -> Optional[str]:
+    metadata = cambio.get("historyMetadata") or {}
+    marca = (metadata.get("extraData") or {}).get("reclamo")
+    if metadata.get("type") == _TIPO_RECLAMO and isinstance(marca, str) and re.fullmatch(r"[0-9a-f]{32}", marca):
+        return marca
+    return None
+
+
+def _marca_en_historial(clave: str, cuenta: str, marca: str) -> bool:
+    return _id_en_historial(_ultimo_reclamo_del_historial(clave, cuenta)) == marca
+
+
+def _transicion_reclamo(clave: str) -> str:
+    transiciones = api("GET", f"/rest/api/3/issue/{clave}/transitions")["transitions"]
+    compatibles = [t for t in transiciones if t["name"] == T_EN_CURSO
+                   and t["to"]["name"].casefold() in _ESTADOS_RECLAMADOS]
+    if len(compatibles) != 1:
+        raise ReclamoNoConfirmado(f"No hay una transición inequívoca a «En curso» para {clave}")
+    return compatibles[0]["id"]
+
+
+def _publicar_reclamo(clave: str, marca: str, transicion: str) -> None:
+    ruta = f"/rest/api/3/issue/{clave}/transitions"
+    # La marca se registra como metadato de la propia transición.
+    api("POST", ruta, {
+        "transition": {"id": transicion},
+        "historyMetadata": {"type": _TIPO_RECLAMO, "extraData": {"reclamo": marca}},
+    }, esperas=())
+
+
 def reclamar(t: dict) -> None:
-    jira("issue", "assign", t["clave"], jira("me"))
-    jira("issue", "move", t["clave"], T_EN_CURSO)
-    comentar(t["clave"], f"🤖 El equipo de agentes toma este ticket ({ahora()}).")
+    clave = t["clave"]
+    estado, _ = _estado_reclamo(clave)
+    if estado not in _ESTADOS_RECLAMABLES:
+        raise ReclamoNoConfirmado(f"{clave} está en «{estado}» y ya no se puede reclamar")
+
+    cuenta = api("GET", "/rest/api/3/myself")["accountId"]
+    if not cuenta:
+        raise ReclamoNoConfirmado("Jira no identificó la cuenta del despachador")
+    jira("issue", "assign", clave, jira("me"))
+
+    marca = uuid.uuid4().hex
+    intento_incierto = False
+    base_historial: Optional[str] = None
+
+    def confirmar() -> tuple[str, Optional[str]]:
+        try:
+            return _estado_reclamo(clave)
+        except Exception as e:
+            raise ReclamoNoConfirmado(f"No se pudo confirmar el estado de {clave}; lo revisará el recolector") from e
+
+    def es_nuestro(estado: str, asignado: Optional[str]) -> bool:
+        if estado not in _ESTADOS_RECLAMADOS or asignado != cuenta:
+            return False
+        try:
+            return _marca_en_historial(clave, cuenta, marca)
+        except Exception as e:
+            raise ReclamoNoConfirmado(f"No se pudo confirmar el reclamo de {clave} en el historial") from e
+
+    def mover() -> None:
+        nonlocal base_historial, intento_incierto
+        estado, asignado = confirmar()
+        if intento_incierto and es_nuestro(estado, asignado):
+            return
+        if estado not in _ESTADOS_RECLAMABLES or asignado != cuenta:
+            raise ReclamoNoConfirmado(f"{clave} cambió de estado o de responsable durante el reclamo")
+        transicion = _transicion_reclamo(clave)
+        try:
+            cambio = _ultimo_cambio_titularidad(clave)
+        except Exception as e:
+            raise ReclamoNoConfirmado(f"No se pudo verificar el historial de {clave} antes de moverlo") from e
+        ultimo_id = cambio.get("id") if cambio else None
+        if cambio and (not isinstance(ultimo_id, str) or not ultimo_id):
+            raise ReclamoNoConfirmado(f"Jira omitió el ID del último cambio de {clave}")
+        if intento_incierto and base_historial != ultimo_id:
+            raise ReclamoNoConfirmado(f"{clave} cambió de estado o de responsable desde el primer intento")
+        base_historial = ultimo_id
+        try:
+            _publicar_reclamo(clave, marca, transicion)
+        except Exception as e:
+            intento_incierto = es_transitorio(e)
+            raise
+
+    try:
+        con_reintentos(mover)
+    except Exception as e:
+        if intento_incierto and es_transitorio(e) and es_nuestro(*confirmar()):
+            return
+        raise
 
 
 def reclamar_seguro(t: dict) -> bool:
-    """reclamar() sin dejar el ticket huérfano: si falla a medias se intenta devolverlo a «Por hacer»
-    sin etiqueta y la pasada termina sin traza (ARQ-162)."""
+    """Si la propiedad no se puede confirmar, deja que el recolector revise el ticket."""
     try:
         reclamar(t)
         return True
     except Exception as e:
         log(f"Falló el reclamo de {t['clave']}: {e}")
-        try:
-            jira("issue", "move", t["clave"], T_POR_HACER)
-        except Exception as e2:
-            log(f"Tampoco pude devolver {t['clave']} a «{T_POR_HACER}» (lo recogerá el recolector): {e2}")
         return False
-
-
-MARCA_RECLAMO = "El equipo de agentes toma este ticket"
-HORAS_HUERFANO = 3
 
 
 def _fecha_jira(texto: str) -> Optional[dt.datetime]:
@@ -2548,38 +2681,73 @@ def pr_abierto_de(clave: str, ejecutar: Optional[Callable] = None) -> Optional[s
     return None
 
 
+def _reclamo_vigente(clave: str, cuenta: str, cambio: dict) -> bool:
+    # La búsqueda de Jira y la consulta de GitHub no fijan el estado del ticket.
+    actual = _ultimo_reclamo_del_historial(clave, cuenta)
+    if not cambio.get("id") or actual.get("id") != cambio["id"]:
+        return False
+    estado, asignado = _estado_reclamo(clave)
+    return estado in _ESTADOS_RECLAMADOS and asignado == cuenta
+
+
+def _fecha_reclamo_legado(comentarios: list[dict], cuenta: str, fecha_cambio: dt.datetime) -> Optional[dt.datetime]:
+    """La marca antigua se escribía después de una transición exitosa."""
+    fechas = []
+    for comentario in comentarios:
+        if ((comentario.get("author") or {}).get("accountId") == cuenta
+                and texto_de_descripcion(comentario.get("body")).strip().startswith(f"🤖 {MARCA_RECLAMO} (")):
+            fecha = _fecha_jira(comentario.get("created"))
+            if fecha is not None and fecha >= fecha_cambio:
+                fechas.append(fecha)
+    return max(fechas, default=None)
+
+
 def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, comentarios=None,
-                      pr_de=None, mover=None, etiquetar=None, comentar_fn=None) -> list[str]:
+                      pr_de=None, mover=None, etiquetar=None, comentar_fn=None, vigente=None,
+                      historial=None, cuenta: Optional[str] = None) -> list[str]:
     """Recolector (ARQ-162): se llama con el cerrojo ya tomado (ningún otro despachador vivo). Un ticket
     «En curso» reclamado hace más de 3 h y sin PR abierto vuelve a «Por hacer» con «bloqueado»; con PR
     abierto solo se comenta y se etiqueta. Nunca lanza: cada ticket va aparte."""
     ahora_utc = ahora_utc or dt.datetime.now(dt.timezone.utc)
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
-        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Progress" AND labels NOT IN ({ETIQUETA_BLOQUEO})',
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Progress" AND assignee = currentUser() AND labels NOT IN ({ETIQUETA_BLOQUEO})',
         "fields": "summary", "maxResults": "50"})["issues"])
     comentarios = comentarios or (lambda k: api("GET", f"/rest/api/3/issue/{k}/comment",
                                                 params={"maxResults": "100"})["comments"])
     pr_de = pr_de or pr_abierto_de
+    vigente = vigente or _reclamo_vigente
+    historial = historial or _ultimo_reclamo_del_historial
     mover = mover or (lambda k: jira("issue", "move", k, T_POR_HACER))
     etiquetar = etiquetar or (lambda k: jira("issue", "edit", k, "--label", ETIQUETA_BLOQUEO, "--no-input"))
     comentar_fn = comentar_fn or comentar
     recuperados: list[str] = []
     try:
         issues = buscar()
+        if issues and cuenta is None:
+            cuenta = api("GET", "/rest/api/3/myself")["accountId"]
     except Exception as e:
-        log(f"Recolector: no pude buscar tickets «En curso»: {e}")
+        log(f"Recolector: no pude verificar los tickets «En curso»: {e}")
+        return recuperados
+    if not cuenta:
         return recuperados
     for issue in issues:
         k = issue["key"]
         try:
-            reclamos = [c for c in comentarios(k) if MARCA_RECLAMO in texto_de_descripcion(c.get("body"))]
-            if not reclamos:
-                continue
-            fecha = _fecha_jira(reclamos[-1].get("created", ""))
+            cambio = historial(k, cuenta)
+            fecha = _fecha_jira(cambio.get("created"))
             if fecha is None or ahora_utc - fecha < dt.timedelta(hours=HORAS_HUERFANO):
                 continue
+            if (cambio.get("historyMetadata") or {}).get("type") == _TIPO_RECLAMO:
+                if not _id_en_historial(cambio):
+                    continue
+            else:
+                legado = _fecha_reclamo_legado(comentarios(k), cuenta, fecha)
+                if legado is None or ahora_utc - legado < dt.timedelta(hours=HORAS_HUERFANO):
+                    continue
             hora = ahora_utc.astimezone().strftime("%H:%M")
             pr = pr_de(k)
+            if not vigente(k, cuenta, cambio):
+                continue
             if pr:
                 etiquetar(k)
                 comentar_fn(k, f"Recuperado: la ejecución anterior se interrumpió ({hora}). Hay un PR abierto "
