@@ -4017,6 +4017,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
                     log(f"Además falló al bloquear {t['clave']} tras el merge: {jira_error}")
                 return 0
             # El PR conserva su rama para revisión; los checks y el revisor nunca se saltan.
+            t["revision_humana"] = True
+            t["pr_revision"] = url_pr
             log(f"PR de opencode {url_pr} sigue abierto; auto-merge pendiente: {error}")
             try:
                 jira("issue", "move", t["clave"], "In Review")
@@ -4041,8 +4043,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
             sh("git", "push", "origin", "--delete", rama, cwd=ruta, check=False)
         return 0
     finally:
-        if final != "ok" or t.get("pr_fusionado"):
-            _cerrar_gasto(t, final, registros)
+        _cerrar_gasto(t, final, registros)
         anotar_resultado(t, final, verificado, registros)
         if ruta is not None and final == "ok":
             limpiar(t, ruta, rama)

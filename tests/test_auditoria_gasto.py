@@ -140,3 +140,31 @@ class Auditoria(unittest.TestCase):
                     self.assertEqual(gh.call_count, 3)
                 fila, = a.clasificar(gasto.leer_libro(raiz))
                 self.assertEqual(fila["cubo"], cubo)
+
+
+def test_opencode_pr_abierto_espera_cierre(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import despachador as d
+
+    url = "https://github.com/org/repo/pull/42"
+    t = dict(clave="T-1", descripcion="", talla=d.TALLAS["talla-xs"])
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+    for nombre in ("log", "jira", "comentar", "verificar", "limpiar", "lanzar_agente", "anotar_resultado"):
+        monkeypatch.setattr(d, nombre, Mock())
+    monkeypatch.setattr(d, "ollama_responde", lambda: True)
+    monkeypatch.setattr(d, "siguiente_ticket", Mock(return_value=t))
+    monkeypatch.setattr(d, "reclamar_seguro", lambda t: True)
+    monkeypatch.setattr(d, "preparar_worktree", lambda t: (tmp_path, "rama"))
+    monkeypatch.setattr(d, "sh", Mock(return_value=""))
+    monkeypatch.setattr(d, "publicar_pr_abierto", Mock(return_value=("1.0", url)))
+    monkeypatch.setattr(d, "publicar_pr_opencode", Mock(side_effect=RuntimeError("CI pendiente")))
+    assert d.intentar_con_opencode(Mock(), [], dt.datetime.now()) == 0
+    raiz = tmp_path / "gasto"
+    assert not list(gasto.leer_libro(raiz))
+    gh = Mock(return_value=(0, '{"state":"MERGED"}', ""))
+    monkeypatch.setattr(d, "sh_resultado", gh)
+    d._resolver_gasto_humano()
+    d._resolver_gasto_humano()
+    gh.assert_called_once_with("gh", "pr", "view", url, "--json", "state", timeout=10)
+    cierre, = gasto.leer_libro(raiz)
+    assert cierre["resultado"] == "fusionado"
