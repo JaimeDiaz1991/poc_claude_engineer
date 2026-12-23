@@ -950,7 +950,7 @@ def es_red(*textos) -> bool:
 
 
 class ErrorLimiteUso(RuntimeError):
-    """Claude devolvió usage_limit_reached: no es culpa del ticket, se pausa el despachador."""
+    """El motor (Claude o Codex) devolvió usage_limit_reached: no es culpa del ticket, se pausa el despachador."""
     def __init__(self, mensaje: str, hasta: dt.datetime, tipo: str = "desconocido",
                  reinicio: Optional[dt.datetime] = None):
         super().__init__(mensaje)
@@ -963,7 +963,7 @@ MESES_EN = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun"
                                         "nov", "dec"), 1)}
 RE_REINICIO_FECHA = re.compile(r"resets (?:on )?([A-Za-z]{3})[A-Za-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,?(?: at)?\s*"
                                r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", re.I)
-RE_REINICIO_HORA = re.compile(r"resets (\d{1,2})(?::(\d{2}))?\s*(am|pm)", re.I)
+RE_REINICIO_HORA = re.compile(r"(?:resets|try again at) (\d{1,2})(?::(\d{2}))?\s*(am|pm)", re.I)
 
 
 def clasificar_limite(texto: str) -> str:
@@ -4128,6 +4128,38 @@ AVISO_CONFIG_SUSTITUIDA = (
     "contra ningún escenario un test que falle solo por esos ficheros.\n")
 
 
+# Lo que Codex carga como instrucciones, skills o configuración del proyecto
+CONFIG_RAMA_CODEX = (".codex", ".agents", "AGENTS.md", "AGENTS.override.md")
+SALIDA_VALIDADOR_CODEX = (
+    "\n## Salida\n\nNo hay fichero de resultado: tu respuesta final es ese mismo JSON. No hay red ni puedes abrir "
+    "sockets, tampoco en localhost: comprueba esos escenarios llamando al código sin servidor. En esta copia se han "
+    "quitado a propósito " + ", ".join(CONFIG_RAMA_CODEX) + " y `.git`: que falten no es un fallo del ticket. La suite "
+    "completa ya pasó en la copia de trabajo.\n"
+    "\n## Cómo comprobar\n\nBusca el fallo, no la confirmación. Los tests de la rama no bastan como prueba: los escribió "
+    "quien hizo el código. Para cada escenario sigue el dato desde donde nace en el programa real (quién llama, con qué "
+    "valores) hasta el resultado, y ejecuta el recorrido con datos como los reales, no con entradas ideales preparadas por "
+    "ti: valores mezclados o de más, ausentes, en el límite y repartidos entre periodos. Si el código nuevo no se llama "
+    "desde el flujo real, o recibe datos que la spec no quería, `pasa` es `false`. Suspende solo por algo que incumpla "
+    "la spec con datos que el uso normal del repo produce; mira su documentación y convenciones para saber cuáles son. Un "
+    "caso rebuscado que ese uso no genera (nombres inventados, coincidencias al segundo) no suspende: anótalo en `detalle` "
+    "con `pasa` en `true`.\n")
+
+
+def quitar_config_de_rama(copia: Path, config: tuple[str, ...]) -> None:
+    """Borra de TODA la copia (temporal) la config de agentes que controla la rama."""
+    nombres = {n.casefold() for n in config}
+    for carpeta, subcarpetas, ficheros in os.walk(copia, topdown=True, followlinks=False):
+        for nombre in [*subcarpetas, *ficheros]:
+            if nombre.casefold() not in nombres:
+                continue
+            ruta = Path(carpeta) / nombre
+            if ruta.is_dir() and not ruta.is_symlink():
+                shutil.rmtree(ruta)
+            else:
+                ruta.unlink(missing_ok=True)
+        subcarpetas[:] = [c for c in subcarpetas if c.casefold() not in nombres]  # ya borradas
+
+
 def config_en_superiores(copia: Path) -> list[Path]:
     """Config de opencode en carpetas superiores a la copia: opencode también la carga."""
     nombres = {n.casefold() for n in CONFIG_RAMA_OPENCODE}
@@ -4148,17 +4180,7 @@ def preparar_config_opencode(copia: Path) -> None:
     if superiores:  # no se puede controlar: mejor no validar que validar con instrucciones ajenas
         raise RuntimeError("hay config de opencode en carpetas superiores a la copia: "
                            + ", ".join(str(r) for r in superiores[:5]))
-    nombres = {n.casefold() for n in CONFIG_RAMA_OPENCODE}
-    for carpeta, subcarpetas, ficheros in os.walk(copia, topdown=True, followlinks=False):
-        for nombre in [*subcarpetas, *ficheros]:
-            if nombre.casefold() not in nombres:
-                continue
-            ruta = Path(carpeta) / nombre
-            if ruta.is_dir() and not ruta.is_symlink():
-                shutil.rmtree(ruta)
-            else:
-                ruta.unlink(missing_ok=True)
-        subcarpetas[:] = [c for c in subcarpetas if c.casefold() not in nombres]  # ya borradas
+    quitar_config_de_rama(copia, CONFIG_RAMA_OPENCODE)
     permisos = PERMISOS_VALIDADOR_OPENCODE
     if sys.platform != "darwin":
         permisos = {**permisos, "bash": "deny", "shell": "deny"}
@@ -4213,6 +4235,35 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     return texto
 
 
+def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path) -> tuple[str, float]:
+    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $). Sin veredicto, lanza."""
+    quitar_config_de_rama(copia, CONFIG_RAMA_CODEX)
+    tope = presupuesto_efectivo_motor("codex", TOPE_VALIDACION)
+    r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
+        roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
+        contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado})
+    log_agente.write_text(json.dumps({"estado": r.estado, "coste_usd": r.coste_usd, "error": r.error,
+                                      "salida": dict(r.salida or {})}, ensure_ascii=False), encoding="utf-8")
+    if r.estado != "ok":
+        raise ErrorValidadorCodex(f"el validador de Codex falló: {r.error}", r.coste_usd, dict(r.salida or {}))
+    return resultado.read_text(encoding="utf-8"), float(r.coste_usd or 0)
+
+
+class ErrorValidadorCodex(RuntimeError):
+    """El validador de Codex no dio veredicto; conserva su salida (límite de uso) y lo que gastó, si se sabe."""
+
+    def __init__(self, motivo: str, coste_usd: Optional[float], salida: Optional[dict] = None):
+        super().__init__(motivo)
+        self.salida = {**(salida or {}), "total_cost_usd": coste_usd}
+
+
+def motor_auxiliar(t: Mapping[str, object]) -> str:
+    """Motor de las fases que rodean al agente (validación, retrospectiva). Claude solo si nada apunta a otro
+    motor: con opencode o Codex elegidos no se gasta su cuota."""
+    motores = [m for m in (t.get("motor"), motor_de(os.environ)) if m and m != "claude"]
+    return "opencode" if "opencode" in motores else (motores[0] if motores else "claude")
+
+
 def _roles_gasto(motor: str, normalizado, coste_gasto, ruta, salida_json) -> Optional[list]:
     """ARQ-252: coste por rol de una ejecución. Solo con coste medido por el motor; cualquier fallo deja None.
     Codex: solo si el motor aporta una lista de turnos con rol y tokens (hoy `num_turns` es un entero: sin roles)."""
@@ -4248,17 +4299,17 @@ def _coste_gasto(motor: str, coste_usd, tope) -> tuple:
 
 def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     """ARQ-94: un agente aparte comprueba la spec sobre una copia limpia de `sha`.
-    ARQ-183: con motor opencode lo hace opencode y nunca se llama a claude."""
-    con_opencode = t.get("motor") == "opencode" or motor_de(os.environ) == "opencode"
-    motor = "opencode" if con_opencode else "claude"
+    Lo hace el motor elegido: con opencode (ARQ-183) o Codex nunca se llama a claude."""
+    motor = motor_auxiliar(t)
+    con_opencode, con_codex = motor == "opencode", motor == "codex"
+    unidad, fuente, _ = _coste_gasto(motor, 0, None)
     registro = {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": t["clave"],
                 "fase": "validacion", "vuelta": t.get("vuelta_validacion", 0), "coste": 0, "motor": motor}
     if not tiene_criterios(t.get("descripcion")):
         anotar_consumo(CONSUMO, {**registro, "validacion": "sin_criterios"})
         _apuntar_gasto(t, origen="validacion", motor_pagador=motor, fase="validacion", vuelta=registro["vuelta"],
                        coste_nativo_micro=None if motor == "opencode" else 0,
-                       unidad="min" if motor == "opencode" else "eq_usd",
-                       fuente=None if motor == "opencode" else "total_cost_usd", resultado="ok", causa="sin_criterios", ts=registro["inicio"])
+                       unidad=unidad, fuente=fuente, resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
     temporales, salida_json = [], {}
@@ -4288,6 +4339,12 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                 raise RuntimeError("opencode no admite validación de preview con red desactivada")
             log(f"Validando {t['clave']} con opencode (log: {log_agente})")
             texto = validar_con_opencode(copia, datos, log_agente)
+        elif con_codex:
+            if t.get("preview_url"):
+                raise RuntimeError("Codex no admite validación de preview con red desactivada")
+            log(f"Validando {t['clave']} con Codex (log: {log_agente})")
+            texto, coste = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente)
+            salida_json = {"total_cost_usd": coste}
         else:
             # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
             aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
@@ -4316,6 +4373,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                 validador.guardar_escenarios(LOGS, t["clave"], nuevos)
     except Exception as e:
         motivo = str(e)
+        if isinstance(e, ErrorValidadorCodex):
+            salida_json = e.salida
         log(f"La validación de {t['clave']} no se completó: {motivo}")
     finally:
         for d in temporales:
@@ -4326,8 +4385,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
         "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
-        "unidad": "min" if con_opencode else "eq_usd",
-        "fuente": "total_cost_usd" if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
+        "unidad": unidad,
+        "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
         "minutos": round((dt.datetime.now() - dt.datetime.fromisoformat(registro["inicio"])).total_seconds() / 60, 1),
         "resultado": "limite" if limite else ("ok" if estado != "error" else "error"),
         "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
@@ -4948,7 +5007,7 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
 # --- Retrospectiva de fallos (ARQ-98) --------------------------------------------------------
 def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agente: Path) -> None:
     """Analiza un ticket fallido y lo deja en Jira. Nunca cambia el resultado del ticket."""
-    if t.get("motor") == "opencode" or motor_de(os.environ) == "opencode":
+    if motor_auxiliar(t) != "claude":  # la hace Claude: con otro motor elegido no se gasta su cuota
         return
     try:
         clave = t["clave"]

@@ -49,6 +49,19 @@ class GuardError(RuntimeError):
     """Invalid or unverifiable accounting/protocol state: stop closed."""
 
 
+class UsageLimitError(GuardError):
+    """La cuenta agotó su cuota de Codex: no es culpa del ticket."""
+
+
+def error_de_turno(error: Any) -> GuardError:
+    """Traduce el `error` de un turno; conserva su mensaje para poder diagnosticarlo."""
+    datos = error if isinstance(error, dict) else {}
+    mensaje = str(datos.get("message") or "")[:300]
+    if datos.get("codexErrorInfo") == "usageLimitExceeded":
+        return UsageLimitError(mensaje or "usage limit reached")
+    return GuardError("app-server reported turn error" + (f": {mensaje}" if mensaje else ""))
+
+
 @dataclass(frozen=True)
 class Usage:
     input: int
@@ -200,7 +213,10 @@ class AppServerProtocol:
                 return self.interrupt()
             return None
         if method in {"turn/failed", "error"}:
-            raise GuardError("app-server reported turn error")
+            params = message.get("params")
+            params = params if isinstance(params, dict) else {}
+            turno = params.get("turn")
+            raise error_de_turno(params.get("error") or (turno.get("error") if isinstance(turno, dict) else None))
         if method == "turn/completed":
             params = message.get("params")
             turn = params.get("turn") if isinstance(params, dict) else None
@@ -208,6 +224,8 @@ class AppServerProtocol:
                     or turn.get("id") != self.turn_id):
                 raise GuardError("completion for unknown thread or turn")
             status = turn.get("status")
+            if status == "failed" and turn.get("error"):
+                raise error_de_turno(turn["error"])
             if status not in ("completed", "interrupted"):
                 raise GuardError("invalid terminal status")
             if self._interrupt_requested and status != "interrupted":

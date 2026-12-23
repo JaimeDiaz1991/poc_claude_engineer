@@ -3,6 +3,8 @@ import datetime as dt
 import json
 from unittest import mock
 
+import pytest
+
 import despachador as d
 import retrospectiva as r
 
@@ -59,6 +61,15 @@ def test_fallo_deja_retrospectiva_en_jira(tmp_path):
     assert "regla-ausente" in comentar.call_args[0][1]
     assert d.leer_consumo(tmp_path / "c.jsonl")[0]["fase"] == "retrospectiva"
     assert r.leer_cola(tmp_path / "lecciones.jsonl")[0]["clave"] == clave
+
+
+@pytest.mark.parametrize("ticket,entorno", [("codex", "claude"), ("opencode", "claude"), (None, "codex"), (None, "opencode")])
+def test_sin_claude_no_hay_retrospectiva(tmp_path, monkeypatch, ticket, entorno):
+    monkeypatch.setenv("DESPACHADOR_MOTOR", entorno)
+    with mock.patch.object(d.subprocess, "run") as run, mock.patch.object(d, "comentar_info") as comentar:
+        d.retrospectiva_de_fallo({"clave": "ARQ-1", "motor": ticket}, "boom", None, tmp_path / "no.log")
+    run.assert_not_called()
+    comentar.assert_not_called()
 
 
 def test_no_corta_la_racha_de_fallos():
