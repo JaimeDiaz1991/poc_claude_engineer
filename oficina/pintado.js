@@ -9,7 +9,7 @@ function pintar(){
   if(despertando){const m=ds.ultima_pasada+"|"+((S.latido||{}).fin||"");
    if(marca===null)marca=m;if(m===marca)bocadillo="Despertando…";else despertando=false}
   poner($("bubble"),bocadillo)}
- const nb=$("nitro");atr(nb,"aria-pressed",ds.nitro?"true":"false");texto(nb,ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro");
+ const nb=$("nitro");atr(nb,"aria-pressed",ds.nitro?"true":"false");texto(nb,ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante===null?" · sin caducidad":ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro");
  const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};atr(mb,"aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");texto(mb,"Motor: "+(NOMBRE_MOTOR[mo]||mo));
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);oculto(am,!motorErr);
  if(!am.hidden)texto(am,mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.");

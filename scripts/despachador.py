@@ -55,7 +55,8 @@ Modo Nitro (ARQ-113): si existe logs/nitro (lo crea y borra el botón de la ofic
 se ignora el presupuesto de ritmo: descanso entre tickets, día, ventana de 5 h, semana y reserva.
 Sigue vigente todo lo demás: tope por ticket (--max-budget-usd), pausa por límite real de uso,
 pausa manual, franjas, sesión interactiva, bloqueos y dependencias. `--estado` lo muestra.
-No caduca: hay que desactivarlo.
+También ignora tope_diario total y por proyecto. Mantiene la puerta de riesgo y el CI.
+nitro_horas fija la duración desde el mtime (2 h si falta, null sin caducidad).
 
 Configuración (ARQ-22, scripts/config_despachador.py): config/despachador.json (plan,
 presupuestos, reinicio, descanso, modelo, tareas); las variables DESPACHADOR_PRESUPUESTO_* y
@@ -208,25 +209,29 @@ NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo 
 MOTOR = LOGS / "motor"  # ARQ-182: «opencode» o «claude»; lo escribe la oficina (DESPACHADOR_MOTOR manda)
 
 
-NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: Nitro caduca solo a las 2 h de activarlo (mtime de logs/nitro)
 
 
-def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> int:
-    """Segundos de Nitro que quedan (0 = inactivo). Si caducó, borra la señal."""
+def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None,
+                   *, config_path: Optional[Path] = None, limpiar: bool = True) -> Optional[int]:
+    """Segundos restantes, cero si está apagado o None si no caduca."""
     ruta = NITRO if ruta is None else ruta
     try:
         edad = (time.time() if ahora is None else ahora) - ruta.stat().st_mtime
     except OSError:
         return 0
-    if edad >= NITRO_SEGUNDOS:
-        ruta.unlink(missing_ok=True)
+    horas = config_despachador.cargar(config_path or RUTA_CONFIG, {}).nitro_horas
+    if horas is None:
+        return None
+    if edad >= horas * 3600:
+        if limpiar:
+            ruta.unlink(missing_ok=True)
         return 0
-    return max(1, int(NITRO_SEGUNDOS - edad))
+    return max(1, int(horas * 3600 - edad))
 
 
 def nitro_activo(ruta: Optional[Path] = None) -> bool:
     """Modo Nitro (ARQ-113): ¿hay logs/nitro y no ha caducado (ARQ-117)? Se lee en cada llamada."""
-    return nitro_restante(ruta) > 0
+    return nitro_restante(ruta) != 0
 
 
 @dataclass(frozen=True)
@@ -2395,7 +2400,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         return None
     ahora = ahora or dt.datetime.now()
     antes_topes = len(candidatos)
-    if not (solo_opencode or sin_cuota_claude):  # el motor local no gasta el cupo diario de Claude
+    if not (nitro or solo_opencode or sin_cuota_claude):
         candidatos = aplicar_topes_diarios(candidatos, list(registros), ahora, p)
     if antes_topes and not candidatos:
         motivo = "tope de tickets diario"

@@ -129,9 +129,12 @@ class TestNitro(unittest.TestCase):
             f = Path(tmp) / "nitro"
             f.touch()
             self.assertTrue(d.nitro_activo(f))
-            viejo = time.time() - d.NITRO_SEGUNDOS - 5
+            viejo = time.time() - 7205
             os.utime(f, (viejo, viejo))
-            self.assertFalse(d.nitro_activo(f))
+            config = Path(tmp) / "config.json"
+            config.write_text("{}")
+            with mock.patch.object(d, "RUTA_CONFIG", config):
+                self.assertFalse(d.nitro_activo(f))
             self.assertFalse(f.exists())
 
     def test_nitro_activo_lee_el_fichero(self):
@@ -482,6 +485,22 @@ class TestTopesYPesosDiarios(unittest.TestCase):
         self.assertEqual(d.aplicar_topes_diarios([{"clave": "ARQ-2"}], [local], ahora, p), [{"clave": "ARQ-2"}])
         mixto = [local, reg(T(2026, 12, 18, 9), 0.2, "ARQ-1")]
         self.assertEqual(d.aplicar_topes_diarios([{"clave": "ARQ-2"}], mixto, ahora, p), [])
+
+    def test_nitro_ignora_ambos_topes_de_claude(self):
+        ahora = T(2026, 12, 18, 12)
+        registros = [reg(T(2026, 12, 18, 8), 0.1, f"ARQ-{i}") for i in range(1, 13)]
+        issue = {"key": "ARQ-13", "fields": {
+            "issuetype": {"name": "Tarea"}, "labels": ["talla-s"]}}
+        with mock.patch.dict(os.environ, {"DESPACHADOR_MOTOR": "claude"}), \
+                mock.patch.object(d, "api", return_value={"issues": [issue]}), \
+                mock.patch.object(d, "bloqueantes_pendientes", return_value=[]), \
+                mock.patch.object(d, "enfoque_configurado", return_value=()), \
+                mock.patch.object(d, "_detalle_ticket", side_effect=lambda e, _: e), \
+                mock.patch.object(d, "filtrar_main_en_rojo", side_effect=lambda cs: cs):
+            for p in (d.Presupuesto(tope_diario_total=12),
+                      d.Presupuesto(tope_diario_total=None, tope_diario_por_proyecto={"ARQ": 12})):
+                self.assertIsNone(d.siguiente_ticket(registros, p, ahora))
+                self.assertEqual(d.siguiente_ticket(registros, p, ahora, nitro=True)["clave"], "ARQ-13")
 
     def test_el_tope_agotado_por_claude_no_frena_a_opencode(self):
         ahora = T(2026, 12, 18, 12)

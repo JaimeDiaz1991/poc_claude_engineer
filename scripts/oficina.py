@@ -854,7 +854,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
-                        "nitro": nitro > 0, "nitro_restante": nitro,
+                        "nitro": nitro != 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
@@ -863,7 +863,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "saco": desglose_saco(registros_consumo),
         "sacos": sacos.sacos(registros_consumo),
         "freno": freno,
-        "cola": _prevision(tickets, ahora, motor, ollama, nitro > 0, rojos, incompleto, codex),
+        "cola": _prevision(tickets, ahora, motor, ollama, nitro != 0, rojos, incompleto, codex),
         "atencion": atencion(tickets, claves_con_pr_abierta()),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
@@ -881,7 +881,7 @@ def etiqueta_estado(datos: dict) -> str:
     """ARQ-275: ETag de /estado.json sin lo que cambia solo por el paso del tiempo (el cuerpo no cambia)."""
     despachador = datos.get("despachador", {})
     estable = {**datos, "ahora": None,  # los minutos de Nitro sí se muestran; los segundos no
-               "despachador": {**despachador, "nitro_restante": (despachador.get("nitro_restante") or 0) // 60}}
+               "despachador": {**despachador, "nitro_restante": None if despachador.get("nitro_restante") is None else despachador["nitro_restante"] // 60}}
     return '"%s"' % hashlib.sha256(json.dumps(estable, sort_keys=True).encode()).hexdigest()[:32]
 
 
@@ -1023,17 +1023,13 @@ def pausa_manual(accion: str, horas: int = 3, ejecutar=subprocess.run) -> tuple:
     return 200, {"estado": "en_pausa" if accion == "pausar" else "reanudado"}
 
 
-NITRO_SEGUNDOS = 2 * 3600  # ARQ-117: igual que en scripts/despachador.py
-
-
-def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> int:
-    """Segundos de Nitro que quedan (0 = inactivo o caducado)."""
-    ruta = NITRO if ruta is None else ruta
+def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> Optional[int]:
+    """Consulta la señal sin borrarla. None indica Nitro sin caducidad."""
+    import despachador as d
     try:
-        edad = (time.time() if ahora is None else ahora) - ruta.stat().st_mtime
-    except OSError:
+        return d.nitro_restante(ruta or NITRO, ahora, config_path=CONFIG_DESPACHADOR, limpiar=False)
+    except d.config_despachador.ErrorConfig:
         return 0
-    return 0 if edad >= NITRO_SEGUNDOS else max(1, int(NITRO_SEGUNDOS - edad))
 
 
 def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
@@ -1268,7 +1264,7 @@ def previa_ritmo(datos, logs: Optional[Path] = None, config: Optional[Path] = No
         vigencia.append("Intervalo: al guardar si el despachador está encendido; si no, al encenderlo.")
     if "descanso_minutos" in datos:
         n = datos["descanso_minutos"]
-        nitro = nitro_restante(logs / "nitro") > 0
+        nitro = nitro_restante(logs / "nitro") != 0
         if n and (nitro or leer_motor(logs / "motor") == "opencode"):
             modo = "el Modo Nitro" if nitro else "el motor opencode"
             resumen.append(f"El descanso de {n} minutos entre tickets no se aplicará mientras siga activo "

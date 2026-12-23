@@ -31,7 +31,7 @@ PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
-          "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes")
+          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes")
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -85,6 +85,7 @@ class Config:
     reintentos_fetch: dict = field(default_factory=lambda: {"max": 3, "espera_base_s": 30, "factor": 4})
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
+    nitro_horas: Optional[float] = 2
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -343,6 +344,11 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
     tallas = _tallas(datos.get("tallas", {}), f"{ruta}: tallas")
+    horas = datos.get("nitro_horas", 2)
+    if horas is not None:
+        horas = _numero(horas, f"{ruta}: nitro_horas")
+        if not horas or not math.isfinite(horas * 3600):
+            raise ErrorConfig(f"{ruta}: nitro_horas debe ser una duración positiva en horas o null")
     tope_total, topes_proyecto = _topes_diarios(datos.get("tope_diario", {}), f"{ruta}: tope_diario")
     pesos_proyectos = _pesos_proyectos(
         datos.get("pesos_proyectos", PESOS_PROYECTOS_POR_DEFECTO), f"{ruta}: pesos_proyectos")
@@ -370,4 +376,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
-                  pesos_proyectos, reintentos_fetch, enfoque, esquema)
+                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas)
