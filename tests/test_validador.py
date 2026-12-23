@@ -7,6 +7,7 @@ from unittest import mock
 import pytest
 
 import despachador as d
+import motores
 import validador
 
 SPEC = "## Criterios de aceptación\n- Dado A, cuando B, entonces C"
@@ -578,3 +579,80 @@ def test_config_en_carpetas_superiores_no_valida(entorno, monkeypatch, tmp_path)
 ])
 def test_validador_rechaza_final_no_fiable(final):
     assert not d.veredicto_de_opencode(evento(VEREDICTO_OK) + final)
+
+
+# --- Codex: con ese motor tampoco se llama a claude ---
+class CodexFalso:
+    def __init__(self, escenarios=None, coste=0.01, error=None):
+        self.escenarios, self.coste, self.error, self.visto = escenarios, coste, error, {}
+
+    def ejecutar(self, **kw):
+        copia = kw["contexto"]["cwd"]
+        self.visto.update(kw, ficheros={str(p.relative_to(copia)) for p in copia.rglob("*") if p.is_file()})
+        if self.error:
+            return motores.ResultadoMotor(1, "error", self.coste, None, {}, self.error)
+        kw["contexto"]["resultado"].write_text(json.dumps({"escenarios": self.escenarios}))
+        return motores.ResultadoMotor(1, "ok", self.coste, {}, {"result": "x"})
+
+
+@pytest.fixture(params=["entorno", "ticket"])
+def con_codex(request, monkeypatch):
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "codex" if request.param == "entorno" else "claude")
+    return ticket() if request.param == "entorno" else ticket(motor="codex")
+
+
+def validar_con(falso, t, repo):
+    with mock.patch.dict(d.ADAPTADORES_EJECUCION, {"codex-app-server": falso}), \
+            mock.patch.object(d.subprocess, "run", side_effect=opencode_falso("")):
+        return d.validar(t, repo, "HEAD")
+
+
+def test_codex_valida_sin_llamar_a_claude(entorno, con_codex):
+    falso = CodexFalso([{**ESC, "pasa": True, "detalle": ""}])
+    assert validar_con(falso, con_codex, entorno) == ("ok", [])
+    assert falso.visto["presupuesto_usd"] <= d.CodexAppServerAdapter.PRESUPUESTO_MAXIMO_USD
+    assert falso.visto["contexto"]["fase"] == "validacion" and falso.visto["contexto"]["cwd"] != entorno
+    assert "COMENTARIO-SECRETO" not in falso.visto["prompt"] and SPEC.split("\n")[1] in falso.visto["prompt"]
+    registro = d.leer_consumo(d.CONSUMO)[-1]
+    assert (registro["motor"], registro["coste"], registro["validacion"]) == ("codex", 0.01, "ok")
+    assert validador.leer_escenarios(d.LOGS, "ARQ-1") == [ESC]
+
+
+def test_codex_fallo_y_error_conservan_el_coste(entorno, con_codex):
+    fallido = {**ESC, "pasa": False, "detalle": "da 3"}
+    assert validar_con(CodexFalso([fallido]), dict(con_codex), entorno) == ("fallo", [fallido])
+    t = dict(con_codex)
+    assert validar_con(CodexFalso(error="se cayó", coste=0.02), t, entorno) == ("error", [])
+    assert "se cayó" in t["validacion_nota"] and d.leer_consumo(d.CONSUMO)[-1]["coste"] == 0.02
+
+
+def test_codex_no_recibe_instrucciones_de_la_rama(entorno, con_codex):
+    for nombre in (".codex/config.toml", "sub/AGENTS.md", "AGENTS.override.md", ".agents/skills/x/SKILL.md", "sub/a.py"):
+        (entorno / nombre).parent.mkdir(parents=True, exist_ok=True)
+        (entorno / nombre).write_text("MALICIOSO")
+    for orden in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
+                                  "-c", "commit.gpgsign=false", "commit", "-qm", "y"]):
+        subprocess.run(["git", *orden], cwd=entorno, check=True)
+    falso = CodexFalso([{**ESC, "pasa": True, "detalle": ""}])
+    assert validar_con(falso, con_codex, entorno)[0] == "ok"
+    assert falso.visto["ficheros"] == {"app.py", "sub/a.py"}
+
+
+def test_codex_no_valida_contra_preview(entorno, con_codex):
+    falso = CodexFalso([{**ESC, "pasa": True, "detalle": ""}])
+    assert validar_con(falso, {**con_codex, "preview_url": "https://x.example"}, entorno)[0] == "error"
+    assert falso.visto == {}
+
+
+def test_limite_de_codex_pausa_y_no_bloquea(entorno, con_codex):
+    aviso = "You’ve hit your usage limit. Upgrade to Pro, visit https://x.example or try again at 2:55 AM."
+
+    class Agotado:
+        def ejecutar(self, **kw):
+            return motores.ResultadoMotor(1, "error", None, None,
+                                          {"api_error": "usage_limit_reached", "result": aviso}, aviso)
+
+    with pytest.raises(d.ErrorLimiteUso) as e:
+        validar_con(Agotado(), con_codex, entorno)
+    assert (e.value.reinicio.hour, e.value.reinicio.minute) == (2, 55) and e.value.hasta > e.value.reinicio
+    assert d.leer_consumo(d.CONSUMO)[-1]["limite"] is True

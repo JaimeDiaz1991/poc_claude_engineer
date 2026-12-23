@@ -21,13 +21,15 @@ from typing import Any, Callable, Iterator, Mapping
 try:  # módulo importado como scripts.motor_codex
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from .poc.arq191_codex_guard import (
-        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, GuardError, start_local_app_server,
+        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, GuardError, UsageLimitError,
+        start_local_app_server,
     )
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
     from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
-        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, GuardError, start_local_app_server,
+        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, GuardError, UsageLimitError,
+        start_local_app_server,
     )
     from poc.arq191_codex_probe import AppServerProbe
 
@@ -75,6 +77,14 @@ def output_schema_for(fase: str) -> dict[str, object]:
                                                            for campo in ("nombre", "dado", "cuando", "entonces")},
                      "required": ["nombre", "dado", "cuando", "entonces"], "additionalProperties": False,
                  }}}
+        required = list(props)
+    elif fase == "validacion":
+        textos = ("nombre", "dado", "cuando", "entonces", "detalle")
+        props = {"escenarios": {"type": "array", "items": {
+            "type": "object", "properties": {**{campo: {"type": "string"} for campo in textos},
+                                             "pasa": {"type": "boolean"}},
+            "required": [*textos, "pasa"], "additionalProperties": False,
+        }}}
         required = list(props)
     elif fase == "correccion":
         props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado", "rechazado"]},
@@ -255,6 +265,9 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
         if (data.get("resultado") != "ok" or not isinstance(data.get("spec"), str)
                 or not data["spec"].strip() or not isinstance(data.get("escenarios"), list)):
             raise GuardError("Codex no devolvió una spec y escenarios válidos")
+    elif fase == "validacion":
+        if not isinstance(data.get("escenarios"), list) or not data["escenarios"]:
+            raise GuardError("Codex no devolvió los escenarios validados")
     elif fase == "correccion":
         if data.get("resultado") not in ("ok", "bloqueado", "rechazado"):
             raise GuardError("Codex devolvió un resultado de corrección desconocido")
@@ -456,6 +469,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             uso = {"rol": rol, "contadores": asdict(guard.latest)} if guard.latest is not None else None
             # Aparte de `result`: así su texto no se confunde con un error de red de la API
             rechazada = {"respuesta_rechazada": respuesta_cruda} if respuesta_cruda else {}
+            if isinstance(exc, UsageLimitError):  # mismo aviso que Claude: el despachador pausa y suelta el ticket
+                rechazada = {"api_error": "usage_limit_reached", "result": str(exc)}
             return ResultadoMotor(1, "error", coste, uso, rechazada, str(exc),
                                   {"modelo": "codex", "returncode": 1})
         finally:

@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import motor_codex
+from poc import arq191_codex_guard as guard_codex
 from motor_codex import (
     CARPETA_TEMPORAL, CodexAppServerAdapter, GuardError, carpeta_temporal, output_schema_for,
     validar_y_guardar_salida,
@@ -612,3 +614,32 @@ def test_missing_cli_fails_diagnostic_and_execution_without_spawning(tmp_path):
                                          "resultado": tmp_path / "resultado.json"})
     assert resultado.estado == "error"
     assert not procesos
+
+
+def test_salida_de_validacion_exige_escenarios(tmp_path):
+    destino = tmp_path / "r.json"
+    escenario = {"nombre": "n", "dado": "", "cuando": "", "entonces": "", "detalle": "", "pasa": True}
+    datos = motor_codex.validar_y_guardar_salida(json.dumps({"escenarios": [escenario]}), "validacion", destino)
+    assert json.loads(destino.read_text()) == datos
+    with pytest.raises(motor_codex.GuardError):
+        motor_codex.validar_y_guardar_salida('{"escenarios": []}', "validacion", destino)
+    campos = motor_codex.output_schema_for("validacion")["properties"]["escenarios"]["items"]
+    assert set(campos["required"]) == set(escenario) and campos["properties"]["pasa"] == {"type": "boolean"}
+
+
+@pytest.mark.parametrize("evento", [
+    {"method": "error", "params": {"error": {"message": "try again at 2:55 AM.", "codexErrorInfo": "usageLimitExceeded"}}},
+    {"method": "turn/completed", "params": {"threadId": "t", "turn": {"id": "u", "status": "failed", "error": {
+        "message": "try again at 2:55 AM.", "codexErrorInfo": "usageLimitExceeded"}}}},
+])
+def test_limite_de_uso_de_codex_se_reconoce(evento):
+    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(), "t", "u")
+    with pytest.raises(guard_codex.UsageLimitError, match="2:55 AM"):
+        protocolo.consume(evento)
+
+
+def test_otro_error_de_turno_conserva_el_motivo():
+    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(), "t", "u")
+    with pytest.raises(guard_codex.GuardError, match="modelo caído") as e:
+        protocolo.consume({"method": "error", "params": {"error": {"message": "modelo caído"}}})
+    assert not isinstance(e.value, guard_codex.UsageLimitError)
