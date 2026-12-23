@@ -31,9 +31,9 @@ El panel «Ritmo del despachador» permite elegir el intervalo de sondeo (5, 10,
 
 Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
 
-- **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota y el descanso entre tickets.
-- **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos y las dependencias.
-- **Aviso**: caduca solo a las 2 h de activarlo (ARQ-117), pero mientras dura no hay tope diario y el gasto puede dispararse. Desactívalo al terminar. El despachador y la oficina deben usar el mismo `logs/` (se lanzan desde el mismo clon; `DESPACHADOR_LOGS` solo lo cambia en el despachador).
+- **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota, el descanso entre tickets y el tope diario de tickets total y por proyecto.
+- **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos, las dependencias, la puerta de riesgo y el CI.
+- **Duración**. En `config/despachador.json`, `nitro_horas` admite horas positivas (también fracciones) desde la última modificación de la señal. Si falta, dura 2 h. El repositorio usa `null` y la Oficina muestra «sin caducidad». El gasto puede dispararse. Desactívalo al terminar. El despachador y la oficina deben usar el mismo `logs/` (se lanzan desde el mismo clon; `DESPACHADOR_LOGS` solo lo cambia en el despachador).
 
 ### Motor: Claude, opencode o Codex (oficina, ARQ-182 y ARQ-218)
 

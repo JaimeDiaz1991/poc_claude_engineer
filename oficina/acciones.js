@@ -22,7 +22,7 @@ $("pausar").onclick=()=>accion($("pausar"),()=>ordenar("/pausar",{horas:3},"Desp
 $("reanudar").onclick=()=>accion($("reanudar"),()=>ordenar("/reanudar",undefined,"Pausa quitada","No se pudo reanudar"));
 const ponerNitro=activo=>accion($("nitro"),()=>ordenar("/nitro",{activo},activo?"Modo Nitro activado":"Modo Nitro desactivado","No se pudo cambiar el Modo Nitro",activo?()=>ponerNitro(false):null));
 $("nitro").onclick=()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
- if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. Se apaga solo a las 2 h. ¿Activarlo?"))return;
+ if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. También ignora el tope de tickets. Puede quedar activo sin caducidad. ¿Activarlo?"))return;
  ponerNitro(activo)};
 function pintarProyectos(p){if(!p)return;
  const c=$("proyectos-casillas");if($("proyectos").dataset.estado==="pendiente")return; // no pisar lo que se está enviando

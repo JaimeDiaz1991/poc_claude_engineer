@@ -6,6 +6,7 @@
   "descanso_tras_fallo_minutos": 15,
   "reserva_sesion_pct": 15,
   "modelo": "sonnet",
+  "nitro_horas": null,
   "tope_diario": {"total": 12, "por_proyecto": {}},
   "pesos_proyectos": {"ARQ": 1, "BOLO": 1},
   "reintentos": {"max": 3, "espera_base_s": 30, "factor": 4},

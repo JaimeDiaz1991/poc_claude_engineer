@@ -305,7 +305,29 @@ def test_estado_incluye_nitro(tmp_path, monkeypatch):
     monkeypatch.setitem(oficina._cache, "t", __import__("time").time())
     assert oficina.estado()["despachador"]["nitro"] is False
     (tmp_path / "nitro").touch()
-    assert oficina.estado()["despachador"]["nitro"] is True
+    estado = oficina.estado()["despachador"]
+    assert estado["nitro"] is True and estado["nitro_restante"] is None
+    assert "sin caducidad" in _html()
+
+
+def test_duracion_compartida(tmp_path, monkeypatch):
+    import despachador as d
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", config)
+    monkeypatch.setattr(d, "RUTA_CONFIG", config)
+    f = tmp_path / "nitro"
+    oficina.cambiar_nitro(True, f)
+    inicio = f.stat().st_mtime
+    for valor in ("0", "-1", "true", '"2"'):
+        config.write_text('{"nitro_horas": ' + valor + '}')
+        with pytest.raises(d.config_despachador.ErrorConfig, match="nitro_horas"):
+            d.nitro_restante(f)
+    config.write_text('{"nitro_horas": null}')
+    assert oficina.nitro_restante(f, inicio + 86400) is d.nitro_restante(f, inicio + 86400) is None
+    config.write_text('{"nitro_horas": 0.5}')
+    assert oficina.nitro_restante(f, inicio) == d.nitro_restante(f, inicio) == 1800
+    assert oficina.nitro_restante(f, inicio + 1800) == 0 and f.exists()
+    assert d.nitro_restante(f, inicio + 1800) == 0 and not f.exists()
 
 
 def test_pagina_tiene_boton_nitro_accesible_con_confirmacion():
