@@ -2657,6 +2657,133 @@ def pr_abierto_de(clave: str, ejecutar: Optional[Callable] = None) -> Optional[s
     return None
 
 
+def _version_semver(texto: str) -> Optional[tuple]:
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", texto.strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def _fecha_iso(texto: str) -> dt.datetime:
+    """Fechas de Jira (`.000+0100`) y de GitHub (`Z`)."""
+    formato = "%Y-%m-%dT%H:%M:%S.%f%z" if "." in texto else "%Y-%m-%dT%H:%M:%S%z"
+    return dt.datetime.strptime(texto, formato)
+
+
+def _entrada_en_revision(issue: dict) -> Optional[dt.datetime]:
+    """Última vez que el ticket pasó a «En revisión», según el historial que trae la búsqueda."""
+    entradas = [_fecha_iso(c["created"]) for c in issue.get("changelog", {}).get("histories", [])
+                if any(i["field"] == "status" and (i.get("toString") or "").casefold() in ("in review", "en revisión")
+                       for i in c["items"])]
+    return max(entradas, default=None)
+
+
+def _salida(ejecutar: Callable, cwd: Path, *args: str) -> str:
+    codigo, salida, error = ejecutar(*args, cwd=cwd)
+    if codigo != 0:
+        raise RuntimeError(f"Falló `{' '.join(args[:3])}`: {error[-200:]}")
+    return salida
+
+
+def _release_si_falta(version: str, sha: str, cwd: Path, ejecutar: Callable) -> None:
+    """Crea la release vX.Y.Z sobre el último commit de main con esa VERSION. Idempotente por el tag."""
+    nombre, numero = f"v{version}", _version_semver(version)
+    remotos = _salida(ejecutar, cwd, "git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/v*")
+    tags = {}
+    for linea in remotos.splitlines():
+        tag = linea.rsplit("refs/tags/", 1)[-1]
+        if _version_semver(tag):
+            tags[tag] = _version_semver(tag)
+    if nombre in tags:
+        return
+    # El primer commit posterior con otra VERSION marca el límite: el destino es su padre.
+    destino = "origin/main"
+    for commit in _salida(ejecutar, cwd, "git", "log", "--first-parent", "--reverse", "--format=%H",
+                          f"{sha}..origin/main", "--", "VERSION").split():
+        if _salida(ejecutar, cwd, "git", "show", f"{commit}:VERSION").strip() != version:
+            destino = f"{commit}^"
+            break
+    destino = _salida(ejecutar, cwd, "git", "rev-parse", destino)
+    args = ["gh", "release", "create", nombre, "--title", nombre, "--target", destino, "--generate-notes"]
+    anteriores = [t for t, n in tags.items() if n < numero]
+    if anteriores:
+        args += ["--notes-start-tag", max(anteriores, key=tags.get)]
+    if any(n > numero for n in tags.values()):
+        args.append("--latest=false")
+    _salida(ejecutar, cwd, *args)
+    log(f"Release {nombre} creada sobre {destino[:8]}.")
+
+
+def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fetch=None, mover=None,
+                         etiquetar=None, comentar_fn=None, cerrar=None) -> list[str]:
+    """ARQ-261: un ticket «En revisión» cuyo PR se fusionó a mano pasa a «Finalizada» (con autonomía 1,
+    además se etiqueta y publica la release); si se cerró sin fusionar, vuelve a «Por hacer» bloqueado.
+    Nunca despliega ni lanza: cada ticket va aparte y lo que falle se reintenta en la siguiente pasada."""
+    buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Review"',
+        "fields": "summary,labels", "expand": "changelog", "maxResults": "50"})["issues"])
+    ejecutar = ejecutar or sh_resultado
+    fetch = fetch or git_fetch
+    mover = mover or (lambda k, estado: jira("issue", "move", k, estado))
+    etiquetar = etiquetar or (lambda k: jira("issue", "edit", k, "--label", ETIQUETA_BLOQUEO, "--no-input"))
+    comentar_fn = comentar_fn or comentar
+    cerrar = cerrar or cerrar_en_jira
+    hechos: list[str] = []
+    try:
+        issues = buscar()
+    except Exception as e:
+        log(f"Conciliación: no pude leer los tickets «En revisión»: {e}")
+        return hechos
+    prs_de: dict = {}
+    fusionados = []
+    for issue in issues:
+        k = issue["key"]
+        try:
+            if ETIQUETA_SPEC_PROPUESTA in issue["fields"].get("labels", []):
+                continue  # espera la aprobación de la spec: un PR antiguo no decide nada
+            p = proyecto_de(k)
+            if p.clave not in prs_de:
+                prs_de[p.clave] = json.loads(_salida(
+                    ejecutar, p.repo, "gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
+                    "number,url,headRefName,baseRefName,state,closedAt,mergeCommit,isCrossRepository") or "[]")
+            prs = [x for x in prs_de[p.clave] if x["headRefName"].startswith(k + "-")
+                   and x["baseRefName"] == "main" and not x["isCrossRepository"]]
+            # Un PR cerrado antes de entrar en revisión (ticket reabierto o PR aún sin abrir) no decide.
+            entrada = _entrada_en_revision(issue)
+            if entrada:
+                prs = [x for x in prs if x["state"] == "OPEN" or _fecha_iso(x["closedAt"]) >= entrada]
+            if not prs or any(x["state"] == "OPEN" for x in prs):
+                continue
+            pr = max(prs, key=lambda x: x["number"])
+            if pr["state"] == "CLOSED":
+                etiquetar(k)  # primero la etiqueta: sin ella se volvería a despachar
+                comentar_fn(k, f"El PR se cerró sin fusionar: {pr['url']}\nRevisa el motivo en el PR y quita "
+                               f"«{ETIQUETA_BLOQUEO}» para reintentarlo.")
+                mover(k, T_POR_HACER)  # al final: si algo falla antes, sigue en revisión y se reintenta
+                log(f"{k}: PR cerrado sin fusionar; vuelve a «Por hacer» con «{ETIQUETA_BLOQUEO}».")
+                hechos.append(k)
+            elif pr["state"] == "MERGED":
+                sha = pr["mergeCommit"]["oid"]
+                fetch("main", p.repo)
+                version = _salida(ejecutar, p.repo, "git", "show", f"{sha}:VERSION").strip()
+                if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+                    log(f"{k}: VERSION «{version}» no es X.Y.Z; no se toca.")
+                    continue
+                t = {"clave": k, "resumen": issue["fields"]["summary"]}
+                fusionados.append((_version_semver(version), pr["number"], t, p, version, sha, pr["url"]))
+        except Exception as e:
+            log(f"Conciliación: {k} sin completar (se reintentará): {e}")
+    # En orden de versión, para que las notas de cada release partan de la anterior.
+    for _, _, t, p, version, sha, url in sorted(fusionados, key=lambda f: f[:2]):
+        try:
+            if p.autonomia == 1 and p.publicacion != "actions" and not publica_en_actions(p.repo):
+                _release_si_falta(version, sha, p.repo, ejecutar)
+            cerrar(t, version, url)
+            log(f"{t['clave']}: PR fusionado; ticket finalizado en v{version}.")
+            hechos.append(t["clave"])
+        except Exception as e:
+            log(f"Conciliación: {t['clave']} sin completar (se reintentará): {e}")
+    return hechos
+
+
 def _reclamo_vigente(clave: str, cuenta: str, cambio: dict) -> bool:
     # La búsqueda de Jira y la consulta de GitHub no fijan el estado del ticket.
     actual = _ultimo_reclamo_del_historial(clave, cuenta)
@@ -4671,7 +4798,7 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
         t["pr_abierto"] = (url_pr, rama)
         raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\n{por_que}.\n"
                                   f"Riesgo {nivel}: {'; '.join(motivos)}\n"
-                                  "Fusiona (o cierra) el PR y mueve el ticket a mano.")
+                                  "Fusiona (o cierra) el PR: el despachador actualizará el ticket en su siguiente pasada.")
 
 
 def esperar_humano(t: dict, aviso: str) -> None:
@@ -5444,6 +5571,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     cargar_token()
     if "--simular" not in sys.argv:
         recoger_huerfanos()
+        conciliar_revisiones()
         revisar_senales()
         publicar_lecciones(ahora)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
