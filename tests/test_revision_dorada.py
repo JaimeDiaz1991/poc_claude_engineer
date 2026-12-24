@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import despachador as d  # noqa: E402
@@ -78,3 +80,14 @@ def test_anota_una_vez_los_pr_que_esperan_a_una_persona(tmp_path):
         d.revisar_discrepancias()
     lineas = (tmp_path / "discrepancias-revision.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(linea)["clave"] for linea in lineas] == ["ARQ-9"]
+
+
+def test_registra_la_discrepancia_en_el_camino_opencode(tmp_path):
+    error = d.ErrorCambiosPedidos("cambios", "rev", "opencode en eq_usd", "bot", "a" * 40)
+    with mock.patch.object(d, "LOGS", tmp_path), mock.patch.object(d, "log"), \
+            mock.patch.object(d, "fusionar_con_puerta", side_effect=error), \
+            mock.patch.object(d, "hallazgos_de_pr", side_effect=RuntimeError("sin gh")), \
+            pytest.raises(d.ErrorCambiosPedidos):
+        d.publicar_pr_opencode({"clave": "ARQ-9"}, tmp_path, "rama", "1.0.0", "url", "a" * 40)
+    registro = json.loads((tmp_path / "discrepancias-revision.jsonl").read_text(encoding="utf-8"))
+    assert registro["clave"] == "ARQ-9" and "eq_usd" in registro["hallazgos"]

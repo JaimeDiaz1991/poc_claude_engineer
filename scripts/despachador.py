@@ -4092,7 +4092,16 @@ def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str) -> str:
 
 def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: str, sha: str) -> str:
     """Fusiona tras la puerta y reutiliza el ciclo normal de publicación y cierre en Jira."""
-    sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama)
+    try:
+        sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama)
+    except ErrorCambiosPedidos as e:
+        try:
+            hallazgos = hallazgos_de_pr(e, url_pr, ruta)
+        except Exception:  # review sin texto o gh caído: la discrepancia cuenta igual
+            hallazgos = acotar(e.cuerpo)
+        # publicar_pr_abierto solo publica con APROBADO del revisor interno
+        registrar_discrepancia({"clave": t["clave"], "veredicto": "APROBADO"}, url_pr, e, hallazgos)
+        raise
     t["pr_fusionado"] = True
     try:
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
