@@ -69,6 +69,10 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 
 `MISSION.md` (alcance) y `FACTORY_RULES.md` (límites con autonomía) los leen planificador y revisor. Si el planificador responde `RECHAZADO`, comenta el motivo en el ticket, ponle `bloqueado` y para (en autónomo: resultado `bloqueado`).
 
+## Revisión de código
+
+Todo revisor (el subagente `revisor` y el check `revision-claude`) lee `docs/checklist-revision.md` y aplica al diff los puntos que le toquen; un incumplimiento bloquea.
+
 ## Documentación viva
 
 La documentación forma parte del trabajo: si un cambio la deja obsoleta, el ticket no está terminado. Detalle y excepciones: `docs/documentacion-viva.md` (léelo solo si vas a tocar documentación).

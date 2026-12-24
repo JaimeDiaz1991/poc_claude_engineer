@@ -202,6 +202,12 @@ Antes de abrir el PR, un validador independiente del motor elegido comprueba la 
 - Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
 - Límites: el aislamiento es por permisos, no un sandbox (un Bash con ruta absoluta podría leer los escenarios); en Actions `logs/` es efímero; los PRs de opencode sin presupuesto no se validan.
 
+## Revisor interno y revision-claude (ARQ-257)
+
+- **Misma lista**: los dos siguen [`checklist-revision.md`](checklist-revision.md) (unidades y monedas, tipos de motor, casos de borde). El interno la lee por `revisor.md`; `revision-claude`, porque su prompt le manda leer `CLAUDE.md`, que la enlaza. En los repos sin ese fichero el revisor interno la omite.
+- **Discrepancias**: si `revision-claude` (o una persona) pide cambios sobre el PR que el interno aprobó, el despachador lo anota en `logs/discrepancias-revision.jsonl` (ticket, PR, SHA y hallazgos) y en su log. Solo cuenta la primera petición: las correcciones posteriores no pasan por el interno. Los PR que esperan a una persona (`revision-humana`) se miran al empezar cada pasada (los 30 más recientes). En el despachador en la nube `logs/` se pierde al acabar el run. Cada anotación es candidata a un punto nuevo de la lista.
+- **Caso dorado**: `python3 scripts/revision_dorada.py` pasa al revisor el fallo de ARQ-247 (opencode apuntado como `eq_usd` con el tope de Claude) y sale con 1 si no lo marca. Gasta cuota (tope 0,25 $eq), así que se lanza a mano tras cambiar `revisor.md` o la lista; CI comprueba el montaje del caso, no el juicio del modelo. La lista nombra ese fallo, así que el caso detecta que el revisor deje de aplicarla, no que descubra fallos nuevos.
+
 ## Fallback de revisión local (ARQ-184)
 
 Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, verifica el comentario local de OpenCode más reciente asociado al SHA actual del PR, ordenado por `created_at`. Solo acepta el comentario del propietario del repositorio si contiene exactamente una línea de veredicto `Veredicto: APROBADO`; el resto del comentario puede incluir el resumen. Un autor ajeno, SHA distinto, veredicto `CAMBIOS NECESARIOS` o comentario ausente mantiene el check en rojo. El workflow descarga el verificador desde el commit base y consulta la API de GitHub: no ejecuta código del PR. El despachador publica el comentario tras abrir el PR y activa auto-merge mediante la puerta normal, que sigue esperando todos los checks requeridos.
