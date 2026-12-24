@@ -31,7 +31,8 @@ PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
-          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes")
+          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
+          "freno_gasto_perdido", "topes_fases")
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -51,6 +52,10 @@ CLAVES_CONTEXTO = ("max_skills", "max_tokens")
 ROLES = ("principal", "planificador", "constructor", "programador", "revisor")  # principal = la sesión de `claude -p`
 CLAVES_ROL = ("modelo", "esfuerzo")
 ESFUERZOS = ("low", "medium", "high", "xhigh", "max")  # los que lista `claude --help` en --effort
+
+
+FRENO_POR_DEFECTO = {"activo": False, "umbral_pct": 30, "min_tickets": 5, "dias": 7}
+TOPES_FASES_POR_DEFECTO = {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5}
 
 
 class ErrorConfig(ValueError):
@@ -86,6 +91,8 @@ class Config:
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
     nitro_horas: Optional[float] = 2
+    freno_gasto_perdido: dict = field(default_factory=lambda: dict(FRENO_POR_DEFECTO))  # ARQ-254
+    topes_fases: dict = field(default_factory=lambda: dict(TOPES_FASES_POR_DEFECTO))
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -260,6 +267,27 @@ def _enfoque(valor, donde: str) -> tuple:
     return tuple(valor)
 
 
+def _freno(valor, donde: str) -> dict:
+    datos = {**FRENO_POR_DEFECTO, **_objeto(valor, donde, tuple(FRENO_POR_DEFECTO))}
+    if not isinstance(datos["activo"], bool):
+        raise ErrorConfig(f"{donde}.activo: usa true o false, no {datos['activo']!r}")
+    for clave in ("umbral_pct", "dias"):
+        datos[clave] = _numero(datos[clave], f"{donde}.{clave}")
+    datos["min_tickets"] = _entero_positivo(datos["min_tickets"], f"{donde}.min_tickets")
+    if not 0 <= datos["umbral_pct"] <= 100 or not 0 < datos["dias"] <= 365:
+        raise ErrorConfig(f"{donde}: umbral_pct va de 0 a 100 y dias de 0 (sin incluir) a 365")
+    return datos
+
+
+def _topes_fases(valor, donde: str) -> dict:
+    datos = {**TOPES_FASES_POR_DEFECTO, **_objeto(valor, donde, tuple(TOPES_FASES_POR_DEFECTO))}
+    for clave in datos:
+        datos[clave] = _numero(datos[clave], f"{donde}.{clave}")
+        if not 0 < datos[clave] <= 100:
+            raise ErrorConfig(f"{donde}.{clave}: tiene que ser un número positivo razonable")
+    return datos
+
+
 def _leer_fichero(ruta: Optional[Path]) -> dict:
     if ruta is None:
         return {}
@@ -359,6 +387,9 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     if esquema not in ESQUEMAS_AGENTES:
         raise ErrorConfig(f"{ruta}: esquema_agentes {esquema!r} no válido (usa {', '.join(ESQUEMAS_AGENTES)})")
 
+    freno = _freno(datos.get("freno_gasto_perdido", {}), f"{ruta}: freno_gasto_perdido")
+    topes_fases = _topes_fases(datos.get("topes_fases", {}), f"{ruta}: topes_fases")
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -376,4 +407,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
-                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas)
+                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
+                  freno, topes_fases)
