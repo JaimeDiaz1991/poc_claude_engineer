@@ -5,6 +5,7 @@ import json
 import shlex
 from collections import deque
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -771,23 +772,13 @@ def test_el_aviso_de_compactacion_no_tumba_el_turno():
     assert protocolo.consume({"method": "thread/compacted", "params": {"threadId": "thread-1"}}) is None
 
 
-# Órdenes copiadas de las respuestas que logs/ARQ-*-20261224-*.log guardó como rechazadas.
-# Esos logs no conservan los eventos app-server: la salida y el envoltorio de shell se reconstruyen.
-ORDENES_RECHAZADAS = {
-    "ARQ-227": "TMPDIR=$PWD/.pytest-tmp GIT_CEILING_DIRECTORIES=$PWD/.pytest-tmp GITHUB_ACTIONS=true "
-               "RUNNER_TEMP=$PWD/.pytest-tmp python3 -m pytest -q tests/test_{causa_fallo,despachador}.py",
-    "ARQ-228": "python3 -m pytest -q tests/test_traspasos.py tests/test_despachador.py --basetemp=.pytest-local/runs",
-    "ARQ-231": "python3 -m pytest -q tests/test_riesgo.py tests/test_validador.py "
-               "-k 'not preparar_worktree_reutiliza_rama_remota and (not test_validador or not opencode)'",
-    "ARQ-238": 'GITHUB_ACTIONS=true RUNNER_TEMP="$PWD/.tmp-arq238" TMPDIR="$PWD/.tmp-arq238" '
-               "python3 -m pytest -q tests/test_traza.py",
-    "ARQ-240": 'GIT_CEILING_DIRECTORIES="$PWD" python3 -m pytest -q tests/test_traspasos.py',
-    "ARQ-242": "python3 -m pytest -q -p no:cacheprovider --basetemp=.tmp-arq242 tests/test_traza.py",
-    "ARQ-245": "python3 -m pytest -q tests/test_runtime.py -k 'not post and not endpoint and not servidor'",
-    "ARQ-246": "python3 -m pytest -q tests/{test_despachador,test_ritmo}.py",
-    "ARQ-300": "node --test examples/conversor-temperaturas/tests-js/*.test.js",
-}
-SALIDA_OK = {"pytest": "12 passed in 0.40s", "node": "ℹ tests 2\nℹ pass 2\nℹ fail 0"}
+# `tests` y motivo copiados literalmente de logs/ARQ-*.log (respuestas guardadas como rechazadas).
+# Esos logs no conservan los eventos app-server: código de salida, salida y envoltorio de shell se simulan.
+RECHAZOS = json.loads((Path(__file__).parent / "fixtures" / "codex_rechazos_arq302.json").read_text(encoding="utf-8"))
+
+
+SALIDA_OK = {"unittest": "Ran 2 tests in 0.001s\n\nOK", "node": "tests 2\npass 2\nfail 0",
+             "pytest": "12 passed in 0.40s"}
 
 
 def aprobar(tmp_path, declaradas, eventos):
@@ -796,15 +787,17 @@ def aprobar(tmp_path, declaradas, eventos):
                                     command_executions=eventos)
 
 
-def salida_de(orden):
-    return SALIDA_OK["node" if orden.startswith("node") else "pytest"]
-
-
-@pytest.mark.parametrize("ticket", ORDENES_RECHAZADAS)
-def test_real_rejected_commands_are_accepted(tmp_path, ticket):
-    orden = ORDENES_RECHAZADAS[ticket]
-    evento = evidencia(shlex.join(["/bin/zsh", "-lc", orden]), salida_de(orden))
-    assert aprobar(tmp_path, [orden], evento)["resultado"] == "ok"
+@pytest.mark.parametrize("ticket", RECHAZOS)
+def test_real_rejected_results_are_accepted(tmp_path, ticket):
+    tests = RECHAZOS[ticket]["tests"]
+    eventos = []
+    for t in (x for x in tests if x["status"] != "not_run"):
+        salida = next((v for k, v in SALIDA_OK.items() if k in t["command"]), SALIDA_OK["pytest"])
+        evento = evidencia(shlex.join(["/bin/zsh", "-lc", t["command"]]), salida)[0]
+        eventos.append({**evento, "exit_code": int(t["status"] == "failed")})
+    salida = json.dumps(completa(tests=tests))
+    assert validar_y_guardar_salida(salida, "completa", tmp_path / "r.json",
+                                    command_executions=eventos)["resultado"] == "ok"
 
 
 @pytest.mark.parametrize("ejecutada", [

@@ -1,0 +1,176 @@
+{
+ "ARQ-227": {
+  "log": "ARQ-227-20261224-014029.log",
+  "motivo": "evidencia app-server no contiene un comando de pruebas compatible",
+  "tests": [
+   {
+    "name": "Pruebas relacionadas del despachador y de la documentación",
+    "command": "TMPDIR=$PWD/.pytest-tmp GIT_CEILING_DIRECTORIES=$PWD/.pytest-tmp GITHUB_ACTIONS=true RUNNER_TEMP=$PWD/.pytest-tmp python3 -m pytest -q tests/test_{causa_fallo,despachador,ritmo,opencode_motor,revision_pr,retrospectiva,red_transitoria,traza,contrato_motores,guardarrailes,codex_despachador,horarios,config,costes,traspasos,documentacion}.py",
+    "status": "passed"
+   },
+   {
+    "name": "Suite completa a cargo de la factoría",
+    "command": "python3 -m pytest -q",
+    "status": "not_run"
+   }
+  ]
+ },
+ "ARQ-228": {
+  "log": "ARQ-228-20261224-014428.log",
+  "motivo": "falta evidencia app-server de un comando de prueba exitoso",
+  "tests": [
+   {
+    "name": "Despachador, checkpoints, rescate y motores",
+    "command": "python3 -m pytest -q tests/test_aislamiento_agente.py tests/test_traspasos.py tests/test_despachador.py tests/test_revision_pr.py tests/test_codex_despachador.py tests/test_opencode_motor.py --basetemp=.pytest-local/runs",
+    "status": "passed"
+   },
+   {
+    "name": "Guardarraíles",
+    "command": "python3 -m pytest -q tests/test_guardarrailes.py",
+    "status": "passed"
+   },
+   {
+    "name": "Validación OpenCode en temporales bajo el checkout",
+    "command": "python3 -m pytest -q tests/test_validador.py --basetemp=.pytest-local/runs",
+    "status": "failed"
+   }
+  ]
+ },
+ "ARQ-231": {
+  "log": "ARQ-231-20261224-014900.log",
+  "motivo": "evidencia app-server no contiene un comando de pruebas compatible",
+  "tests": [
+   {
+    "name": "Regresión focalizada del despachador, 382 pruebas aprobadas",
+    "command": "python3 -m pytest -q tests/test_riesgo.py tests/test_revision_pr.py tests/test_despachador.py tests/test_puerta_checks.py tests/test_revision_opencode.py tests/test_ticket_en_pr.py tests/test_validador.py -k 'not preparar_worktree_reutiliza_rama_remota and (not test_validador or not opencode)'",
+    "status": "passed"
+   },
+   {
+    "name": "Pruebas adicionales de integración con restricciones del entorno",
+    "command": "python3 -m pytest -q tests/test_riesgo.py tests/test_revision_pr.py tests/test_despachador.py tests/test_puerta_checks.py tests/test_validador.py tests/test_revision_opencode.py tests/test_ticket_en_pr.py tests/test_humo_producto.py",
+    "status": "failed"
+   },
+   {
+    "name": "Impacto documental, regeneración y revisión del diff",
+    "command": "python3 scripts/documentacion.py impacto && python3 scripts/documentacion.py generar && git diff --check",
+    "status": "passed"
+   }
+  ]
+ },
+ "ARQ-238": {
+  "log": "ARQ-238-20261224-050231.log",
+  "motivo": "evidencia app-server no contiene un comando de pruebas compatible",
+  "tests": [
+   {
+    "name": "Despachador, correcciones, integración Git, publicación, trazas y documentación",
+    "command": "GITHUB_ACTIONS=true RUNNER_TEMP=\"$PWD/.tmp-arq238\" TMPDIR=\"$PWD/.tmp-arq238\" python3 -m pytest -q tests/test_aislamiento_agente.py tests/test_correccion_despachador.py tests/test_despachador.py tests/test_revision_pr.py tests/test_traza.py tests/test_documentacion.py",
+    "status": "passed"
+   },
+   {
+    "name": "Suite completa",
+    "command": "python3 -m pytest -q",
+    "status": "not_run"
+   }
+  ]
+ },
+ "ARQ-240": {
+  "log": "ARQ-240-20261224-050651.log",
+  "motivo": "evidencia app-server no contiene un comando de pruebas compatible",
+  "tests": [
+   {
+    "name": "Resultado E2E, motores, despachador y documentación",
+    "command": "python3 -m pytest -q tests/test_causa_fallo.py tests/test_opencode_motor.py tests/test_motor_codex.py tests/test_codex_despachador.py tests/test_despachador.py tests/test_contrato_motores.py tests/test_guia_factoria.py tests/test_ajustes_talla.py tests/test_correccion_despachador.py tests/test_guardarrailes.py tests/test_ritmo.py tests/test_documentacion.py",
+    "status": "passed"
+   },
+   {
+    "name": "Traspasos con detección de repositorios aislada",
+    "command": "GIT_CEILING_DIRECTORIES=\"$PWD\" python3 -m pytest -q tests/test_traspasos.py",
+    "status": "passed"
+   }
+  ]
+ },
+ "ARQ-242": {
+  "log": "ARQ-242-20261224-051917.log",
+  "motivo": "falta evidencia app-server de un comando de prueba exitoso",
+  "tests": [
+   {
+    "name": "Pruebas afectadas de traza, despacho, publicación y documentación. 344 pruebas y 234 subpruebas superadas",
+    "command": "python3 -m pytest -q -p no:cacheprovider --basetemp=.tmp-arq242 tests/test_traza.py tests/test_despachador.py tests/test_revision_opencode.py tests/test_prioridad_opencode.py tests/test_riesgo.py tests/test_skills_flujo.py tests/test_correccion_despachador.py tests/test_ticket_en_pr.py tests/test_documentacion.py",
+    "status": "passed"
+   },
+   {
+    "name": "Suite completa a cargo de la factoría",
+    "command": "python3 -m pytest -q",
+    "status": "not_run"
+   }
+  ]
+ },
+ "ARQ-245": {
+  "log": "ARQ-245-20261224-053019.log",
+  "motivo": "evidencia app-server no contiene un comando de pruebas compatible",
+  "tests": [
+   {
+    "name": "Runtime, configuración, horarios, ritmo y Oficina sin servidor",
+    "command": "python3 -m pytest -q tests/test_runtime.py tests/test_config.py tests/test_horarios.py tests/test_ritmo.py tests/test_oficina.py -k 'not post and not endpoint and not servidor'",
+    "status": "passed"
+   },
+   {
+    "name": "Sintaxis del actualizador",
+    "command": "bash -n scripts/actualizar-runtime.sh",
+    "status": "passed"
+   },
+   {
+    "name": "Sintaxis del panel de atención",
+    "command": "node --check oficina/atencion.js",
+    "status": "passed"
+   }
+  ]
+ },
+ "ARQ-246": {
+  "log": "ARQ-246-20261224-053242.log",
+  "motivo": "evidencia app-server no contiene un comando de pruebas compatible",
+  "tests": [
+   {
+    "name": "Despachador, selección y documentación",
+    "command": "python3 -m pytest -q tests/{test_despachador,test_ritmo,test_horarios,test_definicion_listo,test_costes,test_contrato_motores,test_opencode_motor,test_enlaces,test_documentacion}.py",
+    "status": "passed"
+   },
+   {
+    "name": "Ejecución ampliada con Oficina",
+    "command": "python3 -m pytest -q tests/{test_despachador,test_ritmo,test_oficina,test_horarios,test_definicion_listo,test_costes,test_contrato_motores,test_opencode_motor,test_enlaces,test_documentacion}.py",
+    "status": "failed"
+   }
+  ]
+ },
+ "ARQ-300": {
+  "log": "ARQ-300-20261223-235331.log",
+  "motivo": "falta evidencia app-server de un comando de prueba exitoso",
+  "tests": [
+   {
+    "name": "Python desde examples/conversor-temperaturas",
+    "command": "python3 -m unittest discover -s tests",
+    "status": "passed"
+   },
+   {
+    "name": "JavaScript desde examples/conversor-temperaturas",
+    "command": "node --test tests-js/temperatura.test.js",
+    "status": "passed"
+   },
+   {
+    "name": "Pytest del ejemplo desde la raíz",
+    "command": "python3 -m pytest -q examples/conversor-temperaturas",
+    "status": "passed"
+   },
+   {
+    "name": "JavaScript del ejemplo desde la raíz, incluido el sello",
+    "command": "node --test examples/conversor-temperaturas/tests-js/*.test.js",
+    "status": "passed"
+   },
+   {
+    "name": "Escaneo web sin ejecutable disponible",
+    "command": "legacy-scan .",
+    "status": "not_run"
+   }
+  ]
+ }
+}
