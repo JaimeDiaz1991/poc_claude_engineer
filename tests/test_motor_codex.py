@@ -11,14 +11,21 @@ import motor_codex
 from poc import arq191_codex_guard as guard_codex
 from motor_codex import (
     CARPETA_TEMPORAL, CodexAppServerAdapter, GuardError, carpeta_temporal, output_schema_for,
-    validar_y_guardar_salida,
+    validar_y_guardar_salida, web_search_para,
 )
+from poc.arq191_codex_guard import codex_command, preparar_codex_home
 from poc.arq191_codex_probe import AppServerProbe
 
 
 def usage(*, output=0, input_=100):
     return {"inputTokens": input_, "cachedInputTokens": 0, "cacheWriteInputTokens": 0,
             "outputTokens": output, "reasoningOutputTokens": 0, "totalTokens": input_ + output}
+
+
+def perfil_efectivo(web_search="disabled"):
+    return {"model_context_window": 128_000, "web_search": web_search, "agents": {"enabled": False},
+            "features": {"multi_agent": False, "multi_agent_v2": False, "goals": False},
+            "tool_output_token_limit": 6_000, "model_auto_compact_token_limit": 80_000}
 
 
 class FakeStdout:
@@ -45,7 +52,7 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id, "result": {}})
         elif method == "config/read":
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
-                                      "result": {"config": {"model_context_window": 128_000}}})
+                                      "result": {"config": {**perfil_efectivo(), **self.process.config}}})
         elif method == "thread/start":
             params = request["params"]
             roots = params.get("runtimeWorkspaceRoots", [])
@@ -171,6 +178,7 @@ class FakeStdin:
 class FakeProcess:
     def __init__(self, mode="completed"):
         self.mode = mode
+        self.config = {}
         self.stdout = FakeStdout()
         self.stdin = FakeStdin(self)
         self.stderr = object()
@@ -492,7 +500,7 @@ def test_rejected_answer_is_returned_for_the_log(tmp_path):
 def test_temporary_folder_lives_in_the_worktree_and_is_removed(tmp_path, monkeypatch):
     vistos = []
 
-    def arrancar(env):
+    def arrancar(env, web_search):
         carpeta = tmp_path / CARPETA_TEMPORAL
         vistos.append((env["TMPDIR"], (carpeta / ".gitignore").read_text(encoding="utf-8")))
         raise OSError("sin proceso")
@@ -666,3 +674,89 @@ def test_adaptador_distingue_transporte_de_autenticacion(tmp_path, modo, error):
     assert resultado.estado == "error"
     assert resultado.salida.get("api_error") == error
     assert not ruta.exists()
+
+
+def _ejecutar_con_config(tmp_path, config, etiquetas=()):
+    procesos, avisos = [], []
+
+    def start():
+        proceso = FakeProcess("completed")
+        proceso.config = config
+        procesos.append(proceso)
+        return proceso
+
+    motor = CodexAppServerAdapter(process_factory=start, binary_exists=lambda: True, cwd=tmp_path)
+    resultado = motor.ejecutar(
+        roles=("programador",), prompt="haz algo", presupuesto_usd=0.30,
+        contexto={"rol": "programador", "cwd": str(tmp_path), "resultado": tmp_path / "r.json",
+                  "ticket": {"etiquetas": list(etiquetas)}, "avisar": avisos.append})
+    return resultado, [r.get("method") for r in procesos[0].requests], avisos
+
+
+@pytest.mark.parametrize("config", [
+    {"web_search": "live"},
+    {"web_search": "cached"},
+    {"web_search": None},
+    {"agents": {"enabled": True}},
+    {"agents": None},
+    {"features": {"multi_agent": True, "multi_agent_v2": False, "goals": False}},
+    {"features": {"multi_agent": False, "multi_agent_v2": True, "goals": False}},
+    {"features": {"multi_agent": False, "multi_agent_v2": False, "goals": True}},
+    {"features": {"multi_agent": False, "goals": False}},
+])
+def test_sin_el_perfil_de_seguridad_no_se_inicia_el_turno(tmp_path, config):
+    resultado, metodos, _ = _ejecutar_con_config(tmp_path, config)
+
+    assert "perfil de seguridad" in resultado.error
+    assert "turn/start" not in metodos and "thread/start" not in metodos
+
+
+@pytest.mark.parametrize("clave", ["tool_output_token_limit", "model_auto_compact_token_limit"])
+def test_ajuste_de_ahorro_no_aplicado_avisa_y_sigue(tmp_path, clave):
+    _, metodos, avisos = _ejecutar_con_config(tmp_path, {clave: None})
+
+    assert "turn/start" in metodos
+    assert len(avisos) == 1 and clave in avisos[0]
+
+
+def test_la_etiqueta_web_permite_solo_el_modo_cached(tmp_path):
+    _, metodos, avisos = _ejecutar_con_config(tmp_path, {"web_search": "cached"}, ["web"])
+    assert "turn/start" in metodos and not avisos
+
+    resultado, metodos, _ = _ejecutar_con_config(tmp_path, {"web_search": "live"}, ["web"])
+    assert "perfil de seguridad" in resultado.error and "turn/start" not in metodos
+
+
+def test_web_search_para_solo_mira_la_etiqueta_web():
+    assert web_search_para({"ticket": {"etiquetas": ["web"]}}) == "cached"
+    assert web_search_para({"ticket": {"etiquetas": ["webhook"]}}) == "disabled"
+    assert web_search_para({}) == "disabled"
+
+
+def test_el_arranque_apaga_subagentes_objetivos_y_busqueda():
+    orden = codex_command()
+
+    apagadas = {orden[i + 1] for i, parte in enumerate(orden) if parte == "--disable"}
+    assert {"multi_agent", "multi_agent_v2", "goals"} <= apagadas
+    assert "agents.enabled=false" in orden and 'web_search="disabled"' in orden
+    assert 'web_search="cached"' in codex_command(web_search="cached")
+    with pytest.raises(GuardError):
+        codex_command(web_search="live")
+
+
+def test_el_ahorro_va_en_el_codex_home_temporal_sin_tocar_el_personal(tmp_path):
+    origen = tmp_path / "personal"
+    origen.mkdir()
+    (origen / "config.toml").write_text('web_search = "live"\n', encoding="utf-8")
+
+    casa = preparar_codex_home(tmp_path / "limpio", origen)
+
+    assert (casa / "config.toml").read_text(encoding="utf-8").splitlines() == [
+        "tool_output_token_limit = 6000", "model_auto_compact_token_limit = 80000"]
+    assert (origen / "config.toml").read_text(encoding="utf-8") == 'web_search = "live"\n'
+
+
+def test_el_aviso_de_compactacion_no_tumba_el_turno():
+    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(), "thread-1", "turn-1")
+
+    assert protocolo.consume({"method": "thread/compacted", "params": {"threadId": "thread-1"}}) is None

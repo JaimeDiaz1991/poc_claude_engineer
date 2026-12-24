@@ -3517,7 +3517,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                 "log_agente": log_agente, "resultado": resultado, "fase": fase,
                 "vuelta": vuelta, "origen": origen}
     if motor == "codex":
-        contexto.update({"rol": "programador", "cwd": str(ruta)})
+        contexto.update({"rol": "programador", "cwd": str(ruta), "avisar": log})
     normalizado = adaptador.ejecutar(
         roles=contrato.roles, prompt=prompt, presupuesto_usd=tope,
         contexto=contexto,

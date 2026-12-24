@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -22,14 +23,14 @@ try:  # módulo importado como scripts.motor_codex
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from .poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        start_local_app_server,
+        WEB_SEARCH_CON_ETIQUETA, WEB_SEARCH_POR_DEFECTO, start_local_app_server,
     )
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
     from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        start_local_app_server,
+        WEB_SEARCH_CON_ETIQUETA, WEB_SEARCH_POR_DEFECTO, start_local_app_server,
     )
     from poc.arq191_codex_probe import AppServerProbe
 
@@ -291,11 +292,19 @@ CARPETA_TEMPORAL = ".tmp-codex"
 ERROR_CODEX_EN_REPO = "el repo tiene una carpeta .codex; Codex no se lanza"
 
 
-def _start_sanitized_app_server(tmpdir: Path | None = None) -> Any:
+def web_search_para(contexto: Mapping[str, object]) -> str:
+    """Solo la etiqueta `web` del ticket abre la búsqueda, y solo en caché (ARQ-308)."""
+    ticket = contexto.get("ticket")
+    etiquetas = ticket.get("etiquetas") if isinstance(ticket, Mapping) else None
+    return WEB_SEARCH_CON_ETIQUETA if "web" in (etiquetas or ()) else WEB_SEARCH_POR_DEFECTO
+
+
+def _start_sanitized_app_server(tmpdir: Path | None = None,
+                                web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
     entorno = codex_child_environment()
     if tmpdir is not None:
         entorno.update({"TMPDIR": str(tmpdir), "TMP": str(tmpdir), "TEMP": str(tmpdir)})
-    return start_local_app_server(env=entorno)
+    return start_local_app_server(env=entorno, web_search=web_search)
 
 
 def _borrar_temporal(ruta: Path) -> None:
@@ -345,8 +354,10 @@ class CodexAppServerAdapter(AdaptadorMotor):
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
         self._cwd = Path(cwd or Path.cwd()).resolve()
 
-    def _arrancar(self, tmpdir: Path | None = None) -> Any:
-        return self._process_factory() if self._process_factory else _start_sanitized_app_server(tmpdir)
+    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+        if self._process_factory:
+            return self._process_factory()
+        return _start_sanitized_app_server(tmpdir, web_search)
 
     def diagnosticar(self) -> DiagnosticoMotor:
         """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno."""
@@ -360,7 +371,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             probe = self._probe_factory(proceso)
             policy = sandbox_policy_for(self._cwd)
             probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy)
-            return DiagnosticoMotor(True, f"app-server listo; model_context_window={CONTEXT_WINDOW}")
+            avisos = "".join(f"; {aviso}" for aviso in probe.avisos)
+            return DiagnosticoMotor(True, f"app-server listo; model_context_window={CONTEXT_WINDOW}{avisos}")
         except Exception as exc:  # el diagnóstico informa; nunca inicia turn/start
             return DiagnosticoMotor(False, f"Codex app-server no disponible: {exc}")
         finally:
@@ -431,9 +443,13 @@ class CodexAppServerAdapter(AdaptadorMotor):
         probe = None
         respuesta_cruda = ""
         try:
-            proceso = self._arrancar(tmpdir)
+            web_search = web_search_para(contexto)
+            proceso = self._arrancar(tmpdir, web_search)
             probe = self._probe_factory(proceso)
-            thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy)
+            thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search)
+            avisar = contexto.get("avisar")
+            for aviso in probe.avisos:
+                avisar(aviso) if callable(avisar) else print(aviso, file=sys.stderr)
             fase = str(contexto.get("fase") or "completa")
             ruta_resultado = contexto.get("resultado")
             if ruta_resultado is None:
