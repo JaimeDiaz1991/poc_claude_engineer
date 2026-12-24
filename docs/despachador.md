@@ -76,6 +76,8 @@ El botón «Motor» de la oficina elige entre Claude (por defecto), opencode con
 | Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |
 | 5 h y semana | Presupuestos en $eq (y su reserva); solo frenan si no hay cuota real fresca que los sustituya | ver perfil |
 
+**Tope diario de tickets (ARQ-241)**: además de los frenos de ritmo, `tope_diario` limita cuántos tickets distintos se empiezan cada día, en total y por proyecto. Cuenta toda clave con una ejecución de Claude registrada hoy, **también las propuestas de spec (refinados)**, que gastan un cupo igual que un ticket implementado; lo hecho con opencode no cuenta y reintentar una clave de hoy no gasta otro. Con un tope agotado, «Freno actual» (`--estado` y la Oficina) dice cuál es, cuántos tickets van y que se libera a las 00:00; el de un proyecto solo frena a ese proyecto. Con Nitro o motor opencode no se aplica.
+
 Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Un ticket ya procesado no se repite en la misma pasada (la búsqueda de Jira tarda en ver `bloqueado`), salvo tras refinar su spec. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log). Con `DESPACHADOR_MOTOR=opencode` no se miran presupuesto, cuota real ni pausa por límite de uso de Claude, pero el corte por fallos sí corta (ARQ-181).
 
 | Perfil | Día | 5 h | Semana | Reinicio |

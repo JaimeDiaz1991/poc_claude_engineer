@@ -817,7 +817,29 @@ def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto
             f"semana {gastado(registros, v['semana']):.2f}/{semana:.2f} $eq")
 
 
-def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
+def frenos_tope_diario(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> list[str]:
+    """ARQ-241: topes diarios de tickets agotados, contados como en `aplicar_topes_diarios`."""
+    iniciados = tickets_iniciados_hoy([r for r in registros if r.get("motor") != "opencode"], ahora)
+    topes = [("total", len(iniciados), p.tope_diario_total)]
+    topes += [(f"de {proyecto}", sum(proyecto_de_clave(c) == proyecto for c in iniciados), limite)
+              for proyecto, limite in sorted(p.tope_diario_por_proyecto.items())]
+    liberacion = texto_momento(dt.datetime.combine(ahora.date() + dt.timedelta(days=1), dt.time()), ahora)
+    return [f"tope diario de tickets {nombre} ({n} de {limite})" + (f"; se libera {liberacion}" if limite > 0 else "")
+            for nombre, n, limite in topes if limite is not None and n >= limite]
+
+
+def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto, con_topes: bool = True) -> str:
+    """Freno de ritmo que manda ahora más los topes diarios de tickets agotados (ARQ-241).
+    `con_topes=False` cuando no se aplican (Nitro u opencode)."""
+    ritmo = _freno_ritmo(registros, ahora, p)
+    topes = frenos_tope_diario(registros, ahora, p) if con_topes else []
+    if not topes:
+        return ritmo
+    previos = [] if ritmo.startswith("ninguno") else [ritmo]
+    return " | ".join(previos + topes)
+
+
+def _freno_ritmo(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
     """ARQ-165: qué freno manda ahora (con cifras), en el orden en que los aplica `cabe`."""
     freno = freno_cuota(p, ahora)
     if freno:
@@ -5256,7 +5278,8 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         sesion = "activada, hay una sesión abierta" if sesion_abierta() else "activada, sin sesión abierta"
     return "\n".join((
         estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
-        "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p),
+        "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p,
+                                        con_topes=not nitro_activo() and motor_efectivo(os.environ) != "opencode"),
         f"Reserva: {reserva}",
         f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),

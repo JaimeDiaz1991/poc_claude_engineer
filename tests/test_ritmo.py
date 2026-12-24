@@ -451,6 +451,30 @@ class TestDescansoFallo(unittest.TestCase):
 
 
 class TestTopesYPesosDiarios(unittest.TestCase):
+    AHORA = T(2026, 12, 19, 8, 6)
+
+    def test_freno_tope_total_agotado(self):
+        registros = [reg(T(2026, 12, 19, 1), 0.1, "ARQ-1"),
+                     {**reg(T(2026, 12, 19, 2), 0.1, "BOLO-2"), "fase": "refinado"}]
+        p = d.Presupuesto(tope_diario_total=2)
+        self.assertEqual(d.freno_actual(registros, self.AHORA, p),
+                         "tope diario de tickets total (2 de 2); se libera mañana a las 00:00")
+        self.assertEqual(d.freno_actual(registros[:1], self.AHORA, p), "ninguno")
+        self.assertEqual(d.freno_actual(registros, self.AHORA, p, con_topes=False), "ninguno")
+
+    def test_freno_tope_por_proyecto_agotado(self):
+        registros = [reg(T(2026, 12, 19, 1), 0.1, "ARQ-1"),
+                     {**reg(T(2026, 12, 19, 2), 0.0, "BOLO-2"), "motor": "opencode"}]
+        p = d.Presupuesto(tope_diario_total=12, tope_diario_por_proyecto={"ARQ": 1, "BOLO": 1})
+        self.assertEqual(d.freno_actual(registros, self.AHORA, p),
+                         "tope diario de tickets de ARQ (1 de 1); se libera mañana a las 00:00")
+
+    def test_freno_tope_se_suma_a_otro_freno(self):
+        p = d.Presupuesto(tope_diario_total=1, cuota_sesion_pct=99)
+        texto = d.freno_actual([reg(T(2026, 12, 19, 1), 0.1)], self.AHORA, p)
+        self.assertIn("cuota real", texto)
+        self.assertIn(" | tope diario de tickets total (1 de 1)", texto)
+
     def test_cuenta_claves_unicas_hoy_y_permite_reintentar_la_misma(self):
         ahora = T(2026, 12, 18, 12)
         registros = [reg(T(2026, 12, 18, 8), 0.2, "ARQ-1"),
