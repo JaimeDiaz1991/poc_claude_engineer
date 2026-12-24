@@ -145,3 +145,22 @@ def test_oficina_auto_y_veto(tmp_path):
     assert not veto.exists()
     (tmp_path / "motor-trabajando").write_text("opencode")
     assert oficina.leer_motor_trabajando(tmp_path / "motor-trabajando") == "opencode"
+
+
+def test_main_auto_sin_motor_no_reclama_y_lo_dice(monkeypatch):
+    marcas = []
+    for nombre in ("cargar_token", "recoger_huerfanos", "revisar_senales", "publicar_lecciones", "proponer_tallas"):
+        monkeypatch.setattr(d, nombre, lambda *a: None)
+    monkeypatch.setattr(d, "MOTOR", d.LOGS / "motor")
+    monkeypatch.setattr(d, "cargar_config", lambda: SimpleNamespace(aceptar_talla_auto=False))
+    monkeypatch.setattr(d, "presupuesto_de_config", lambda c: d.Presupuesto())
+    monkeypatch.setattr(d, "con_ventanas_reales", lambda p, a: p)
+    monkeypatch.setattr(d, "con_ajustes_manuales", lambda p, a: p)
+    monkeypatch.setattr(d, "leer_consumo", lambda r: [])
+    monkeypatch.setattr(d, "motivo_de_pausa", lambda *a, **k: "")
+    monkeypatch.setattr(d, "elegir_auto", lambda *a: (None, "", "claude: vetado a mano; opencode: x", True))
+    monkeypatch.setattr(d, "procesar_ticket", lambda *a: pytest.fail("no debe reclamar"))
+    monkeypatch.setattr(d, "_marca", lambda *a: marcas.append(a))
+    monkeypatch.setattr(d.sys, "argv", ["despachador.py"])
+    assert d.main(lambda: AHORA) == 0
+    assert marcas[-1] == ("espera", "claude: vetado a mano; opencode: x")
