@@ -1199,13 +1199,13 @@ class TestProyectos(unittest.TestCase):
         self.assertEqual(d.proyecto_de("ARQ-12").repo, repo_arq)
         huella_bolo = hashlib.sha256(os.fsencode(str((RAIZ.parent / "bolometro").resolve()))).hexdigest()[:12]
         huella_arq = hashlib.sha256(os.fsencode(str(repo_arq.resolve()))).hexdigest()[:12]
-        with mock.patch.object(d, "id_arranque", return_value="boot-id"), \
-                mock.patch.dict(d.os.environ, {"GITHUB_ACTIONS": "", "RUNNER_TEMP": ""}):
+        with mock.patch.dict(d.os.environ, {"GITHUB_ACTIONS": "", "RUNNER_TEMP": "", "DESPACHADOR_WORKTREES": ""}):
             bolo = d.proyecto_de("BOLO-3")
             self.assertEqual(bolo.repo, RAIZ.parent / "bolometro")
-            self.assertEqual(bolo.worktrees, Path(f"/tmp/agentes-lab-worktrees/bolometro-{huella_bolo}/boot-id").resolve())
+            base = Path.home().resolve() / ".agentes-lab-worktrees"
+            self.assertEqual(bolo.worktrees, base / f"bolometro-{huella_bolo}" / "local")
             self.assertEqual(d.proyecto_de("ARQ-1").worktrees,
-                             (Path("/tmp/agentes-lab-worktrees") / f"{repo_arq.name.lower()}-{huella_arq}" / "boot-id").resolve())
+                             base / f"{repo_arq.name.lower()}-{huella_arq}" / "local")
         self.assertIn("bolometro", bolo.web)
 
     def test_proyecto_desconocido_lanza_error(self):
@@ -1223,7 +1223,6 @@ class TestProyectos(unittest.TestCase):
             env = {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": tmp,
                    "DESPACHADOR_WORKTREES": str(Path(tmp) / "worktrees")}
             with mock.patch.dict(d.PROYECTOS, {"BOLO": falso}), mock.patch.dict(d.os.environ, env), \
-                    mock.patch.object(d, "id_arranque", side_effect=AssertionError("Actions no usa boot id")), \
                     mock.patch.object(d, "sh", lambda *a, **kw: llamadas.append((a, kw.get("cwd"))) or ""):
                 ruta, rama = d.preparar_worktree({"clave": "BOLO-3", "resumen": "Más conciertos"})
             huella = hashlib.sha256(os.fsencode(str(falso.repo.resolve()))).hexdigest()[:12]
@@ -1291,40 +1290,9 @@ class TestFiltroProyectos(unittest.TestCase):
 
 
 class TestRutasPorEntorno(unittest.TestCase):
-    def test_id_arranque_de_macos_es_el_uuid_estable_del_kernel(self):
-        uuid = "d8acd69d-4865-4eef-aaf9-eb8503ea08f5"
-        d.id_arranque.cache_clear()
-        resultado = subprocess.CompletedProcess(["sysctl"], 0, stdout=uuid.upper())
-        with mock.patch.object(d.subprocess, "run", return_value=resultado) as run:
-            self.assertEqual(d.id_arranque("darwin"), uuid)
-            self.assertEqual(d.id_arranque("darwin"), uuid)
-        run.assert_called_once_with(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True,
-                                    text=True, timeout=5)
-        d.id_arranque.cache_clear()
-
-    def test_id_arranque_falla_cerrado_si_sysctl_falla(self):
-        d.id_arranque.cache_clear()
-        resultado = subprocess.CompletedProcess(["sysctl"], 1, stdout="", stderr="denegado")
-        with mock.patch.object(d.subprocess, "run", return_value=resultado), \
-                self.assertRaisesRegex(RuntimeError, "kern.bootsessionuuid"):
-            d.id_arranque("darwin")
-        d.id_arranque.cache_clear()
-
     def test_logs_por_defecto_y_por_entorno(self):
         self.assertEqual(d.ruta_logs({}), d.RAIZ_DESPACHADOR / "logs")
         self.assertEqual(d.ruta_logs({"DESPACHADOR_LOGS": "/tmp/l"}), Path("/tmp/l"))
-
-    def test_worktrees_por_defecto_y_por_entorno(self):
-        p = d.TODOS_LOS_PROYECTOS["ARQ"]
-        huella = hashlib.sha256(os.fsencode(str(p.repo.resolve()))).hexdigest()[:12]
-        repo_ruta = f"{p.repo.name.lower()}-{huella}"
-        with mock.patch.object(d, "id_arranque", return_value="boot-id"):
-            self.assertEqual(d.ruta_worktrees(p, {}),
-                             (Path("/tmp/agentes-lab-worktrees") / repo_ruta / "boot-id").resolve())
-            self.assertEqual(d.ruta_worktrees(p, {"DESPACHADOR_WORKTREES": "/tmp/w"}),
-                             (Path("/tmp/w") / repo_ruta / "boot-id").resolve())
-        self.assertEqual(d.ruta_worktrees(p, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": "/tmp/runner"}),
-                         (Path("/tmp/runner/worktrees") / repo_ruta / "runner").resolve())
 
     def test_repos_con_mismo_nombre_no_comparten_worktrees(self):
         primero = d.Proyecto("ARQ", Path("/tmp/checkout-a/repo"), "https://x")
@@ -1349,35 +1317,6 @@ class TestRutasPorEntorno(unittest.TestCase):
         with mock.patch.dict(d.os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": "/tmp/run",
                                             "DESPACHADOR_WORKTREES": "/tmp/run/w"}):
             self.assertEqual(p.worktrees, Path(f"/tmp/run/w/repo-{huella}/runner").resolve())
-
-    def test_limpia_solo_raices_registradas_de_arranques_anteriores(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp) / "repo"
-            repo.mkdir()
-            proyecto = d.Proyecto("ARQ", repo, "https://x")
-            huella = hashlib.sha256(os.fsencode(str(repo.resolve()))).hexdigest()[:12]
-            base = Path(tmp) / "agentes-lab-worktrees" / f"repo-{huella}"
-            raiz_actual = base / "boot-actual"
-            anterior = base / "boot-anterior"
-            no_gestionado = base / "datos-ajenos"
-            base.parent.mkdir(mode=0o700, parents=True)
-            base.mkdir(mode=0o700)
-            anterior.mkdir(parents=True)
-            (anterior / d.MARCA_RAIZ_WORKTREES).write_text(json.dumps({
-                "owner": "agentes-lab", "repo": str(repo.resolve()), "boot_id": "boot-anterior"}))
-            (anterior / "cambios-sin-commit").write_text("efímero")
-            no_gestionado.mkdir()
-            (no_gestionado / "conservar").write_text("dato ajeno")
-            with mock.patch.object(d, "ruta_worktrees", return_value=raiz_actual), \
-                    mock.patch.object(d, "sh") as sh:
-                d._RAICES_WORKTREES_INICIADAS.clear()
-                self.assertEqual(d.preparar_raiz_worktrees(proyecto), raiz_actual)
-            self.assertFalse(anterior.exists())
-            self.assertTrue((no_gestionado / "conservar").exists())
-            self.assertEqual(d._marca_raiz_worktrees(raiz_actual, repo), {
-                "owner": "agentes-lab", "repo": str(repo.resolve()), "boot_id": "boot-actual"})
-            sh.assert_called_once_with("git", "worktree", "prune", cwd=repo, timeout=60)
-            d._RAICES_WORKTREES_INICIADAS.clear()
 
     def test_repara_permisos_de_raiz_worktrees_del_usuario(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1415,43 +1354,66 @@ class TestRutasPorEntorno(unittest.TestCase):
 
             self.assertEqual(destino.stat().st_mode & 0o777, 0o755)
 
-    def test_poda_referencias_huerfanas_y_conserva_ramas_y_commits(self):
+    def test_reanuda_tras_cambio_de_arranque_y_purga_solo_abandonados(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp) / "repo"
+            hogar = Path(tmp).resolve()
+            repo = hogar / "repo"
             repo.mkdir()
+            logs = hogar / "logs"
+            proyecto = d.Proyecto("ARQ", repo, "https://x")
+            ticket = {"clave": "ARQ-244", "resumen": "Persistencia"}
+            rama = "ARQ-244-persistencia"
+            run = subprocess.run
+
             def git(*args):
-                return subprocess.run(["git", "-C", str(repo), *args], check=True,
-                                      capture_output=True, text=True).stdout.strip()
+                return run(["git", "-C", str(repo), *args], check=True,
+                           capture_output=True, text=True).stdout.strip()
 
             git("init", "-q")
-            git("config", "user.name", "test")
-            git("config", "user.email", "test@example.com")
-            (repo / "base.txt").write_text("base\n")
-            git("add", "base.txt")
-            git("commit", "-qm", "base")
-            base = Path(tmp) / "worktrees" / "repo"
-            anterior = base / "boot-anterior"
-            base.parent.mkdir(mode=0o700, parents=True)
-            base.mkdir(mode=0o700)
-            git("worktree", "add", "-qb", "ticket-arq-217", str(anterior), "HEAD")
-            (anterior / "avance.txt").write_text("commit conservado\n")
-            subprocess.run(["git", "-C", str(anterior), "add", "avance.txt"], check=True)
-            subprocess.run(["git", "-C", str(anterior), "-c", "user.name=test", "-c",
-                            "user.email=test@example.com", "commit", "-qm", "avance"], check=True)
-            sha = git("rev-parse", "ticket-arq-217")
-            (anterior / d.MARCA_RAIZ_WORKTREES).write_text(json.dumps({
-                "owner": "agentes-lab", "repo": str(repo.resolve()), "boot_id": "boot-anterior"}))
-            actual = base / "boot-actual"
-            proyecto = d.Proyecto("ARQ", repo, "https://x")
-            with mock.patch.object(d, "ruta_worktrees", return_value=actual):
+            git("-c", "user.name=test", "-c", "user.email=test@example.com",
+                "commit", "--allow-empty", "-qm", "base")
+            boot_id = "11111111-1111-1111-1111-111111111111"
+
+            def sistema(args, **kwargs):
+                if args[:2] == ["sysctl", "-n"]:
+                    return subprocess.CompletedProcess(args, 0, boot_id + "\n", "")
+                return run(args, **kwargs)
+
+            env = {"RUNNER_TEMP": "", "DESPACHADOR_WORKTREES": ""}
+            with mock.patch.object(Path, "home", return_value=hogar), \
+                    mock.patch.dict(os.environ, env), mock.patch.object(d.sys, "platform", "darwin"), \
+                    mock.patch.object(d, "LOGS", logs), mock.patch.object(d, "proyecto_de", return_value=proyecto), \
+                    mock.patch.object(d.subprocess, "run", side_effect=sistema), \
+                    mock.patch.object(d, "_RAICES_WORKTREES_INICIADAS", set()):
+                raiz = d.preparar_raiz_worktrees(proyecto)
+                pendiente, abandonado, sucio = (raiz / clave for clave in ("ARQ-244", "ARQ-245", "ARQ-246"))
+                git("worktree", "add", "-qb", rama, str(pendiente))
+                git("worktree", "add", "-qb", "abandonado", str(abandonado))
+                git("worktree", "add", "-qb", "sucio", str(sucio))
+                for ruta in (pendiente, sucio):
+                    (ruta / "avance.txt").write_text("sin commit")
+                estado = logs / "ejecuciones" / ticket["clave"] / "ejecucion"
+                estado.mkdir(parents=True)
+                (estado.parent / "incompleta.json").write_text(json.dumps({"execution_id": estado.name}))
+                (estado / "estado.json").write_text(json.dumps({
+                    "ticket": ticket["clave"], "worktree": str(pendiente), "branch": rama}))
+                antiguo = d.time.time() - 31 * 86400
+                for ruta in (pendiente, abandonado, sucio):
+                    os.utime(ruta, (antiguo, antiguo))
+
+                boot_id = "22222222-2222-2222-2222-222222222222"
                 d._RAICES_WORKTREES_INICIADAS.clear()
-                d.preparar_raiz_worktrees(proyecto)
-            lista = git("worktree", "list", "--porcelain")
-            self.assertFalse(anterior.exists())
-            self.assertNotIn(str(anterior), lista)
-            self.assertEqual(git("rev-parse", "ticket-arq-217"), sha)
-            git("cat-file", "-e", f"{sha}^{{commit}}")
-            d._RAICES_WORKTREES_INICIADAS.clear()
+                self.assertEqual(d.preparar_worktree(ticket), (pendiente, rama))
+                self.assertEqual((pendiente / "avance.txt").read_text(), "sin commit")
+                self.assertFalse(abandonado.exists())
+                self.assertNotIn(str(abandonado), git("worktree", "list", "--porcelain"))
+                git("rev-parse", "abandonado")
+                self.assertTrue((sucio / "avance.txt").exists())
+                self.assertEqual(raiz.stat().st_mode & 0o777, 0o700)
+
+                (estado.parent / "incompleta.json").unlink()
+                d.limpiar(ticket, pendiente, rama)
+                self.assertFalse(pendiente.exists())
 
     def test_no_reutiliza_raiz_actual_con_datos_ajenos(self):
         with tempfile.TemporaryDirectory() as tmp:

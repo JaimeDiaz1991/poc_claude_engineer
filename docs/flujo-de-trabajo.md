@@ -9,7 +9,7 @@ El porqué de estas decisiones, con sus fuentes: [buenas prácticas agénticas](
 ```mermaid
 flowchart LR
     J[Jira<br/>proyecto ARQ] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
-    D -->|crea| W[Worktree temporal<br/>/tmp/agentes-lab-worktrees/repo-huella/arranque/ARQ-N]
+    D -->|crea| W[Worktree local<br/>~/.agentes-lab-worktrees/repo-huella/local/ARQ-N]
     D -->|lanza| M[Motor de IA<br/>claude, opencode o codex]
     M -->|commits en la rama| W
     D -->|push + PR| G[GitHub]
