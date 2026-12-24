@@ -209,3 +209,19 @@ Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, veri
 ## Retrospectiva de fallos (ARQ-98)
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
+
+## Estado por ticket (ARQ-156)
+
+`logs/<CLAVE>.estado.json` (respeta `DESPACHADOR_LOGS`) refleja la última fase de cada ticket; se conserva al terminar. Ver `docs/adr/ADR-156-estado-por-ticket.md`.
+
+| Campo | Contenido |
+|---|---|
+| `fase` | `agente`, `verificacion`, `pr`, `ci`, `revision`, `fusion`, `publicacion`, `hecho` o `bloqueado` |
+| `desde` | inicio de la fase (ISO 8601 con zona) |
+| `detalle` | qué se hace o se espera |
+| `pr` | URL del PR o `null` |
+| `vuelta` | 0 en la primera ejecución; 1 o 2 en las correcciones |
+| `timeout` | hora límite de la fase (ISO 8601) o `null` |
+| `motivo` | razón del bloqueo o de la corrección, o `null`; sin secretos, máximo 300 caracteres |
+
+Un ticket que espera revisión humana, se pausa por límite de uso o vuelve a la cola por la red figura como `bloqueado` con su motivo. Un fallo al escribir el fichero solo se anota en el log.
