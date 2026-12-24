@@ -16,6 +16,18 @@ En Codex, la salida completa debe incluir pruebas con estado y el comando declar
 | opencode | Implementado | Modelo local de Ollama; tallas XS y S; no toma tickets de prioridad máxima |
 | Codex | Experimental | *App-server*, sin red y con escritura limitada al worktree; tope de 0,30 $ aunque la talla permita más |
 
+## Actualizaciones de la CLI de Codex
+
+La factoría tolera lo nuevo que no afecta al gasto ni a la seguridad:
+
+- Una notificación desconocida (sin `id`) se ignora y su nombre se anota en el log una vez por ejecución.
+- Un contador de tokens nuevo se acepta si es un entero no negativo y los conocidos siguen cuadrando (total = entrada + salida).
+- Siguen fallando cerrado: las peticiones del servidor (con `id`) no reconocidas, el uso mal formado o descuadrado, los avisos de un hilo o turno ajeno y un sandbox no aplicado.
+
+Antes de cada ejecución (y en el *preflight*) se lee `codex --version`, sin iniciar un turno. La versión queda en el consumo (`version_cli`) y en el mensaje de error. El rango probado está solo en `VERSIONES_PROBADAS` ([`arq191_codex_guard.py`](../../scripts/poc/arq191_codex_guard.py)); fuera de él se avisa en el log una vez por proceso, sin parar.
+
+Si una actualización **renombra** el aviso de consumo, no hay interrupción por presupuesto durante el turno y este falla al terminar por no tener uso verificable.
+
 ## Cómo se elige
 
 No hay un enrutador que puntúe modelos. La elección es explícita y en este orden:

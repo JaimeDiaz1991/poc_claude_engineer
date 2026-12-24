@@ -3550,6 +3550,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         "limite": limite, "subagentes": subagentes,
         "tope": tope, "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     }
+    if motor == "codex":
+        registro["version_cli"] = metadatos.get("version_cli")
     if registro["motor"] == "claude":
         registro.update({
             "turnos": salida_json.get("num_turns"), "modelo": modelo,

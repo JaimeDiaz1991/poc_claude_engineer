@@ -194,7 +194,7 @@ def adapter(tmp_path, mode="completed", *, binary=True):
         procesos.append(proceso)
         return proceso
 
-    return CodexAppServerAdapter(process_factory=start, binary_exists=lambda: binary,
+    return CodexAppServerAdapter(process_factory=start, binary_exists=lambda: binary, version_reader=lambda: "0.179.0",
                                  cwd=tmp_path), procesos
 
 
@@ -498,7 +498,7 @@ def test_temporary_folder_lives_in_the_worktree_and_is_removed(tmp_path, monkeyp
         raise OSError("sin proceso")
 
     monkeypatch.setattr("motor_codex.start_local_app_server", arrancar)
-    r = CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path).ejecutar(
+    r = CodexAppServerAdapter(binary_exists=lambda: True, version_reader=lambda: "0.179.0", cwd=tmp_path).ejecutar(
         roles=("programador",), prompt="x", presupuesto_usd=0.30,
         contexto={"rol": "programador", "cwd": str(tmp_path), "resultado": tmp_path / "r.json"})
     assert r.estado == "error"

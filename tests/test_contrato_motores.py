@@ -47,7 +47,7 @@ def test_codex_preflight_ajusta_talla_por_encima_de_su_cap(monkeypatch, tmp_path
 
     diagnostico = mock.Mock(return_value=motores.DiagnosticoMotor(True))
     monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server",
-                        CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path,
+                        CodexAppServerAdapter(binary_exists=lambda: True, version_reader=lambda: "0.179.0", cwd=tmp_path,
                                               process_factory=lambda: None))
     monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
 
@@ -66,7 +66,7 @@ def test_codex_preflight_rechaza_presupuesto_inferior_al_minimo_antes_de_claim(m
 
     diagnostico = mock.Mock(return_value=motores.DiagnosticoMotor(True))
     monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server",
-                        CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path,
+                        CodexAppServerAdapter(binary_exists=lambda: True, version_reader=lambda: "0.179.0", cwd=tmp_path,
                                               process_factory=lambda: None))
     monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
 

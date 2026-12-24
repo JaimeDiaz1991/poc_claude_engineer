@@ -14,12 +14,12 @@ from typing import Any, Callable
 try:  # Funciona como script y como módulo importado desde la raíz del repo.
     from .arq191_codex_guard import (
         AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
-        cerrar_grupo, codex_command, start_local_app_server,
+        cerrar_grupo, codex_command, ignorar_aviso_desconocido, start_local_app_server,
     )
 except ImportError:  # pragma: no cover - ruta del CLI directo
     from arq191_codex_guard import (
         AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
-        cerrar_grupo, codex_command, start_local_app_server,
+        cerrar_grupo, codex_command, ignorar_aviso_desconocido, start_local_app_server,
     )
 
 RESPONSE_TIMEOUT_SECONDS = 10.0
@@ -234,6 +234,7 @@ class AppServerProbe:
         last_output_item_id: str | None = None
         last_completed_output: str | None = None
         final_output: str | None = None
+        avisos_desconocidos: set[str] = set()
 
         def bind_turn(candidate: Any) -> None:
             nonlocal turn_id, protocol
@@ -264,6 +265,11 @@ class AppServerProbe:
                 if "id" in message:
                     raise GuardError("unexpected app-server request during turn")
                 method = message["method"]
+                if not isinstance(method, str):
+                    raise GuardError("notification method is malformed")
+                # ARQ-306: un aviso nuevo no identifica el turno ni cuenta gasto
+                if ignorar_aviso_desconocido(message, thread_id, turn_id, avisos_desconocidos):
+                    continue
                 params = message.get("params")
                 if not isinstance(params, dict):
                     raise GuardError("notification parameters missing")

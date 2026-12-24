@@ -4,13 +4,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 from typing import Any, Iterable, Mapping
+
+log = logging.getLogger(__name__)
+
+# ARQ-306: único sitio con el rango de versiones de la CLI probadas (ambos extremos incluidos)
+VERSIONES_PROBADAS = ((0, 177, 4), (0, 179, 0))
+VERSION_DESCONOCIDA = "desconocida"
+_versiones_avisadas: set[str] = set()
 
 CAP = Decimal("0.30")
 # ARQ-288: con 20k tokens Codex compactaba sin parar y agotaba el turno sin tocar un fichero
@@ -42,7 +51,31 @@ KNOWN_NON_ACCOUNTING_EVENTS = {
     "warning",
     "account/updated", "account/rateLimits/updated",
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
+    "remoteControl/status/changed", "skills/changed", "thread/started",
 }
+ACCOUNTING_EVENTS = {"thread/tokenUsage/updated", "turn/completed", "turn/failed", "error"}
+
+
+def leer_version_cli(env: Mapping[str, str] | None = None) -> str:
+    """`codex --version`: no abre hilo ni turno, así que no gasta cuota."""
+    try:
+        salida = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10,
+                                stdin=subprocess.DEVNULL, env=None if env is None else dict(env))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return VERSION_DESCONOCIDA
+    version = re.search(r"\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", salida.stdout or "")
+    return version.group(0) if salida.returncode == 0 and version else VERSION_DESCONOCIDA
+
+
+def avisar_version_no_probada(version: str) -> None:
+    """Avisa una vez por proceso y versión; nunca detiene la ejecución."""
+    minima, maxima = VERSIONES_PROBADAS
+    numeros = re.match(r"(\d+)\.(\d+)\.(\d+)$", version)
+    if (numeros and minima <= tuple(map(int, numeros.groups())) <= maxima) or version in _versiones_avisadas:
+        return
+    _versiones_avisadas.add(version)
+    log.warning("Codex CLI %s fuera del rango probado (%s a %s); se continúa", version,
+                ".".join(map(str, minima)), ".".join(map(str, maxima)))
 
 
 class GuardError(RuntimeError):
@@ -75,6 +108,28 @@ def error_de_turno(error: Any) -> GuardError:
     return GuardError("app-server reported turn error" + (f": {mensaje}" if mensaje else ""))
 
 
+def ignorar_aviso_desconocido(message: Mapping[str, Any], thread_id: str, turn_id: str | None,
+                              vistos: set[str]) -> bool:
+    """True si es una notificación nueva que se puede saltar; anota su nombre una vez.
+
+    Las peticiones del servidor (con `id`) nunca se saltan, ni los avisos de otro hilo o turno.
+    """
+    method = message.get("method")
+    if "id" in message or not isinstance(method, str) or method in KNOWN_NON_ACCOUNTING_EVENTS | ACCOUNTING_EVENTS:
+        return False
+    params = message.get("params")
+    if isinstance(params, dict):
+        for clave, anidado, propio in (("threadId", "thread", thread_id), ("turnId", "turn", turn_id)):
+            objeto = params.get(anidado)
+            ajenos = (params.get(clave), objeto.get("id") if isinstance(objeto, dict) else None)
+            if propio is not None and any(valor not in (None, propio) for valor in ajenos):
+                raise GuardError(f"unknown app-server event for unknown thread or turn: {method[:200]}")
+    if method not in vistos:
+        vistos.add(method)
+        log.warning("aviso desconocido del app-server, se ignora: %r", method[:200])
+    return True
+
+
 @dataclass(frozen=True)
 class Usage:
     input: int
@@ -89,9 +144,12 @@ class Usage:
         if not isinstance(raw, dict):
             raise GuardError("usage missing or not an object")
         missing = REQUIRED_COUNTERS - raw.keys()
-        extra = raw.keys() - set(COUNTERS)
-        if missing or extra:
-            raise GuardError(f"unknown/incomplete usage counters: missing={sorted(missing)}, extra={sorted(extra)}")
+        if missing:
+            raise GuardError(f"incomplete usage counters: missing={sorted(missing)}")
+        # Un contador nuevo se tolera si es un entero válido y los conocidos siguen cuadrando
+        for key in raw.keys() - set(COUNTERS):
+            if type(raw[key]) is not int or raw[key] < 0:
+                raise GuardError(f"invalid counter {key}")
         values = []
         for key in COUNTERS:
             v = raw.get(key, 0) if key == "cacheWriteInputTokens" else raw[key]
@@ -195,6 +253,7 @@ class AppServerProtocol:
         self.next_id = 1
         self._interrupt_requested = False
         self.interrupted = False
+        self.avisos_desconocidos: set[str] = set()
 
     def interrupt(self) -> dict[str, Any]:
         if self._interrupt_requested or not all(
@@ -211,6 +270,8 @@ class AppServerProtocol:
         if not isinstance(message, dict) or not isinstance(message.get("method"), str):
             raise GuardError("unknown or malformed app-server event")
         method = message["method"]
+        if "id" in message:
+            raise GuardError(f"unexpected app-server request: {method}")
         if method == "thread/tokenUsage/updated":
             params = message.get("params")
             if not isinstance(params, dict) or params.get("threadId") != self.thread_id:
@@ -254,9 +315,9 @@ class AppServerProtocol:
                 raise GuardError("interrupt not confirmed")
             self.interrupted = status == "interrupted"
             return None
-        if method in KNOWN_NON_ACCOUNTING_EVENTS:
-            return None
-        raise GuardError(f"unknown app-server event: {method}")
+        if method not in KNOWN_NON_ACCOUNTING_EVENTS:
+            ignorar_aviso_desconocido(message, self.thread_id, self.turn_id, self.avisos_desconocidos)
+        return None
 
 def read_events(lines: Iterable[str], protocol: AppServerProtocol):
     """Parser de trazas finitas. Para procesos vivos usar AppServerProbe.interrupt_canary."""
