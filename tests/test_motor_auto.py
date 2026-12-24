@@ -130,3 +130,18 @@ def test_siguiente_ticket_filtra_el_fijado(monkeypatch, tmp_path):
     assert vistos == []
     d.siguiente_ticket(motor="claude")
     assert [c["clave"] for c in vistos] == ["ARQ-1"]
+
+
+def test_oficina_auto_y_veto(tmp_path):
+    import oficina
+    ruta = tmp_path / "motor"
+    oficina.cambiar_motor("auto", ruta)
+    assert oficina.leer_motor(ruta) == "auto"
+    assert oficina.RE_MOTOR.match("Motor: opencode (auto)").group(1) == "opencode"
+    veto = tmp_path / "veto-claude"
+    oficina.cambiar_veto_claude(True, veto)
+    assert veto.exists()
+    oficina.cambiar_veto_claude(False, veto)
+    assert not veto.exists()
+    (tmp_path / "motor-trabajando").write_text("opencode")
+    assert oficina.leer_motor_trabajando(tmp_path / "motor-trabajando") == "opencode"

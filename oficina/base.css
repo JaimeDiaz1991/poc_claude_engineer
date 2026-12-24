@@ -7,11 +7,11 @@ body{margin:0;font:14px/1.4 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Sego
 #nitro:hover,#nitro:focus-visible{border-color:var(--motor)}
 #nitro[aria-pressed="true"]{border:2px solid var(--motor);background:var(--motor);color:var(--sobre);font-weight:600}
 #nitro:disabled{opacity:.6;cursor:progress}
-#motor{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
-#motor:hover{border-color:var(--agente)}
-#motor:focus-visible{border-color:var(--agente);outline:3px solid var(--agente);outline-offset:2px}
-#motor[aria-pressed="true"]{border:2px solid var(--agente);background:var(--agente);color:var(--sobre);font-weight:600}
-#motor:disabled{opacity:.6;cursor:progress}
+#motor,#vetoclaude{float:right;margin-right:8px;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
+#motor:hover,#vetoclaude:hover{border-color:var(--agente)}
+#motor:focus-visible,#vetoclaude:focus-visible{border-color:var(--agente);outline:3px solid var(--agente);outline-offset:2px}
+#motor[aria-pressed="true"],#vetoclaude[aria-pressed="true"]{border:2px solid var(--agente);background:var(--agente);color:var(--sobre);font-weight:600}
+#motor:disabled,#vetoclaude:disabled{opacity:.6;cursor:progress}
 header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wrap}
 .panel{background:var(--tarjeta);border:2px solid var(--linea);border-radius:var(--r2);padding:10px 14px}
 #boss{flex:1;min-width:340px;display:flex;gap:14px;align-items:center;position:relative}

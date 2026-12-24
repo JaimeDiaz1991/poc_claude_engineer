@@ -50,8 +50,13 @@ function ponerMotor(motor,anterior){const b=$("motor");accion(b,async()=>{
  let msg="No se pudo cambiar el motor";
  if(r&&r.status===503){let d={};try{d=await r.json()}catch(e){};msg="No se puede activar Codex: "+((d.codex||{}).detalle||"diagnóstico no disponible")}
  avisar(msg);return false})}
+$("vetoclaude").onclick=()=>{const b=$("vetoclaude"),activo=!(S&&S.despachador.veto_claude);
+ if(!activo&&!confirm("¿Quitar el veto? El despachador volverá a poder usar Claude."))return;
+ accion(b,async()=>{let r=null;try{r=await enviar("/veto-claude",{activo})}catch(e){}
+  if(r&&r.ok){huella="";await cargar();tick();avisar(activo?"Claude vetado":"Veto a Claude quitado");return true}
+  avisar("No se pudo cambiar el veto a Claude");return false})};
 $("motor").onclick=()=>{const ds=S?S.despachador:{},actual=ds.motor||"claude";
- const motores=["claude",...(ds.codex&&ds.codex.disponible?["codex"]:[]),"opencode"];
+ const motores=["claude",...(ds.codex&&ds.codex.disponible?["codex"]:[]),"opencode","auto"];
  const motor=motores[(motores.indexOf(actual)+1+motores.length)%motores.length]; // desde «invalido» vuelve a Claude
  if(motor==="opencode"&&!ds.ollama&&!confirm("Ollama no responde en esta máquina: con opencode el despachador no cogerá tickets hasta que arranque. ¿Cambiar a opencode igualmente?"))return;
  ponerMotor(motor,motores.includes(actual)?actual:null)};
