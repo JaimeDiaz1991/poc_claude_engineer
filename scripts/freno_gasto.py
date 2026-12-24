@@ -125,7 +125,7 @@ def evaluar(config: dict, libro: list, registros: list, ruta_estado: Path, ahora
         if motor not in avisados and aviso(
                 f"Freno por gasto perdido: {motor} pierde el {pct:.0f} % del gasto en los últimos "
                 f"{config['dias']:g} días. Cuando sea el motor de la pasada (Claude o Codex) y haya un ticket "
-                "motor-opencode, este irá antes; con opencode no hay alternativa."):
+                "motor-opencode, este irá antes. Si el frenado es opencode, sus tickets van al final de la cola."):
             avisados.append(motor)
     _guardar_estado(ruta_estado, estado)
     return frenados

@@ -131,6 +131,21 @@ class Despachador(unittest.TestCase):
                                 ({"opencode": 50}, "opencode")):
             self.assertEqual(self.desviar(frenados, motor), (None, False))
 
+    def test_opencode_frenado_va_al_final(self):
+        spec = "OBJETIVO x FICHEROS a.py HECHO CUANDO y"
+        local = {"clave": "ARQ-1", "etiquetas": ["talla-s", "motor-opencode"], "descripcion": spec}
+        otro = {"clave": "ARQ-2", "etiquetas": ["talla-s"], "descripcion": spec}
+        with mock.patch.object(d, "cabe", return_value=(True, "ok")):
+            for frenado, clave in ((False, "ARQ-1"), (True, "ARQ-2")):
+                elegido, _ = d.elegir_ticket([local, otro], [], AHORA, d.Presupuesto(),
+                                             opencode_frenado=frenado)
+                self.assertEqual(elegido["clave"], clave)
+            solo, _ = d.elegir_ticket([local], [], AHORA, d.Presupuesto(), opencode_frenado=True)
+        self.assertEqual(solo["clave"], "ARQ-1")
+        with mock.patch.object(d, "motores_frenados", return_value={"opencode": 50}):
+            self.assertTrue(d.opencode_frenado(None, [], AHORA, "claude"))
+            self.assertFalse(d.opencode_frenado(None, [], AHORA, "opencode"))
+
     def test_tope_calibrado_usa_config_y_consumo(self):
         registros = [{"fase": "retrospectiva", "coste": 0.1, "inicio": hace(1)}] * 3
         config = mock.Mock(topes_fases=cfg.TOPES_FASES_POR_DEFECTO)

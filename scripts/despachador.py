@@ -2228,11 +2228,16 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
 
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                   p: Presupuesto, nitro: bool = False,
-                  sin_cuota_claude: bool = False) -> tuple[Optional[dict], str]:
+                  sin_cuota_claude: bool = False,
+                  opencode_frenado: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
-    for c in alternar_proyecto(candidatos, registros, p.pesos_proyectos, ahora):
+    orden = alternar_proyecto(candidatos, registros, p.pesos_proyectos, ahora)
+    if opencode_frenado:  # ARQ-254: los tickets de opencode van al final de la cola, sin vetarlos
+        orden = sorted(orden, key=lambda c: not es_prioridad_maxima(c)
+                       and apto_opencode(c["etiquetas"], c.get("descripcion")))
+    for c in orden:
         talla = talla_de(c["etiquetas"])
         if talla is None:
             continue
@@ -2342,7 +2347,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
                      exigir_spec: bool = False, sin_cuota_claude: bool = False,
-                     excluidos: frozenset[str] = frozenset()) -> dict | None:
+                     excluidos: frozenset[str] = frozenset(),
+                     opencode_frenado: bool = False) -> dict | None:
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
     Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
     `excluidos`: claves ya procesadas en esta pasada (la búsqueda de Jira tarda en reflejar `bloqueado`).
@@ -2406,7 +2412,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora, p, nitro,
-                                    sin_cuota_claude)
+                                    sin_cuota_claude, opencode_frenado)
     if salida is not None:
         salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
     if elegido is None:
@@ -4031,6 +4037,12 @@ def desviar_a_opencode(config, registros: list[dict], ahora: dt.datetime, motor:
     return rc if desvio.get("ticket") else None
 
 
+def opencode_frenado(config, registros: list[dict], ahora: dt.datetime, motor: str) -> bool:
+    """ARQ-254: si la pasada es de otro motor, los tickets motor-opencode bajan en la elección."""
+    return (motor != "opencode" and "--simular" not in sys.argv
+            and "opencode" in motores_frenados(config, registros, ahora))
+
+
 def alertas_presupuesto() -> None:
     """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, ARQ-29). Nunca rompe el ciclo."""
     try:
@@ -5513,7 +5525,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log("Motor opencode: ignoro presupuesto y cuota de Claude")
     espera: dict = {}
     t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
-                         sin_cuota_claude=local)
+                         sin_cuota_claude=local,
+                         opencode_frenado=opencode_frenado(config, registros, ahora, motor))
     if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
             and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
         _marca("espera", espera.get("motivo") or "presupuesto")
@@ -5552,7 +5565,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         registros = leer_consumo(CONSUMO)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
         t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
-                             exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados))
+                             exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados),
+                             opencode_frenado=opencode_frenado(config, registros, ahora, motor))
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
