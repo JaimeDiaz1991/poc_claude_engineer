@@ -44,6 +44,7 @@ Cada documento tiene una sola responsabilidad. Si dos parecen decir lo mismo, ma
 | [Traza por ticket](traza.md) | Etapas, esquema y reanudación |
 | [Señales](senales.md) | Sentry y Search Console convertidas en tickets |
 | [Seguridad](seguridad.md) y [privacidad en git](privacidad-git.md) | Puerta de `main`, revisión y datos personales |
+| [Política de seguridad](politica-seguridad.md) | Severidad y plazos, qué es público, avisos y claves expuestas |
 | [Sistema visual de la Oficina](sistema-visual.md) | Tokens, componentes y reglas del panel, con su [maqueta navegable](diseno/oficina-maqueta.html) |
 | [Skills](skills.md) | Política y guardarraíles de skills de terceros |
 | [Plantilla de spec](plantilla-spec.md) | Cómo se escribe un ticket construible |
