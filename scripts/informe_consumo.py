@@ -133,6 +133,16 @@ def fallidas(registros: list, estados_log: Optional[dict] = None) -> list:
     return out
 
 
+def intentos_por_ticket(registros: list) -> dict:
+    """ARQ-259: {clave: nº de intentos}; correcciones, refinado, validación y retrospectiva no cuentan."""
+    fases = _despachador().FASES_SIN_INTENTO
+    vistos: dict = {}
+    for r in registros:
+        if r.get("clave") and r.get("fase") not in fases:
+            vistos.setdefault(r["clave"], set()).add(r.get("inicio"))
+    return {k: len(v) for k, v in vistos.items()}
+
+
 def causas_de_fallo(registros: list) -> dict:
     """ARQ-125: {causa: nº} de las ejecuciones fallidas; los registros viejos sin causa cuentan «sin_dato»."""
     cuenta: dict = {}
@@ -251,6 +261,7 @@ def informe(registros: list, config: config_despachador.Config, ahora: dt.dateti
         "semanas": semanas(registros, config.reinicio, 4, ahora),
         "fallidas": fallidas(en_semana, estados_log),
         "ejecuciones": len(en_semana),
+        "intentos": intentos_por_ticket(en_semana),
         "causas_fallo": causas_de_fallo(en_semana),
         "avisos_e2e": avisos_e2e(en_semana),
         "factoria": metricas_factoria.calcular(en_semana),
@@ -287,6 +298,9 @@ def a_texto(inf: dict) -> str:
     for titulo, clave in (("Por proyecto", "por_proyecto"), ("Por talla", "por_talla"), ("Por ticket", "por_ticket")):
         l.append(f"{titulo}:")
         l += [f"  {k:<12}{v:>8.2f} $eq" for k, v in sorted(inf[clave].items(), key=lambda kv: -kv[1])] or ["  (nada)"]
+    intentos = inf.get("intentos", {})
+    l.append("Intentos por ticket: " + (", ".join(
+        f"{k}={v}" for k, v in sorted(intentos.items(), key=lambda kv: (-kv[1], kv[0]))) or "ninguno"))
     l.append("Por semana: " + ", ".join(f"{s['inicio'][:10]} {s['gasto']:.2f}" for s in inf["semanas"]))
     ts = inf["topes_superados"]["superados"]
     l.append("Topes superados: " + (", ".join(f"{t['clave']} ({t['coste']:.2f}>={t['tope']:.2f})" for t in ts) or "ninguno"))
@@ -339,8 +353,9 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
     sec = [
         ("Gasto por ticket (EUR y % de cuota)",
          _barras([(k, v, None) for k, v in tickets], titulo="Gasto por ticket"),
-         _tabla(["Ticket", "$eq", "EUR", "% cuota"],
-                [(k, f"{v:.2f}", f"{costes.a_eur(v, factores):.3f}", f"{costes.a_cuota(v, factores):.2f}")
+         _tabla(["Ticket", "Intentos", "$eq", "EUR", "% cuota"],
+                [(k, inf.get("intentos", {}).get(k, 0), f"{v:.2f}", f"{costes.a_eur(v, factores):.3f}",
+                  f"{costes.a_cuota(v, factores):.2f}")
                  for k, v in tickets])),
         ("Gasto por semana frente al presupuesto semanal (marca roja)",
          _barras(g_semanas, titulo="Gasto por semana"),

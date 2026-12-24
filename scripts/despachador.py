@@ -914,6 +914,8 @@ def leer_salida_claude(log_agente: Path) -> dict:
 
 # Fallo de red al hablar con la API (DNS, conexión cortada): transitorio, no es culpa del ticket.
 MAX_REINTENTOS_RED = 3  # fallos de red seguidos antes de bloquear el ticket
+MAX_FALLOS_SEGUIDOS = 2  # ARQ-259: intentos fallidos seguidos antes de exigir intervención humana
+FASES_SIN_INTENTO = ("refinado", "retrospectiva", "validacion", "correccion")  # no cuentan como intento
 _PATRON_RED = re.compile(r"connection_failed|enotfound|eai_again|econnreset|econnrefused|etimedout|"
                          r"can't reach the api|no such host|name resolution", re.I)
 
@@ -4137,6 +4139,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = ruta_resultado(t["clave"])
     ruta, rama, final, verificado = None, "", "fallo", False
+    if cortar_reintentos(t):
+        return 0
     if not reclamar_seguro(t):
         return 1
     try:
@@ -4201,6 +4205,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     finally:
         _cerrar_gasto(t, final, registros)
         anotar_resultado(t, final, verificado, registros)
+        if final == "fallo":
+            cortar_reintentos(t)
         if ruta is not None and final == "ok":
             limpiar(t, ruta, rama)
     return 0
@@ -4988,6 +4994,52 @@ def devolver_por_red(t: dict, motivo: str, log_agente: Path) -> None:
         log(f"Además falló al comentar {t['clave']}: {e}")
 
 
+def racha_del_ticket(registros: list[dict], clave: str) -> list[dict]:
+    """ARQ-259: intentos fallidos seguidos de un ticket desde el último éxito o el último corte.
+    Los fallos de red (tienen su propio tope) y el límite de uso ni suman ni reinician."""
+    racha: dict = {}
+    for r in registros:
+        if r.get("clave") != clave or r.get("fase") in FASES_SIN_INTENTO:
+            continue
+        if r.get("resultado") in ("ok", "aviso_e2e"):
+            racha = {}
+        elif r.get("resultado") == "fallo" and r.get("causa_fallo") != "red":
+            racha[r.get("inicio")] = r
+        if r.get("corte_reintentos"):
+            racha = {}
+    return list(racha.values())
+
+
+def cortar_reintentos(t: dict) -> bool:
+    """ARQ-259: con MAX_FALLOS_SEGUIDOS fallos seguidos bloquea el ticket con un resumen. Devuelve True si
+    no se debe lanzar. La marca solo se anota si Jira aceptó la etiqueta: sin ella se vuelve a intentar
+    antes del siguiente lanzamiento; con ella, quitar «bloqueado» (una persona) reinicia la cuenta."""
+    clave = t["clave"]
+    try:
+        racha = racha_del_ticket(leer_consumo(CONSUMO), clave)
+    except OSError as e:
+        log(f"No pude contar los intentos de {clave}: {e}")
+        return False
+    if len(racha) < MAX_FALLOS_SEGUIDOS:
+        return False
+    log(f"{clave}: {len(racha)} intentos fallidos seguidos; lo bloqueo y no lanzo otro.")
+    try:
+        jira("issue", "edit", clave, "--label", ETIQUETA_BLOQUEO, "--no-input")
+    except Exception as e:
+        log(f"No pude bloquear {clave} por reintentos (no se lanza): {e}")
+        return True
+    try:
+        actualizar_consumo(CONSUMO, clave, racha[-1].get("inicio"), {"corte_reintentos": True})
+    except OSError as e:
+        log(f"No pude anotar el corte de reintentos de {clave}: {e}")
+    lineas = "\n".join(f"- {r.get('inicio')}: {r.get('causa_fallo') or 'sin causa registrada'} "
+                       f"({float(r.get('coste') or 0):.2f} $eq)" for r in racha)
+    comentar_info(clave, f"⛔ {len(racha)} intentos fallidos seguidos: no se lanza otro sin intervención humana."
+                         f"\n\n{lineas}\n\nRevisa los comentarios anteriores y, para reintentarlo, quita la "
+                         f"etiqueta «{ETIQUETA_BLOQUEO}».")
+    return True
+
+
 def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
     puntero = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
     if puntero.exists():
@@ -5674,6 +5726,9 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         return 0, False
     if t.get("refinar"):
         return refinar_ticket(t, log_agente, resultado)
+    if cortar_reintentos(t):
+        _marca("bloqueado", "Demasiados intentos fallidos seguidos", t["clave"])
+        return 0, True
     if not reclamar_seguro(t):
         _marca("bloqueado", "No pude reclamar el ticket", t["clave"])
         return 1, False
@@ -5749,6 +5804,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     finally:
         anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
+        if final == "fallo":
+            cortar_reintentos(t)
         if final == "fallo" and causa != "red":
             _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
