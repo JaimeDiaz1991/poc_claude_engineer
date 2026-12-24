@@ -2,6 +2,7 @@
 description: "Estima, audita datos y revisa cálculos sobre lo que puede consultar, y devuelve sus conclusiones. Solo lectura."
 mode: primary
 tools:
+  "*": false
   read: true
   write: false
   edit: false

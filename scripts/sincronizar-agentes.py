@@ -54,6 +54,9 @@ def convertir_agente(texto: str, origen: str) -> str:
         raise ValueError(f"{origen}: herramientas sin equivalente en opencode: {', '.join(desconocidas)}")
     activas = {HERRAMIENTAS[h] for h in pedidas}
     lineas = ["---", f"description: {comillas(datos['description'])}", "mode: primary", "tools:"]
+    if not activas & {"write", "edit", "bash"}:
+        # Solo lectura: opencode permite lo no listado (subagentes, red, MCP...). Va primero: gana la última regla.
+        lineas.append('  "*": false')
     lineas += [f"  {h}: {'true' if h in activas else 'false'}" for h in TODAS]
     if "bash" in activas:
         lineas += ["permission:", "  bash:", '    "*": allow']

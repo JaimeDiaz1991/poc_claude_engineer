@@ -22,3 +22,9 @@ def test_la_copia_de_opencode_niega_escritura_y_ejecucion():
     for herramienta in ("write", "edit", "bash"):
         assert f"  {herramienta}: false" in copia
     assert "Solo lees" in copia
+
+
+def test_la_copia_de_opencode_deniega_lo_no_declarado():
+    copia = (RAIZ / ".opencode/agent/controlador.md").read_text()
+
+    assert 'tools:\n  "*": false\n  read: true' in copia
