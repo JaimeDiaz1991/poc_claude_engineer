@@ -13,6 +13,7 @@ GITLEAKS = os.environ.get("GITLEAKS_BIN") or shutil.which("gitleaks")
 CLAVE = "gh" + "p_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
 CORREO = "persona.real" + "@" + "proveedor.es"
 RUTA = "/Us" + "ers/" + "mariaperez/proyecto"
+RUTA_LINUX = "ruta = '/ho" + "me/" + "mariaperez/proyecto'"
 
 
 def git(repo, *args):
@@ -56,7 +57,7 @@ def test_la_puerta_esta_en_el_check_tests():
 
 
 @pytest.mark.skipif(not GITLEAKS, reason="sin gitleaks instalado")
-@pytest.mark.parametrize("texto", [f"token = {CLAVE}\n", f"{CORREO}\n", f"{RUTA}\n", f"{CLAVE} # gitleaks:allow\n"])
+@pytest.mark.parametrize("texto", [f"token = {CLAVE}\n", f"{CORREO}\n", f"{RUTA}\n", f"{RUTA_LINUX}\n", f"{CLAVE} # gitleaks:allow\n"])
 def test_dato_falso_bloquea_sin_mostrarlo(repo, capsys, texto):
     base = git(repo, "rev-parse", "HEAD")
     commit(repo, texto)

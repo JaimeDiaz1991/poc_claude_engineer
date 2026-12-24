@@ -26,7 +26,9 @@ regexes = [
 [[rules]]
 id = "ruta-local"
 description = "Ruta de la carpeta personal de un usuario"
-regex = '''(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})[A-Za-z0-9._-]+'''
+# El grupo deja como «secreto» solo el nombre: con la ruta entera, la excepción de serie
+# de gitleaks para rutas Unix descartaba todas las de /home/.
+regex = '''(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9._-]+)'''
 [[rules.allowlists]]
 regexTarget = "match"
 regexes = [
