@@ -8,6 +8,13 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 - La versión de `wrangler` está fijada en `WRANGLER_VERSION` dentro de `publicar.yml`. Dependabot no la actualiza: es mantenimiento manual.
 - `concurrency: produccion` (en el job `publicar`, no en todo el workflow) evita dos despliegues a la vez. Al estar en el job, los pushes a `main` sin release (cuyo job `publicar` se salta) no ocupan el grupo ni cancelan un despliegue pendiente. Aun así, GitHub solo guarda **un** job pendiente por grupo: con tres despliegues seguidos, el del medio se cancela. El despachador lo verá como fallo y bloqueará el ticket; se relanza con `workflow_dispatch` y `forzar`.
 
+## Una versión por merge (ARQ-256)
+
+Dos PRs en paralelo pueden subir `VERSION` al mismo número sin conflicto en git. El despachador lo impide así:
+
+- **Antes de fusionar** (antes de activar el auto-merge y en cada sondeo de la espera): si la `VERSION` de `origin/main` es igual o mayor que la del PR, o el tag `vX.Y.Z` ya existe, desactiva el auto-merge, integra `main`, recalcula el número desde `origin/main` (saltando tags usados), hace push a la misma rama **sin `--force`** y vuelve a esperar a `tests` (máx. 3 recálculos). Si no puede, el PR queda abierto esperando a una persona.
+- **Tras fusionar**: si el tag `vX.Y.Z` apunta a otro commit o el commit anterior de `main` ya llevaba ese número (se comprueba antes y después de publicar), no lo reutiliza: bloquea el ticket con aviso. Hay que subir `VERSION` en un PR nuevo, publicar y cerrar el ticket a mano. Puede pasar porque el auto-merge de GitHub no es atómico con la comprobación.
+
 ## Puesta en marcha de la publicación (antes de fusionar)
 
 1. Crear el environment `produccion` (*Settings → Environments*) limitado a la rama `main` (*Deployment branches: Selected branches → main*) con los secretos `CLOUDFLARE_API_TOKEN` (token con permiso *Workers Scripts: Edit*) y `CLOUDFLARE_ACCOUNT_ID`, por ejemplo con `gh secret set CLOUDFLARE_API_TOKEN --env produccion` y `gh secret set CLOUDFLARE_ACCOUNT_ID --env produccion`.
