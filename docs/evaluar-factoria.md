@@ -16,3 +16,31 @@ Mide la factoría y comprueba si un cambio del arnés (modelo, skills, motor) me
   revisor (las vueltas salen 0), no ejecuta los tests de JS ni comprueba el resultado esperado de cada dorado.
 - **Sin dato todavía**: la tasa de rollback (nadie la registra). «Sin humano» solo cuenta tickets desde la v1.77.0.
 - El tiempo de ciclo es la duración del agente, no el tiempo de spec-ok a desplegado.
+
+## Comparación A/B de esquemas (ARQ-258)
+
+```sh
+python3 scripts/evaluar_factoria.py ejecutar --ab --brazos A B \
+  --dorados dorado-1 dorado-2 --repeticiones 2 --max-coste 2 \
+  --salida ab.jsonl --informe ab.md
+```
+
+El comando usa un simulacro con costes, vueltas y tiempos distintos por brazo. Usa `listar` para
+ver los IDs disponibles. Si omites `--dorados` se usan todos y, si omites `--informe`, el Markdown
+sale por pantalla.
+
+Con `--real`, A usa el prompt del despachador con planificador, programador y revisor. B usa
+el mismo prompt adaptado con `prompt_constructor` y los roles constructor y revisor. Cada
+ejecución parte de un worktree desechable y usa un tope de talla. La suma de los topes
+debe caber en `--max-coste`. Si el gasto registrado supera el límite, se conserva el JSONL
+parcial, incluida la ejecución que lo superó, y se aborta con código distinto de cero.
+Los costes del simulacro son ficticios y también cuentan para probar este límite.
+
+Cada línea identifica el brazo, el dorado y la repetición. El éxito a la primera exige
+delegación en los roles del brazo, aprobación, un commit, tests de Python del conversor
+en verde y una sola revisión. Las vueltas cuentan las invocaciones al revisor después de
+la primera. Si no se observa ninguna, el registro contiene `null` y esa ejecución no
+entra en la media. El informe compara el porcentaje de éxito, las vueltas medias, el coste
+total en $eq y el tiempo total en minutos. La columna B−A expresa la diferencia absoluta
+en las unidades de cada fila, en puntos porcentuales para el éxito a la primera.
+La ejecución real y la decisión corresponden a ARQ-260.
