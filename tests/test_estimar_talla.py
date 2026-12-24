@@ -108,5 +108,43 @@ class TestProponer(unittest.TestCase):
         self.assertFalse(config_despachador.cargar(None, {}).aceptar_talla_auto)
 
 
+class TestSenalesDeCarga(unittest.TestCase):
+    def test_trabajo_por_elemento_pesa_y_se_explica(self):
+        e = et.estimar("Datos de conciertos", "Para cada uno de los 54 conciertos, pide sus datos.")
+        self.assertEqual(e.talla, "L")
+        self.assertIn("trabajo repetido sobre 54 elementos", e.razones)
+
+    def test_sin_evidencia_no_hay_recuentos(self):
+        for texto in ("Se ejecuta cada 10 minutos.", "Hay 54 conciertos.", "Haz lo mismo para cada concierto.",
+                      "Para cada error devuelve HTTP 500 siempre.", "En cada caso responde 404 si falla."):
+            razones = " ".join(et.estimar("x", texto).razones)
+            self.assertNotIn("elementos", razones, texto)
+            self.assertNotIn("escenarios", razones, texto)
+
+    def test_escenarios_cuentan(self):
+        e = et.estimar("x", "Cambio", 10)
+        self.assertEqual(e.talla, "S")
+        self.assertIn("10 escenarios de aceptación", e.razones)
+
+    def _division(self, escenarios, comentarios=""):
+        t = {"clave": "ARQ-1", "resumen": "x", "descripcion": "Cambio", "comentarios": comentarios,
+             "talla": d.TALLAS["talla-xs"]}
+        lista = [{"nombre": "secreto"}] * escenarios
+        with mock.patch.object(d.validador, "leer_escenarios", return_value=lista), \
+                mock.patch.multiple(d, comentar=mock.DEFAULT, log=mock.DEFAULT) as m:
+            d.proponer_division(t)
+        return m["comentar"]
+
+    def test_propone_division_sin_divulgar_escenarios(self):
+        clave, texto = self._division(10).call_args.args
+        self.assertEqual(clave, "ARQ-1")
+        self.assertIn("10 escenarios", texto)
+        self.assertNotIn("secreto", texto)
+
+    def test_no_propone_si_cabe_o_ya_se_propuso(self):
+        self._division(0).assert_not_called()
+        self._division(10, et.MARCA_DIVISION).assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

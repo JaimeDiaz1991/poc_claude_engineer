@@ -2446,6 +2446,23 @@ def _detalle_ticket(elegido: dict, registros) -> dict:
     }
 
 
+def proponer_division(t: dict) -> None:
+    """ARQ-187: antes de lanzar al agente, propone partir el ticket si no parece caber en su talla."""
+    try:
+        if estimar_talla.MARCA_DIVISION in str(t.get("comentarios") or ""):
+            return  # ya se propuso en un intento anterior
+        # La spec adjunta no cuenta como longitud: su peso son los escenarios
+        descripcion = str(t.get("descripcion") or "").split("\n\nSPEC APROBADA\n")[0]
+        estimacion = estimar_talla.estimar(t.get("resumen"), descripcion,
+                                           len(validador.leer_escenarios(LOGS, t["clave"])))
+        texto = estimar_talla.propuesta_division(estimacion, t["talla"].nombre)
+        if texto:
+            log(f"{t['clave']}: {texto}")
+            comentar_info(t["clave"], texto)
+    except Exception as e:
+        log(f"No pude evaluar la talla de {t.get('clave')} (se sigue): {e}")
+
+
 def proponer_tallas(aceptar_auto: bool) -> None:
     """Paso previo (ARQ-26): propone talla a los pendientes que no la tienen. Un fallo aquí
     se anota y no detiene el despacho."""
@@ -2464,7 +2481,8 @@ def proponer_tallas(aceptar_auto: bool) -> None:
         if not estimar_talla.necesita_estimacion(f.get("labels"), ETIQUETA_BLOQUEO):
             continue
         etiqueta, comentario = estimar_talla.decidir(
-            estimar_talla.estimar(f.get("summary"), f.get("description")), aceptar_auto)
+            estimar_talla.estimar(f.get("summary"), f.get("description"),
+                                  len(validador.leer_escenarios(LOGS, clave))), aceptar_auto)
         ruta = f"/rest/api/2/issue/{clave}"
         try:
             # Primero la etiqueta: evita repetir el comentario en cada pasada.
@@ -4142,6 +4160,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     try:
         ruta, rama = preparar_worktree(t)
         t["rama"] = rama
+        proponer_division(t)
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         cambiados = sh("git", "diff", "--name-only", "origin/main..HEAD", cwd=ruta).split()
         fuera = fuera_de_ficheros(cambiados, ficheros_permitidos(t["descripcion"]))
@@ -5708,6 +5727,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                     _traza_iniciar(t, repetir=True)
                 _traza(t, "planificado")
                 _traza(t, "construyendo")
+                proponer_division(t)
                 datos = lanzar_agente(t, ruta, resultado, log_agente)
             _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
             verificar_con_correccion(t, ruta)  # también al reanudar: la caída pudo dejar una corrección a medias
