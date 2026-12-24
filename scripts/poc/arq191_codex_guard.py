@@ -53,12 +53,25 @@ class UsageLimitError(GuardError):
     """La cuenta agotó su cuota de Codex: no es culpa del ticket."""
 
 
+class CodexConnectionError(GuardError):
+    """El turno terminó por un fallo transitorio de transporte."""
+
+
 def error_de_turno(error: Any) -> GuardError:
     """Traduce el `error` de un turno; conserva su mensaje para poder diagnosticarlo."""
     datos = error if isinstance(error, dict) else {}
     mensaje = str(datos.get("message") or "")[:300]
     if datos.get("codexErrorInfo") == "usageLimitExceeded":
         return UsageLimitError(mensaje or "usage limit reached")
+    informacion = datos.get("codexErrorInfo")
+    if isinstance(informacion, dict):
+        for clase in ("httpConnectionFailed", "responseStreamConnectionFailed",
+                      "responseStreamDisconnected", "responseTooManyFailedAttempts"):
+            detalle = informacion.get(clase)
+            if isinstance(detalle, dict):
+                codigo = detalle.get("httpStatusCode")
+                if codigo is None or type(codigo) is int and (codigo == 408 or 500 <= codigo < 600):
+                    return CodexConnectionError(mensaje or clase)
     return GuardError("app-server reported turn error" + (f": {mensaje}" if mensaje else ""))
 
 
@@ -216,7 +229,16 @@ class AppServerProtocol:
             params = message.get("params")
             params = params if isinstance(params, dict) else {}
             turno = params.get("turn")
-            raise error_de_turno(params.get("error") or (turno.get("error") if isinstance(turno, dict) else None))
+            turn_id = params.get("turnId", turno.get("id") if isinstance(turno, dict) else None)
+            thread_id = params.get("threadId")
+            if thread_id not in (None, self.thread_id) or turn_id not in (None, self.turn_id):
+                raise GuardError("error notification for unknown thread or turn")
+            error = params.get("error") or (turno.get("error") if isinstance(turno, dict) else None)
+            if method == "error" and params.get("willRetry") is True:
+                if thread_id != self.thread_id or turn_id != self.turn_id or not isinstance(error, dict):
+                    raise GuardError("retry notification for unknown thread or turn, or malformed error")
+                return None
+            raise error_de_turno(error)
         if method == "turn/completed":
             params = message.get("params")
             turn = params.get("turn") if isinstance(params, dict) else None
