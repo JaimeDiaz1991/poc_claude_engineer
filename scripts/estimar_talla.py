@@ -28,7 +28,12 @@ PEQUENAS = ("typo", "errata", "renombra", "color", "icono", "enlace roto", "igno
 _PUNTO = re.compile(r"^\s*(?:[*#-]+|\d+[.)])\s+\S", re.MULTILINE)
 
 
-_REPETIDO = re.compile(r"\b(?:cada un[oa]|(?:para|por|a|de|en) cada|todos los|todas las|un[oa] por un[oa])\b")
+# La cifra cuenta si va pegada a la repetición («todos los 54 conciertos»), si cuenta lo mismo que se
+# repite («54 conciertos… para cada concierto») o si se alude a ella («para cada uno»).
+_DIRECTO = re.compile(r"\b(?:cada un[oa] de|un[oa] por un[oa]|todos|todas)(?: l[oa]s)? $")
+_REPETIDO = re.compile(r"\b(?:cada(?: un[oa] de l[oa]s)?|todos los|todas las) (?!un[oa]\b)([a-z]{3,})")
+_ALUSION = re.compile(r"\b(?:cada un[oa]\b(?! de)|un[oa] por un[oa]\b(?! (?:de|l[oa]s)\b))")
+_CITA = re.compile(r'«[^»\n]*»|“[^”\n]*”|"[^"\n]*"')   # texto literal: sus cifras no son trabajo
 _CANTIDAD = re.compile(r"(?<![\w.,:/-])(?<!cada )(\d{1,4})\s+([a-z]{2,})")
 # Tras un número, estas palabras no son elementos de una colección.
 _NO_ELEMENTOS = frozenset(("ms", "seg", "segundos", "min", "minutos", "horas", "dias", "semanas", "meses", "anos",
@@ -54,12 +59,20 @@ def _presentes(raices, texto: str) -> list[str]:
 
 def _elementos(texto: str) -> int:
     """Cardinalidad de la colección sobre la que se repite el trabajo; 0 si no consta.
-    Exige en el mismo párrafo la repetición («para cada…») y un número seguido
-    de su nombre en plural (así «HTTP 500» no cuenta)."""
-    return max((int(n) for parrafo in re.split(r"\n\s*\n", texto) if _REPETIDO.search(parrafo)
-                for n, nombre in _CANTIDAD.findall(parrafo)
-                if nombre.endswith("s") and nombre not in _NO_ELEMENTOS and int(n) > 1),
-               default=0)
+    Exige en el mismo párrafo un número con su nombre en plural (así «HTTP 500» no cuenta)
+    ligado a la repetición; las cifras de otra cosa o entre comillas no cuentan."""
+    mayor = 0
+    for parrafo in re.split(r"\n\s*\n", _normalizar(_CITA.sub(" ", texto))):
+        repetidos = set(_REPETIDO.findall(parrafo))
+        alusion = _ALUSION.search(parrafo)
+        for m in _CANTIDAD.finditer(parrafo):
+            n, nombre = int(m[1]), m[2]
+            if not nombre.endswith("s") or nombre in _NO_ELEMENTOS or n <= 1:
+                continue
+            formas = {nombre, nombre[:-1], nombre.removesuffix("es")}
+            if alusion or formas & repetidos or _DIRECTO.search(parrafo[:m.start()]):
+                mayor = max(mayor, n)
+    return mayor
 
 
 def estimar(resumen: str, descripcion: str | None, escenarios: int = 0) -> Estimacion:
@@ -68,7 +81,7 @@ def estimar(resumen: str, descripcion: str | None, escenarios: int = 0) -> Estim
     puntos = len(_PUNTO.findall(descripcion))
     palabras = len(texto.split())
     grandes, pequenas = _presentes(GRANDES, texto), _presentes(PEQUENAS, texto)
-    elementos = _elementos(texto)
+    elementos = _elementos(f"{resumen}\n{descripcion}")
     nota = (puntos + palabras / PALABRAS_POR_PUNTO + 2 * len(grandes) - 1.5 * len(pequenas)
             + elementos / ELEMENTOS_POR_PUNTO + escenarios / ESCENARIOS_POR_PUNTO)
     talla = next((t for t, maximo in UMBRALES if nota <= maximo), "XL")

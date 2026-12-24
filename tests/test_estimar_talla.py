@@ -121,6 +121,20 @@ class TestSenalesDeCarga(unittest.TestCase):
             self.assertNotIn("elementos", razones, texto)
             self.assertNotIn("escenarios", razones, texto)
 
+    def test_cifra_ajena_a_la_repeticion_no_cuenta(self):
+        for texto in ("Corregir en todas las páginas el pie que dice «54 conciertos».",
+                      "Corregir en todas las páginas el pie que dice 54 conciertos.",
+                      'En cada página, cambia el texto "todos los 54 conciertos".'):
+            e = et.estimar("Corregir texto", texto)
+            self.assertNotIn("elementos", " ".join(e.razones), texto)
+            self.assertEqual(e.talla, "XS", texto)
+
+    def test_cifra_ligada_a_la_repeticion_cuenta(self):
+        for texto in ("Hay 54 conciertos. Para cada concierto, pide sus datos.",
+                      "Hay 54 conciertos. Pide los datos de cada uno.",
+                      "Actualiza todas las 54 fichas."):
+            self.assertIn("trabajo repetido sobre 54 elementos", et.estimar("x", texto).razones, texto)
+
     def test_escenarios_cuentan(self):
         e = et.estimar("x", "Cambio", 10)
         self.assertEqual(e.talla, "S")
