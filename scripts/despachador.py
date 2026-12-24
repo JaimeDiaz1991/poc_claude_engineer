@@ -2377,7 +2377,10 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
     if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
-        candidatos = [c for c in candidatos if motor_fijado(c["clave"]) in ("", motor)]
+        ajenos = [c["clave"] for c in candidatos if motor_fijado(c["clave"]) not in ("", motor)]
+        if ajenos:
+            log(f"Salto con {motor} tickets empezados por otro motor: {', '.join(ajenos)}"[:300])
+        candidatos = [c for c in candidatos if c["clave"] not in ajenos]
     candidatos = filtrar_main_en_rojo(candidatos)
     if exigir_spec:
         candidatos = aplicar_definicion_de_listo(
@@ -4699,6 +4702,9 @@ def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
         if estado == "fallo":
             t["validacion"] = estado
             return
+    except ErrorVetoClaude:  # ARQ-291: sin poder validar no se fusiona con el veredicto anterior
+        raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\n"
+                                  "Claude se vetó antes de validar contra la preview.")
     except Exception as e:
         log(f"No pude validar contra la preview de {url_pr} (se mantiene el veredicto): {e}")
     finally:

@@ -128,7 +128,7 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 - El log («Motor: X (auto)») y `logs/consumo.jsonl` registran el motor real.
 - **Ticket empezado**: su motor queda en `logs/motor-ticket/CLAVE` hasta que termina; si se suelta por límite, veto o red, solo lo retoma ese motor (aunque Claude esté vetado, espera).
 - **Pausas**: `logs/pausa-hasta` es la de Claude; un límite de otro motor en `auto` se anota en `logs/pausa-hasta-<motor>` y no pausa a Claude.
-- **Veto**: el botón «Vetar Claude» crea `logs/veto-claude`; solo una persona lo quita (con confirmación). Mientras exista, el despachador no lanza Claude para construir, validar, corregir ni en la retrospectiva (con motor `claude` solo avanza la alternativa `motor-opencode`). No cubre la revisión de PR en GitHub Actions (`revision-claude`) ni la evaluación manual (`scripts/evaluar_factoria.py`).
+- **Veto**: el botón «Vetar Claude» crea `logs/veto-claude`; solo una persona lo quita (con confirmación). Mientras exista, el despachador no lanza Claude para construir, validar, corregir ni en la retrospectiva (con motor `claude` solo avanza la alternativa `motor-opencode`). Un veto puesto durante la vuelta de correcciones de una review deja el PR abierto, igual que el límite de uso: el reintento bloquea hasta resolverlo a mano. Un veto antes de validar contra la preview deja el PR para revisión humana. Un ticket fijado a un motor que ya no está en `motores_auto` espera: borra `logs/motor-ticket/CLAVE` para liberarlo. No cubre la revisión de PR en GitHub Actions (`revision-claude`) ni la evaluación manual (`scripts/evaluar_factoria.py`).
 - El tope por ticket, la validación, la puerta de riesgo y el CI no cambian.
 
 ## Integrar `main` antes del PR (ARQ-124)

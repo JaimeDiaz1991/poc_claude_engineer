@@ -164,3 +164,19 @@ def test_main_auto_sin_motor_no_reclama_y_lo_dice(monkeypatch):
     monkeypatch.setattr(d.sys, "argv", ["despachador.py"])
     assert d.main(lambda: AHORA) == 0
     assert marcas[-1] == ("espera", "claude: vetado a mano; opencode: x")
+
+
+def test_veto_antes_de_la_preview_pide_revision_humana(monkeypatch, tmp_path):
+    """El veto no puede dejar como «superada» una validación que no se ha repetido."""
+    def vetado(*a, **k):
+        raise d.ErrorVetoClaude()
+
+    monkeypatch.setattr(d, "tiene_criterios", lambda _: True)
+    monkeypatch.setattr(d, "proyecto_de", lambda _: {})
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://preview.example")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(d, "_leer_json", lambda *a: [{"name": d.CHECK_PREVIEW, "bucket": "pass"}])
+    monkeypatch.setattr(d, "validar", vetado)
+    t = {"clave": "ARQ-1", "validacion": "ok"}
+    with pytest.raises(d.ErrorRevisionHumana):
+        d.validar_contra_preview(t, tmp_path, "https://github.com/o/r/pull/1", "abc")
