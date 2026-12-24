@@ -152,3 +152,19 @@ El despachador añade al libro una marca sin coste con origen y fase `cierre` po
 - EUR y cuota por PR dividen el gasto completo de ese motor y talla para las PR fusionadas con actividad en la semana entre el número de esas PR. Claude usa capacidad configurada y Codex el USD por punto observado en el cuadre. El error porcentual compara el coste nativo de llamadas con fusión frente a la suma de las estimaciones del despachador por PR, en la escala de presupuesto de cada motor. Si una cadena cruza semanas, el cálculo por PR incluye la cadena completa.
 - Perdido y retrabajo se expresan sobre EUR del motor. El Pareto acumula sobre todos los tickets o causas antes de cortar en 10 y 5. El gasto se reparte entre los departamentos distintos del catálogo de la Oficina, o se asigna a «sin departamento» si ninguno coincide, y los roles en proporción a su coste nativo.
 - Caché mide lecturas sobre entrada registrada. Estimados cuenta eventos con tope supuesto. El residuo procede del cuadre de Claude. El guion indica dato ausente. Con menos de cinco tickets distintos por fila (cinco PR distintas en motor y talla) solo se muestran cifras descriptivas, sin conclusión.
+
+## Tickets trabajados en sesión interactiva
+
+`scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira.
+
+```bash
+python3 scripts/costes_sesion.py --ticket ARQ-1             # simula: lee Jira, no escribe
+python3 scripts/costes_sesion.py --ticket ARQ-1 --aplicar   # escribe; se puede repetir sin duplicar
+python3 scripts/costes_sesion.py --recuperar                # tickets cerrados con campos vacíos (simula)
+```
+
+- Cada turno se asigna al ticket que estaba «En curso» o «En revisión»; si había varios, a partes iguales. Lo que no cae en ningún ticket queda sin asignar.
+- El total de cada sesión cerrada es el que registra Claude Code; las sesiones sin cerrar se estiman con una tabla de precios. Todo se guarda con estado `estimado`.
+- Se excluyen las sesiones `claude -p` y las ventanas de ejecución del despachador, que ya tienen su coste exacto.
+- El presupuesto solo se fija si el ticket tiene etiqueta de talla.
+- Solo se leen fechas, modelos y contadores, nunca el contenido de los mensajes.
