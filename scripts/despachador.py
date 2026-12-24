@@ -3118,29 +3118,7 @@ def bloqueo_opencode(texto: str) -> Optional[str]:
     return decision.group(1).upper() if decision else None
 
 
-def veredicto_revisor(texto: str) -> Optional[str]:
-    """La última línea debe contener el único veredicto, sin señales contradictorias."""
-    estados = {"OK": "APROBADO", "APROBADO": "APROBADO", "BLOQUEADO": "BLOQUEADO",
-               "CAMBIOS": "CAMBIOS NECESARIOS", "CAMBIOS NECESARIOS": "CAMBIOS NECESARIOS"}
-    lineas = [linea.strip().strip("*`").strip().upper() for linea in texto.splitlines() if linea.strip()]
-    if lineas and re.match(r"[-*\s]*SKILLS USADAS\b", lineas[-1]):  # los modelos locales la ponen tras el veredicto
-        lineas.pop()
-    if not lineas:
-        return None
-    ultima = re.sub(r"^(?:\[OK\]\s*)?\W*VEREDICTO(?:\s+FINAL)?\W*:\W*", "", lineas[-1]).rstrip("*`. ")
-    if ultima not in estados:
-        return None
-    final = estados[ultima]
-    previo = "\n".join(lineas[:-1]).translate(str.maketrans("", "", "*_\x60\"'"))
-    declaracion = (r"(?m)^[\s>#•+{-]*(?:\d+[.)]\s*)?(?:(?:VEREDICTO|ESTADO|RESULTADO)\s*:\s*)?"
-                   r"(?:OK|APROBADO|CAMBIOS(?: NECESARIOS)?|BLOQUEADO|RECHAZADO)(?:$|\s*[:.!;,—–-])")
-    if re.search(declaracion, previo):
-        return None
-    if final == "APROBADO" and re.search(
-            r"\[GRAVE\]|\b(?:NO\s+APROBADO|CAMBIOS\s+NECESARIOS)\b"
-            r"|\b(?:VEREDICTO|ESTADO|RESULTADO)\s*:\s*(?:CAMBIOS|BLOQUEADO|RECHAZADO)\b", previo):
-        return None
-    return final
+veredicto_revisor = traspasos.veredicto_revisor
 
 
 def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess.run,
@@ -3221,7 +3199,7 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
             cuenta[agente] = cuenta.get(agente, 0) + 1
             if agente == "planificador":
                 plan.write_text(mensaje, encoding="utf-8")
-                registro = almacen.guardar(registro, "planificada", plan=mensaje)
+                registro = almacen.guardar(registro, "planificada", plan=mensaje, validar=True)
             elif agente == "programador":
                 resumen = mensaje
                 registro = almacen.guardar({**registro, "resumen": resumen}, "implementada")
@@ -3229,12 +3207,16 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
                 continue
             hallazgos.unlink(missing_ok=True)
             hallazgos.write_text(mensaje, encoding="utf-8")
+            try:
+                traspasos.validar_traspaso("hallazgos", mensaje)
+            except traspasos.ErrorRegistro as e:
+                raise RuntimeError(f"El revisor de opencode no dejó un veredicto claro en {hallazgos.name}: {e}. "
+                                   f"Ver {log_agente}") from e
             v = veredicto_revisor(mensaje)
-            if v is None:
-                raise RuntimeError(f"El revisor de opencode no dejó un veredicto claro en {hallazgos.name}. Ver {log_agente}")
             if v == "CAMBIOS NECESARIOS":
                 peticiones += 1
-            registro = almacen.guardar({**registro, "peticiones_cambios": peticiones}, "revisada", findings=mensaje)
+            registro = almacen.guardar({**registro, "peticiones_cambios": peticiones}, "revisada", findings=mensaje,
+                                       validar=True)
             if v == "BLOQUEADO":
                 raise RuntimeError(f"BLOQUEADO por el revisor de opencode. Ver {hallazgos}")
             if v == "CAMBIOS NECESARIOS":
@@ -3820,6 +3802,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    "El registro añade automáticamente la revisión Git y las rutas cambiadas del worktree. Orden: planificador "
                    "→ `planificada --plan PLAN`; programador → `implementada`; revisor → `revisada --findings HALLAZGOS`; "
                    "solo tras veredicto APROBADO → `completada`. Confirma cada checkpoint antes de iniciar la fase siguiente. "
+                   f"{traspasos.DESCRIPCION_CONTRATO} "
                    "Si se reanuda, no repitas fases ya confirmadas: sigue desde la fase posterior y conserva el mismo plan. "
                    "No guardes estos artefactos en el checkout ni los incluyas en commits. "
                    "Sin los checkpoints completos el despachador rechaza el resultado aunque el código esté aprobado.\n")
