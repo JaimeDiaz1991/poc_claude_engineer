@@ -1,9 +1,99 @@
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import evaluar_factoria as ev  # noqa: E402
+
+
+def test_ab_simulacro_cli(tmp_path, monkeypatch):
+    def prohibido():
+        pytest.fail("El simulacro intentó construir el ejecutor real")
+
+    monkeypatch.setattr(ev, "ejecutor_real", prohibido)
+    salida, informe = tmp_path / "ab.jsonl", tmp_path / "ab.md"
+    assert ev.main(["ejecutar", "--ab", "--brazos", "B", "A", "--dorados", "dorado-1",
+                    "--repeticiones", "2", "--max-coste", "0.56", "--salida", str(salida),
+                    "--informe", str(informe)]) == 0
+    filas = [json.loads(linea) for linea in salida.read_text().splitlines()]
+    assert [(r["brazo"], r["clave"], r["repeticion"], r["verde_primera"],
+             r["rondas_revisor"], r["coste"], r["minutos"]) for r in filas] == [
+        (brazo, "dorado-1", n, verde, vueltas, coste, minutos)
+        for n in (1, 2)
+        for brazo, verde, vueltas, coste, minutos in (
+            ("B", True, 0, 0.10, 2.5), ("A", False, 1, 0.18, 4.0))
+    ]
+    texto = informe.read_text()
+    assert "| Éxito a la primera (%) | 0.00 | 100.00 | 100.00 |" in texto
+    assert "| Vueltas medias | 1.00 | 0.00 | -1.00 |" in texto
+    assert "| Coste total ($eq) | 0.36 | 0.20 | -0.16 |" in texto
+    assert "| Tiempo total (min) | 8.00 | 5.00 | -3.00 |" in texto
+    assert "Datos simulados" in texto
+
+
+def test_ab_aborta_y_conserva_la_ejecucion_que_supera_el_tope(tmp_path, monkeypatch):
+    llamadas = []
+    simulado = ev.simulado_ab
+
+    def falso(dorado, brazo):
+        llamadas.append(brazo)
+        return simulado(dorado, brazo)
+
+    monkeypatch.setattr(ev, "simulado_ab", falso)
+    salida = tmp_path / "ab.jsonl"
+    with pytest.raises(SystemExit) as error:
+        ev.main(["ejecutar", "--ab", "--dorados", "dorado-1", "--repeticiones", "2",
+                 "--max-coste", "0.20", "--salida", str(salida)])
+    assert error.value.code == 2
+    assert llamadas == ["A", "B"]
+    assert len(salida.read_text().splitlines()) == 2
+
+
+def test_ab_real_rechaza_presupuesto_insuficiente_antes_de_lanzar(tmp_path, monkeypatch):
+    def prohibido():
+        pytest.fail("Se intentó ejecutar sin presupuesto suficiente")
+
+    monkeypatch.setattr(ev, "ejecutor_real", prohibido)
+    salida = tmp_path / "ab.jsonl"
+    with pytest.raises(SystemExit) as error:
+        ev.main(["ejecutar", "--ab", "--real", "--dorados", "dorado-1",
+                 "--max-coste", "0.3", "--salida", str(salida)])
+    assert error.value.code == 2
+    assert not salida.exists()
+
+
+@pytest.mark.parametrize("brazo,revisiones", [("A", 2), ("B", 1)])
+def test_ab_real_reusa_prompt_y_mide_delegacion_sin_llamar_al_modelo(tmp_path, monkeypatch, brazo, revisiones):
+    llamadas = []
+    stub = _correr(llamadas)
+
+    def correr(cmd, **kw):
+        if cmd[0] == "claude":
+            roles = json.loads(cmd[cmd.index("--agents") + 1])
+            assert roles.keys() == ev.ROLES_AB[brazo]
+            prompt = cmd[2]
+            assert ("Delega en `constructor`" in prompt) == (brazo == "B")
+            assert ("Delega en `planificador`" in prompt) == (brazo == "A")
+            resultado = Path(cmd[cmd.index("--add-dir") + 1]) / "resultado.json"
+            resultado.write_text('{"resultado":"ok","veredicto":"APROBADO"}')
+            stats = dict.fromkeys(roles, 1)
+            stats["revisor"] = revisiones
+            return SimpleNamespace(returncode=0, stdout=json.dumps({
+                "total_cost_usd": 0.2, "subagent_stats": {"by_type": stats},
+            }))
+        return stub(cmd, **kw)
+
+    monkeypatch.setattr(ev.tempfile, "mkdtemp", lambda **kw: str(tmp_path))
+    monkeypatch.setattr(ev.motor, "exigir_guardarrailes", lambda ruta: None)
+    monkeypatch.setattr(ev.gasto, "apuntar", lambda *args, **kw: None)
+    reloj = iter((0, 120, 120))
+    r = ev.ejecutor_real(tmp_path, correr=correr, reloj=lambda: next(reloj))(ev.cargar_dorados()[0], brazo)
+    assert r["resultado"] == "ok"
+    assert r["verde_primera"] == (revisiones == 1)
+    assert (r["rondas_revisor"], r["coste"], r["minutos"]) == (revisiones - 1, 0.2, 2.0)
 
 
 def _correr(llamadas, commits="1", salida='{"total_cost_usd": 0.25}'):

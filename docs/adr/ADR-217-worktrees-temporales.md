@@ -1,5 +1,7 @@
 # ADR-217: Worktrees temporales aislados por arranque
 
+La decisión de usar una ruta por arranque en local fue sustituida en ARQ-244. Consulta la [política vigente](../despachador.md#worktrees-persistentes-arq-244).
+
 ## Contexto
 
 El despachador guardaba worktrees junto al repositorio, donde podían sobrevivir indefinidamente a una interrupción. En macOS `/tmp` no garantiza por sí solo el borrado en cada reinicio y un override amplio podía hacer que la limpieza alcanzase datos ajenos.

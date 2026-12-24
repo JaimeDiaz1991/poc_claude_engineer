@@ -70,6 +70,8 @@ class TestUnidades(unittest.TestCase):
             convertir(10, 5, "C")
 
     def test_alias_en_convertir(self):
+        self.assertAlmostEqual(convertir(0, "Grado Celsius", "Fahrenheit"), 32.0)
+        self.assertAlmostEqual(convertir(100, " grados Celsius ", "Fahrenheit"), 212.0)
         self.assertAlmostEqual(convertir(100, " celsius ", "°F"), 212.0, places=9)
         self.assertAlmostEqual(convertir(100, "centigrade", "°F"), 212.0, places=9)
 

@@ -9,7 +9,7 @@ El porqué de estas decisiones, con sus fuentes: [buenas prácticas agénticas](
 ```mermaid
 flowchart LR
     J[Jira<br/>proyecto ARQ] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
-    D -->|crea| W[Worktree temporal<br/>/tmp/agentes-lab-worktrees/repo-huella/arranque/ARQ-N]
+    D -->|crea| W[Worktree local<br/>~/.agentes-lab-worktrees/repo-huella/local/ARQ-N]
     D -->|lanza| M[Motor de IA<br/>claude, opencode o codex]
     M -->|commits en la rama| W
     D -->|push + PR| G[GitHub]
@@ -192,7 +192,7 @@ python3 scripts/despachador.py --simular       # qué cogería ahora
 | Cuándo | Qué verás |
 |---|---|
 | 0–10 min | Nada: espera al siguiente ciclo (o a que haya cuota/horario) |
-| Al empezar | Comentario «El equipo de agentes toma este ticket»; estado «En curso» |
+| Al empezar | Reclamo registrado en el historial de Jira y estado «En curso» |
 | Antes | Comentario con la talla propuesta (XS…XL; los XL no se despachan: pártelos) |
 | Al acabar | Comentario con resumen, coste, veredicto del revisor y tests |
 | Final | «Finalizada» con la versión publicada |

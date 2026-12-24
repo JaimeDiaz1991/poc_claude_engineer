@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from scripts.poc.arq191_codex_guard import BudgetGuard, GuardError
+from scripts.poc.arq191_codex_guard import BudgetGuard, CodexConnectionError, GuardError
 from scripts.poc.arq191_codex_probe import AppServerProbe, run_probe
 from scripts.poc import arq191_codex_probe as probe_module
 
@@ -243,6 +243,47 @@ def test_bounded_turn_accepts_codex_notifications_without_jsonrpc(monkeypatch, j
     assert result["status"] == "completed"
     assert result["usage"].total == 3
     assert sent[0]["method"] == "turn/start"
+
+
+def aviso_reconexion(*, thread="th", turn="tu", will_retry=True):
+    return {"method": "error", "params": {
+        "threadId": thread, "turnId": turn, "willRetry": will_retry,
+        "error": {"message": "Reconnecting... 2/5", "codexErrorInfo": {
+            "responseStreamDisconnected": {"httpStatusCode": None}}}}}
+
+
+def test_bounded_turn_sigue_contabilizando_durante_reconexion(monkeypatch):
+    uso = {"method": "thread/tokenUsage/updated", "params": {
+        "threadId": "th", "turnId": "tu", "tokenUsage": {"total": {
+            "inputTokens": 2, "cachedInputTokens": 0, "outputTokens": 1,
+            "reasoningOutputTokens": 0, "totalTokens": 3}}}}
+    p, enviados = fake_canary(monkeypatch, [
+        {"id": 5, "result": {"turn": {"id": "tu"}}},
+        aviso_reconexion(), uso, terminal(status="completed"),
+    ])
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+    assert result["status"] == "completed" and result["usage"].total == 3
+    assert len(enviados) == 1
+
+
+@pytest.mark.parametrize("aviso", [aviso_reconexion(thread="otro"), aviso_reconexion(turn="otro")])
+def test_bounded_turn_no_acepta_reconexion_de_otro_turno_o_hilo(monkeypatch, aviso):
+    p, _ = fake_canary(monkeypatch, [{"id": 5, "result": {"turn": {"id": "tu"}}}, aviso])
+    with pytest.raises(GuardError, match="unknown thread or turn"):
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+
+
+@pytest.mark.parametrize("como_terminal", [False, True])
+def test_bounded_turn_clasifica_reconexion_agotada(monkeypatch, como_terminal):
+    fallo = aviso_reconexion(will_retry=False)
+    if como_terminal:
+        fallo, error = terminal(status="failed"), fallo["params"]["error"]
+        fallo["params"]["turn"]["error"] = error
+    p, _ = fake_canary(monkeypatch, [
+        {"id": 5, "result": {"turn": {"id": "tu"}}}, aviso_reconexion(), fallo,
+    ])
+    with pytest.raises(CodexConnectionError, match="Reconnecting"):
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
 
 
 def test_bounded_turn_returns_final_answer_without_intermediate_commentary(monkeypatch):

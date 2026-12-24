@@ -21,14 +21,14 @@ from typing import Any, Callable, Iterator, Mapping
 try:  # módulo importado como scripts.motor_codex
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from .poc.arq191_codex_guard import (
-        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, GuardError, UsageLimitError,
+        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
         start_local_app_server,
     )
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
     from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
-        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, GuardError, UsageLimitError,
+        BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
         start_local_app_server,
     )
     from poc.arq191_codex_probe import AppServerProbe
@@ -471,6 +471,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             rechazada = {"respuesta_rechazada": respuesta_cruda} if respuesta_cruda else {}
             if isinstance(exc, UsageLimitError):  # mismo aviso que Claude: el despachador pausa y suelta el ticket
                 rechazada = {"api_error": "usage_limit_reached", "result": str(exc)}
+            elif isinstance(exc, CodexConnectionError):
+                rechazada["api_error"] = "connection_failed"
             return ResultadoMotor(1, "error", coste, uso, rechazada, str(exc),
                                   {"modelo": "codex", "returncode": 1})
         finally:

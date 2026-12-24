@@ -70,27 +70,94 @@ def test_comentario_informativo_fallido_no_bloquea():
         d.comentar_info("ARQ-1", "x")  # no lanza
 
 
-def test_reclamar_seguro_devuelve_el_ticket():
-    t = {"clave": "ARQ-1"}
-    with mock.patch.object(d, "reclamar", side_effect=RuntimeError("Falló jira issue move")), \
-            mock.patch.object(d, "jira") as jira:
-        assert d.reclamar_seguro(t) is False
-    jira.assert_called_once_with("issue", "move", "ARQ-1", d.T_POR_HACER)
+def _estado_jira(nombre, asignado="cuenta-factoria"):
+    return {"fields": {
+        "status": {"name": nombre},
+        "assignee": {"accountId": asignado},
+    }}
+
+
+@pytest.mark.parametrize(("estado", "prueba", "reintenta", "reclama", "esperas", "ids"), [
+    (_estado_jira("In Progress"), True, False, True, (0,), ("12", "12")),
+    (_estado_jira("En curso"), True, False, True, (), ("12", "12")),
+    (_estado_jira("En curso"), False, False, False, (0,), ("12", "12")),
+    (_estado_jira("To Do"), False, True, True, (0,), ("12", "12")),
+    (_estado_jira("To Do"), False, False, False, (0,), ("12", "14")),
+    (_estado_jira("To Do"), False, False, False, (0,), ("12", None)),
+    (_estado_jira("In Review"), False, False, False, (0,), ("12", "12")),
+    (_estado_jira("In Progress", "otra-cuenta"), True, False, False, (0,), ("12", "12")),
+    (_estado_jira("To Do", "otra-cuenta"), False, False, False, (0,), ("12", "12")),
+    (urllib.error.URLError("Jira inaccesible"), False, False, False, (0, 0, 0), ("12", "12")),
+])
+def test_reclamar_seguro_consulta_antes_de_repetir_transicion(
+    monkeypatch, estado, prueba, reintenta, reclama, esperas, ids,
+):
+    clave = "ARQ-503"
+    lecturas = iter([_estado_jira("Tareas por hacer"), _estado_jira("To Do"), estado])
+    intentos = []
+    historial = iter(ids)
+
+    def api(metodo, ruta, cuerpo=None, **kw):
+        if metodo == "POST":
+            assert ruta == f"/rest/api/3/issue/{clave}/transitions"
+            assert kw["esperas"] == ()
+            assert cuerpo["transition"] == {"id": "42"}
+            marca = cuerpo["historyMetadata"]["extraData"]["reclamo"]
+            assert cuerpo["historyMetadata"]["type"] == "agentes-lab:reclamo"
+            assert "update" not in cuerpo
+            intentos.append(marca)
+            if len(intentos) == 1:
+                raise TimeoutError("respuesta de Jira perdida")
+            return None
+        assert metodo == "GET"
+        if ruta == "/rest/api/3/myself":
+            return {"accountId": "cuenta-factoria"}
+        if ruta.endswith("/transitions"):
+            return {"transitions": [{"name": "En curso", "id": "42", "to": {"name": "En curso"}}]}
+        if ruta.endswith("/changelog"):
+            return {"isLast": True, "values": [{
+                "id": next(historial), "items": [{"field": "status", "toString": "To Do"}],
+            }]}
+        assert ruta == f"/rest/api/3/issue/{clave}"
+        valor = next(lecturas)
+        if isinstance(valor, Exception):
+            raise valor
+        return valor
+
+    monkeypatch.setattr(d, "jira", mock.Mock(side_effect=["cuenta-factoria", ""]))
+    monkeypatch.setattr(d, "api", api)
+    monkeypatch.setattr(d, "_marca_en_historial", lambda k, a, m: prueba and m == intentos[0])
+    monkeypatch.setattr(d, "ESPERAS_JIRA", esperas)
+    assert d.reclamar_seguro({"clave": clave}) is reclama
+    assert len(intentos) == (2 if reintenta else 1)
+    assert len(set(intentos)) == 1
+    assert d.jira.call_count == 2
+
+
+def test_reclamar_seguro_no_reclama_candidata_desactualizada(monkeypatch):
+    monkeypatch.setattr(d, "api", lambda *a, **kw: _estado_jira("Done"))
+    jira = mock.Mock()
+    monkeypatch.setattr(d, "jira", jira)
+    assert not d.reclamar_seguro({"clave": "ARQ-1"})
+    jira.assert_not_called()
 
 
 def _comentario(horas_atras, ahora):
     f = (ahora - dt.timedelta(hours=horas_atras)).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
     cuerpo = {"type": "doc", "content": [{"type": "paragraph", "content": [
         {"type": "text", "text": "🤖 El equipo de agentes toma este ticket (x)."}]}]}
-    return {"created": f, "body": cuerpo}
+    return {"created": f, "body": cuerpo, "author": {"accountId": "cuenta-factoria"}}
 
 
 def _recolectar(horas, pr):
     ahora = dt.datetime(2026, 12, 11, 12, 0, tzinfo=dt.timezone.utc)
     mover, etiquetar, coment = mock.Mock(), mock.Mock(), mock.Mock()
-    r = d.recoger_huerfanos(ahora, buscar=lambda: [{"key": "ARQ-9"}],
-                            comentarios=lambda k: [_comentario(horas, ahora)], pr_de=lambda k: pr,
-                            mover=mover, etiquetar=etiquetar, comentar_fn=coment)
+    comentario = _comentario(horas, ahora)
+    r = d.recoger_huerfanos(
+        ahora, buscar=lambda: [{"key": "ARQ-9"}], comentarios=lambda k: [comentario],
+        historial=lambda k, c: {"created": comentario["created"]}, cuenta="cuenta-factoria",
+        pr_de=lambda k: pr, mover=mover, etiquetar=etiquetar, comentar_fn=coment, vigente=lambda *a: True,
+    )
     return r, mover, etiquetar, coment
 
 
@@ -115,6 +182,52 @@ def test_ticket_reciente_no_se_toca():
     assert r == [] and not mover.called and not etiquetar.called
 
 
+@pytest.mark.parametrize(("modo", "asignado", "recupera"), [
+    ("moderno-sin-comentario", "cuenta-factoria", True),
+    ("moderno-marca-invalida", "cuenta-factoria", False),
+    ("moderno-reasignado", "cuenta-factoria", False),
+    ("moderno-sin-comentario", "otra-cuenta", False),
+    ("legado", "cuenta-factoria", True),
+    ("legado-posterior-al-comentario", "cuenta-factoria", False),
+    ("legado", "otra-cuenta", False),
+])
+def test_recolector_exige_que_el_reclamo_siga_vigente(monkeypatch, modo, asignado, recupera):
+    ahora = dt.datetime(2026, 12, 11, 12, 0, tzinfo=dt.timezone.utc)
+    transicion = {
+        "id": "42",
+        "author": {"accountId": "cuenta-factoria"},
+        "created": ("2026-12-11T08:05:00.000+0000" if modo == "legado-posterior-al-comentario"
+                    else "2026-12-11T07:59:59.000+0000"),
+        "items": [{"field": "status", "fromString": "To Do", "toString": "In Progress"}],
+    }
+    if modo.startswith("moderno-"):
+        transicion["historyMetadata"] = {
+            "type": "agentes-lab:reclamo",
+            "extraData": {"reclamo": "sin-uuid" if modo == "moderno-marca-invalida" else "a" * 32},
+        }
+    cambios = [transicion]
+    if modo == "moderno-reasignado":
+        cambios.append({"items": [{"field": "assignee"}]})
+
+    def api(metodo, ruta, **kw):
+        if ruta.endswith("/changelog"):
+            return {"isLast": True, "values": cambios}
+        return _estado_jira("In Progress", asignado)
+
+    monkeypatch.setattr(d, "api", api)
+    mover, etiquetar = mock.Mock(), mock.Mock()
+    comentarios = mock.Mock(return_value=[_comentario(4, ahora)] if modo.startswith("legado") else [])
+    result = d.recoger_huerfanos(
+        ahora, buscar=lambda: [{"key": "ARQ-9"}], comentarios=comentarios,
+        cuenta="cuenta-factoria", pr_de=lambda k: None, mover=mover, etiquetar=etiquetar,
+        comentar_fn=mock.Mock(),
+    )
+    assert result == (["ARQ-9"] if recupera else [])
+    assert mover.called == etiquetar.called == recupera
+    if modo.startswith("moderno-"):
+        comentarios.assert_not_called()
+
+
 def test_clave_con_numero_5xx_en_un_404_no_se_reintenta():
     e = RuntimeError("Falló `jira issue move ARQ-503…` (código 1):\nerror 404 not found")
     assert not d.es_transitorio(e)
@@ -133,3 +246,24 @@ def test_recolector_jql_usa_estado_en_ingles():
     jql = llamadas[0]["jql"]
     assert 'status = "In Progress"' in jql
     assert "En curso" not in jql
+
+
+def test_lee_cambio_de_titularidad_anterior_a_la_ultima_pagina(monkeypatch):
+    cambio = {"id": "8", "items": [{"field": "status"}]}
+    modificaciones = [{"items": [{"field": "summary"}]}] * 100
+    modificaciones[7] = cambio
+    inicios = []
+
+    def api(metodo, ruta, params):
+        inicio = params.get("startAt", 0)
+        inicios.append(inicio)
+        return {
+            "total": len(modificaciones),
+            "startAt": inicio,
+            "isLast": inicio == 50,
+            "values": modificaciones[inicio:inicio + 50],
+        }
+
+    monkeypatch.setattr(d, "api", api)
+    assert d._ultimo_cambio_titularidad("ARQ-299") == cambio
+    assert inicios == [0, 50, 0]

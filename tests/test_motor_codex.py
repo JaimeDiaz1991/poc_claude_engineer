@@ -107,6 +107,17 @@ class FakeStdin:
             self.process.stdout.push({"jsonrpc": "2.0", "method": "turn/started",
                                       "params": {"threadId": "thread-1",
                                                  "turn": {"id": "turn-1", "status": "inProgress"}}})
+            if self.process.mode in ("red-agotada", "auth"):
+                codigo = 401 if self.process.mode == "auth" else None
+                self.process.stdout.push({"method": "turn/completed", "params": {
+                    "threadId": "thread-1", "turn": {
+                        "id": "turn-1", "status": "failed", "error": {
+                            "message": "Falló el transporte",
+                            "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": codigo}},
+                        },
+                    },
+                }})
+                return
             commentary = "Voy a ejecutar la tarea y luego devolver el JSON."
             self.process.stdout.push({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
                                       "params": {"threadId": "thread-1", "turnId": "turn-1",
@@ -643,3 +654,15 @@ def test_otro_error_de_turno_conserva_el_motivo():
     with pytest.raises(guard_codex.GuardError, match="modelo caído") as e:
         protocolo.consume({"method": "error", "params": {"error": {"message": "modelo caído"}}})
     assert not isinstance(e.value, guard_codex.UsageLimitError)
+
+
+@pytest.mark.parametrize(("modo", "error"), [("red-agotada", "connection_failed"), ("auth", None)])
+def test_adaptador_distingue_transporte_de_autenticacion(tmp_path, modo, error):
+    motor, _ = adapter(tmp_path, modo)
+    ruta = tmp_path / "resultado.json"
+    resultado = motor.ejecutar(roles=("programador",), prompt="prueba",
+                               presupuesto_usd=0.30,
+                               contexto={"rol": "programador", "resultado": ruta})
+    assert resultado.estado == "error"
+    assert resultado.salida.get("api_error") == error
+    assert not ruta.exists()
