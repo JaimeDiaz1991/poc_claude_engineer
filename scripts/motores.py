@@ -16,6 +16,14 @@ from typing import Callable, Mapping, Protocol
 ROLES_FACTORÍA = ("planificador", "programador", "revisor")
 
 
+# Lo que sigue en un motivo de rechazo son órdenes del agente: no sirve para clasificar el fallo
+SEPARADOR_ORDENES = "\nÓrdenes ejecutadas:"
+
+
+def sin_ordenes(texto: object) -> str:
+    return str(texto or "").split(SEPARADOR_ORDENES, 1)[0]
+
+
 @dataclass(frozen=True)
 class DiagnosticoMotor:
     disponible: bool

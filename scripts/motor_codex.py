@@ -24,7 +24,9 @@ from typing import Any, Callable, Iterator, Mapping
 
 try:  # módulo importado como scripts.motor_codex
     from . import gasto
-    from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
+    from .motores import (
+        SEPARADOR_ORDENES, AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor,
+    )
     from .poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
         VERSION_DESCONOCIDA, avisar_version_no_probada, leer_version_cli, start_local_app_server,
@@ -33,7 +35,7 @@ try:  # módulo importado como scripts.motor_codex
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
     import gasto
-    from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
+    from motores import SEPARADOR_ORDENES, AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
         VERSION_DESCONOCIDA, avisar_version_no_probada, leer_version_cli, start_local_app_server,
@@ -131,12 +133,20 @@ _RESULTADO_OK_CONTRADICCIONES = re.compile(
     r"|\bno (?:se )?(?:ejecutaron|se corrieron) (?:los )?(?:tests|pruebas)\b"
     r"|\btests? (?:were )?not run\b"
 )
-_SHELL_METACARACTERES = frozenset(";|&<>\\$`\n\r*?[]{}()~#!'\"")
 _OPCIONES_CONSULTA_COMUNES = {
     "--help", "-h", "-?", "--version", "-V",
     "--collect-only", "--collectonly", "--co", "--setup-plan",
     "--fixtures", "--fixtures-per-test",
 }
+_PUNTUACION_SHELL = frozenset("();<>|&")
+_ASIGNACION = re.compile(r"[A-Za-z_]\w*\+?=")
+_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
+_VARIABLES_DE_RUTA = re.compile(r"\$\{?(?:PWD|TMPDIR)\}?(?!\w)")
+_FALLO_EN_SALIDA = re.compile(
+    r"(?im)\b[1-9]\d* (?:failed|errors?)\b|^\s*(?:FAILED|ERROR)\b|\bno tests ran\b"
+    r"|^Traceback \(|^\s*(?:#|ℹ)?\s*fail\s+[1-9]"
+)
+_SECRETO = re.compile(r"(?i)(\w*(?:token|secret|password|api_?key)\w*[= ])\S+")
 
 
 def _interior_wrapper_shell(command: str) -> str:
@@ -144,60 +154,177 @@ def _interior_wrapper_shell(command: str) -> str:
         parts = shlex.split(command)
     except ValueError:
         return command
-    if (len(parts) == 3 and parts[0] in {"/bin/zsh", "/bin/bash"}
-            and parts[1] == "-lc"):
+    if (len(parts) == 3 and os.path.basename(parts[0]) in {"zsh", "bash", "sh"}
+            and parts[1] in {"-lc", "-c"}):
         return parts[2]
     return command
 
 
-def _tipo_comando_test(command: str) -> str | None:
-    interior = _interior_wrapper_shell(command)
-    if any(character in _SHELL_METACARACTERES for character in interior):
+def _en_una_linea(script: str) -> str | None:
+    """Cambia los saltos de línea sin comillas por `;`, quita comentarios y veta la sustitución de órdenes."""
+    salida: list[str] = []
+    comilla = ""
+    i = 0
+    while i < len(script):
+        c = script[i]
+        if comilla != "'" and (c == "`" or script.startswith("$(", i)):
+            return None
+        if c == "\\" and comilla != "'":
+            par = script[i:i + 2]
+            salida.append(" " if par == "\\\n" else par)
+            i += 2
+            continue
+        if comilla:
+            comilla = "" if c == comilla else comilla
+        elif c in "'\"":
+            comilla = c
+        elif c == "\n":
+            c = " ; "
+        elif c == "#" and (i == 0 or script[i - 1] in " \t\n;&"):
+            fin = script.find("\n", i)
+            i = len(script) if fin < 0 else fin
+            continue
+        salida.append(c)
+        i += 1
+    return "".join(salida)
+
+
+def _ordenes_encadenadas(command: str) -> list[list[str]] | None:
+    """Parte en órdenes unidas por `&&`, `;` o salto de línea (marcando los `;`); None si hay otro operador."""
+    linea = _en_una_linea(_interior_wrapper_shell(command))
+    if linea is None:
         return None
+    lexer = shlex.shlex(linea, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
-        words = [part.casefold() for part in shlex.split(interior)]
+        tokens = list(lexer)
     except ValueError:
         return None
+    ordenes: list[list[str]] = [[]]
+    i = 0
+    while i < len(tokens):
+        if tokens[i:i + 3] == ["2", ">&", "1"]:
+            i += 3
+            continue
+        token = tokens[i]
+        if token and set(token) <= _PUNTUACION_SHELL:
+            if token == ";":
+                ordenes += [[";"], []]
+            elif token == "&&":
+                ordenes.append([])
+            else:
+                return None
+        else:
+            ordenes[-1].append(token)
+        i += 1
+    return [orden for orden in ordenes if orden]
+
+
+def _invocacion_test(words: list[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Reconoce una orden suelta de pruebas y la normaliza (sin variables, ruta del intérprete ni temporales)."""
+    while words and (words[0] == "env" or _ASIGNACION.match(words[0])):
+        words = words[1:]
     if not words:
         return None
-    runner = None
-    runner_args = []
-    if words[:2] in (["python", "-m"], ["python3", "-m"]):
-        if len(words) < 3 or words[2] not in {"pytest", "unittest"}:
-            return None
-        runner, runner_args = words[2], words[3:]
-    elif words[0] in {"pytest", "py.test"}:
-        runner, runner_args = "pytest", words[1:]
-    elif words[:2] == ["npm", "test"]:
-        runner, runner_args = "npm", words[2:]
-    elif words[:3] == ["npm", "run", "test"]:
-        runner, runner_args = "npm", words[3:]
-    elif words[:2] == ["node", "--test"]:
-        runner, runner_args = "node", words[2:]
-    if runner is None:
+    programa = os.path.basename(words[0]).casefold()
+    minusculas = [word.casefold() for word in words]
+    if _PYTHON.fullmatch(programa) and minusculas[1:2] == ["-m"] and minusculas[2:3] in (["pytest"], ["unittest"]):
+        runner, args = minusculas[2], words[3:]
+    elif programa in {"pytest", "py.test"}:
+        runner, args = "pytest", words[1:]
+    elif programa == "npm" and minusculas[1:2] == ["test"]:
+        runner, args = "npm", words[2:]
+    elif programa == "npm" and minusculas[1:3] == ["run", "test"]:
+        runner, args = "npm", words[3:]
+    elif programa == "node" and minusculas[1:2] == ["--test"]:
+        runner, args = "node", words[2:]
+    else:
         return None
     denied = set(_OPCIONES_CONSULTA_COMUNES)
     if runner in {"npm", "node"}:
         denied.add("-v")
-    return runner if all(argument.split("=", 1)[0] not in denied for argument in runner_args) else None
+    if any(arg.casefold().split("=", 1)[0] in denied or "$" in _VARIABLES_DE_RUTA.sub("", arg) for arg in args):
+        return None
+    relevantes: list[str] = []
+    i = 0
+    while i < len(args):
+        if runner == "pytest" and args[i] == "--basetemp":
+            i += 2
+        elif runner == "pytest" and args[i:i + 2] == ["-p", "no:cacheprovider"]:
+            i += 2
+        elif runner == "pytest" and args[i].startswith("--basetemp="):
+            i += 1
+        else:
+            relevantes.append(args[i])
+            i += 1
+    return runner, tuple(relevantes)
 
 
-def _comando_normalizado(command: str) -> str:
-    return " ".join(shlex.split(_interior_wrapper_shell(command)))
+def _invocaciones_test(command: str) -> list[tuple[tuple[str, tuple[str, ...]], bool]]:
+    """Órdenes de pruebas de una línea de shell. El booleano avisa de que un `;` posterior tapa su código de salida."""
+    ordenes = _ordenes_encadenadas(command)
+    if ordenes is None or any(orden[0] in {"exit", "exec"} for orden in ordenes):
+        return []
+    encontradas = []
+    for indice, orden in enumerate(ordenes):
+        invocacion = _invocacion_test(orden)
+        if invocacion is not None:
+            resto = ordenes[indice + 1:]
+            tapada = [";"] in resto and any(o != [";"] for o in resto[resto.index([";"]):])
+            encontradas.append((invocacion, tapada))
+    return encontradas
 
 
-def _evento_test_coincide(event: object, esperado: str) -> bool:
-    if not isinstance(event, dict):
-        return False
-    command, output = event.get("command"), event.get("output")
-    if (event.get("status") != "completed" or type(event.get("exit_code")) is not int
-            or event["exit_code"] != 0 or not isinstance(output, str) or not output.strip()
-            or not isinstance(command, str) or _tipo_comando_test(command) is None):
-        return False
-    try:
-        return _comando_normalizado(command) == esperado
-    except ValueError:
-        return False
+def _invocaciones_exitosas(events: list[dict[str, object]]) -> list[tuple[tuple[str, tuple[str, ...]], bool, str]]:
+    exitosas = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        command, output = event.get("command"), event.get("output")
+        if (event.get("status") != "completed" or type(event.get("exit_code")) is not int
+                or event["exit_code"] != 0 or not isinstance(output, str) or not output.strip()
+                or not isinstance(command, str)):
+            continue
+        exitosas += [(invocacion, tapada, output) for invocacion, tapada in _invocaciones_test(command)]
+    return exitosas
+
+
+def _ordenes_ejecutadas(events: list[dict[str, object]]) -> str:
+    """Resumen acotado y sin secretos de lo que ejecutó Codex, para diagnosticar un rechazo."""
+    lineas = []
+    for event in events[-15:]:
+        if not isinstance(event, dict):
+            continue
+        orden = " ".join(_interior_wrapper_shell(str(event.get("command"))).split())
+        orden = _SECRETO.sub(r"\1***", orden.replace(str(Path.home()), "~"))
+        if len(orden) > 250:
+            orden = orden[:120] + " … " + orden[-120:]
+        lineas.append(f"- [salida {event.get('exit_code')}] {orden}")
+    return SEPARADOR_ORDENES + ("\n" + "\n".join(lineas) if lineas else " ninguna")
+
+
+def _exigir_pruebas(declaradas: list[str], events: list[dict[str, object]]) -> None:
+    """Cada prueba declarada como pasada debe verse ejecutada con éxito; lo que no es una prueba no cuenta."""
+    disponibles = _invocaciones_exitosas(events)
+    verificadas = 0
+    for command in declaradas:
+        for invocacion, _ in _invocaciones_test(command):
+            candidatas = [i for i, (vista, _, _) in enumerate(disponibles) if vista == invocacion]
+            if not candidatas:
+                raise GuardError("falta evidencia app-server de un comando de prueba exitoso"
+                                 + _ordenes_ejecutadas(events))
+            elegida = next((i for i in candidatas
+                            if _salida_test_exitosa(invocacion[0], disponibles[i][2])
+                            and not (disponibles[i][1] and _FALLO_EN_SALIDA.search(disponibles[i][2]))), None)
+            if elegida is None:
+                raise GuardError("la salida de pruebas no acredita que se ejecutaran y pasaran"
+                                 + _ordenes_ejecutadas(events))
+            disponibles.pop(elegida)
+            verificadas += 1
+    if not verificadas:
+        raise GuardError("evidencia app-server no contiene un comando de pruebas compatible"
+                         + _ordenes_ejecutadas(events))
 
 
 def _salida_test_exitosa(runner: str, output: str) -> bool:
@@ -223,7 +350,8 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
         raise GuardError("la salida estructurada de Codex no es un objeto")
     if fase == "completa":
         if (data.get("resultado") not in ("ok", "bloqueado")
-                or not isinstance(data.get("plan"), str) or not data["plan"].strip()
+                or not isinstance(data.get("plan"), str)
+                or (data["resultado"] == "ok" and not data["plan"].strip())
                 or not isinstance(data.get("resumen"), str)
                 or not isinstance(data.get("hallazgos"), str)
                 or not isinstance(data.get("skills"), list)
@@ -231,35 +359,20 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                 or not isinstance(data.get("tests"), list)
                 or any(not isinstance(test, dict) or set(test) != {"name", "command", "status"}
                        or not isinstance(test.get("name"), str) or not test["name"].strip()
-                       or not isinstance(test.get("command"), str) or not test["command"].strip()
+                       or not isinstance(test.get("command"), str)
                        or test.get("status") not in ("passed", "failed", "not_run")
+                       or (test["status"] == "passed" and not test["command"].strip())
                        for test in data["tests"])
                 or not isinstance(data.get("motivo"), str)):
             raise GuardError("Codex devolvió un resultado completo mal formado")
         if data["resultado"] == "ok":
             pruebas_pasadas = [test for test in data["tests"] if test["status"] == "passed"]
             if data.get("veredicto") != "APROBADO" or not pruebas_pasadas:
-                raise GuardError("Codex aprobó una tarea sin tests pasados")
+                raise GuardError("Codex aprobó una tarea sin tests pasados"
+                                 + _ordenes_ejecutadas(command_executions or []))
             if command_executions is None:
                 raise GuardError("falta evidencia app-server de las pruebas declaradas")
-            eventos_disponibles = list(command_executions)
-            for test in pruebas_pasadas:
-                command = test["command"]
-                runner = _tipo_comando_test(command)
-                if runner is None:
-                    raise GuardError("evidencia app-server no contiene un comando de pruebas compatible")
-                try:
-                    esperado = _comando_normalizado(command)
-                except ValueError as exc:
-                    raise GuardError("comando de prueba mal formado") from exc
-                coincidencia = next((index for index, event in enumerate(eventos_disponibles)
-                                     if _evento_test_coincide(event, esperado)), None)
-                if coincidencia is None:
-                    raise GuardError("falta evidencia app-server de un comando de prueba exitoso")
-                evento = eventos_disponibles.pop(coincidencia)
-                if (not isinstance(evento, dict) or not isinstance(evento.get("output"), str)
-                        or not _salida_test_exitosa(runner, evento["output"])):
-                    raise GuardError("la salida de pruebas no acredita que se ejecutaran y pasaran")
+            _exigir_pruebas([test["command"] for test in pruebas_pasadas], command_executions)
             texto = f"{data['resumen']}\n{data['hallazgos']}".casefold()
             if _RESULTADO_OK_CONTRADICCIONES.search(texto):
                 raise GuardError("Codex aprobó una tarea que describe bloqueo o falta de verificación")

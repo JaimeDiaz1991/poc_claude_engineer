@@ -1,7 +1,8 @@
 """Tests offline del adaptador Codex; nunca invocan un turno real."""
 
-import json
 import io
+import json
+import shlex
 from collections import deque
 from decimal import Decimal
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from motor_codex import (
 )
 from poc.arq191_codex_guard import codex_command, preparar_codex_home
 from poc.arq191_codex_probe import AppServerProbe
+from motores import sin_ordenes
 
 
 PRECIOS = {"input": Decimal("0.10"), "cached": Decimal("0.01"), "cache_write": Decimal("0.125"),
@@ -434,7 +436,7 @@ def test_approval_accepts_real_pytest_output_and_wrapper(tmp_path):
 
 
 def test_approval_rejects_shell_chaining_or_metacharacters(tmp_path):
-    for suffix in ("|| true", "; true", "& true", "| true", "> /tmp/out", "$HOME"):
+    for suffix in ("|| true", "& true", "| true", "> /tmp/out", "$HOME", "$(true)", "`true`"):
         command = f"python3 -m pytest -q {suffix}"
         with pytest.raises(GuardError, match="compatible"):
             validar_y_guardar_salida(
@@ -767,3 +769,92 @@ def test_el_aviso_de_compactacion_no_tumba_el_turno():
     protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(PRECIOS), "thread-1", "turn-1")
 
     assert protocolo.consume({"method": "thread/compacted", "params": {"threadId": "thread-1"}}) is None
+
+
+# Órdenes copiadas de las respuestas que logs/ARQ-*-20261224-*.log guardó como rechazadas.
+# Esos logs no conservan los eventos app-server: la salida y el envoltorio de shell se reconstruyen.
+ORDENES_RECHAZADAS = {
+    "ARQ-227": "TMPDIR=$PWD/.pytest-tmp GIT_CEILING_DIRECTORIES=$PWD/.pytest-tmp GITHUB_ACTIONS=true "
+               "RUNNER_TEMP=$PWD/.pytest-tmp python3 -m pytest -q tests/test_{causa_fallo,despachador}.py",
+    "ARQ-228": "python3 -m pytest -q tests/test_traspasos.py tests/test_despachador.py --basetemp=.pytest-local/runs",
+    "ARQ-231": "python3 -m pytest -q tests/test_riesgo.py tests/test_validador.py "
+               "-k 'not preparar_worktree_reutiliza_rama_remota and (not test_validador or not opencode)'",
+    "ARQ-238": 'GITHUB_ACTIONS=true RUNNER_TEMP="$PWD/.tmp-arq238" TMPDIR="$PWD/.tmp-arq238" '
+               "python3 -m pytest -q tests/test_traza.py",
+    "ARQ-240": 'GIT_CEILING_DIRECTORIES="$PWD" python3 -m pytest -q tests/test_traspasos.py',
+    "ARQ-242": "python3 -m pytest -q -p no:cacheprovider --basetemp=.tmp-arq242 tests/test_traza.py",
+    "ARQ-245": "python3 -m pytest -q tests/test_runtime.py -k 'not post and not endpoint and not servidor'",
+    "ARQ-246": "python3 -m pytest -q tests/{test_despachador,test_ritmo}.py",
+    "ARQ-300": "node --test examples/conversor-temperaturas/tests-js/*.test.js",
+}
+SALIDA_OK = {"pytest": "12 passed in 0.40s", "node": "ℹ tests 2\nℹ pass 2\nℹ fail 0"}
+
+
+def aprobar(tmp_path, declaradas, eventos):
+    tests = [{"name": "t", "command": c, "status": "passed"} for c in declaradas]
+    return validar_y_guardar_salida(json.dumps(completa(tests=tests)), "completa", tmp_path / "r.json",
+                                    command_executions=eventos)
+
+
+def salida_de(orden):
+    return SALIDA_OK["node" if orden.startswith("node") else "pytest"]
+
+
+@pytest.mark.parametrize("ticket", ORDENES_RECHAZADAS)
+def test_real_rejected_commands_are_accepted(tmp_path, ticket):
+    orden = ORDENES_RECHAZADAS[ticket]
+    evento = evidencia(shlex.join(["/bin/zsh", "-lc", orden]), salida_de(orden))
+    assert aprobar(tmp_path, [orden], evento)["resultado"] == "ok"
+
+
+@pytest.mark.parametrize("ejecutada", [
+    "cd /w/ARQ-1 && python3 -m pytest -q tests/test_a.py",
+    "/Users/x/.venv/bin/python -m pytest -q tests/test_a.py",
+    ".venv/bin/pytest -q tests/test_a.py",
+    "TMPDIR=$PWD/.t python3 -m pytest -q tests/test_a.py --basetemp .t/runs 2>&1",
+    "git diff --check\npython3 -m pytest -q tests/test_a.py  # focal",
+    "python3 -m pytest -q tests/test_a.py; git status --short",
+    "node --check a.js && python3 -m pytest -q tests/test_a.py && git diff --check",
+])
+def test_usual_ways_of_running_the_tests_are_accepted(tmp_path, ejecutada):
+    evento = evidencia(shlex.join(["/bin/zsh", "-lc", ejecutada]))
+    assert aprobar(tmp_path, ["python3 -m pytest -q tests/test_a.py"], evento)["resultado"] == "ok"
+
+
+def test_non_test_declarations_are_ignored_next_to_a_verified_test(tmp_path):
+    declaradas = ["python3 -m pytest -q", "python3 scripts/documentacion.py impacto && git diff --check"]
+    assert aprobar(tmp_path, declaradas, evidencia())["resultado"] == "ok"
+    with pytest.raises(GuardError, match="compatible"):
+        aprobar(tmp_path, declaradas[1:], evidencia(declaradas[1]))
+
+
+@pytest.mark.parametrize(("ejecutada", "salida"), [
+    ("echo python3 -m pytest -q", "1 passed"),
+    ("python3 -m pytest -q || true", "1 passed"),
+    ("python3 -m pytest -q | tail -1", "1 passed"),
+    ("exit 0; python3 -m pytest -q", "1 passed"),
+    ("python3 -m pytest -q; true", "1 failed, 3 passed in 1s"),
+    ("python3 -m pytest -q\necho fin", "ERROR: file or directory not found\n1 passed"),
+    ("python3 -m pytest -q tests/otro.py", "1 passed"),
+])
+def test_without_a_successful_test_run_it_is_still_rejected(tmp_path, ejecutada, salida):
+    with pytest.raises(GuardError):
+        aprobar(tmp_path, ["python3 -m pytest -q"], evidencia(ejecutada, salida))
+
+
+def test_rejection_lists_executed_commands_without_secrets(tmp_path):
+    evento = evidencia("/bin/zsh -lc 'API_TOKEN=abc123 ruff check timeout'")
+    with pytest.raises(GuardError) as error:
+        aprobar(tmp_path, ["python3 -m pytest -q"], evento)
+    motivo = str(error.value)
+    assert "[salida 0] API_TOKEN=*** ruff check timeout" in motivo and "abc123" not in motivo
+    assert "timeout" not in sin_ordenes(motivo)
+
+
+@pytest.mark.parametrize("cambios", [
+    {"tests": [{"name": "Validación de PR", "command": "", "status": "not_run"}]},  # ARQ-202
+    {"plan": "", "tests": []},  # ARQ-291
+])
+def test_real_blocked_results_are_not_malformed(tmp_path, cambios):
+    salida = completa(resultado="bloqueado", veredicto="BLOQUEADO", motivo="Faltan permisos.", **cambios)
+    assert validar_y_guardar_salida(json.dumps(salida), "completa", tmp_path / "r.json")["resultado"] == "bloqueado"

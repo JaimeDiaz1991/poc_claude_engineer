@@ -3993,7 +3993,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             res_gasto, causa_gasto = "tope", "error_max_turns"
         elif salida_json.get("api_error") == "error_max_budget_usd" or salida_json.get("subtype") == "error_max_budget_usd":
             res_gasto, causa_gasto = "tope", "error_max_budget_usd"
-        elif returncode in (124, -9) or "timeout" in str(normalizado.error or "").lower():
+        elif returncode in (124, -9) or "timeout" in contrato_motores.sin_ordenes(normalizado.error).lower():
             res_gasto, causa_gasto = "timeout", normalizado.error
         elif normalizado.estado != "ok" or returncode != 0:
             res_gasto, causa_gasto = "error", normalizado.error
@@ -4019,7 +4019,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
                            f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
     if normalizado.estado != "ok":
-        if es_red(normalizado.error, salida_json.get("api_error"), salida_json.get("result")):
+        if es_red(contrato_motores.sin_ordenes(normalizado.error), salida_json.get("api_error"),
+                  salida_json.get("result")):
             raise ErrorRed(f"Sin conexión con la API ({normalizado.error or 'error de red'}). Ver {log_agente}")
         raise RuntimeError(normalizado.error or f"El motor {motor} devolvió estado {normalizado.estado}")
     if motor == "codex" and normalizado.coste_usd is None:
@@ -5708,7 +5709,7 @@ CAUSAS_POR_MENSAJE = tuple((re.compile(patron, re.I), causa) for patron, causa i
 
 def causa_de_fallo(e: BaseException) -> str:
     """ARQ-125: causa estructurada de un fallo, para contarlas en informe_consumo."""
-    texto = str(e).strip()
+    texto = contrato_motores.sin_ordenes(e).strip()
     if isinstance(e, ErrorRed):
         return "red"
     if isinstance(e, ErrorLimiteUso):
