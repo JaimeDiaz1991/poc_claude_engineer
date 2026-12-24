@@ -192,7 +192,7 @@ python3 scripts/despachador.py --simular       # qué cogería ahora
 | Cuándo | Qué verás |
 |---|---|
 | 0–10 min | Nada: espera al siguiente ciclo (o a que haya cuota/horario) |
-| Al empezar | Comentario «El equipo de agentes toma este ticket»; estado «En curso» |
+| Al empezar | Reclamo registrado en el historial de Jira y estado «En curso» |
 | Antes | Comentario con la talla propuesta (XS…XL; los XL no se despachan: pártelos) |
 | Al acabar | Comentario con resumen, coste, veredicto del revisor y tests |
 | Final | «Finalizada» con la versión publicada |
