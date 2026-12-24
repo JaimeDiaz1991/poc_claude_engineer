@@ -27,6 +27,27 @@ def tanda(rev="pass", a11y="pass", tests="pass", inicio="2026-12-01T10:00:00Z"):
     return td.checks_json(chk("tests", tests), chk("a11y", a11y), chk("revision-claude", rev, inicio=inicio))
 
 
+class TestPuertaDelReutilizable(unittest.TestCase):
+    """ARQ-255: proyectos que llaman al workflow de revisión."""
+
+    def clasificar(self, anidado, puerta=None):
+        checks = [chk("revision / revision-claude", anidado, workflow=WF_REVISION)]
+        if puerta:
+            checks.append(chk("revision-claude", puerta))
+        return d.clasificar_checks(checks, ("revision-claude",))
+
+    def test_sin_puerta_todavia_es_pendiente_y_no_ausente(self):
+        for anidado in ("pending", "pass", "fail"):
+            estado, problemas = self.clasificar(anidado)
+            self.assertEqual((estado, problemas[0]["bucket"]), ("pendiente", "pending"))
+
+    def test_puerta_roja_segun_la_revision(self):
+        self.assertEqual(self.clasificar("cancel", "fail")[0], "pendiente")
+        self.assertEqual(self.clasificar("pending", "fail")[0], "pendiente")
+        self.assertEqual(self.clasificar("fail", "fail")[0], "fallo")
+        self.assertEqual(self.clasificar("pass", "pass")[0], "ok")
+
+
 class TestClasificarPorWorkflow(unittest.TestCase):
     def test_revision_claude_cancelado_es_pendiente(self):
         self.assertEqual(d.clasificar_checks([chk("revision-claude", "cancel")], ("revision-claude",))[0],

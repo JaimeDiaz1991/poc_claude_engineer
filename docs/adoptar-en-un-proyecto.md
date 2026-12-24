@@ -29,6 +29,63 @@ Todo se ejecuta desde la raíz del repo del motor (no desde un worktree: las rut
    usa `DESPACHADOR_REPO_ABC=/ruta/al/repo`.
 7. Enciende el despachador y prueba con un ticket pequeño.
 
+## Revisión de PR con Claude sin copiar el workflow
+
+No copies `revision-claude.yml`: llama al de ARQ. `.github/workflows/revision-claude.yml` del proyecto queda así
+(`doctor` avisa si encuentra una copia local de la lógica):
+
+<!-- llamador-revision -->
+```yaml
+name: Revisión Claude   # no lo cambies: el despachador identifica el check por este nombre
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  revisar:
+    name: revision
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: JaimeDiaz1991/poc_claude_engineer/.github/workflows/revision-claude.yml@main
+    with:
+      reglas: |
+        (opcional) criterios propios del proyecto
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+
+  revision-claude:
+    name: revision-claude
+    needs: revisar
+    if: >-
+      always() &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          RESULTADO: ${{ needs.revisar.result }}
+        run: test "$RESULTADO" = success
+```
+
+- **Nombre del check**: el de un job llamado es `revision / revision-claude`; el job `revision-claude` conserva
+  el que exige la ruleset y falla si la revisión no termina bien. PRs de forks, Dependabot y borradores se saltan
+  ambos jobs, sin secreto ni ejecución.
+- **Despachador**: mientras la revisión corre, el job puerta aún no existe; el despachador lo trata como pendiente
+  al ver `revision / revision-claude`. Actualiza su runtime antes de que el proyecto adopte el llamador.
+- **Entradas** (opcionales): `modelo`, `reglas`, `repo_motor` y `ref_motor` (de dónde salen los scripts; por
+  defecto `main` de ARQ). Si fijas `uses` a un SHA, pasa el mismo en `ref_motor`.
+- **Secretos**: `CLAUDE_CODE_OAUTH_TOKEN` (sin él se avisa y no se revisa); `JIRA_LOGIN` y `JIRA_API_TOKEN` solo
+  para registrar el gasto. El veredicto, el 429 (ARQ-190) y el fallback local funcionan como en ARQ.
+- **Orden**: el cambio de ARQ debe estar ya en `main` antes de que el proyecto lo llame.
+
 ## Resultado en BOLO
 
 `BOLO` ya estaba en `config/proyecto.json` (solo `clave`, `repo` y `web`) y su repo ya cumplía el contrato, así

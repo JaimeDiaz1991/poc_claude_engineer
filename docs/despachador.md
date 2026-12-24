@@ -209,3 +209,5 @@ Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, veri
 ## Retrospectiva de fallos (ARQ-98)
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
+
+**Revisión reutilizable (ARQ-255).** En los proyectos que llaman al workflow de ARQ, el check `revision-claude` es un job puerta que GitHub no crea hasta que termina `revision / revision-claude`. Mientras tanto el despachador lo da por pendiente (no por ausente, que reabriría el PR); una puerta en rojo con la revisión cancelada o en curso también es pendiente.

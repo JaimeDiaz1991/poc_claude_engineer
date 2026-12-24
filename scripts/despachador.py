@@ -1410,18 +1410,25 @@ def clasificar_checks(checks: list[dict], requeridos=CHECKS_REQUERIDOS) -> tuple
     Si un requerido aparece varias veces (re-run), manda el más reciente.
     `revision-claude` cancelado (p. ej. por una concurrencia al hacer push) es PENDIENTE, no fallo:
     se relanza solo. Para el resto, `cancel` cuenta como fallo.
+
+    ARQ-255: quien llama al workflow reutilizable tiene «<job> / revision-claude» y un job puerta
+    `revision-claude` que GitHub no crea hasta que termina el primero: mientras tanto es PENDIENTE
+    (no «ausente», que reabriría el PR), igual que una puerta roja por una revisión cancelada o en curso.
     """
     fallos, pendientes = [], []
     for nombre in requeridos:
         workflow = _workflow_de(nombre)
         propios = [c for c in checks if c.get("name") == nombre
                    and (workflow is None or c.get("workflow") == workflow)]
+        anidados = [c for c in checks if nombre == CHECK_REVISION and c.get("workflow") == workflow
+                    and str(c.get("name")).endswith(f" / {nombre}")]
         if not propios:
-            pendientes.append({"name": nombre, "bucket": "ausente", "link": ""})
+            pendientes.append({"name": nombre, "bucket": "pending" if anidados else "ausente", "link": ""})
             continue
         ultimo = max(propios, key=_inicio_check)
         bucket = ultimo.get("bucket")
-        if bucket == "cancel" and nombre == CHECK_REVISION:
+        en_curso = bool(anidados) and max(anidados, key=_inicio_check).get("bucket") in ("pending", "cancel")
+        if nombre == CHECK_REVISION and (bucket == "cancel" or (bucket == "fail" and en_curso)):
             pendientes.append(ultimo)
         elif bucket in ("fail", "cancel"):
             fallos.append(ultimo)
