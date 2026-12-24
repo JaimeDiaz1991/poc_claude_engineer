@@ -206,6 +206,8 @@ LOGS = ruta_logs(os.environ)
 CONSUMO = LOGS / "consumo.jsonl"
 PAUSA = LOGS / "pausa-hasta"
 NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo (lo crea la oficina)
+MODO_AUTO = "auto"  # ARQ-291: el motor se elige en cada ticket entre config.motores_auto
+VETO_CLAUDE = LOGS / "veto-claude"  # lo pone y lo quita una persona desde la Oficina
 MOTOR = LOGS / "motor"  # ARQ-182: «opencode» o «claude»; lo escribe la oficina (DESPACHADOR_MOTOR manda)
 
 
@@ -949,6 +951,10 @@ def es_red(*textos) -> bool:
     return any(_PATRON_RED.search(str(t)) for t in textos if t)
 
 
+def claude_vetado() -> bool:
+    return VETO_CLAUDE.exists()
+
+
 class ErrorLimiteUso(RuntimeError):
     """El motor (Claude o Codex) devolvió usage_limit_reached: no es culpa del ticket, se pausa el despachador."""
     def __init__(self, mensaje: str, hasta: dt.datetime, tipo: str = "desconocido",
@@ -957,6 +963,12 @@ class ErrorLimiteUso(RuntimeError):
         self.hasta = hasta
         self.tipo = tipo
         self.reinicio = reinicio
+
+
+class ErrorVetoClaude(ErrorLimiteUso):
+    """ARQ-291: Claude vetado a mano. Suelta el ticket como un límite, pero sin escribir pausa."""
+    def __init__(self):
+        super().__init__("Claude está vetado a mano", dt.datetime.now(), "veto")
 
 
 MESES_EN = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
@@ -2364,7 +2376,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
                      exigir_spec: bool = False, sin_cuota_claude: bool = False,
-                     excluidos: frozenset[str] = frozenset()) -> dict | None:
+                     excluidos: frozenset[str] = frozenset(), motor: Optional[str] = None) -> dict | None:
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
     Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
     `excluidos`: claves ya procesadas en esta pasada (la búsqueda de Jira tarda en reflejar `bloqueado`).
@@ -2387,6 +2399,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
+    if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
+        candidatos = [c for c in candidatos if motor_fijado(c["clave"]) in ("", motor)]
     candidatos = filtrar_main_en_rojo(candidatos)
     if exigir_spec:
         candidatos = aplicar_definicion_de_listo(
@@ -2790,7 +2804,7 @@ def fuera_de_ficheros(cambiados: list[str], permitidos: list[str]) -> list[str]:
 def motor_de(env: Mapping[str, str]) -> str:
     """Motor elegido con DESPACHADOR_MOTOR (claude por defecto)."""
     motor = (env.get("DESPACHADOR_MOTOR") or "claude").strip().lower()
-    if motor not in MOTORES_DESPACHADOR:
+    if motor not in (*MOTORES_DESPACHADOR, MODO_AUTO):
         raise ValueError(f"DESPACHADOR_MOTOR desconocido: {motor!r} (usa {' o '.join(MOTORES_DESPACHADOR)})")
     return motor
 
@@ -2806,7 +2820,7 @@ def resolver_motor(env: Mapping[str, str], ruta: Optional[Path] = None) -> str:
         return "claude"
     if not motor:
         return "claude"
-    if motor not in MOTORES_DESPACHADOR:
+    if motor not in (*MOTORES_DESPACHADOR, MODO_AUTO):
         raise ValueError(f"logs/motor desconocido: {motor[:40]!r} (usa {' o '.join(MOTORES_DESPACHADOR)})")
     return motor
 
@@ -2827,6 +2841,8 @@ def ollama_responde(abrir=urllib.request.urlopen) -> bool:
 def diagnosticar_motor(nombre: str) -> contrato_motores.DiagnosticoMotor:
     """Comprueba los binarios y la dependencia local antes de que se reclame un ticket."""
     if nombre == "claude":
+        if claude_vetado():
+            return contrato_motores.DiagnosticoMotor(False, "vetado a mano")
         disponible = shutil.which("claude") is not None
         return contrato_motores.DiagnosticoMotor(disponible, "No se encuentra el ejecutable claude" if not disponible else "")
     if nombre == "opencode":
@@ -3249,6 +3265,8 @@ def _ejecutar_opencode_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[s
 
 
 def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str, object], Mapping[str, object]]:
+    if claude_vetado():
+        raise ErrorVetoClaude()
     t, ruta, talla = contexto["ticket"], contexto["ruta"], contexto["talla"]
     prompt, tope, log_agente, resultado = (contexto["prompt"], contexto["tope"],
                                            contexto["log_agente"], contexto["resultado"])
@@ -3849,15 +3867,89 @@ def alertas_presupuesto() -> None:
         log(f"No pude evaluar las alertas de presupuesto: {err}")
 
 
+def ruta_pausa_motor(motor: str) -> Path:
+    return PAUSA if motor == "claude" else LOGS / f"pausa-hasta-{motor}"
+
+
+def ruta_motor_ticket(clave: str) -> Path:
+    return LOGS / "motor-ticket" / clave
+
+
+def motor_fijado(clave: str) -> str:
+    """ARQ-291: motor con el que se empezó el ticket en modo auto; vacío si no hay."""
+    try:
+        return ruta_motor_ticket(clave).read_text().strip()
+    except OSError:
+        return ""
+
+
+def motor_fuera(motor: str, ahora: dt.datetime) -> str:
+    """Por qué no se puede usar `motor` ahora, antes de mirar tickets; vacío si está disponible."""
+    if motor == "claude" and claude_vetado():
+        return "vetado a mano"
+    pausa = leer_pausa(ruta_pausa_motor(motor))
+    if pausa and ahora < pausa:
+        return f"límite de uso hasta {pausa:%Y-%m-%d %H:%M}"
+    try:
+        diagnostico = ADAPTADORES_EJECUCION[contrato_motores.CONTRATOS[motor].adaptador].diagnosticar()
+    except KeyError:
+        return "adaptador no implementado"
+    return "" if diagnostico.disponible else diagnostico.detalle
+
+
+def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: dt.datetime,
+                excluidos: frozenset[str] = frozenset()) -> tuple[Optional[dict], str, str, bool]:
+    """ARQ-291: primer motor de config.motores_auto con un ticket que pueda hacer.
+    Devuelve (ticket, motor, motivo de espera, si había candidatos o motores fuera)."""
+    motivos: list[str] = []
+    hay_espera = False
+    nitro = nitro_activo()
+    for motor in config.motores_auto:
+        fuera = motor_fuera(motor, ahora)
+        if fuera:
+            motivos.append(f"{motor}: {fuera}")
+            hay_espera = True
+            continue
+        os.environ["DESPACHADOR_MOTOR"] = motor  # las fases posteriores leen el motor real
+        espera: dict = {}
+        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
+                             sin_cuota_claude=motor != "claude", excluidos=excluidos, motor=motor)
+        if t is None:
+            motivo = espera.get("motivo") or ""
+            if motivo.startswith(MOTIVO_DESCANSO):
+                return None, "", motivo, True
+            hay_espera = hay_espera or bool(espera.get("hay_candidatos"))
+            motivos.append(f"{motor}: {motivo or 'sin tickets admisibles'}")
+            continue
+        try:
+            preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope)
+        except (ValueError, KeyError) as e:
+            motivos.append(f"{motor}: {e}")
+            hay_espera = True
+            continue
+        t["motor"], t["modo_auto"] = motor, True
+        log(f"Motor: {motor} (auto)")
+        return t, motor, "", True
+    os.environ["DESPACHADOR_MOTOR"] = MODO_AUTO
+    return None, "", "; ".join(motivos), hay_espera
+
+
 def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
     """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
     despachador no lanza nada hasta la hora de reinicio."""
-    PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
-    try:
-        anotar_limite(e, t["clave"], dt.datetime.now())
-    except OSError as err:
-        log(f"Aviso: no pude anotar el límite de uso ({err}).")
-    log(f"LÍMITE DE USO ({e.tipo}) con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
+    motor = t.get("motor") or "claude"
+    if isinstance(e, ErrorVetoClaude):
+        log(f"Claude vetado a mano: suelto {t['clave']} sin pausa.")
+    else:
+        # En auto, el límite de otro motor no debe pausar a Claude
+        ajeno = t.get("modo_auto") and motor != "claude"
+        ruta_pausa_motor(motor if ajeno else "claude").write_text(e.hasta.isoformat(timespec="minutes"))
+        if not ajeno:
+            try:
+                anotar_limite(e, t["clave"], dt.datetime.now())
+            except OSError as err:
+                log(f"Aviso: no pude anotar el límite de uso ({err}).")
+        log(f"LÍMITE DE USO ({e.tipo}) con {t['clave']}: pausa hasta {e.hasta:%Y-%m-%d %H:%M}. {e}")
     try:
         import informe_consumo
         informe_consumo.notificar("Despachador en pausa", f"Límite de uso con {t['clave']}",
@@ -4260,7 +4352,7 @@ class ErrorValidadorCodex(RuntimeError):
 def motor_auxiliar(t: Mapping[str, object]) -> str:
     """Motor de las fases que rodean al agente (validación, retrospectiva). Claude solo si nada apunta a otro
     motor: con opencode o Codex elegidos no se gasta su cuota."""
-    motores = [m for m in (t.get("motor"), motor_de(os.environ)) if m and m != "claude"]
+    motores = [m for m in (t.get("motor"), motor_de(os.environ)) if m and m not in ("claude", MODO_AUTO)]
     return "opencode" if "opencode" in motores else (motores[0] if motores else "claude")
 
 
@@ -4347,6 +4439,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             salida_json = {"total_cost_usd": coste}
         else:
             # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
+            if claude_vetado():
+                raise ErrorVetoClaude()
             aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
             log(f"Validando {t['clave']} [tope {tope:.2f} $eq] (log: {log_agente})")
             with open(log_agente, "w") as salida:
@@ -4371,6 +4465,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                 texto, [e["nombre"] for e in escenarios])
             if nuevos and not escenarios:  # las vueltas reutilizan los mismos
                 validador.guardar_escenarios(LOGS, t["clave"], nuevos)
+    except ErrorVetoClaude:
+        raise  # ni bloqueo ni validación superada: se suelta el ticket
     except Exception as e:
         motivo = str(e)
         if isinstance(e, ErrorValidadorCodex):
@@ -5009,6 +5105,9 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
     """Analiza un ticket fallido y lo deja en Jira. Nunca cambia el resultado del ticket."""
     if motor_auxiliar(t) != "claude":  # la hace Claude: con otro motor elegido no se gasta su cuota
         return
+    if claude_vetado():
+        log(f"Claude vetado: omito la retrospectiva de {t['clave']}.")
+        return
     try:
         clave = t["clave"]
         try:
@@ -5247,7 +5346,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 
     try:  # ARQ-182: el motor se fija una vez por pasada; los motor_de(os.environ) posteriores lo ven
         motor = resolver_motor(os.environ)
-        contrato_motores.preflight(motor)
+        if motor != MODO_AUTO:
+            contrato_motores.preflight(motor)
     except ValueError as e:
         log(f"Motor no válido: {e}; no arranco.")
         _marca("error", f"Motor no válido: {e}")
@@ -5278,11 +5378,18 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
-    local = sin_limites_claude(os.environ)
+    auto = motor == MODO_AUTO
+    local = not auto and sin_limites_claude(os.environ)
+    veto = motor == "claude" and claude_vetado()
+    if auto:
+        en_pausa = False  # cada motor tiene su pausa: la mira elegir_auto
+    elif veto:
+        en_pausa = True
+        log("Claude está vetado a mano: solo la alternativa local.")
     if en_pausa and local:
         log(f"Motor opencode: ignoro la pausa por límite de uso de Claude (hasta {pausa:%H:%M}).")
         en_pausa = False
-    elif en_pausa:
+    elif en_pausa and not veto:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
 
     cargar_token()
@@ -5291,7 +5398,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         revisar_senales()
         publicar_lecciones(ahora)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
-        _marca("pausa", f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
+        _marca("pausa", "Claude vetado a mano" if veto else f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
         return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
@@ -5305,12 +5412,18 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     elif local:
         log("Motor opencode: ignoro presupuesto y cuota de Claude")
     espera: dict = {}
-    t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
-                         sin_cuota_claude=local)
-    if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
-            and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
-        _marca("espera", espera.get("motivo") or "presupuesto")
-        return intentar_con_opencode(config, registros, ahora)  # el presupuesto no deja lanzar Claude
+    if auto:
+        t, _, motivo, hay_espera = elegir_auto(config, registros, presupuesto, ahora)
+        if t is None and hay_espera:
+            espera["motivo"] = motivo
+            log(f"Sin motor para ningún ticket: {motivo}")
+    else:
+        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
+                             sin_cuota_claude=local)
+        if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
+                and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
+            _marca("espera", espera.get("motivo") or "presupuesto")
+            return intentar_con_opencode(config, registros, ahora)  # el presupuesto no deja lanzar Claude
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
@@ -5338,14 +5451,19 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if hechos >= TICKETS_POR_PASADA or dt.datetime.now() - inicio_pasada >= PASADA_MAX:
             return rc
         ahora = dt.datetime.now()
-        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=not local)
+        motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=not local and not auto)
+        if not motivo and motor == "claude" and claude_vetado():
+            motivo = "Claude vetado a mano"
         if motivo:
             log(f"Pasada terminada sin encadenar: {motivo}")
             return rc
         registros = leer_consumo(CONSUMO)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
-        t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
-                             exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados))
+        if auto:
+            t = elegir_auto(config, registros, presupuesto, ahora, frozenset(procesados))[0]
+        else:
+            t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
+                                 exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados))
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
@@ -5522,6 +5640,11 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         _marca("bloqueado", "No pude reclamar el ticket", t["clave"])
         return 1, False
     anotar_presupuesto(t)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    (LOGS / "motor-trabajando").write_text(motor)  # lo lee la Oficina
+    if t.get("modo_auto"):
+        ruta_motor_ticket(t["clave"]).parent.mkdir(exist_ok=True)
+        ruta_motor_ticket(t["clave"]).write_text(motor)
     _marca("bloqueado", "", t["clave"])
     previa = _traza_iniciar(t)
     final, verificado, fallo, causa = "fallo", False, "", ""
@@ -5576,7 +5699,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         esperar_humano(t, str(e))
     except ErrorLimiteUso as e:
         final = "limite"
-        _marca("pausa", f"Límite de uso con {t['clave']}", t["clave"])
+        _marca("pausa", f"{'Claude vetado' if isinstance(e, ErrorVetoClaude) else 'Límite de uso'} con {t['clave']}",
+               t["clave"])
         soltar_por_limite(t, e)
         return 0, False
     except Exception as e:
@@ -5591,6 +5715,9 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:
+        (LOGS / "motor-trabajando").unlink(missing_ok=True)
+        if final != "limite" and causa != "red":  # terminado: se suelta el motor fijado
+            ruta_motor_ticket(t["clave"]).unlink(missing_ok=True)
         anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
         if final == "fallo" and causa != "red":
