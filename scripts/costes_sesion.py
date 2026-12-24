@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Coste de los tickets trabajados en sesión interactiva, desde las transcripciones (ARQ-146).
 
-  python3 scripts/costes_sesion.py --ticket ARQ-1             # simula: solo lee
-  python3 scripts/costes_sesion.py --ticket ARQ-1 --aplicar   # escribe en Jira (se puede repetir)
-  python3 scripts/costes_sesion.py --recuperar [--aplicar]    # tickets cerrados con campos vacíos
+  python3 scripts/costes_sesion.py --ticket ARQ-1             # escribe en Jira (se puede repetir)
+  python3 scripts/costes_sesion.py --ticket ARQ-1 --simular   # solo lee
+  python3 scripts/costes_sesion.py --recuperar [--aplicar]    # tickets cerrados vacíos (simula sin --aplicar)
 
 Cada turno del asistente se asigna al ticket que estaba «En curso» o «En revisión» en ese momento;
 si había varios, se reparte a partes iguales. Los importes son estimaciones. De las transcripciones
@@ -274,7 +274,10 @@ def main(argv: Optional[list[str]] = None, api: Optional[Callable] = None) -> in
     modo = parser.add_mutually_exclusive_group(required=True)
     modo.add_argument("--ticket", action="append", metavar="CLAVE-N", help="repetible")
     modo.add_argument("--recuperar", action="store_true", help="tickets cerrados con campos vacíos")
-    parser.add_argument("--aplicar", action="store_true", help="escribe en Jira (sin esto, solo simula)")
+    escritura = parser.add_mutually_exclusive_group()
+    escritura.add_argument("--aplicar", action="store_true",
+                           help="escribe en Jira; necesario con --recuperar (--ticket ya escribe)")
+    escritura.add_argument("--simular", action="store_true", help="solo lee, no escribe en Jira")
     parser.add_argument("--transcripciones", type=Path, metavar="DIR",
                         default=Path.home() / ".claude" / "projects")
     args = parser.parse_args(argv)
@@ -316,8 +319,9 @@ def main(argv: Optional[list[str]] = None, api: Optional[Callable] = None) -> in
         print(f"{k}: {usd:.4f} USD-eq, {costes.a_eur(usd, factores):.4f} EUR, {tokens} tokens (estimado)")
     print(f"Total {total / 1e6:.4f} USD: asignado {(total - sin_asignar) / 1e6:.4f}, "
           f"sin ticket {sin_asignar / 1e6:.4f}.")
-    if not args.aplicar:
-        print("Simulación: no se ha escrito nada. Usa --aplicar para escribir en Jira.")
+    if args.simular or (args.recuperar and not args.aplicar):
+        consejo = "Usa --aplicar" if args.recuperar else "Quita --simular"
+        print(f"Simulación: no se ha escrito nada. {consejo} para escribir en Jira.")
         return 0
 
     fallidos = [k for k in sorted(claves)

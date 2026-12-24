@@ -158,9 +158,9 @@ El despachador añade al libro una marca sin coste con origen y fase `cierre` po
 `scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira.
 
 ```bash
-python3 scripts/costes_sesion.py --ticket ARQ-1             # simula: lee Jira, no escribe
-python3 scripts/costes_sesion.py --ticket ARQ-1 --aplicar   # escribe; se puede repetir sin duplicar
-python3 scripts/costes_sesion.py --recuperar                # tickets cerrados con campos vacíos (simula)
+python3 scripts/costes_sesion.py --ticket ARQ-1             # escribe; se puede repetir sin duplicar
+python3 scripts/costes_sesion.py --ticket ARQ-1 --simular   # lee Jira, no escribe
+python3 scripts/costes_sesion.py --recuperar                # tickets cerrados con campos vacíos (simula; --aplicar escribe)
 ```
 
 - Cada turno se asigna al ticket que estaba «En curso» o «En revisión»; si había varios, a partes iguales. Lo que no cae en ningún ticket queda sin asignar.

@@ -12,6 +12,6 @@ Solo el despachador anotaba costes; los tickets hechos a mano se cerraban sin el
 - Se ejecuta a mano al cerrar el ticket; repetirlo no duplica.
 
 ## Limitaciones
-- Un ticket atascado «En curso» absorbe parte del consumo: la simulación muestra el reparto; revísalo antes de `--aplicar`.
+- Un ticket atascado «En curso» absorbe parte del consumo: la simulación muestra el reparto; revísalo con `--simular` (o con `--recuperar` sin `--aplicar`) antes de escribir.
 - Si cambia el reparto, no se borran las entradas `sesion-…` antiguas.
 - Los turnos de una sesión reanudada pueden contarse dos veces si se borra la transcripción original.

@@ -131,7 +131,10 @@ def test_main_simula_aplica_y_no_duplica(tmp_path, monkeypatch, capsys):
     assert cs.main(["--recuperar", *base], api=jira) == 0
     assert jira.escrituras == 0 and "ARQ-1" in capsys.readouterr().out
 
-    args = ["--ticket", "ARQ-1", "--aplicar", *base]
+    assert cs.main(["--ticket", "ARQ-1", "--simular", *base], api=jira) == 0
+    assert jira.escrituras == 0 and "Simulación" in capsys.readouterr().out
+
+    args = ["--ticket", "ARQ-1", *base]
     assert cs.main(args, api=jira) == 0
     primera = jira.propiedad
     assert cs.main(args, api=jira) == 0
