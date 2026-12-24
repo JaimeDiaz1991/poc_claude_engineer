@@ -129,7 +129,7 @@ import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
 import senales  # noqa: E402
 import motores as contrato_motores  # noqa: E402
-from motor_codex import CodexAppServerAdapter  # noqa: E402
+from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
@@ -385,6 +385,9 @@ class Presupuesto:
     cuota_sesion_pct: Optional[float] = None     # ARQ-165: % real de la sesión (None si el dato es viejo)
     cuota_semana_pct: Optional[float] = None     # ARQ-165: % real de la semana
     reserva_sesion_pct: float = 15.0
+    cuota_codex: Optional[dict] = None           # ARQ-304: ventanas reales de Codex (solo con ese motor)
+    reserva_codex_sesion_pct: float = 15.0
+    reserva_codex_semana_pct: float = 40.0
     reserva_pct: float = 40.0
     dia_dinamico: bool = False                   # ARQ-165: tope diario = lo que queda de la semana / días que quedan
     descanso_fallo: float = DESCANSO_TRAS_FALLO  # segundos
@@ -449,6 +452,67 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     return replace(p, **ventanas) if ventanas else p
 
 
+def con_cuota_codex(p: "Presupuesto", motor: Optional[str] = None) -> "Presupuesto":
+    """ARQ-304: con el motor Codex lee su cuota real antes de reclamar. Sin dato, todo sigue como antes.
+    Va en memoria: nunca escribe logs/cuota.json, que es de Claude."""
+    if (motor or motor_de(os.environ)) != "codex":
+        return p
+    limites = leer_limites_codex()
+    faltan = [n for n in ("sesion", "semana") if n not in limites]
+    if faltan:
+        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}); sigo como hasta ahora.")
+    return replace(p, cuota_codex=limites) if limites else p
+
+
+def freno_codex(p: "Presupuesto", ahora: dt.datetime, nitro: bool = False) -> str:
+    """ARQ-304: motivo si alguna ventana de Codex está en la reserva (con Nitro, solo al 100 %)."""
+    partes = []
+    for clave, nombre, reserva in (("sesion", "sesión (5 h)", p.reserva_codex_sesion_pct),
+                                   ("semana", "semana", p.reserva_codex_semana_pct)):
+        ventana = (p.cuota_codex or {}).get(clave)
+        if not ventana or ventana["pct"] < (100 if nitro else 100 - reserva):
+            continue
+        fin = momento_de_reinicio(ventana)
+        cuando = "reinicio desconocido" if fin is None else f"se reinicia {texto_momento(fin, ahora)}"
+        detalle = "agotada" if nitro else f"reserva {reserva:g} %"
+        partes.append(f"{nombre} al {ventana['pct']:g} % ({detalle}), {cuando}")
+    return "cuota real de Codex: " + "; ".join(partes) if partes else ""
+
+
+def momento_de_reinicio(ventana: dict) -> Optional[dt.datetime]:
+    """Hora local del `resetsAt` de una ventana de Codex; None si falta o no es válido."""
+    try:
+        return None if ventana.get("reinicio") is None else dt.datetime.fromtimestamp(ventana["reinicio"])
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def limite_codex(limites: dict, ahora: dt.datetime) -> Optional[tuple[str, dt.datetime]]:
+    """ARQ-304: (tipo, reinicio) de la ventana agotada que más tarda en volver; None si la API no lo dice."""
+    agotadas = []
+    for clave, tipo in (("sesion", "5h"), ("semana", "semana")):
+        ventana = limites.get(clave)
+        fin = momento_de_reinicio(ventana) if ventana and ventana["pct"] >= 100 else None
+        if fin and fin > ahora:
+            agotadas.append((tipo, fin))
+    return max(agotadas, key=lambda a: a[1]) if agotadas else None
+
+
+def error_limite_uso(texto: str, motor: str, ahora: dt.datetime) -> "ErrorLimiteUso":
+    """Con Codex manda la hora de reinicio de la API (ARQ-304); el texto del error queda de respaldo."""
+    api_codex = limite_codex(leer_limites_codex(), ahora) if motor == "codex" else None
+    if api_codex:
+        tipo, fin = api_codex
+        error = ErrorLimiteUso(texto, fin + dt.timedelta(minutes=5), tipo, fin)
+    else:
+        if motor == "codex":
+            log("Codex: la API no da el reinicio del límite; uso el texto del error.")
+        error = ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora), clasificar_limite(texto),
+                               reinicio_exacto(texto, ahora))
+    error.motor = motor
+    return error
+
+
 HOY_DESDE = LOGS / "hoy-desde"          # lo escribe la Oficina (ARQ-143)
 SIN_TOPE_DIA = LOGS / "sin-tope-diario"  # señal: no aplicar el tope de hoy
 
@@ -492,6 +556,8 @@ def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
     return Presupuesto(c.dia, c.semana, c.ventana_5h, c.reinicio, c.descanso_minutos * 60,
                        recorte(c.ventana_5h, c.cuota_5h), recorte(c.semana, c.cuota_semana),
                        reserva_sesion_pct=c.reserva_sesion_pct, reserva_pct=c.reserva_pct,
+                       reserva_codex_sesion_pct=c.reserva_codex_sesion_pct,
+                       reserva_codex_semana_pct=c.reserva_codex_semana_pct,
                        dia_dinamico=not c.dia_explicito, descanso_fallo=c.descanso_tras_fallo_minutos * 60,
                        tope_diario_total=c.tope_diario_total,
                        tope_diario_por_proyecto=c.tope_diario_por_proyecto,
@@ -765,6 +831,10 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     Con sin_cuota_claude=True (motor opencode, ARQ-181) se ignoran cuota real, presupuestos y el
     descanso normal, pero se mantienen el descanso tras fallo y el corte por fallos seguidos.
     """
+    if not sin_cuota_claude:
+        freno_c = freno_codex(p, ahora, nitro)
+        if freno_c:
+            return False, freno_c
     if nitro:
         return True, "nitro"
     if sin_cuota_claude:
@@ -819,6 +889,9 @@ def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto
 
 def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> str:
     """ARQ-165: qué freno manda ahora (con cifras), en el orden en que los aplica `cabe`."""
+    freno_c = freno_codex(p, ahora)
+    if freno_c:
+        return freno_c
     freno = freno_cuota(p, ahora)
     if freno:
         return f"{texto_cuota_real(p)}: {freno[0]}"
@@ -934,6 +1007,7 @@ class ErrorLimiteUso(RuntimeError):
         self.hasta = hasta
         self.tipo = tipo
         self.reinicio = reinicio
+        self.motor = "claude"
 
 
 MESES_EN = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
@@ -991,13 +1065,15 @@ def anotar_limite(e: "ErrorLimiteUso", clave: str, ahora: dt.datetime, ruta: Opt
         "tipo": e.tipo, "detectado": ahora.isoformat(timespec="seconds"),
         "reinicio": e.reinicio.isoformat(timespec="seconds") if e.reinicio else None,
         "hasta": e.hasta.isoformat(timespec="seconds"), "texto": str(e)[:200], "ticket": clave,
+        "motor": e.motor,
         "origen": "despachador"}, ensure_ascii=False))
 
 
 def ventanas_de_limite(limite: Optional[dict], ahora: dt.datetime) -> dict:
     """Si no hay dato de /usage, un límite alcanzado da el reinicio exacto: el bloque de 5 h
     empezó 5 h antes y la semana 7 días antes. Solo si el reinicio aún no ha pasado."""
-    if not isinstance(limite, dict) or limite.get("tipo") not in ("5h", "semana"):
+    if (not isinstance(limite, dict) or limite.get("tipo") not in ("5h", "semana")
+            or limite.get("motor") == "codex"):  # ARQ-304: no mueve las ventanas de Claude
         return {}
     try:
         fin = dt.datetime.fromisoformat(limite["reinicio"])
@@ -3599,9 +3675,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     alertas_presupuesto()
     if limite:
         texto = salida_json.get("result", "")
-        ahora_l = dt.datetime.now()
-        raise ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora_l), clasificar_limite(texto),
-                             reinicio_exacto(texto, ahora_l))
+        raise error_limite_uso(texto, motor, dt.datetime.now())
     if salida_json.get("subtype") == "error_max_turns":  # como el tope de gasto: se corta y se bloquea
         raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
                            f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
@@ -4547,9 +4621,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         "resultado": "limite" if limite else ("ok" if estado != "error" else "error"),
         "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
     if limite:
-        texto, ahora_l = salida_json.get("result", ""), dt.datetime.now()
-        raise ErrorLimiteUso(texto, hora_de_reinicio(texto, ahora_l), clasificar_limite(texto),
-                             reinicio_exacto(texto, ahora_l))
+        raise error_limite_uso(salida_json.get("result", ""), motor, dt.datetime.now())
     t["validacion_nota"] = {"ok": "todos los escenarios pasan", "fallo": f"{len(fallidos)} escenario(s) fallan",
                             "error": f"el validador no dio un veredicto: {motivo[:200]}".rstrip(": ")}[estado]
     return estado, fallidos
@@ -5242,6 +5314,10 @@ def pausar(texto: str, momento: dt.datetime) -> int:
 
 def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime) -> str:
     p = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
+    try:  # ARQ-304: «--estado» no pasa por la resolución del motor de la pasada
+        p = con_cuota_codex(p, resolver_motor(os.environ))
+    except ValueError:
+        pass
     if config.cuota_semana is None:
         reserva = "no se aplica (plan sin cuota)"
     else:
@@ -5428,6 +5504,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     registros = leer_consumo(CONSUMO)
     motivo = motivo_de_pausa(config, momento, ahora)
+    if not motivo and not en_pausa:
+        presupuesto = con_cuota_codex(presupuesto)
     if motivo:
         log(motivo)
         _marca("pausa", motivo)
@@ -5499,7 +5577,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
             log(f"Pasada terminada sin encadenar: {motivo}")
             return rc
         registros = leer_consumo(CONSUMO)
-        presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
+        presupuesto = con_cuota_codex(
+            con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora))
         t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
                              exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados))
         if t is None:
