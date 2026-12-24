@@ -1,4 +1,4 @@
-# Análisis estático con CodeQL (Python y JS). Informativo: NO es check requerido de la ruleset.
+# Análisis estático con CodeQL (Python, JS y los workflows). Informativo: NO es check requerido de la ruleset.
 # Los resultados aparecen en Security → Code scanning.
 name: CodeQL
 
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [python, javascript-typescript]
+        language: [actions, python, javascript-typescript]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
