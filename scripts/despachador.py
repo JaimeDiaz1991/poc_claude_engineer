@@ -4393,18 +4393,27 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     return texto
 
 
-def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path) -> tuple[str, float]:
-    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $). Sin veredicto, lanza."""
+def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path) -> tuple[str, float, Optional[str]]:
+    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $, versión de la CLI).
+    Sin veredicto, lanza."""
     quitar_config_de_rama(copia, CONFIG_RAMA_CODEX)
     tope = presupuesto_efectivo_motor("codex", TOPE_VALIDACION)
     r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
         roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
         contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado})
+    version = (r.metadatos or {}).get("version_cli")
     log_agente.write_text(json.dumps({"estado": r.estado, "coste_usd": r.coste_usd, "error": r.error,
-                                      "salida": dict(r.salida or {})}, ensure_ascii=False), encoding="utf-8")
+                                      "version_cli": version, "salida": dict(r.salida or {})},
+                                     ensure_ascii=False), encoding="utf-8")
+    salida = {**(r.salida or {}), "version_cli": version}
     if r.estado != "ok":
-        raise ErrorValidadorCodex(f"el validador de Codex falló: {r.error}", r.coste_usd, dict(r.salida or {}))
-    return resultado.read_text(encoding="utf-8"), float(r.coste_usd or 0)
+        raise ErrorValidadorCodex(f"el validador de Codex falló: {r.error}", r.coste_usd, salida)
+    try:
+        texto = resultado.read_text(encoding="utf-8")
+    except OSError as e:
+        raise ErrorValidadorCodex(f"el validador de Codex no dejó veredicto: {e} [codex-cli {version}]",
+                                  r.coste_usd, salida) from e
+    return texto, float(r.coste_usd or 0), version
 
 
 class ErrorValidadorCodex(RuntimeError):
@@ -4501,8 +4510,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             if t.get("preview_url"):
                 raise RuntimeError("Codex no admite validación de preview con red desactivada")
             log(f"Validando {t['clave']} con Codex (log: {log_agente})")
-            texto, coste = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente)
-            salida_json = {"total_cost_usd": coste}
+            texto, coste, version = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente)
+            salida_json = {"total_cost_usd": coste, "version_cli": version}
         else:
             # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
             aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
@@ -4538,6 +4547,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         for d in temporales:
             shutil.rmtree(d, ignore_errors=True)
     limite = salida_json.get("api_error") == "usage_limit_reached"
+    if con_codex and "version_cli" in salida_json:
+        registro["version_cli"] = salida_json["version_cli"]
     anotar_consumo(CONSUMO, {**registro, "validacion": estado, "limite": limite,
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {

@@ -656,3 +656,19 @@ def test_limite_de_codex_pausa_y_no_bloquea(entorno, con_codex):
         validar_con(Agotado(), con_codex, entorno)
     assert (e.value.reinicio.hour, e.value.reinicio.minute) == (2, 55) and e.value.hasta > e.value.reinicio
     assert d.leer_consumo(d.CONSUMO)[-1]["limite"] is True
+
+
+@pytest.mark.parametrize("estado,escribe", [("ok", True), ("ok", False), ("error", False)])
+def test_codex_registra_la_version_al_validar(entorno, con_codex, estado, escribe):  # ARQ-306
+    class ConVersion:
+        def ejecutar(self, **kw):
+            if escribe:
+                kw["contexto"]["resultado"].write_text(json.dumps({"escenarios": [{**ESC, "pasa": True, "detalle": ""}]}))
+            return motores.ResultadoMotor(1, estado, 0.01, {}, {}, None if estado == "ok" else "se cayó",
+                                          metadatos={"version_cli": "0.179.0"})
+
+    validar_con(ConVersion(), con_codex, entorno)
+    assert d.leer_consumo(d.CONSUMO)[-1]["version_cli"] == "0.179.0"
+    assert json.loads(con_codex["logs_extra"][-1].read_text())["version_cli"] == "0.179.0"
+    if not escribe and estado == "ok":
+        assert "codex-cli 0.179.0" in con_codex["validacion_nota"]
