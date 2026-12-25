@@ -16,9 +16,13 @@ El cuerpo del PR que abre el despachador incluye «Lo que pide el ticket»: un *
 
 Login de Jira: el despachador **no lleva el correo en el código** (el repo es público). Lo toma de la variable de entorno `JIRA_LOGIN` o, si no está, de la línea `login:` del config de jira-cli (`~/.config/.jira/.config.yml`, o `$JIRA_CONFIG_FILE`), así que en el Mac funciona sin tocar nada. El token sigue saliendo de `JIRA_API_TOKEN` o del llavero. Requiere `gh` >= 2.40 (`gh pr checks --json` con el campo `bucket`, y `gh run list --commit`).
 
+### Panel «Control» (oficina)
+
+En la portada solo quedan la acción principal (pausar o reanudar, según el estado) y «⚙ Control», un panel lateral con despertar, Nitro, horario, motor, proyectos, enfoque y reinicio; se cierra con Escape. Lo que se aparta del estado normal (pausa, Nitro con el tiempo restante, otro motor, proyectos o enfoque limitados, sin tope diario, horario) aparece como chip en la portada con la forma de quitarlo.
+
 ### Despertar ya (oficina)
 
-El botón «⏰ Despertar ya» lanza una pasada inmediata del despachador (`launchctl kickstart gui/<uid>/dev.agentes-lab.despachador`, sin `-k`). Si ya hay una pasada en curso (cerrojo `logs/despachador.lock` tomado) no hace nada; si el servicio está apagado avisa de cómo encenderlo (`./scripts/despachador-control.sh encender`); si hay pausa manual, por límite o fuera de franja, la pasada terminará sin coger ticket y lo dice.
+El botón «⏰ Despertar ya» del panel «Control» lanza una pasada inmediata del despachador (`launchctl kickstart gui/<uid>/dev.agentes-lab.despachador`, sin `-k`). Si ya hay una pasada en curso (cerrojo `logs/despachador.lock` tomado) no hace nada; si el servicio está apagado avisa de cómo encenderlo (`./scripts/despachador-control.sh encender`); si hay pausa manual, por límite o fuera de franja, la pasada terminará sin coger ticket y lo dice.
 
 ## Ritmo desde la Oficina (ARQ-197)
 
@@ -29,7 +33,7 @@ El panel «Ritmo del despachador» permite elegir el intervalo de sondeo (5, 10,
 
 ### Modo Nitro (oficina)
 
-Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
+Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» del panel «Control» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
 
 - **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota, el descanso entre tickets y el tope diario de tickets total y por proyecto.
 - **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos, las dependencias, la puerta de riesgo y el CI.
@@ -37,7 +41,7 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 
 ### Motor: Claude, opencode o Codex (oficina, ARQ-182 y ARQ-218)
 
-El botón «Motor» de la oficina elige entre Claude (por defecto), opencode con Ollama local (ver «Motor alternativo» más abajo) y Codex. Escribe `opencode` en `logs/motor` o borra el fichero para volver a Claude; a mano: `echo opencode > logs/motor` y `rm logs/motor`.
+El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa «Cambiar motor») elige entre Claude (por defecto), opencode con Ollama local (ver «Motor alternativo» más abajo) y Codex. Escribe `opencode` en `logs/motor` o borra el fichero para volver a Claude; a mano: `echo opencode > logs/motor` y `rm logs/motor`.
 
 - **Precedencia**: `DESPACHADOR_MOTOR` (si no está vacía) > `logs/motor` > `claude`. El despachador lo resuelve una vez al principio de cada pasada, así que el cambio vale desde la siguiente; `--estado` muestra el motor efectivo.
 - **Valor no válido** en `logs/motor`: la pasada no arranca y queda «Motor no válido: …» en el log (y error en el latido). La oficina avisa; el botón vuelve a Claude.
@@ -174,6 +178,11 @@ Los tickets se acotan a la ventana del informe (resueltos dentro de ella, más l
 Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecuciones fallidas registradas; el informe de consumo
 no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
 solo incluye el gasto.
+
+## Revisión semanal de arquitectura (ARQ-128)
+
+Después del sprint, `scripts/resumen-semanal.sh` ejecuta `scripts/revision_semanal.py` (sin LLM, coste 0) sobre la semana de cuota recién cerrada y escribe `logs/revision-semanal.md`: bloqueos por causa, tickets con reintentos y coste perdido, ejecuciones M/L más caras, e2e sin ejecutar y comparación con la semana anterior. Si existe el `notas/sprints/AAAA-Wss.md` de esa semana, añade la misma sección tras su marcador de diagnóstico (el comentario de ARQ-66 no la incluye).
+La causa sale de `causa_fallo` de `logs/consumo.jsonl` y, si falta, del texto de las líneas `BLOQUEADO` de `logs/despachador.log`; en la salida solo van claves, causas fijas y cifras. Un fallo solo deja un aviso y no cambia el código de salida del job.
 
 ## Definición de «listo» y spec (ARQ-93)
 
