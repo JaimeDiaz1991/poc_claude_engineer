@@ -247,6 +247,10 @@ Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira
 - `detectar_cabezas`: tickets sin dependencias pendientes que el despachador nunca cogerá (proyecto sin despacho, épica, `bloqueado`, `manual`, `aplazado`, `talla-xl`, talla propuesta o sin talla), con cuántos tickets retiene cada uno.
 - `motivo_atasco`: `vacio`, `dependencias`, `esperan_talla`, `solo_manuales`, `varios` o `None` si hay algo cogible.
 - `diagnosticar`: reúne todo lo anterior.
+- `validar_enlace(a, b, grafo)` (ARQ-133): antes de enlazar «`a` is blocked by `b`»; devuelve `None` si se puede o el ciclo que cerraría (un auto-enlace también).
+- `proponer_enlaces(textos, grafo)` (ARQ-133): lee por regex las dependencias escritas solo en la descripción (`depende de`, `bloqueado por`, `requiere`, `blocked by`, `depends on`…) y propone los pares (ticket, bloqueador) sin crearlos. Omite lo ya enlazado, lo terminado y lo que cerraría un ciclo.
+
+Las dos últimas son funciones de prevención: el despachador todavía no las llama.
 
 En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos y actuando solo en los despachados:
 

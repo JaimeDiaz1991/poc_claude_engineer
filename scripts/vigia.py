@@ -10,8 +10,12 @@ ARQ-131: marca además las cabezas de cadena que el despachador nunca cogerá (y
 retienen) y el motivo del atasco global. Para ello cada nodo admite, opcionalmente,
 "etiquetas": [str] y "tipo": str.
 ARQ-132: convierte la respuesta de Jira en el grafo y decide las acciones; las ejecuta el despachador.
+ARQ-133: prevención (validar_enlace) y dependencias escritas solo en el texto (proponer_enlaces);
+ninguna crea enlaces.
 """
 from __future__ import annotations
+
+import re
 
 ESTADOS_HECHO = {"finalizada", "done", "listo", "hecho"}
 ESTADOS_POR_HACER = {"to do", "tareas por hacer", "por hacer"}
@@ -24,6 +28,15 @@ PREFIJO_PROPUESTA = "talla-propuesta-"
 ETIQUETA_BLOQUEO = "bloqueado"
 ETIQUETAS_EN_ESPERA = ("manual", "aplazado")
 ETIQUETA_ATASCO = "atasco"
+
+_CLAVE = r"(?-i:[A-Z][A-Z0-9]*-\d+)"
+_DEPENDENCIA = re.compile(
+    r"\b(?:dependen?\s+de|dependencias?\s*:|bloquead[oa]s?\s+por|blocked\s+by|depends?\s+on|requiere|requires)"
+    rf"[ \t:]*({_CLAVE}(?:(?:[ \t]*[,/&]|[ \t]+(?:y|e|and))[ \t]*{_CLAVE})*)",
+    re.IGNORECASE,
+)
+# «no depende de», «ya no está bloqueado por»: hasta una palabra entre la negación y la expresión
+_NEGACION = re.compile(r"\b(?:no|not)[ \t]+(?:\w+[ \t]+)?$", re.IGNORECASE)
 
 
 def _bloqueadores(grafo: dict, clave: str) -> list[str]:
@@ -112,6 +125,56 @@ def detectar_bloqueos_finalizada(grafo: dict) -> list[tuple[str, str]]:
         for b in _bloqueadores(grafo, k)
         if b in grafo and b != k and _hecho(grafo[b])
     )
+
+
+def validar_enlace(a: str, b: str, grafo: dict) -> list[str] | None:
+    """¿Se puede enlazar «a is blocked by b»? None si sí; si no, el ciclo que cerraría: [a, b, …, a]."""
+    if a == b:
+        return [a, a]
+    anterior = {b: a}
+    cola = [b]
+    for actual in cola:  # BFS desde b: si llega a a, el enlace cierra un ciclo
+        for sig in sorted(_bloqueadores(grafo, actual)):
+            if sig == a:
+                camino = [a]
+                while actual != a:
+                    camino.append(actual)
+                    actual = anterior[actual]
+                return [a, *reversed(camino)]
+            if sig not in anterior:
+                anterior[sig] = actual
+                cola.append(sig)
+    return None
+
+
+def dependencias_en_texto(texto: str) -> list[str]:
+    """Claves que el texto declara como dependencia, sin repetir y en orden de aparición."""
+    texto = texto or ""
+    claves: dict[str, None] = {}
+    for m in _DEPENDENCIA.finditer(texto):
+        if not _NEGACION.search(texto[:m.start()]):
+            claves.update(dict.fromkeys(re.findall(_CLAVE, m.group(1))))
+    return list(claves)
+
+
+def proponer_enlaces(textos: dict, grafo: dict) -> list[tuple[str, str]]:
+    """Pares (ticket, bloqueador) escritos solo en el texto. Solo propone: no crea ni toca el grafo.
+
+    textos: {clave: descripción}. Descarta lo ya enlazado, los tickets desconocidos o terminados
+    y lo que cerraría un ciclo (contando las propuestas anteriores).
+    """
+    previsto = {k: {**t, "bloqueado_por": _bloqueadores(grafo, k)} for k, t in grafo.items()}
+    propuestas = []
+    for clave in sorted(textos):
+        if clave not in grafo or _hecho(grafo[clave]):
+            continue
+        for otro in dependencias_en_texto(textos[clave]):
+            if (otro not in grafo or _hecho(grafo[otro]) or otro in previsto[clave]["bloqueado_por"]
+                    or validar_enlace(clave, otro, previsto)):
+                continue
+            previsto[clave]["bloqueado_por"].append(otro)
+            propuestas.append((clave, otro))
+    return propuestas
 
 
 def analizar(grafo: dict) -> dict:
