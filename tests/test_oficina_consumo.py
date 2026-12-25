@@ -18,6 +18,11 @@ def test_la_portada_solo_tiene_la_cuota_y_el_detalle_esta_en_su_vista():
     assert "no es una factura" in vista and 'href="/factoria"' in vista
 
 
+def test_la_region_de_avisos_no_se_oculta_con_la_vista_de_consumo():
+    # La vista #consumo oculta los hijos de <main>: dentro, el lector de pantalla no oiría los avisos.
+    assert 'id="estado"' in INDEX.split("</main>")[1]
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="sin node")
 def test_grafico_con_cifra_unidad_tabla_y_sin_dato():
     fuentes = [(pagina_oficina.OFICINA / n).read_text(encoding="utf-8") for n in ("despachador.js", "saco.js")]
