@@ -23,6 +23,8 @@ DEPARTAMENTOS = ("innovacion", "investigacion", "seguridad", "factoria", "despac
 FUENTES = ("total_cost_usd", "tokens_x_precio", "tope_supuesto")
 FUENTES_ROL = ("medido", "reparto_estimado")  # ARQ-252: fuente del coste de cada rol
 CLAVES_TOKENS = ("entrada", "salida", "cache_lectura", "cache_creacion", "razonamiento")
+# ARQ-315: escritura en caché por duración; solo aparecen en el evento si la CLI las informa
+CLAVES_CACHE_TTL = {"cache_creacion_5m": "ephemeral_5m_input_tokens", "cache_creacion_1h": "ephemeral_1h_input_tokens"}
 CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket", "departamentos",
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
           "resultado", "causa", "roles", "estimacion_micro")
@@ -256,6 +258,18 @@ def tokens_de_model_usage(model_usage) -> Optional[dict]:
     return total
 
 
+def tokens_de_claude(salida: dict) -> Optional[dict]:
+    """Tokens de una salida de `claude -p`: totales de `modelUsage` más, si `usage.cache_creation` los da,
+    los escritos en caché de 5 minutos y de 1 hora (ARQ-315). Sin datos, None."""
+    total = tokens_de_model_usage(salida.get("modelUsage"))
+    uso = salida.get("usage")
+    creacion = uso.get("cache_creation") if isinstance(uso, dict) else None
+    creacion = creacion if isinstance(creacion, dict) else {}
+    por_ttl = {clave: creacion[nombre] for clave, nombre in CLAVES_CACHE_TTL.items()
+               if _entero_o_none(creacion.get(nombre)) is not None}
+    return {**(total or {}), **por_ttl} or None
+
+
 def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict, modelo=None) -> Optional[list]:
     """Coste de Codex por rol: cada turno trae su rol y sus tokens, sin estimar (fuente `medido`).
     Se valora cada turno con la tarifa y el redondeo se absorbe para que la suma sea el total."""
@@ -291,6 +305,7 @@ def normalizar(evento: dict, tarifas: dict, ahora: Optional[dt.datetime] = None)
     e["intento"] = e["intento"] or 1
     tokens = evento.get("tokens") or {}
     e["tokens"] = {k: _entero_o_none(tokens.get(k)) for k in CLAVES_TOKENS}
+    e["tokens"].update({k: tokens[k] for k in CLAVES_CACHE_TTL if _entero_o_none(tokens.get(k)) is not None})
     if e["fuente"] not in FUENTES + (None,):
         raise ValueError(f"fuente desconocida: {e['fuente']}")
     if e["coste_nativo_micro"] is None and e["fuente"] == "tokens_x_precio" and e["motor_pagador"] == "codex":

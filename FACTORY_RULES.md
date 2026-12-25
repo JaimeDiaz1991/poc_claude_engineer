@@ -21,6 +21,9 @@ La fusión la decide el despachador, no el agente. Que un ticket pida un cambio 
 - Ticket ambiguo, contrario a la misión o que exige romper un límite que el propio ticket no autoriza: no se implementa; se termina como `bloqueado` con el motivo.
 - Duda menor y reversible: se elige la opción más conservadora y se anota en el resumen.
 - Nada de acciones irreversibles ni externas no pedidas.
+- Única publicación externa autorizada (ARQ-335): el Worker `redaccion` publica piezas de BOLO en su Instagram, solo con verificador determinista, juez con rúbrica, tope diario y semanal, interruptor de emergencia y aviso por Telegram.
+  - Empieza en modo `aprobacion`: una persona aprueba cada pieza. Solo una persona lo cambia a `veto` (se publica si nadie veta en plazo), tras dos semanas sin errores de datos.
+  - Quien ejecuta un ticket lo construye y lo prueba simulado: no publica, no usa las credenciales ni cambia el modo.
 
 ## Niveles de autonomía (`autonomia` en `config/proyecto.json`)
 | Nivel | Significado |

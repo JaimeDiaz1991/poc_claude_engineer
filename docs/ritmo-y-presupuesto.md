@@ -114,11 +114,27 @@ El informe muestra también los intentos por ticket de la ventana (ARQ-259; en t
 
 `verification-loop`, `tdd-workflow` y `code-reviewer` no están vendorizadas (ARQ-15): sus pautas ya van en los agentes. `python3 scripts/despachador.py --consumo` compara coste y rondas del revisor con y sin cada skill (las declaradas por el agente); con suficientes tickets, se quitan de la tabla las que no compensen. No es un experimento controlado: tickets distintos, tómese como indicio. Medición y límites de la CLI en `docs/innovacion/ARQ-27-medicion.md`.
 
+## Duración de la caché de prompts (ARQ-315)
+
+`config/despachador.json` permite elegir cuánto dura la caché del agente principal de Claude: `null` (por defecto, no se toca nada), `"5m"` o `"1h"`. Cualquier otro valor se rechaza al cargar la configuración.
+
+```json
+"cache_ttl": null,
+"cache_ttl_fases": {"validacion": null, "correccion": null, "retrospectiva": null},
+"tallas": {"s": {"cache_ttl": "5m"}}
+```
+
+Manda la fase (`cache_ttl_fases`), luego la talla (`tallas.<talla>.cache_ttl`) y luego el global (`cache_ttl`). En una talla o fase, `null` significa «hereda». La construcción usa la talla o el global. Con valor, el subproceso `claude -p` recibe `CLAUDE_CODE_PROMPT_CACHE_TTL` (requiere Claude Code 2.1.242 o posterior; [documentación](https://code.claude.com/docs/en/prompt-caching)). Con `null`, el despachador no añade la variable (si ya está en su entorno, se hereda como antes). Codex y opencode no la reciben.
+
+**Cómo activarlo**: poner `"5m"` en la clave global o en una talla, como cambio aparte.
+
+**Cómo medirlo**: comparar el coste por ticket de la misma talla, antes y después, en 3-5 tickets. El libro de gasto guarda en `tokens` `cache_creacion_5m` y `cache_creacion_1h` cuando la CLI los informa (`usage.cache_creation`; puede no incluir a los subagentes, así que pueden no sumar `cache_creacion`). El ahorro puede desaparecer si hay pausas de más de 5 minutos dentro de una ejecución o si dos ejecuciones seguidas dejan de compartir caché.
+
 ## Libro de gasto por motor (ARQ-247, fase 1)
 
 `scripts/gasto.py` mantiene un libro **solo de añadir** en `logs/gasto/AAAA-Wnn.jsonl` (semana de cuota: la que empieza en el último reinicio, viernes 16:00; la etiqueta es la semana ISO de ese inicio). Un evento por llamada a un motor, al terminar (ok, error, límite, tope o timeout). La única puerta es `gasto.apuntar(evento, raiz=...)`; la llaman `_ejecutar_motor`, `validar` y `retrospectiva_de_fallo` a través de `_apuntar_gasto` del despachador. `gasto.py` no importa el despachador y un fallo al apuntar solo va al log: nunca cambia el resultado del ticket.
 
-- **Evento**: `id` (idempotente: reapuntar el mismo id no duplica), `origen` (ejecucion, validacion, retrospectiva, importado), `motor_pagador` y `motor_ticket` (pueden diferir: validar un ticket Codex con Claude), `modelo`, `proyecto`, `ticket`, `departamentos`, `talla`, `fase`, `vuelta`, `intento`, `tokens` (`entrada`, `salida`, `cache_lectura`, `cache_creacion`, `razonamiento`), `coste_nativo_micro` + `unidad` (`eq_usd` Claude, `usd` Codex) + `fuente` (`total_cost_usd`, `tokens_x_precio`, `tope_supuesto`), `eur_micro` + `version_tarifa`, `minutos`, `resultado`, `causa`.
+- **Evento**: `id` (idempotente: reapuntar el mismo id no duplica), `origen` (ejecucion, validacion, retrospectiva, importado), `motor_pagador` y `motor_ticket` (pueden diferir: validar un ticket Codex con Claude), `modelo`, `proyecto`, `ticket`, `departamentos`, `talla`, `fase`, `vuelta`, `intento`, `tokens` (`entrada`, `salida`, `cache_lectura`, `cache_creacion`, `razonamiento`; en Claude, además `cache_creacion_5m` y `cache_creacion_1h` si la CLI los informa), `coste_nativo_micro` + `unidad` (`eq_usd` Claude, `usd` Codex) + `fuente` (`total_cost_usd`, `tokens_x_precio`, `tope_supuesto`), `eur_micro` + `version_tarifa`, `minutos`, `resultado`, `causa`.
 - **Unidades**: importes en enteros de micro-unidades (1e-6); el céntimo solo al mostrar. Coste desconocido es `null`, nunca 0.
 - **Correcciones**: el libro no se reescribe; una corrección es un evento nuevo con `corrige: <id>`. Al leer el libro (`gasto.leer_libro`: auditoría, cuadre, frenos y enrutado) el evento corregido deja de contar y manda el nuevo.
 - **Anular un evento de prueba**: se añade un evento con `origen: anulacion` y `corrige: <id>`; no cuenta ni él ni el anulado, y ambos siguen en el fichero. Se busca el `id` en `logs/gasto/AAAA-Wnn.jsonl` y, desde la raíz del repo (una vez por evento):
