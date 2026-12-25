@@ -115,6 +115,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
+import atender_pr  # noqa: E402
 import config_despachador  # noqa: E402
 import validador  # noqa: E402
 import riesgo  # noqa: E402
@@ -5589,6 +5590,36 @@ def reintento_de(clave: str) -> Optional[dict]:
     return None
 
 
+def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa: bool) -> None:
+    """ARQ-336: pone al día los PR abiertos (ver atender_pr). Nunca detiene la pasada."""
+    def detalle(clave: str) -> dict:
+        etiquetas = api("GET", f"/rest/api/2/issue/{clave}", params={"fields": "labels"})["fields"]["labels"]
+        t = _detalle_ticket({"clave": clave, "etiquetas": etiquetas}, leer_consumo(CONSUMO))
+        proyecto = proyecto_de(clave)
+        texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
+        t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
+        return t
+
+    def puede_modelo(t: dict) -> str:
+        registros = leer_consumo(CONSUMO)
+        if en_pausa:
+            return "en pausa por límite de uso"
+        if motor_de(os.environ) == "opencode" and not elegibles_para_motor([t], "opencode"):
+            return "el ticket no es apto para opencode"
+        cabe_ya, motivo = cabe(t["talla"], registros, ahora, presupuesto, nitro=nitro_activo(),
+                               sin_cuota_claude=sin_limites_claude(os.environ))
+        return freno_motor(registros) or ("" if cabe_ya else motivo)
+
+    try:
+        atender_pr.atender_prs(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)
+    except ErrorLimiteUso as e:
+        PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
+        anotar_limite(e, "PR abiertos", dt.datetime.now())
+        log(f"LÍMITE DE USO al atender los PR: pausa hasta {e.hasta:%Y-%m-%d %H:%M}.")
+    except Exception as e:  # noqa: BLE001
+        log(f"No pude atender los PR abiertos: {e}")
+
+
 def cerrar_turno_reintento(clave: str, sin_contar: bool) -> None:
     """Al acabar mal un intento sin veredicto de validación: límite de uso o red no gastan el reintento;
     otro fallo lo deja bloqueado. No se llama tras un rechazo: ese estado ya es el nuevo."""
@@ -6739,6 +6770,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if "--simular" not in sys.argv:
         recoger_huerfanos()
         conciliar_revisiones()
+        atender_prs_abiertos(presupuesto, ahora, en_pausa)
         liberar_fallos_validacion()
         revisar_senales()
     vigilar_atascos(config, escribir="--simular" not in sys.argv)
