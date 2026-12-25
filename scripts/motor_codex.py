@@ -12,24 +12,29 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
+import queue
 import re
 import shlex
 import shutil
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 try:  # módulo importado como scripts.motor_codex
+    from . import gasto
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from .poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        start_local_app_server,
+        start_local_app_server, cerrar_grupo,
     )
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
+    import gasto
     from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        start_local_app_server,
+        start_local_app_server, cerrar_grupo,
     )
     from poc.arq191_codex_probe import AppServerProbe
 
@@ -298,6 +303,91 @@ def _start_sanitized_app_server(tmpdir: Path | None = None) -> Any:
     return start_local_app_server(env=entorno)
 
 
+VENTANAS_CUOTA = {300: "sesion", 10080: "semana"}  # duración en minutos → ventana
+
+
+def extraer_limites_codex(resultado: object) -> dict[str, dict[str, float | None]]:
+    """ARQ-304: ventanas de `account/rateLimits/read`, reconocidas por su duración y no por su posición.
+
+    Devuelve {"sesion"|"semana": {"pct": % usado, "reinicio": epoch en segundos o None}}; solo las que vengan.
+    """
+    def numero(v: object) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    res: dict[str, dict[str, float | None]] = {}
+    limites = resultado.get("rateLimits") if isinstance(resultado, Mapping) else None
+    if not isinstance(limites, Mapping):
+        return res
+    for ventana in limites.values():
+        if not isinstance(ventana, Mapping) or not numero(ventana.get("usedPercent")):
+            continue
+        duracion = ventana.get("windowDurationMins")
+        nombre = VENTANAS_CUOTA.get(duracion) if numero(duracion) else None
+        if nombre:
+            reinicio = ventana.get("resetsAt")
+            res[nombre] = {"pct": float(ventana["usedPercent"]),
+                           "reinicio": float(reinicio) if numero(reinicio) else None}
+    return res
+
+
+def leer_limites_codex(lanzar: Callable[[], Any] | None = None,
+                       timeout: float = 15.0) -> dict[str, dict[str, float | None]]:
+    """ARQ-304: cuota real de Codex sin iniciar ningún turno (no consume cuota de modelo).
+    Devuelve {} si no hay codex, no responde o no expone el dato. Nunca lanza."""
+    try:
+        proc = (lanzar or _start_sanitized_app_server)()
+        try:
+            limite = time.monotonic() + timeout
+            cola: queue.Queue = queue.Queue()
+
+            def lector() -> None:  # readline() bloquea: se lee en un hilo y el plazo se aplica al consumir
+                try:
+                    for linea in iter(proc.stdout.readline, ""):
+                        cola.put(linea)
+                except (OSError, ValueError):
+                    pass
+                cola.put(None)
+
+            threading.Thread(target=lector, daemon=True).start()
+
+            def enviar(mensaje: dict) -> None:
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", **mensaje}) + "\n")
+                proc.stdin.flush()
+
+            def pedir(id_: int, metodo: str, params: dict) -> Any:
+                enviar({"id": id_, "method": metodo, "params": params})
+                while True:
+                    restante = limite - time.monotonic()
+                    if restante <= 0:
+                        return None
+                    try:
+                        linea = cola.get(timeout=restante)
+                    except queue.Empty:
+                        return None
+                    if linea is None:
+                        return None
+                    msg = json.loads(linea)
+                    if isinstance(msg, dict) and msg.get("id") == id_:
+                        return msg.get("result") if "error" not in msg else None
+
+            if pedir(1, "initialize", {"clientInfo": {"name": "factoria", "title": "factoria",
+                                                      "version": "1"}}) is None:
+                return {}
+            enviar({"method": "initialized"})
+            return extraer_limites_codex(pedir(2, "account/rateLimits/read", {}))
+        finally:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                cerrar_grupo(proc)  # mata el grupo y borra el CODEX_HOME temporal
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001 - la lectura es best-effort
+        return {}
+
+
 def _borrar_temporal(ruta: Path) -> None:
     """Borra aunque un test dejara carpetas de solo lectura; si algo queda, error: acabaría en el commit."""
     if ruta.is_symlink() or ruta.is_file():
@@ -339,7 +429,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
     def __init__(self, *, process_factory: Callable[[], Any] | None = None,
                  probe_factory: Callable[[Any], AppServerProbe] = AppServerProbe,
                  binary_exists: Callable[[], bool] | None = None,
-                 cwd: str | os.PathLike[str] | None = None):
+                 cwd: str | os.PathLike[str] | None = None,
+                 tarifas: Callable[[], dict] | None = None):
+        self._tarifas = tarifas or gasto.cargar_tarifas
         self._process_factory = process_factory
         self._probe_factory = probe_factory
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
@@ -360,7 +452,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
             probe = self._probe_factory(proceso)
             policy = sandbox_policy_for(self._cwd)
             probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy)
-            return DiagnosticoMotor(True, f"app-server listo; model_context_window={CONTEXT_WINDOW}")
+            modelo, _, _ = self._modelo_del_hilo(probe)
+            return DiagnosticoMotor(True, f"app-server listo; modelo={modelo}; "
+                                    f"model_context_window={CONTEXT_WINDOW}")
         except Exception as exc:  # el diagnóstico informa; nunca inicia turn/start
             return DiagnosticoMotor(False, f"Codex app-server no disponible: {exc}")
         finally:
@@ -379,6 +473,21 @@ class CodexAppServerAdapter(AdaptadorMotor):
                     proceso.wait(timeout=2)
                 except Exception:
                     pass
+
+    def _modelo_del_hilo(self, probe: Any) -> tuple[str, dict, Decimal]:
+        """(modelo, precios, factor) según `thread/start`; sin precio completo falla antes de gastar."""
+        modelo = getattr(probe, "model", None)
+        if not isinstance(modelo, str) or not modelo.strip():
+            raise GuardError("thread/start no dijo qué modelo usa Codex")
+        try:
+            precios, tope = gasto.modelo_codex(self._tarifas(), modelo)
+        except (OSError, ValueError) as exc:
+            raise GuardError(str(exc)) from exc
+        reserva = 2 * CONTEXT_WINDOW * precios["output"] / 1_000_000
+        if tope <= reserva:
+            raise GuardError(f"tope_usd {tope} del modelo de Codex «{modelo}» no cubre la reserva en curso "
+                             f"({reserva} $); súbelo en config/tarifas.json")
+        return modelo, precios, tope / CAP
 
     @staticmethod
     def _cap(presupuesto_usd: float | None) -> Decimal:
@@ -426,7 +535,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
 
     def _turno(self, cap: Decimal, policy: dict[str, object], cwd: Path, tmpdir: Path, rol: object,
                prompt: str, contexto: Mapping[str, object]) -> ResultadoMotor:
-        guard = BudgetGuard(cap)
+        guard = modelo = None
+        metadatos: dict[str, object] = {"modelo": None}
         proceso = None
         probe = None
         respuesta_cruda = ""
@@ -434,6 +544,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
             proceso = self._arrancar(tmpdir)
             probe = self._probe_factory(proceso)
             thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy)
+            modelo, precios, factor = self._modelo_del_hilo(probe)
+            metadatos = {"modelo": modelo, "factor_tope": float(factor)}
+            guard = BudgetGuard(precios, cap * factor)
             fase = str(contexto.get("fase") or "completa")
             ruta_resultado = contexto.get("resultado")
             if ruta_resultado is None:
@@ -452,21 +565,22 @@ class CodexAppServerAdapter(AdaptadorMotor):
                 raise GuardError("Codex completó el turno sin salida de agente")
             data = validar_y_guardar_salida(salida["output"], fase, ruta_resultado,
                                             command_executions=salida["command_executions"])
-            uso = {"rol": rol, "thread_id": thread_id, "turn_id": salida["turn_id"],
+            uso = {"rol": rol, "modelo": modelo, "thread_id": thread_id, "turn_id": salida["turn_id"],
                    "contadores": asdict(salida["usage"]), "model_context_window": CONTEXT_WINDOW,
                    "coste_calculado_desde_tokens": True}
             if salida["interrupted"]:
                 return ResultadoMotor(1, "error", float(salida["cost_usd"]), uso,
                                       {"result": salida["output"]}, "presupuesto de Codex alcanzado; turno interrumpido",
-                                      {"modelo": "codex", "returncode": 1})
+                                      {**metadatos, "returncode": 1})
             respuesta = {"total_cost_usd": float(salida["cost_usd"]), "api_error": None,
                          "result": json.dumps(data, ensure_ascii=False), "num_turns": 1,
                          "subagent_stats": {"by_type": {}}}
             return ResultadoMotor(1, "ok", float(salida["cost_usd"]), uso, respuesta,
-                                  metadatos={"modelo": "codex", "returncode": 0})
+                                  metadatos={**metadatos, "returncode": 0})
         except Exception as exc:
-            coste = float(guard.cost) if guard.latest is not None and math.isfinite(float(guard.cost)) else None
-            uso = {"rol": rol, "contadores": asdict(guard.latest)} if guard.latest is not None else None
+            latest = guard.latest if guard is not None else None
+            coste = float(guard.cost) if latest is not None and math.isfinite(float(guard.cost)) else None
+            uso = {"rol": rol, "modelo": modelo, "contadores": asdict(latest)} if latest is not None else None
             # Aparte de `result`: así su texto no se confunde con un error de red de la API
             rechazada = {"respuesta_rechazada": respuesta_cruda} if respuesta_cruda else {}
             if isinstance(exc, UsageLimitError):  # mismo aviso que Claude: el despachador pausa y suelta el ticket
@@ -474,7 +588,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
             elif isinstance(exc, CodexConnectionError):
                 rechazada["api_error"] = "connection_failed"
             return ResultadoMotor(1, "error", coste, uso, rechazada, str(exc),
-                                  {"modelo": "codex", "returncode": 1})
+                                  {**metadatos, "returncode": 1})
         finally:
             if probe is not None:
                 try:
