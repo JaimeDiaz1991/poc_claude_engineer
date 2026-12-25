@@ -24,6 +24,8 @@ def repo(tmp_path):
     origen, repo = tmp_path / "origen.git", tmp_path / "repo"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origen)], check=True)
     subprocess.run(["git", "clone", "-q", str(origen), str(repo)], check=True, capture_output=True)
+    git(repo, "config", "user.name", "t")  # el código bajo prueba también crea commits: no depende de la máquina
+    git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "switch", "-q", "-c", "main")
     (repo / "f.txt").write_text("base")
     git(repo, "add", "f.txt")

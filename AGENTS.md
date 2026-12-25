@@ -43,6 +43,7 @@ versión publicada en Jira como fixVersion → «Finalizada». En los repos sin 
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
 Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
 
+- **Atascos**: `python3 scripts/despachador.py --atascos` muestra el diagnóstico del vigía sin escribir nada. Antes de enlazar tickets, `vigia.validar_enlace` detecta si se cerraría un ciclo; las dependencias escritas solo en el texto se proponen con `vigia.proponer_enlaces`, sin crear enlaces (ver `docs/despachador.md`).
 - **Alternancia**: dentro de la misma prioridad el despachador alterna de proyecto (si el último despachado fue de un proyecto, prefiere el primer candidato de otro); la prioridad manda, y con un solo proyecto o sin registros el orden es el de siempre. Se aplica también en `solo_opencode`. Se registra en el log.
 - **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver `docs/publicacion.md`. No interpolar `${{ }}` dentro de `run:` (usar `env`).
 

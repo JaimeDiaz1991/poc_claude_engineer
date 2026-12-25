@@ -384,6 +384,7 @@ class Presupuesto:
     reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
     reserva_semana: Optional[float] = None
     inicio_5h: Optional[dt.datetime] = None      # ARQ-142: inicio real del bloque de 5 h (de /usage)
+    suelo_5h: Optional[dt.datetime] = None      # ARQ-236: último reinicio de sesión; recorta la ventana móvil
     inicio_semana: Optional[dt.datetime] = None  # ARQ-142: inicio real de la semana (de /usage)
     hoy_desde: Optional[dt.datetime] = None      # ARQ-143: «Reiniciar hoy»: el contador de hoy cuenta desde aquí
     sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
@@ -426,6 +427,30 @@ def ventanas_reales(cuota: Optional[dict], ahora: dt.datetime) -> dict:
     return res
 
 
+def ultimo_reinicio_sesion(cuota: Optional[dict], ahora: dt.datetime) -> dict:
+    """ARQ-236: sin bloque de 5 h vigente, lo gastado antes del último reinicio de sesión real no cuenta.
+
+    Solo vale un reinicio dado por Claude Code, ya pasado hace menos de 5 h; si no, {}.
+    """
+    if not isinstance(cuota, dict):
+        return {}
+    campos = ["ultimo_reinicio_sesion_ts"]
+    if cuota.get("origen") == "claude-code":
+        campos.append("reinicio_sesion_ts")
+    pasados = []
+    for campo in campos:
+        ts = cuota.get(campo)
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            continue
+        try:
+            fin = dt.datetime.fromtimestamp(ts)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if fin <= ahora < fin + dt.timedelta(hours=5):
+            pasados.append(fin)
+    return {"suelo_5h": max(pasados)} if pasados else {}
+
+
 def cuota_fresca(cuota: Optional[dict], ahora: dt.datetime) -> dict:
     """ARQ-165: % real de sesión y semana, solo si viene de Claude Code y se anotó hace <20 min."""
     if not isinstance(cuota, dict) or cuota.get("origen") != "claude-code":
@@ -454,6 +479,7 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     except (OSError, ValueError):
         limite = None
     ventanas = {**ventanas_de_limite(limite, ahora), **ventanas_reales(cuota, ahora), **cuota_fresca(cuota, ahora)}  # /usage manda
+    ventanas.update(ultimo_reinicio_sesion(cuota, ahora))  # solo cuenta sin bloque vigente (inicio_5h)
     return replace(p, **ventanas) if ventanas else p
 
 
@@ -547,7 +573,7 @@ def ventanas_desde(ahora: dt.datetime, p: "Presupuesto") -> dict:
     medianoche = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
     return {"semana": sem,
             "dia": max(medianoche, sem, p.hoy_desde or medianoche),
-            "5h": p.inicio_5h or ahora - dt.timedelta(hours=5),
+            "5h": p.inicio_5h or max(ahora - dt.timedelta(hours=5), p.suelo_5h or dt.datetime.min),
             "medianoche": medianoche}
 
 
@@ -1358,6 +1384,25 @@ def entorno_agente(env: Mapping[str, str]) -> dict:
     return limpio
 
 
+VARIABLE_CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL"  # Claude Code 2.1.242 o posterior
+
+
+def cache_ttl_de(fase: str, talla: Optional[str]) -> Optional[str]:
+    """ARQ-315: duración de la caché configurada (fase > talla > global); None = no tocar nada."""
+    c = cargar_config()
+    de_talla = c.tallas.get((talla or "").lower(), {}).get("cache_ttl")
+    return c.cache_ttl_fases.get(fase) or de_talla or c.cache_ttl
+
+
+def entorno_claude(env: Mapping[str, str], fase: str, talla: Optional[str]) -> dict:
+    """Entorno de `claude -p`: el del agente (sin secretos) más la duración de caché, si se configuró."""
+    limpio = entorno_agente(env)
+    ttl = cache_ttl_de(fase, talla)
+    if ttl:
+        limpio[VARIABLE_CACHE_TTL] = ttl
+    return limpio
+
+
 def entorno_opencode(env: Mapping[str, str], config_dir: Optional[Path] = None) -> dict:
     """OpenCode recibe solo su entorno permitido y agentes temporales externos al producto."""
     permitidas = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
@@ -1502,6 +1547,34 @@ def version_en(cwd: Path, rev: str) -> Optional[str]:
     return texto if re.fullmatch(r"\d+\.\d+\.\d+", texto) else ""
 
 
+def version_de_partida(cwd: Path, principal: str, rama: str) -> str:
+    """ARQ-233: la más alta entre `principal` (la de main) y la VERSION de los PR abiertos contra main,
+    sin contar el de `rama` ni los de forks. Si no se pueden leer, `principal` y aviso en el log."""
+    mayor = principal
+    try:
+        codigo, salida, error = sh_resultado("gh", "pr", "list", "--state", "open", "--base", "main",
+                                             "--limit", "100", "--json", "url,headRefName,headRefOid,isCrossRepository",
+                                             cwd=cwd)
+        if codigo != 0:
+            raise RuntimeError(f"gh pr list falló: {error[-200:]}")
+        for pr in json.loads(salida or "[]"):
+            if pr.get("headRefName") == rama or pr.get("isCrossRepository"):
+                continue  # un fork ajeno no puede fijar nuestra numeración
+            codigo, texto, error = sh_resultado(
+                "gh", "api", f"repos/{{owner}}/{{repo}}/contents/VERSION?ref={pr['headRefOid']}",
+                "-H", "Accept: application/vnd.github.raw", cwd=cwd)
+            if codigo != 0:
+                log(f"Aviso: no pude leer VERSION del PR {pr.get('url', '?')}: {error[-200:]}")
+                continue
+            version = _version_semver(texto)
+            if version and version > (_version_semver(mayor) or version):
+                mayor = ".".join(map(str, version))
+    except Exception as e:
+        log(f"Aviso: no pude leer los PR abiertos; calculo la versión desde la de main (v{principal}): {e}")
+        return principal
+    return mayor
+
+
 def comprobar_version_libre(ruta: Path, version: str) -> bool:
     """Lanza ErrorVersionOcupada si main ya llegó a `version` o existe su tag. False si no se pudo
     comprobar (el despachador no fusiona él mismo en ese sondeo)."""
@@ -1538,7 +1611,7 @@ def recalcular_version(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     base = version_en(ruta, "origin/main")
     if not base:
         raise RuntimeError("no pude leer VERSION de origin/main")
-    nueva = subir_version(base, t["tipo"])
+    nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
     while True:
         tag = commit_del_tag(ruta, nueva)
         if tag is None:
@@ -3149,12 +3222,15 @@ def _fecha_iso(texto: str) -> dt.datetime:
     return dt.datetime.strptime(texto, formato)
 
 
-def _entrada_en_revision(issue: dict) -> Optional[dt.datetime]:
-    """Última vez que el ticket pasó a «En revisión», según el historial que trae la búsqueda."""
+def _entrada_en_revision(issue: dict, estados: tuple = ("in review", "en revisión")) -> Optional[dt.datetime]:
+    """Última vez que el ticket pasó a «En revisión» (o a otro de `estados`), según el historial de la búsqueda."""
     entradas = [_fecha_iso(c["created"]) for c in issue.get("changelog", {}).get("histories", [])
-                if any(i["field"] == "status" and (i.get("toString") or "").casefold() in ("in review", "en revisión")
+                if any(i["field"] == "status" and (i.get("toString") or "").casefold() in estados
                        for i in c["items"])]
     return max(entradas, default=None)
+
+
+ESTADOS_POR_HACER = ("to do", "por hacer", "tareas por hacer")
 
 
 def _salida(ejecutar: Callable, cwd: Path, *args: str) -> str:
@@ -3197,10 +3273,12 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                          etiquetar=None, comentar_fn=None, cerrar=None) -> list[str]:
     """ARQ-261: un ticket «En revisión» cuyo PR se fusionó a mano pasa a «Finalizada» (con autonomía 1,
     además se etiqueta y publica la release); si se cerró sin fusionar, vuelve a «Por hacer» bloqueado.
+    También cierra un ticket «bloqueado» devuelto a «Por hacer» si su PR se fusionó después.
     Nunca despliega ni lanza: cada ticket va aparte y lo que falle se reintenta en la siguiente pasada."""
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
-        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Review"',
-        "fields": "summary,labels", "expand": "changelog", "maxResults": "50"})["issues"])
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND (status = "In Review" OR '
+               f'(status = "To Do" AND labels = "{ETIQUETA_BLOQUEO}"))',
+        "fields": "summary,labels,status", "expand": "changelog", "maxResults": "100"})["issues"])
     ejecutar = ejecutar or sh_resultado
     fetch = fetch or git_fetch
     mover = mover or (lambda k, estado: jira("issue", "move", k, estado))
@@ -3218,7 +3296,8 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
     for issue in issues:
         k = issue["key"]
         try:
-            if ETIQUETA_SPEC_PROPUESTA in issue["fields"].get("labels", []):
+            etiquetas = issue["fields"].get("labels", [])
+            if ETIQUETA_SPEC_PROPUESTA in etiquetas and ETIQUETA_SPEC_OK not in etiquetas:
                 continue  # espera la aprobación de la spec: un PR antiguo no decide nada
             p = proyecto_de(k)
             if p.clave not in prs_de:
@@ -3233,6 +3312,13 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                 prs = [x for x in prs if x["state"] == "OPEN" or _fecha_iso(x["closedAt"]) >= entrada]
             if not prs or any(x["state"] == "OPEN" for x in prs):
                 continue
+            estado = (issue["fields"].get("status") or {}).get("name", "").casefold()
+            if estado in ESTADOS_POR_HACER:
+                # Bloqueado y devuelto a la cola: solo cuenta una fusión posterior a esa devolución.
+                vuelta = _entrada_en_revision(issue, ESTADOS_POR_HACER)
+                prs = [x for x in prs if x["state"] == "MERGED" and vuelta and _fecha_iso(x["closedAt"]) >= vuelta]
+                if not prs:
+                    continue
             pr = max(prs, key=lambda x: x["number"])
             if pr["state"] == "CLOSED":
                 etiquetar(k)  # primero la etiqueta: sin ella se volvería a despachar
@@ -4091,7 +4177,7 @@ def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str
              "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste),
              f"Read(/{validador.dir_escenarios(LOGS)}/**)", "--output-format", "json", "--strict-mcp-config", *extra],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-            env=entorno_agente(os.environ))
+            env=entorno_claude(os.environ, contexto.get("fase", "completa"), talla.nombre))
     salida_json = leer_salida_claude(log_agente)
     return salida_json, {"proceso": proceso, "modelo": modelo, "principal": principal, "extra": extra}
 
@@ -4265,8 +4351,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             res_gasto, causa_gasto = "error", normalizado.error
         else:
             res_gasto, causa_gasto = "ok", None
-        tokens_gasto = tokens_de_codex(normalizado.uso) if motor == "codex" else gasto.tokens_de_model_usage(
-            salida_json.get("modelUsage"))
+        tokens_gasto = tokens_de_codex(normalizado.uso) if motor == "codex" else gasto.tokens_de_claude(salida_json)
         unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope_real)
         roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
         return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
@@ -4796,7 +4881,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(actual, t["tipo"])
+    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
@@ -5295,7 +5380,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                      "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, f"Read(/{ruta}/**)", f"Read(/{LOGS}/**)",
                      "--output-format", "json", "--strict-mcp-config", *aislar],
                     cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-                    env=entorno_agente(os.environ))
+                    env=entorno_claude(os.environ, "validacion", getattr(t.get("talla"), "nombre", None)))
             salida_json = leer_salida_claude(log_agente)
             if (salida_json.get("api_error") == "error_max_budget_usd"
                     or salida_json.get("subtype") == "error_max_budget_usd"
@@ -5326,7 +5411,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
-        "modelo": medida.get("modelo"), "tokens": medida.get("tokens"),
+        "modelo": medida.get("modelo"),
+        "tokens": gasto.tokens_de_claude(salida_json) if motor == "claude" else medida.get("tokens"),
         "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
         "unidad": unidad,
         "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
@@ -5361,6 +5447,7 @@ def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable
 
 
 INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
+WORKFLOW_PREVIEW = ".github/workflows/preview.yml"
 
 
 def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
@@ -5373,6 +5460,11 @@ def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
     try:
         url = config_proyecto.url_preview(proyecto_de(t["clave"]), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
         if not url:
+            return
+        codigo, salida, _ = sh_resultado("git", "ls-tree", "--name-only", sha, "--", WORKFLOW_PREVIEW, cwd=ruta)
+        if codigo == 0 and not salida.strip():  # ARQ-235: sin workflow el check no llega nunca
+            log(f"No espero la preview de {url_pr}: el commit no tiene {WORKFLOW_PREVIEW}; "
+                "se mantiene la validación sin ella")
             return
         for _ in range(INTENTOS_PREVIEW):
             checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=ruta),
@@ -5529,8 +5621,9 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     integrar_main(ruta)
     base = version_en(ruta, "origin/main")
     if base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
-        (ruta / "VERSION").write_text(subir_version(base, t["tipo"]) + "\n")
-        sh("git", "commit", "-am", f"{t['clave']}: versión {subir_version(base, t['tipo'])}", cwd=ruta)
+        nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
+        (ruta / "VERSION").write_text(nueva + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     verificar_con_correccion(t, ruta)
     sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
     validador.guardar_reintento(LOGS, t["clave"], {**estado, "corregido": True})
@@ -5604,7 +5697,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(actual, t["tipo"])
+    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
@@ -6365,7 +6458,8 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
                      "--max-budget-usd", f"{tope_calibrado('retrospectiva', retrospectiva.TOPE):.2f}", "--permission-prompts", "none",
                      "--disallowedTools", *retrospectiva.SIN_HERRAMIENTAS, "--output-format", "json",
                      "--strict-mcp-config"],
-                    cwd=vacio, capture_output=True, text=True, timeout=600, env=entorno_agente(os.environ))
+                    cwd=vacio, capture_output=True, text=True, timeout=600,
+                    env=entorno_claude(os.environ, "retrospectiva", getattr(t.get("talla"), "nombre", None)))
             salida = json.loads(r.stdout)
             anotar_consumo(CONSUMO, {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": clave,
                                      "fase": "retrospectiva", "talla": (t.get("talla") or TALLAS["talla-s"]).nombre,
@@ -6373,7 +6467,7 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
             _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
                            talla=(t.get("talla") or TALLAS["talla-s"]).nombre,
                            coste_nativo_micro=gasto.a_micro(salida.get("total_cost_usd")), unidad="eq_usd",
-                           fuente="total_cost_usd", resultado="ok")
+                           fuente="total_cost_usd", resultado="ok", tokens=gasto.tokens_de_claude(salida))
             analisis = retrospectiva.interpretar(str(salida.get("result") or ""))
         except Exception as e:
             _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",

@@ -49,6 +49,8 @@ Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
 - Si faltan datos o evidencia para hacerlo (p. ej. un alta sin fuente que la respalde, o una decisión sin tomar): {{"resultado": "aplazado", "motivo": "<qué falta exactamente>"}}
 `manual` y `aplazado` no son para fallos: un error del motor, de los tests, de la red o de una herramienta, o un rechazo del revisor, es `bloqueado`.
 
+Dependencias: la etiqueta `atasco` la pone y quita el vigía (ciclo de bloqueos; ver `despachador.py --atascos`), no la toques. Si ves una dependencia escrita solo en el texto del ticket, no crees el enlace: menciónala en el `resumen` como propuesta.
+
 <!-- MODO:hallazgos -->
 Trabajas en MODO AUTÓNOMO: nadie va a responderte ni a aprobar nada. No hagas preguntas; decide tú con criterio.
 

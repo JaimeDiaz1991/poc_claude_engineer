@@ -75,7 +75,7 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
-| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq. Tras reiniciarse la sesión sin dato vigente, la ventana de 5 h solo cuenta el gasto posterior a ese último reinicio (hasta 5 h después; `cuota.json` lo conserva en `ultimo_reinicio_sesion_ts`); sin reinicio conocido, ventana móvil de 5 h | 15 % y 40 % |
 | Cuota real de Codex | Con motor Codex, lectura en vivo (`account/rateLimits/read`): ventana >= 100 - su reserva; con Nitro, solo al 100 %. Se suma a los demás frenos |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos»; con opencode o Codex, también con Nitro | 60 min |
@@ -134,7 +134,7 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 
 ## Tickets «En revisión» fusionados a mano (ARQ-261)
 
-En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` no toca nada. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
+En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` sin `spec-ok` no toca nada. También mira los tickets `bloqueado` en «Por hacer»: solo los cierra si el PR se fusionó después de volver a la cola. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
 
 ## Integrar `main` antes del PR (ARQ-124)
 GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`. Mientras espera la fusión, si el PR da conflicto (`mergeable=CONFLICTING` o `mergeStateStatus=DIRTY`) en dos sondeos seguidos, bloquea al momento con «PR en conflicto con main», sin esperar a los tiempos máximos (ARQ-145); la limpieza del PR y la rama es la de cualquier fallo de fusión.
@@ -250,6 +250,10 @@ Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira
 - `detectar_cabezas`: tickets sin dependencias pendientes que el despachador nunca cogerá (proyecto sin despacho, épica, `bloqueado`, `manual`, `aplazado`, `talla-xl`, talla propuesta o sin talla), con cuántos tickets retiene cada uno.
 - `motivo_atasco`: `vacio`, `dependencias`, `esperan_talla`, `solo_manuales`, `varios` o `None` si hay algo cogible.
 - `diagnosticar`: reúne todo lo anterior.
+- `validar_enlace(a, b, grafo)` (ARQ-133): antes de enlazar «`a` is blocked by `b`»; devuelve `None` si se puede o el ciclo que cerraría (un auto-enlace también).
+- `proponer_enlaces(textos, grafo)` (ARQ-133): lee por regex las dependencias escritas solo en la descripción (`depende de`, `bloqueado por`, `requiere`, `blocked by`, `depends on`…) y propone los pares (ticket, bloqueador) sin crearlos. Omite lo ya enlazado, lo terminado y lo que cerraría un ciclo.
+
+Las dos últimas son funciones de prevención: el despachador todavía no las llama.
 
 En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos y actuando solo en los despachados:
 

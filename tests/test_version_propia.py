@@ -165,3 +165,46 @@ def test_salidas_del_recalculo(monkeypatch, estado, error):
         with pytest.raises(error):
             llamada()
         assert len(recalculos) <= d.VUELTAS_VERSION
+
+
+# --- ARQ-233: PR abiertos que esperan a una persona ------------------------------------------
+def _gh(monkeypatch, prs, versiones, lista=0):
+    """gh simulado: `prs` es la salida de `pr list` y `versiones` el fichero VERSION por SHA."""
+    avisos = []
+
+    def falso(*args, **kw):
+        if args[:3] == ("gh", "pr", "list"):
+            return lista, json.dumps(prs), "sin red" if lista else ""
+        sha = args[2].split("ref=")[1]
+        return (0, versiones[sha], "") if sha in versiones else (1, "", "Not Found")
+
+    monkeypatch.setattr(d, "sh_resultado", falso)
+    monkeypatch.setattr(d, "log", avisos.append)
+    return avisos
+
+
+def _pr(sha, rama=None, fork=False):
+    return {"url": sha, "headRefName": rama or sha, "headRefOid": sha, "isCrossRepository": fork}
+
+
+def test_parte_de_la_version_mas_alta_de_los_pr_abiertos(monkeypatch, tmp_path):
+    _gh(monkeypatch, [_pr("a"), _pr("b")], {"a": "0.112.0", "b": "0.9.0"})
+    assert d.version_de_partida(tmp_path, "0.111.0", "mia") == "0.112.0"
+
+
+def test_pr_de_bot_propio_o_de_fork_no_afectan(monkeypatch, tmp_path):
+    _gh(monkeypatch, [_pr("bot"), _pr("yo", rama="mia"), _pr("ajeno", fork=True)],
+        {"bot": "0.110.0", "yo": "0.200.0", "ajeno": "99.0.0"})
+    assert d.version_de_partida(tmp_path, "0.111.0", "mia") == "0.111.0"
+
+
+def test_fallo_al_listar_usa_main_y_avisa(monkeypatch, tmp_path):
+    avisos = _gh(monkeypatch, [], {}, lista=1)
+    assert d.version_de_partida(tmp_path, "0.111.0", "mia") == "0.111.0"
+    assert "Aviso" in avisos[0] and "sin red" in avisos[0]
+
+
+def test_un_pr_ilegible_no_tapa_a_los_demas(monkeypatch, tmp_path):
+    avisos = _gh(monkeypatch, [_pr("roto"), _pr("a")], {"a": "0.112.0"})
+    assert d.version_de_partida(tmp_path, "0.111.0", "mia") == "0.112.0"
+    assert "roto" in avisos[0]
