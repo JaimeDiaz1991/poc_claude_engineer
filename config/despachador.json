@@ -27,6 +27,7 @@
   "aceptar_talla_auto": false,
   "enfoque": ["innovacion", "investigacion"],
   "esquema_agentes": "tres_agentes",
+  "cuentas_revision": ["JaimeDiaz1991"],
   "freno_gasto_perdido": {"activo": false, "umbral_pct": 30, "min_tickets": 5, "dias": 7},
   "topes_fases": {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5},
   "enrutado_coste": {"activo": false, "min_muestras": 5},

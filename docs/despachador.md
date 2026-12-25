@@ -167,6 +167,24 @@ En cada pasada, justo después de la conciliación (también en pausa por límit
 
 Nunca fusiona ni usa `--force`. Si el PR tenía auto-merge activo lo desactiva antes de subir (si no puede confirmarlo, no sube), así que ese PR queda para fusionarlo a mano. Los intentos se guardan en `logs/atender-pr.json`; un límite de uso no gasta intento. Un PR en el que falló la puesta al día pasa detrás de los demás hasta que se consiga. Con el motor `opencode`, el programador solo atiende tickets aptos para él. El programador solo se lanza si hay presupuesto y no hay pausa ni freno de motor; lo trivial se hace igualmente.
 
+## Órdenes en los PR que esperan a una persona (ARQ-338)
+
+En la misma pasada, antes de poner nada al día, `scripts/ordenes_pr.py` lee los comentarios de la conversación (no los de línea ni los de una review) de los PR propios con `revision-humana`. La orden va en la primera línea:
+
+| Orden | Qué hace la factoría |
+|---|---|
+| `/cambios <texto>` | El programador corrige en la misma rama, sube sin `--force`, repite la validación y los checks y vuelve a avisar |
+| `/rechazar <motivo>` | Cierra el PR, guarda los commits en `rescate/` y borra la rama remota. El ticket vuelve a «Tareas por hacer» con `bloqueado` en la conciliación siguiente; el motivo queda en Jira |
+
+No hay orden para aprobar: aprobar es pulsar «Squash and merge».
+
+- Solo valen las cuentas de `cuentas_revision` (`config/despachador.json`; vacía = no se obedece a nadie). El resto se ignora.
+- Los comentarios del despachador llevan la marca oculta `<!-- despachador -->` y nunca son órdenes, aunque use la misma cuenta.
+- Cada comentario se procesa una vez (`logs/atender-pr.json` y la marca `<!-- orden:ID -->` de la respuesta); editarlo no lo repite. La factoría contesta en el PR.
+- Como mucho una orden por proyecto y pasada, en orden de escritura; un `/rechazar` pendiente gana y anula las demás.
+- Sin hueco de modelo, `/cambios` queda pendiente (se avisa una vez). El límite de uso no la consume; el tope del ticket agotado sí. No gasta los 2 intentos de conflictos.
+- **Aviso**: solo cuando el PR es `MERGEABLE`, los checks requeridos están en verde, la validación no ha fallado ni está pendiente y el revisor no pide cambios; una vez por SHA, en el PR y en Jira, con las tres opciones.
+
 ## Integrar `main` antes del PR (ARQ-124)
 GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`. Mientras espera la fusión, si el PR da conflicto (`mergeable=CONFLICTING` o `mergeStateStatus=DIRTY`) en dos sondeos seguidos, bloquea al momento con «PR en conflicto con main», sin esperar a los tiempos máximos (ARQ-145); la limpieza del PR y la rama es la de cualquier fallo de fusión.
 
