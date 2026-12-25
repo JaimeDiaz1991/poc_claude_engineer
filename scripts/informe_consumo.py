@@ -89,15 +89,6 @@ def gasto_vs_presupuesto(gastado: float, semana: float, reserva_semana: Optional
             "pct_limite": gastado / limite * 100 if limite else None}
 
 
-def proyeccion(gastado: float, inicio_semana: dt.datetime, ahora: dt.datetime,
-               duracion: dt.timedelta = dt.timedelta(days=7)) -> Optional[float]:
-    """Gasto al llegar al próximo reinicio si sigue el ritmo actual; None con menos de 1 h de base."""
-    horas = (ahora - inicio_semana).total_seconds() / 3600
-    if horas < 1 or gastado <= 0:
-        return None
-    return gastado / horas * (duracion.total_seconds() / 3600)
-
-
 def topes_superados(registros: list, topes: dict) -> dict:
     """Ejecuciones cuyo coste >= tope de su talla. Talla desconocida o sin coste -> sin_dato."""
     superados, sin_dato = [], []
@@ -243,7 +234,6 @@ def informe(registros: list, config: config_despachador.Config, ahora: dt.dateti
         "total_usd": total, "total_eur": round(costes.a_eur(total, factores), 4),
         "cuota_pct": round(costes.a_cuota(total, factores), 3),
         "presupuesto": vs,
-        "proyeccion_usd": None if semana_pasada else proyeccion(total, inicio, ahora),
         "por_talla": ag["por_talla"], "por_proyecto": ag["por_proyecto"], "por_ticket": ag["por_ticket"],
         "sin_dato": ag["sin_dato"],
         "topes": {t: topes[t] for t in topes},
@@ -282,8 +272,8 @@ def a_texto(inf: dict) -> str:
          f"Gasto: {inf['total_eur']:.2f} EUR ({inf['cuota_pct']:.1f} % de la cuota) | "
          f"{inf['total_usd']:.2f} $eq de {p['presupuesto']:.2f} ({_pct(p['pct_presupuesto'])}), "
          f"{inf['ejecuciones']} ejecuciones"]
-    if inf["proyeccion_usd"] is not None:
-        l.append(f"Proyección al reinicio: {inf['proyeccion_usd']:.2f} $eq")
+    l.append(f"⚠️ Gasto acumulado de la semana: {inf['total_usd']:.2f} $eq de una cuota semanal de "
+             f"{p['presupuesto']:.2f} $eq ({_pct(p['pct_presupuesto'])})")
     for titulo, clave in (("Por proyecto", "por_proyecto"), ("Por talla", "por_talla"), ("Por ticket", "por_ticket")):
         l.append(f"{titulo}:")
         l += [f"  {k:<12}{v:>8.2f} $eq" for k, v in sorted(inf[clave].items(), key=lambda kv: -kv[1])] or ["  (nada)"]

@@ -103,5 +103,7 @@ Arriba, una frase dice si el despachador trabaja, espera (con motivo y hora) o e
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
 (la ETag no tiene en cuenta `ahora` ni los segundos de Nitro). `oficina/dom.js` actualiza por clave solo lo que
 cambia, conserva foco y desplegables y anima los tickets que se mueven (no con «reducir movimiento»). Los botones
-muestran pendiente, hecho o error; pausar, activar Nitro y cambiar de motor ofrecen «Deshacer». Si fallan las
+muestran pendiente, hecho o error; pausar, activar Nitro y cambiar de motor ofrecen «Deshacer».
+Los ajustes están en el panel «Control» (ver `docs/despachador.md`); la portada muestra como chips lo que se
+aparta del estado normal (ARQ-277). Si fallan las
 consultas, se avisa con la hora del último dato.
