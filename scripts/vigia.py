@@ -5,18 +5,44 @@ Módulo puro, sin red ni IA. El grafo es un dict {clave: {"estado": str, "bloque
 (enlaces entrantes de tipo Blocks: A «is blocked by» B).
 Detecta: auto-enlaces A→A, ciclos (componentes fuertemente conexas), enlaces a tickets
 inexistentes y bloqueos por tickets ya finalizados.
+
+ARQ-131: marca además las cabezas de cadena que el despachador nunca cogerá (y cuántos tickets
+retienen) y el motivo del atasco global. Para ello cada nodo admite, opcionalmente,
+"etiquetas": [str] y "tipo": str. Todavía no está cableado al despachador.
 """
 from __future__ import annotations
 
 ESTADOS_HECHO = {"finalizada", "done", "listo", "hecho"}
+ESTADOS_POR_HACER = {"to do", "tareas por hacer", "por hacer"}
+TIPOS_EPICA = {"epic", "épica", "epica"}
+
+# Copia de las constantes del despachador (un test vigila que coincidan)
+TALLAS_DESPACHABLES = ("talla-xs", "talla-s", "talla-m", "talla-l")
+ETIQUETA_XL = "talla-xl"
+PREFIJO_PROPUESTA = "talla-propuesta-"
+ETIQUETA_BLOQUEO = "bloqueado"
+ETIQUETAS_EN_ESPERA = ("manual", "aplazado")
 
 
 def _bloqueadores(grafo: dict, clave: str) -> list[str]:
     return list((grafo.get(clave) or {}).get("bloqueado_por") or [])
 
 
+def _estado(ticket: dict) -> str:
+    return (ticket.get("estado") or "").strip().lower()
+
+
 def _hecho(ticket: dict) -> bool:
-    return (ticket.get("estado") or "").strip().lower() in ESTADOS_HECHO
+    return _estado(ticket) in ESTADOS_HECHO
+
+
+def _por_hacer(ticket: dict) -> bool:
+    return _estado(ticket) in ESTADOS_POR_HACER
+
+
+def _pendientes(grafo: dict, clave: str) -> list[str]:
+    """Bloqueadores que de verdad frenan: existen, no son él mismo y no han terminado."""
+    return [b for b in _bloqueadores(grafo, clave) if b != clave and b in grafo and not _hecho(grafo[b])]
 
 
 def detectar_autoenlaces(grafo: dict) -> list[str]:
@@ -97,3 +123,92 @@ def analizar(grafo: dict) -> dict:
 
 def hay_problemas(informe: dict) -> bool:
     return any(informe.values())
+
+
+def motivo_inalcanzable(clave: str, ticket: dict, proyectos_despacho=None) -> str | None:
+    """Por qué el despachador nunca cogerá el ticket (sin mirar dependencias); None si no hay motivo.
+
+    proyectos_despacho: claves de proyecto que se despachan; None = todos.
+    """
+    if _hecho(ticket):
+        return None
+    por_hacer = _por_hacer(ticket)
+    etiquetas = set(ticket.get("etiquetas") or ())
+    if por_hacer:
+        if proyectos_despacho is not None and clave.rsplit("-", 1)[0] not in proyectos_despacho:
+            return "proyecto_sin_despacho"
+        if (ticket.get("tipo") or "").strip().lower() in TIPOS_EPICA:
+            return "epica"
+    for etiqueta in (ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA):
+        if etiqueta in etiquetas:
+            return etiqueta
+    # La talla solo importa para entrar: lo que ya está en marcha no la necesita
+    if not por_hacer or etiquetas.intersection(TALLAS_DESPACHABLES):
+        return None
+    if ETIQUETA_XL in etiquetas:
+        return "talla_xl"
+    if any(e.startswith(PREFIJO_PROPUESTA) for e in etiquetas):
+        return "talla_propuesta"
+    return "sin_talla"
+
+
+def detectar_cabezas(grafo: dict, proyectos_despacho=None) -> list[dict]:
+    """Cabezas de cadena inalcanzables, primero las que más tickets retienen (directa o indirectamente)."""
+    dependientes: dict[str, list[str]] = {}
+    for k, t in grafo.items():
+        if not _hecho(t):
+            for b in _pendientes(grafo, k):
+                dependientes.setdefault(b, []).append(k)
+    cabezas = []
+    for clave, ticket in grafo.items():
+        motivo = motivo_inalcanzable(clave, ticket, proyectos_despacho)
+        if motivo is None or _pendientes(grafo, clave):
+            continue
+        vistos = {clave}
+        cola = [clave]
+        for actual in cola:  # BFS: la cola crece mientras se recorre
+            for sig in dependientes.get(actual, []):
+                if sig not in vistos:
+                    vistos.add(sig)
+                    cola.append(sig)
+        retenidos = sorted(vistos - {clave})
+        cabezas.append({"clave": clave, "motivo": motivo, "retiene": len(retenidos), "retenidos": retenidos})
+    return sorted(cabezas, key=lambda c: (-c["retiene"], c["clave"]))
+
+
+def motivo_atasco(grafo: dict, proyectos_despacho=None) -> dict | None:
+    """Por qué no hay nada que despachar: {codigo, desglose}; None si hay algún ticket cogible."""
+    desglose: dict[str, int] = {}
+    libres: set[str] = set()  # motivos de los tickets sin dependencias pendientes
+    for clave, ticket in grafo.items():
+        if not _por_hacer(ticket):
+            continue
+        # El auto-enlace también frena: el despachador no excluye al propio ticket
+        if _pendientes(grafo, clave) or clave in _bloqueadores(grafo, clave):
+            motivo = "dependencias"
+        else:
+            motivo = motivo_inalcanzable(clave, ticket, proyectos_despacho)
+            if motivo is None:
+                return None
+            libres.add(motivo)
+        desglose[motivo] = desglose.get(motivo, 0) + 1
+    if not desglose:
+        codigo = "vacio"
+    elif not libres:
+        codigo = "dependencias"
+    elif libres <= {"sin_talla", "talla_propuesta"}:
+        codigo = "esperan_talla"
+    elif libres <= set(ETIQUETAS_EN_ESPERA):
+        codigo = "solo_manuales"
+    else:
+        codigo = "varios"
+    return {"codigo": codigo, "desglose": desglose}
+
+
+def diagnosticar(grafo: dict, proyectos_despacho=None) -> dict:
+    """Informe completo: problemas del grafo (analizar), cabezas inalcanzables y motivo del atasco."""
+    return {
+        **analizar(grafo),
+        "cabezas": detectar_cabezas(grafo, proyectos_despacho),
+        "atasco": motivo_atasco(grafo, proyectos_despacho),
+    }

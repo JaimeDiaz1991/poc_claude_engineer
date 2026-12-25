@@ -239,6 +239,15 @@ Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, veri
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
 
+## Vigía de atascos (ARQ-130 y ARQ-131)
+
+`scripts/vigia.py` es un módulo puro (sin red ni IA) sobre el grafo de bloqueos. Todavía **no está cableado** al despachador: nada lo ejecuta en producción.
+
+- `analizar`: auto-enlaces, ciclos, enlaces rotos y bloqueos por tickets finalizados.
+- `detectar_cabezas`: tickets sin dependencias pendientes que el despachador nunca cogerá (proyecto sin despacho, épica, `bloqueado`, `manual`, `aplazado`, `talla-xl`, talla propuesta o sin talla), con cuántos tickets retiene cada uno.
+- `motivo_atasco`: `vacio`, `dependencias`, `esperan_talla`, `solo_manuales`, `varios` o `None` si hay algo cogible.
+- `diagnosticar`: reúne todo lo anterior.
+
 ## Estado por ticket (ARQ-156)
 
 `logs/<CLAVE>.estado.json` (respeta `DESPACHADOR_LOGS`) refleja la última fase de cada ticket; se conserva al terminar. Ver `docs/adr/ADR-156-estado-por-ticket.md`.
