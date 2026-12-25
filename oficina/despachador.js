@@ -37,21 +37,28 @@ function anillo(pct,centro,nombre,sub,color){const C=138.2,p=Math.max(0,Math.min
  return`<div style="text-align:center;width:72px"><svg width="64" height="64" viewBox="0 0 56 56" role="img" aria-label="${esc(nombre)}: ${esc(centro)}, ${esc(sub)}"><circle cx="28" cy="28" r="22" fill="none" stroke="var(--linea)" stroke-width="6"/><circle cx="28" cy="28" r="22" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(p*C/100).toFixed(1)} ${C}" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">${esc(centro)}</text></svg><div style="font-size:11px;font-weight:600">${esc(nombre)}</div><div class="mut" style="font-size:10px">${esc(sub)}</div></div>`}
 function hora(iso){const t=new Date(iso),ahora=new Date(),h=t.toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"});
  return t.toDateString()===ahora.toDateString()?"a las "+h:"el "+t.toLocaleDateString("es-ES",{day:"numeric",month:"short"})+" a las "+h}
-function bloqueCuota(c,lim){
+// tabla alternativa de cualquier gráfico: la primera columna es el rótulo de la fila
+function tabla(titulo,cabeceras,filas){
+ return`<details class="alt"><summary>Tabla: ${esc(titulo)}</summary><div class="alt-caja" tabindex="0" role="region" aria-label="${esc(titulo)}"><table><caption>${esc(titulo)}</caption><thead><tr>${cabeceras.map(c=>`<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>${filas.map(f=>`<tr><th scope="row">${esc(f[0])}</th>${f.slice(1).map(v=>`<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`}
+function cuotaEfectiva(c,lim){
  // un límite alcanzado solo manda si es más reciente que el dato de /usage (si no, /usage ya lo refleja)
  const usa=lim&&!(c&&c.anotado&&Date.parse(c.anotado)>Date.parse(lim.detectado||0));
  const aviso=usa?`<div style="font-size:12px;font-weight:600;margin:2px 0 6px;color:var(--mal)">⛔ Límite ${lim.tipo==="5h"?"de 5 h":lim.tipo==="semana"?"semanal":"de uso"} alcanzado · se reinicia ${esc(hora(lim.reinicio))}</div>`:"";
  const d={...(c||{})};
  if(usa&&lim.tipo==="5h"){d.sesion=100;d.reinicio_sesion=hora(lim.reinicio).replace(/^a las /,"")}
  if(usa&&lim.tipo==="semana"){d.semana=100;d.reinicio_semana=hora(lim.reinicio).replace(/^a las /,"")}
- const hay=d.sesion!==undefined||d.semana!==undefined;
+ const h=(Date.now()-Date.parse(c&&c.anotado||lim&&lim.detectado))/3600000,viejo=!(h<6)&&!usa;
+ const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":h>=48?"hace "+Math.floor(h/24)+" d":"sin fecha";
+ const origen=usa?"Límite alcanzado (lo detectó el despachador)":c&&c.origen==="manual"?"Anotado a mano":"Leído de Claude Code";
+ return{d,aviso,viejo,nota:`${origen} ${hace}${viejo?" · desactualizado":""}`,hay:d.sesion!==undefined||d.semana!==undefined}}
+const VENTANAS=[["sesion","Sesión"],["semana","Semana"]];
+const filasCuota=d=>VENTANAS.map(([k,n])=>[n,d[k]===undefined?"sin dato":Math.round(d[k])+" %",d[k]===undefined?"sin dato":Math.max(0,100-Math.round(d[k]))+" %",d["reinicio_"+k]||"sin dato"]);
+function bloqueCuota(c,lim){
+ const{d,aviso,viejo,nota,hay}=cuotaEfectiva(c,lim);
  if(!hay)return aviso+'<div class="mut" style="font-size:11px">Sin dato todavía. Se rellena solo cuando hay una sesión de Claude Code abierta.</div>';
  const col=v=>v>=95?"var(--mal)":v>=80?"var(--motor)":"var(--bien)";
- const h=(Date.now()-Date.parse(c&&c.anotado||lim&&lim.detectado))/3600000,viejo=!(h<6)&&!usa;
- const anillos=[["sesion","Sesión"],["semana","Semana"]].filter(([k])=>d[k]!==undefined).map(([k,n])=>anillo(d[k],Math.round(d[k])+" %",n,d["reinicio_"+k]?"se reinicia "+d["reinicio_"+k]:"",viejo?"var(--borde)":col(d[k]))).join("");
- const hace=h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d";
- const origen=usa?"Límite alcanzado (lo detectó el despachador)":c.origen==="manual"?"Anotado a mano":"Leído de Claude Code";
- return aviso+`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">${origen} ${hace}${viejo?" · desactualizado":""}</div>`}
+ const anillos=VENTANAS.filter(([k])=>d[k]!==undefined).map(([k,n])=>anillo(d[k],Math.round(d[k])+" %",n+" (usado)",d["reinicio_"+k]?"se reinicia "+d["reinicio_"+k]:"",viejo?"var(--borde)":col(d[k]))).join("");
+ return aviso+`<div style="display:flex;gap:8px;justify-content:center">${anillos}</div><div class="mut" style="font-size:10px;margin-top:4px">${nota}</div>`+tabla("Cuota de Claude (% de la ventana)",["Ventana","Usado","Queda","Se reinicia"],filasCuota(d))}
 function bloqueDespachador(m,ds){
  if(!m.length)return'<div class="mut" style="font-size:11px">Sin datos de consumo.</div>';
  const sin=!!ds.sin_tope_diario,f=m.map(x=>[x[1],+x[2],+x[3]]),cuentan=f.filter(r=>!(sin&&r[0]==="hoy")),sob=cuentan.some(r=>r[1]>r[2]),cer=cuentan.some(r=>r[1]>=.8*r[2]);
@@ -59,4 +66,4 @@ function bloqueDespachador(m,ds){
  const sub=(n,t)=>n==="hoy"&&sin?"tope ignorado":n==="hoy"&&ds.hoy_desde?"desde las "+ds.hoy_desde.slice(11,16):"de "+t.toFixed(2)+" $eq";
  const anillos=f.map(([n,g,t])=>anillo(100*g/t,g.toFixed(2),n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana",sub(n,t),g>t&&!ds.nitro&&!(sin&&n==="hoy")?"var(--motor)":"var(--control)")).join("");
  const bt='type="button" style="font:inherit;font-size:11px;padding:3px 9px;border-radius:7px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer"';
- return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="hoy-reiniciar" ${bt} title="El contador de hoy cuenta desde ahora; no borra registros">Reiniciar hoy</button><button id="hoy-ignorar" ${bt} aria-pressed="${sin}" title="El despachador no aplica el tope diario; siguen la ventana de 5 h y la semana">Tope diario: ${sin?"ignorado":"activo"}</button></div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage. Con el reinicio semanal empiezan de cero hoy y la semana; las 5 h siguen el bloque real de Claude.</div>`}
+ return`<div style="font-size:12px;font-weight:600;margin:2px 0 6px">${v}</div><div style="display:flex;gap:4px;justify-content:center" title="$eq = dólares equivalentes de API, medidos por ejecución">${anillos}</div><div style="display:flex;gap:6px;justify-content:center;margin-top:6px"><button id="hoy-reiniciar" ${bt} title="El contador de hoy cuenta desde ahora; no borra registros">Reiniciar hoy</button><button id="hoy-ignorar" ${bt} aria-pressed="${sin}" title="El despachador no aplica el tope diario; siguen la ventana de 5 h y la semana">Tope diario: ${sin?"ignorado":"activo"}</button></div><div class="mut" style="font-size:10px;margin-top:4px">Gasto medido del despachador frente a su ritmo configurado. No es tu cuota de /usage ni una factura. Con el reinicio semanal empiezan de cero hoy y la semana; las 5 h siguen el bloque real de Claude.</div>`+tabla("Ritmo del despachador ($eq)",["Ventana","Gastado","Tope"],f.map(([n,g,t])=>[n==="hoy"?"Hoy":n==="5 h"?"5 h":"Semana",g.toFixed(2),n==="hoy"&&sin?"ignorado":t.toFixed(2)]))}

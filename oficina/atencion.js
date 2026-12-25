@@ -67,4 +67,3 @@ function paneles(){
 $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-clave]");if(!b)return;
  accion(b,async()=>{const r=await enviar("/talla",{clave:b.dataset.clave,talla:b.dataset.talla}).catch(()=>null);
   if(r&&r.ok){huella="";cargar();return true}$("estado").textContent="No se pudo confirmar la talla";return false})});
-document.querySelector('nav a[href="#meter"]').addEventListener("click",()=>{$("meter").open=true});
