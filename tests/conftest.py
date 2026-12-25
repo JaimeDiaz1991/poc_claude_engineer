@@ -1,6 +1,5 @@
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -8,8 +7,7 @@ import pytest
 # ARQ-205: cada prueba elige su motor sin heredar el del despachador que lanza pytest.
 os.environ.pop("DESPACHADOR_MOTOR", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-# ARQ-164: los logs del despachador, en un directorio temporal antes de importarlo (nunca <repo>/logs)
-os.environ["DESPACHADOR_LOGS"] = tempfile.mkdtemp(prefix="despachador-logs-")
+# ARQ-164/ARQ-292: DESPACHADOR_LOGS lo aísla tests/__init__.py (vale también sin pytest)
 # El enfoque por departamento de config/despachador.json no debe filtrar los tickets de prueba
 os.environ["DESPACHADOR_ENFOQUE"] = ""
 

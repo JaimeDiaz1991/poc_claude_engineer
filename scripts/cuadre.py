@@ -50,6 +50,7 @@ def anotar_lectura(motor: str, pct, ts: Optional[dt.datetime] = None, origen: st
         if previas and previas[-1]["semana_pct"] == lectura["semana_pct"] \
                 and gasto.semana_cuota(dt.datetime.fromisoformat(previas[-1]["ts"])) == gasto.semana_cuota(ts):
             return None  # sin cambio: no se llena el fichero con lo mismo
+        gasto.exigir_aislamiento(ruta)
         ruta.parent.mkdir(parents=True, exist_ok=True)
         with open(ruta, "a", encoding="utf-8") as f:
             f.write(json.dumps(lectura, ensure_ascii=False) + "\n")

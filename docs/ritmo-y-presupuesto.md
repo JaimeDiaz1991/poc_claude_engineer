@@ -119,7 +119,14 @@ El informe muestra también los intentos por ticket de la ventana (ARQ-259; en t
 
 - **Evento**: `id` (idempotente: reapuntar el mismo id no duplica), `origen` (ejecucion, validacion, retrospectiva, importado), `motor_pagador` y `motor_ticket` (pueden diferir: validar un ticket Codex con Claude), `modelo`, `proyecto`, `ticket`, `departamentos`, `talla`, `fase`, `vuelta`, `intento`, `tokens` (`entrada`, `salida`, `cache_lectura`, `cache_creacion`, `razonamiento`), `coste_nativo_micro` + `unidad` (`eq_usd` Claude, `usd` Codex) + `fuente` (`total_cost_usd`, `tokens_x_precio`, `tope_supuesto`), `eur_micro` + `version_tarifa`, `minutos`, `resultado`, `causa`.
 - **Unidades**: importes en enteros de micro-unidades (1e-6); el céntimo solo al mostrar. Coste desconocido es `null`, nunca 0.
-- **Correcciones**: el libro no se reescribe; una corrección es un evento nuevo con `corrige: <id>`.
+- **Correcciones**: el libro no se reescribe; una corrección es un evento nuevo con `corrige: <id>`. Al leer el libro (`gasto.leer_libro`: auditoría, cuadre, frenos y enrutado) el evento corregido deja de contar y manda el nuevo.
+- **Anular un evento de prueba**: se añade un evento con `origen: anulacion` y `corrige: <id>`; no cuenta ni él ni el anulado, y ambos siguen en el fichero. Se busca el `id` en `logs/gasto/AAAA-Wnn.jsonl` y, desde la raíz del repo (una vez por evento):
+
+  ```sh
+  python3 -c 'import sys; sys.path.insert(0, "scripts"); import gasto; gasto.apuntar({"origen": "anulacion", "corrige": sys.argv[1]}, raiz="logs/gasto")' <id>
+  ```
+
+- **Tests aislados (ARQ-292)**: `tests/__init__.py` apunta `DESPACHADOR_LOGS` a una carpeta temporal y, además, un proceso de pruebas no puede escribir libro ni consumo fuera de la carpeta temporal del sistema.
 - **Tarifas**: `config/tarifas.json` versionado (Claude Pro 18 EUR/mes + IVA 21 %, capacidad 120 $eq/semana; Codex Plus 23 EUR/mes, precios USD por millón de tokens y `usd_eur`; opencode con `eur_hora_maquina` 0, se apuntan minutos). Cada evento congela la versión que usó; al cambiar precios, súbase `version`.
 - **Importación**: `python3 scripts/importar_consumo.py [consumo.jsonl] [logs/gasto]` crea un evento `importado` por línea (id derivado de clave+inicio+fase, reimportar no duplica). Imprime `suma_micro` de consumo.jsonl y la del libro, que coinciden al micro.
 - **`logs/consumo.jsonl` no cambia**: se sigue escribiendo igual (calibración y frenos).
