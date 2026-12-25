@@ -18,7 +18,7 @@ function verVista(){const c=location.hash==="#consumo";
  document.querySelector("main").classList.toggle("ver-consumo",c);$("consumo").hidden=!c;
  const enlace=document.querySelector('nav a[href="#consumo"]');c?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current");
  if(c){calendario();$("h-consumo").focus({preventScroll:true});scrollTo(0,0)}
- else if(location.hash)$(location.hash.slice(1))?.scrollIntoView()}
+ else if(location.hash){const id=location.hash.slice(1);if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(id))$(id)?.scrollIntoView()}}
 addEventListener("hashchange",verVista);
 function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
  if(!x||!x.tickets||!x.tickets.length){poner(el,'<p class="mut">Sin datos de consumo.</p>');return}
