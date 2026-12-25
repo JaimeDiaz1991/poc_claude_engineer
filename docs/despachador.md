@@ -217,7 +217,7 @@ Antes de abrir el PR, un validador independiente del motor elegido comprueba la 
 - Si algún escenario falla, el programador recibe solo los fallidos (máx. 2 vueltas). Un `error` (sin veredicto) no se corrige.
 - El resultado se publica como commit status `validacion-aceptacion` en el SHA final; si no se supera, el PR queda abierto sin fusionar. Tras una vuelta de revisión se valida de nuevo. Si esa nueva validación falla, no vuelve al programador: se bloquea con el PR abierto. Si el check no se puede publicar (3 intentos), el PR también queda abierto.
 - Sin criterios de aceptación el check sale `success` con «sin criterios: no validado».
-- Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope propio del validador Claude: 0,40 $eq por validación, independiente del presupuesto restante del ticket. Si Claude informa `error_max_budget_usd` o `budget_exhausted`, el log y Jira identifican el tope agotado. Con OpenCode el validador no invoca Claude.
+- Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope propio del validador Claude: 0,40 $eq por validación (calibrado con su coste real, ver [ritmo y presupuesto](ritmo-y-presupuesto.md)), independiente del presupuesto restante del ticket. Si Claude informa `error_max_budget_usd` o `budget_exhausted`, el log y Jira identifican el tope agotado. Con OpenCode el validador no invoca Claude.
 - Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
 - Límites: el aislamiento es por permisos, no un sandbox (un Bash con ruta absoluta podría leer los escenarios); en Actions `logs/` es efímero; los PRs de opencode sin presupuesto no se validan.
 

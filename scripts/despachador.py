@@ -122,6 +122,7 @@ import traspasos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
+import freno_gasto  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import gasto  # noqa: E402
@@ -2328,11 +2329,16 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
 
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                   p: Presupuesto, nitro: bool = False,
-                  sin_cuota_claude: bool = False) -> tuple[Optional[dict], str]:
+                  sin_cuota_claude: bool = False,
+                  opencode_frenado: bool = False) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
-    for c in alternar_proyecto(candidatos, registros, p.pesos_proyectos, ahora):
+    orden = alternar_proyecto(candidatos, registros, p.pesos_proyectos, ahora)
+    if opencode_frenado:  # ARQ-254: los tickets de opencode van al final de la cola, sin vetarlos
+        orden = sorted(orden, key=lambda c: not es_prioridad_maxima(c)
+                       and apto_opencode(c["etiquetas"], c.get("descripcion")))
+    for c in orden:
         talla = talla_de(c["etiquetas"])
         if talla is None:
             continue
@@ -2442,7 +2448,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
                      exigir_spec: bool = False, sin_cuota_claude: bool = False,
-                     excluidos: frozenset[str] = frozenset()) -> dict | None:
+                     excluidos: frozenset[str] = frozenset(),
+                     opencode_frenado: bool = False) -> dict | None:
     """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
     Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
     `excluidos`: claves ya procesadas en esta pasada (la búsqueda de Jira tarda en reflejar `bloqueado`).
@@ -2506,7 +2513,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora, p, nitro,
-                                    sin_cuota_claude)
+                                    sin_cuota_claude, opencode_frenado)
     if salida is not None:
         salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
     if elegido is None:
@@ -4211,6 +4218,51 @@ def verificar_con_correccion(t: dict, ruta: Path, *, verificar_fn: Optional[Call
             corregir_fn(t, ruta, resumen_fallo(e), vuelta + 1, "tests")
 
 
+def tope_calibrado(fase: str, defecto: float) -> float:
+    """ARQ-254: tope de validación o retrospectiva según su coste real. Ante un fallo, el de siempre."""
+    try:
+        topes = cargar_config().topes_fases
+        return freno_gasto.tope_fase(leer_consumo(CONSUMO), fase, defecto, topes[f"{fase}_max"], topes["margen"])
+    except Exception as err:
+        log(f"No pude calibrar el tope de {fase}: {err}")
+        return defecto
+
+
+def motores_frenados(config, registros: list[dict], ahora: dt.datetime) -> dict:
+    """ARQ-254: {motor: % perdido} frenados. Un fallo aquí nunca detiene el despacho."""
+    try:
+        def avisar(texto: str) -> None:
+            log(texto)
+            if config.ticket_tracker:  # `comentar` y no `comentar_info`: el fallo se propaga y se reintenta
+                comentar(config.ticket_tracker, texto)
+
+        activo = config.freno_gasto_perdido["activo"]
+        return freno_gasto.evaluar(config.freno_gasto_perdido,
+                                   gasto.leer_libro(LOGS / "gasto") if activo else [],
+                                   registros, LOGS / "freno-gasto.json", ahora, avisar)
+    except Exception as err:
+        log(f"No pude evaluar el freno por gasto perdido: {err}")
+        return {}
+
+
+def desviar_a_opencode(config, registros: list[dict], ahora: dt.datetime, motor: str) -> Optional[int]:
+    """ARQ-254: menor prioridad, no veto. Con el motor de la pasada frenado se intenta antes un ticket
+    local; devuelve su código de salida, o None si la pasada debe seguir con el motor de siempre."""
+    frenados = motores_frenados(config, registros, ahora)
+    if motor not in frenados or motor == "opencode" or "opencode" in frenados:
+        return None
+    log(f"Freno por gasto perdido: {motor} ({frenados[motor]:.0f} %); pruebo antes con opencode.")
+    desvio: dict = {}
+    rc = intentar_con_opencode(config, registros, ahora, desvio)
+    return rc if desvio.get("ticket") else None
+
+
+def opencode_frenado(config, registros: list[dict], ahora: dt.datetime, motor: str) -> bool:
+    """ARQ-254: si la pasada es de otro motor, los tickets motor-opencode bajan en la elección."""
+    return (motor != "opencode" and "--simular" not in sys.argv
+            and "opencode" in motores_frenados(config, registros, ahora))
+
+
 def alertas_presupuesto() -> None:
     """Avisa al 80 % y 100 % del presupuesto semanal (informe_consumo, ARQ-29). Nunca rompe el ciclo."""
     try:
@@ -4345,7 +4397,8 @@ def descartar_opencode(t: dict, motivo: str) -> None:
         log(f"Además falló al actualizar Jira: {e}")
 
 
-def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> int:
+def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
+                          salida: Optional[dict] = None) -> int:
     """Sin presupuesto o con el límite de uso, avanza un ticket motor-opencode (ARQ-35). Un solo intento."""
     try:
         diagnostico = ADAPTADORES_EJECUCION["legacy-opencode"].diagnosticar()
@@ -4359,6 +4412,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     if t is None:
         log("No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S).")
         return 0
+    if salida is not None:
+        salida["ticket"] = t["clave"]
     t["motor"], t["modelo"] = "opencode", config.modelo
     contrato_motores.preflight("opencode", talla=t["talla"].nombre,
                                presupuesto_usd=t["talla"].tope, diagnostico=diagnostico)
@@ -4704,7 +4759,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     estado, fallidos, motivo = "error", [], ""
     try:
         if not con_opencode:
-            tope = TOPE_VALIDACION
+            tope = tope_calibrado("validacion", TOPE_VALIDACION)
         temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
         copia = validador.preparar_copia(ruta, sha, temporales[0])
         # opencode valida en su propia caja, sin red ni aviso de dependencias: allí no se instala nada
@@ -5133,8 +5188,8 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
     estado, detalle = senales.tras_despliegue(
         t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
         api=api, comentar=comentar, proyectos=list(TODOS_LOS_PROYECTOS))
-    if estado in ("fallo", "ok"):  # «inconcluso» no dice si hubo rollback
-        t["rollback"] = estado == "fallo"
+    if estado in ("ok", "fallo"):
+        t["rollback"] = estado == "fallo"  # ARQ-254: lo lee el guardarraíl del freno
     if estado == "fallo":
         raise ErrorPublicacion(detalle)
     if estado == "inconcluso":
@@ -5498,7 +5553,7 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
             with tempfile.TemporaryDirectory() as vacio:  # sin herramientas ni contexto del repo
                 r = subprocess.run(
                     ["claude", "-p", retrospectiva.prompt(t, motivo, log_texto, diff), "--model", MODELO_AGENTE,
-                     "--max-budget-usd", f"{retrospectiva.TOPE:.2f}", "--permission-prompts", "none",
+                     "--max-budget-usd", f"{tope_calibrado('retrospectiva', retrospectiva.TOPE):.2f}", "--permission-prompts", "none",
                      "--disallowedTools", *retrospectiva.SIN_HERRAMIENTAS, "--output-format", "json",
                      "--strict-mcp-config"],
                     cwd=vacio, capture_output=True, text=True, timeout=600, env=entorno_agente(os.environ))
@@ -5787,6 +5842,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
         _marca("espera", "Ollama no responde")
         return 0
+    if "--simular" not in sys.argv:
+        rc = desviar_a_opencode(config, registros, ahora, motor)
+        if rc is not None:
+            return rc
     nitro = nitro_activo()
     if nitro:
         log("Modo Nitro: ignoro presupuesto")
@@ -5794,7 +5853,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log("Motor opencode: ignoro presupuesto y cuota de Claude")
     espera: dict = {}
     t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro, salida=espera, exigir_spec=True,
-                         sin_cuota_claude=local)
+                         sin_cuota_claude=local,
+                         opencode_frenado=opencode_frenado(config, registros, ahora, motor))
     if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
             and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
         _marca("espera", espera.get("motivo") or "presupuesto")
@@ -5834,7 +5894,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         presupuesto = con_cuota_codex(
             con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora))
         t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
-                             exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados))
+                             exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados),
+                             opencode_frenado=opencode_frenado(config, registros, ahora, motor))
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")

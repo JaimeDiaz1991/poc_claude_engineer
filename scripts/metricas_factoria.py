@@ -42,9 +42,8 @@ def calcular(registros: list) -> dict:
     ciclos = [_num(r.get("minutos")) for r in fusionados]
     coste_total = sum(_num(r.get("coste")) or 0.0 for r in registros if isinstance(r, dict))
     # Solo cuentan los registros que traen el campo: sin él no se sabe, y no es ni 0 % ni 100 %.
-    # Un rollback cuenta aunque el ticket acabara en fallo (la publicación se deshizo)
-    rollback = [r["rollback"] for r in tickets if isinstance(r.get("rollback"), bool)
-                and (r["rollback"] or r.get("resultado") == "ok")]
+    # Todos los tickets: un despliegue revertido no acaba con resultado «ok».
+    rollback = [r["rollback"] for r in tickets if isinstance(r.get("rollback"), bool)]
     humano = [r["revision_humana"] for r in fusionados if isinstance(r.get("revision_humana"), bool)]
     return {
         "n": len(tickets),

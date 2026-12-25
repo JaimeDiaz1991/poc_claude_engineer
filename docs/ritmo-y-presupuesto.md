@@ -124,6 +124,21 @@ El informe muestra también los intentos por ticket de la ventana (ARQ-259; en t
 - **Importación**: `python3 scripts/importar_consumo.py [consumo.jsonl] [logs/gasto]` crea un evento `importado` por línea (id derivado de clave+inicio+fase, reimportar no duplica). Imprime `suma_micro` de consumo.jsonl y la del libro, que coinciden al micro.
 - **`logs/consumo.jsonl` no cambia**: se sigue escribiendo igual (calibración y frenos).
 
+## Freno por gasto perdido y topes calibrados (ARQ-254)
+
+En `config/despachador.json`:
+
+```json
+"freno_gasto_perdido": {"activo": false, "umbral_pct": 30, "min_tickets": 5, "dias": 7},
+"topes_fases": {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5}
+```
+
+**Freno** (apagado por defecto). Si un motor pierde más del `umbral_pct` de su gasto en los últimos `dias`, con `min_tickets` tickets cerrados y con coste conocido, baja su prioridad: cuando es el motor de la pasada (Claude o Codex), antes se intenta un ticket `motor-opencode`; si no hay ninguno, sigue el motor de siempre. No veta, y el desvío puede adelantar un ticket local a otros de más prioridad (salvo que opencode también esté frenado). Si el frenado es opencode, en las pasadas de Claude o Codex los tickets `motor-opencode` aptos van al final de la cola (salvo prioridad Highest). Cuando opencode es el motor de la pasada o la única alternativa (sin presupuesto o con límite de uso) no hay otro motor: solo se avisa y sigue trabajando.
+
+**Guardarraíl.** Desde que el freno empieza a actuar, compara el éxito a la primera y la tasa de rollback (como máximo los últimos 7 días) con los 7 días anteriores; cada métrica necesita 5 tickets en ambas ventanas. La vigilancia (y el no repetir avisos) dura al menos 7 días aunque el porcentaje baje antes del umbral. Si empeora una, el freno se desactiva solo y queda anotado en `logs/freno-gasto.json`, el log y el ticket. Para rearmarlo: `activo: false` durante una pasada (o borra ese fichero). El rollback se anota en `logs/consumo.jsonl` desde esta versión, con el resultado de la prueba de humo, así que las primeras semanas puede faltar muestra.
+
+**Topes.** La validación de aceptación y la retrospectiva de Claude usan la media de sus 10 últimos costes reales por `margen`, sin pasar del `*_max`. Con menos de 3 muestras valen 0,40 y 0,30 $eq. El margen evita que el tope se encoja al cortar ejecuciones. El validador de Codex conserva su tope.
+
 ## Cuadre semanal contra la cuota real (ARQ-249, fase 3)
 
 `python3 scripts/cuadre.py` (por defecto la semana de cuota anterior; `--actual` o `--semana AAAA-Wnn` para otra) compara el libro de gasto con la cuota real. `logs/cuota.json` solo guarda la última lectura, así que cada lectura semanal se añade también a `logs/gasto/cuota-lecturas.jsonl` (solo de añadir; la escribe `statusline-cuota.py` y el propio cuadre).
