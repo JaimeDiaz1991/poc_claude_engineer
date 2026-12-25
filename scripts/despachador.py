@@ -5330,6 +5330,7 @@ def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable
 
 
 INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
+WORKFLOW_PREVIEW = ".github/workflows/preview.yml"
 
 
 def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
@@ -5342,6 +5343,11 @@ def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
     try:
         url = config_proyecto.url_preview(proyecto_de(t["clave"]), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
         if not url:
+            return
+        codigo, salida, _ = sh_resultado("git", "ls-tree", "--name-only", sha, "--", WORKFLOW_PREVIEW, cwd=ruta)
+        if codigo == 0 and not salida.strip():  # ARQ-235: sin workflow el check no llega nunca
+            log(f"No espero la preview de {url_pr}: el commit no tiene {WORKFLOW_PREVIEW}; "
+                "se mantiene la validación sin ella")
             return
         for _ in range(INTENTOS_PREVIEW):
             checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=ruta),
