@@ -32,7 +32,7 @@ CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tar
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
-          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
+          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes", "cuentas_revision",
           "enrutado_coste", "freno_gasto_perdido", "topes_fases",
           "cache_ttl", "cache_ttl_fases", "fases")
 CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
@@ -106,6 +106,7 @@ class Config:
     cache_ttl: Optional[str] = None      # ARQ-315
     cache_ttl_fases: dict = field(default_factory=dict)
     fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
+    cuentas_revision: tuple = ()         # ARQ-338: cuentas de GitHub que mandan /cambios y /rechazar
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -423,6 +424,10 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     reintentos_fetch = _reintentos_fetch(datos.get("reintentos", {}), f"{ruta}: reintentos")
     enfoque = _enfoque(datos.get("enfoque", []), f"{ruta}: enfoque")
 
+    cuentas = datos.get("cuentas_revision") or []
+    if not isinstance(cuentas, list) or not all(isinstance(c, str) and c.strip() for c in cuentas):
+        raise ErrorConfig(f"{ruta}: cuentas_revision: usa una lista de cuentas de GitHub, no {cuentas!r}")
+
     esquema = datos.get("esquema_agentes", "tres_agentes")
     if esquema not in ESQUEMAS_AGENTES:
         raise ErrorConfig(f"{ruta}: esquema_agentes {esquema!r} no válido (usa {', '.join(ESQUEMAS_AGENTES)})")
@@ -459,4 +464,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
-                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, fases={k: v for k, v in fases.items() if v}, **reservas_codex)
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, fases={k: v for k, v in fases.items() if v},
+                  cuentas_revision=tuple(c.strip() for c in cuentas), **reservas_codex)

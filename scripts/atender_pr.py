@@ -11,18 +11,20 @@ from __future__ import annotations
 import json
 import re
 import shutil
-
-import senales
-import validador
+import sys
 from pathlib import Path
 from typing import Callable, Optional
+
+import ordenes_pr
+import senales
+import validador
 
 FIRMA = "por el despachador de agentes."  # la llevan los dos cuerpos de PR del despachador
 ESTADO = "atender-pr.json"
 MAX_INTENTOS = 2
 PASADAS_ROJO_EN_MAIN = 3  # margen para que main se arregle antes de avisar
 CAMPOS = ("number,url,title,body,headRefName,baseRefName,isCrossRepository,mergeable,"
-          "reviewDecision,autoMergeRequest,headRefOid")
+          "reviewDecision,autoMergeRequest,labels,headRefOid")
 
 
 def _json(d, ruta: Path, *args: str):
@@ -68,10 +70,14 @@ def pr_del_ticket(d, proyecto, clave: str) -> Optional[dict]:
     return None
 
 
-def candidatos(d, proyecto) -> list[dict]:
+def abiertos(d, proyecto) -> list[dict]:
+    return _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS)
+
+
+def candidatos(d, proyecto, prs: Optional[list] = None) -> list[dict]:
     """PR propios que chocan, tienen un check rojo o cambios pedidos, el más cercano a fusionarse primero."""
     lista = []
-    for pr in _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS):
+    for pr in abiertos(d, proyecto) if prs is None else prs:
         clave = clave_propia(pr, proyecto.clave)
         if not clave or pr.get("mergeable") not in ("MERGEABLE", "CONFLICTING"):
             continue  # UNKNOWN: GitHub aún lo está calculando
@@ -402,13 +408,19 @@ def continuar(d, proyecto, pr: dict, t: dict, ruta: Path, corregir: Optional[Cal
 
 
 def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optional[Callable] = None) -> None:
-    """Como mucho un PR por proyecto. Nunca lanza salvo ErrorLimiteUso."""
+    """Órdenes y avisos (ordenes_pr) y, como mucho, un PR por proyecto. Nunca lanza salvo ErrorLimiteUso."""
     corregir = corregir or d.corregir_con_programador
     estado = _leer_estado(d)
     try:
         for proyecto in d.PROYECTOS.values():
             try:
-                lista = candidatos(d, proyecto)
+                prs = abiertos(d, proyecto)
+                if ordenes_pr.atender(d, sys.modules[__name__], proyecto, prs, estado, detalle, corregir,
+                                      puede_modelo):
+                    continue  # la orden gasta el turno del proyecto
+                lista = candidatos(d, proyecto, prs)
+            except d.ErrorLimiteUso:
+                raise
             except Exception as e:
                 d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
                 continue

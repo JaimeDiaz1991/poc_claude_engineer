@@ -116,6 +116,7 @@ from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import atender_pr  # noqa: E402
+import ordenes_pr  # noqa: E402
 import config_despachador  # noqa: E402
 import validador  # noqa: E402
 import riesgo  # noqa: E402
@@ -5036,7 +5037,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     anotar_estado(t, "pr", "PR abierto")
     comentario = revision_opencode.cuerpo_comentario(datos["veredicto"], sha, str(datos.get("resumen", "")))
     try:
-        sh("gh", "pr", "comment", url_pr, "--body", comentario, cwd=ruta)
+        sh("gh", "pr", "comment", url_pr, "--body", f"{comentario}\n\n{ordenes_pr.MARCA}", cwd=ruta)
     except Exception as error:
         # Claude puede revisar normalmente; si agotó cuota, el fallback falla cerrado sin este comentario.
         log(f"No pude publicar el comentario de revisión local en {url_pr}: {error}")
@@ -5058,7 +5059,8 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         # Tras recalcular solo cambian VERSION y la integración de main: el veredicto se ata al SHA nuevo
         veredicto, resumen = t["revision_local"]
         sh("gh", "pr", "comment", url_pr, "--body",
-           revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen), cwd=ruta)
+           revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen)
+           + f"\n\n{ordenes_pr.MARCA}", cwd=ruta)
 
     proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
     if proyecto and proyecto.fusion_automatica:  # ARQ-321: lo reservado espera también por esta vía
@@ -5679,7 +5681,8 @@ def anotar_fallo_validacion(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
         log(f"No pude guardar el reintento de validación de {t['clave']}: {e}")
     try:
         sh("gh", "pr", "comment", url_pr, "--body",
-           f"🧪 La validación de aceptación no se superó. Escenarios que fallan:\n\n{detalle}", cwd=ruta)
+           f"🧪 La validación de aceptación no se superó. Escenarios que fallan:\n\n{detalle}\n\n{ordenes_pr.MARCA}",
+           cwd=ruta)
     except Exception as e:
         log(f"No pude comentar en el PR {url_pr}: {e}")
     return detalle
@@ -5895,7 +5898,7 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
         t["pr_abierto"] = (url_pr, rama)
         raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\n{por_que}.\n"
                                   f"Riesgo {nivel}: {'; '.join(motivos)}\n"
-                                  "Fusiona (o cierra) el PR: el despachador actualizará el ticket en su siguiente pasada.")
+                                  "Todavía no hagas nada: aviso cuando los checks estén en verde y se pueda fusionar.")
 
 
 def esperar_humano(t: dict, aviso: str) -> None:
@@ -6114,7 +6117,8 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
             except ErrorSinCambios as s:
                 try:  # el despachador no puede forzar otro veredicto: deja la justificación en el PR
                     sh("gh", "pr", "comment", url_pr, "--body",
-                       f"El despachador no ha cambiado nada tras la revisión.\n\n{str(s)[:1500]}", cwd=ruta)
+                       f"El despachador no ha cambiado nada tras la revisión.\n\n{str(s)[:1500]}\n\n{ordenes_pr.MARCA}",
+                       cwd=ruta)
                 except Exception as err:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
