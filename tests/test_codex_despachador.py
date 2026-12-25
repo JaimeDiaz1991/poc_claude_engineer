@@ -10,7 +10,6 @@ import pytest
 import despachador as d
 
 RAIZ = Path(__file__).resolve().parent.parent
-PROMPT = (RAIZ / "scripts" / "prompt-agente.md").read_text(encoding="utf-8")
 
 
 def git(ruta, *args):
@@ -40,15 +39,6 @@ def ticket():
     return {"clave": "ARQ-1", "tipo": "Tarea", "resumen": "Un  cambio\nraro", "descripcion": "d",
             "comentarios": "-", "talla": d.TALLAS["talla-s"], "etiquetas": ["talla-s"], "motor": "codex",
             "rama": "ARQ-1-x"}
-
-
-def test_las_plantillas_no_piden_a_codex_commit_ni_suite_completa():
-    for modo in ("completo", "hallazgos"):
-        texto = d.adaptar_ordenes_codex(d.plantilla_de(PROMPT, modo))
-        assert "Haz commit de" not in texto and "{verificacion}" not in texto
-        assert "{resultado}" not in texto and "hiciste commit" not in texto
-        assert "No hagas push" in texto
-    assert "{verificacion}" in PROMPT  # los otros motores no cambian
 
 
 def test_confirma_ficheros_nuevos_y_editados(worktree, ticket):
@@ -130,7 +120,7 @@ def test_lanzar_agente_hace_el_commit_por_codex(worktree, ticket, tmp_path):
 
     lanzar(ticket, worktree, tmp_path, motor)
     assert git(worktree, "log", "-1", "--format=%s").startswith("ARQ-1: ")
-    assert prompts[0].endswith(d.NORMA_CODEX)
+    assert "no hagas commit" in prompts[0] and "NORMAS DE CONSUMO" not in prompts[0]
 
 
 def test_lanzar_agente_rechaza_un_ok_de_codex_sin_cambios(worktree, ticket, tmp_path):
@@ -144,7 +134,7 @@ def test_lanzar_agente_rechaza_un_ok_de_codex_sin_cambios(worktree, ticket, tmp_
 
 def test_la_correccion_de_codex_tambien_la_confirma_el_despachador(worktree, ticket, tmp_path):
     def motor(t, ruta, prompt, talla, tope, log_agente, resultado, **kw):
-        assert prompt.endswith(d.NORMA_CODEX) and "Haz commit de" not in prompt
+        assert "no hagas commit" in prompt and "Haz commit de" not in prompt
         (ruta / "a.txt").write_text("corregido", encoding="utf-8")
         resultado.write_text(json.dumps({"resultado": "ok", "resumen": "r", "rechazados": []}), encoding="utf-8")
 

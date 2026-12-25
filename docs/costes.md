@@ -91,7 +91,13 @@ El contrato de métricas ya existe: es el evento del [libro de gasto](ritmo-y-pr
 | Modelo local | opencode con Ollama: sin coste por token; consume tu máquina |
 | Infraestructura | GitHub Actions, Cloudflare Workers y Jira. La factoría no mide su coste |
 
-Las tarifas viven solo en [`config/tarifas.json`](../config/tarifas.json), con versión y unidad por motor; cada evento guarda la versión que usó. El fichero **no anota la fuente ni la fecha de consulta** de cada precio: es una mejora pendiente.
+Las tarifas viven solo en [`config/tarifas.json`](../config/tarifas.json), con versión y unidad por motor; cada evento guarda la versión que usó. Codex anota la fuente y la fecha de consulta de sus precios (`fuente_precios`, `fecha_precios`); Claude y opencode, todavía no.
+
+**Codex (ARQ-303).** El modelo es el que responde `thread/start`, no el de la configuración, y queda en el libro y en `logs/consumo.jsonl`. Cada modelo de `motores.codex.modelos` lleva sus cuatro precios y su `tope_usd` por turno. El despachador presupuesta en la escala de referencia (0,30 $, GPT-6 Luna) y el adaptador la multiplica por `tope_usd / 0,30` (`factor_tope`): el coste guardado son dólares del modelo real y contra el tope de la talla se descuenta `coste / factor_tope`. El valor inicial de cada `tope_usd` permite al menos los mismos tokens que el tope anterior. Un modelo sin precio completo no pasa el preflight (el ticket no se reclama). Las filas antiguas no se reescriben.
+
+Un `tope_usd` que no cubra la reserva en curso (dos ventanas de 128.000 tokens a precio de salida) tampoco pasa el preflight. Un turno que falla sin contadores, ya conocido el modelo, se apunta por su tope en dólares (criterio conservador).
+
+Aviso: los presupuestos diario y semanal suman `consumo.jsonl` sin convertir, así que un modelo caro de Codex pesa en ellos más que antes; la admisión, en cambio, estima cada ticket en la escala de referencia y puede quedarse corta.
 
 Jira muestra además unos «EUR imputados». Son un reparto de la cuota fija entre tickets, útil para comparar, no un gasto adicional: [fórmula y supuestos](ritmo-y-presupuesto.md#coste-por-ticket-presupuesto-y-real).
 
