@@ -3250,11 +3250,49 @@ def preparar_raiz_worktrees(proyecto: "Proyecto") -> Path:
 
 
 def archivar_registro_huerfano(pendiente: Path) -> None:
-    """ARQ-222: el worktree del registro ya no existe (p. ej. /tmp tras reiniciar el Mac): no hay nada que
-    reanudar. El registro se conserva para diagnóstico y solo se aparta el puntero que bloqueaba el reintento."""
+    """ARQ-222: el worktree del registro ya no existe (p. ej. /tmp tras reiniciar el Mac) o se ha liberado
+    (ARQ-313): no hay nada que reanudar. El registro se conserva para diagnóstico y solo se aparta el puntero que bloqueaba el reintento."""
     destino = pendiente.with_name(f"huerfana-{dt.datetime.now():%Y%m%d-%H%M%S}.json")
     pendiente.replace(destino)
-    log(f"Registro sin worktree: lo archivo en {destino} y empiezo de cero.")
+    log(f"Registro sin worktree reutilizable: lo archivo en {destino} y empiezo de cero.")
+
+
+def liberar_worktree_ajeno(viejo: Path, rama: str, repo: Path) -> str:
+    """ARQ-313: el registro apunta a un worktree fuera de la raíz actual. Guarda su trabajo (también sin commit)
+    en rescate/<rama>-wip-<sha> y lo retira, liberando la rama. Lanza si algo falla, sin borrar nada."""
+    viejo = viejo.resolve()
+    git_dir, comun = (Path(sh("git", "rev-parse", "--path-format=absolute", opcion, cwd=viejo)).resolve()
+                      for opcion in ("--git-dir", "--git-common-dir"))
+    raiz_git = Path(sh("git", "rev-parse", "--show-toplevel", cwd=viejo)).resolve()
+    if git_dir == comun or raiz_git != viejo or viejo == repo.resolve():
+        raise RuntimeError(f"{viejo} no es un worktree secundario de git")
+    actual = sh("git", "branch", "--show-current", cwd=viejo)
+    if actual != rama:
+        raise RuntimeError(f"{viejo} está en la rama «{actual}», no en «{rama}»")
+    sin_seguir = sh("git", "ls-files", "--others", "--exclude-standard", "-z", cwd=viejo).split("\0")
+    if any(f.endswith("/") for f in sin_seguir):
+        raise RuntimeError(f"{viejo} contiene un repositorio anidado que no se puede copiar")
+    cabeza = sh("git", "rev-parse", "HEAD", cwd=viejo)
+
+    def instantanea(arbol: str, padre: str, mensaje: str) -> str:
+        if arbol == sh("git", "rev-parse", f"{padre}^{{tree}}", cwd=viejo):
+            return padre
+        return sh("git", "commit-tree", arbol, "-p", padre, "-m", mensaje, cwd=viejo)
+
+    # El índice va aparte: puede tener versiones que ya no están en disco.
+    sha = instantanea(sh("git", "write-tree", cwd=viejo), cabeza, "rescate: índice sin commit")
+    with tempfile.TemporaryDirectory() as tmp:
+        con_indice = ("env", f"GIT_INDEX_FILE={Path(tmp) / 'index'}", "git")
+        sh(*con_indice, "read-tree", "HEAD", cwd=viejo)
+        sh(*con_indice, "add", "-A", cwd=viejo)
+        sha = instantanea(sh(*con_indice, "write-tree", cwd=viejo), sha, "rescate: trabajo sin commit")
+    destino = f"rescate/{rama}-wip-{sha[:7]}"
+    sh("git", "branch", "-f", destino, sha, cwd=viejo)
+    if sh("git", "rev-parse", f"refs/heads/{destino}", cwd=viejo) != sha:
+        raise RuntimeError(f"no pude comprobar la copia en {destino}")
+    sh("git", f"--git-dir={comun}", "worktree", "remove", "--force", str(viejo), cwd=comun)
+    log(f"Copia del trabajo de {viejo} en {destino} ({comun}); retiro el worktree antiguo.")
+    return destino
 
 
 def rescatar_rama(rama: str, repo: Path) -> bool:
@@ -3284,10 +3322,18 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
             estado = json.loads((pendiente.parent / puntero["execution_id"] / "estado.json").read_text(encoding="utf-8"))
             if estado.get("ticket") != t["clave"]:
                 raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este ticket: {pendiente}")
-            if not Path(estado["worktree"]).exists():
+            anterior = Path(estado["worktree"])
+            if not anterior.exists():
                 archivar_registro_huerfano(pendiente)
             elif estado["worktree"] != str(ruta.resolve()):
-                raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este worktree: {pendiente}")
+                ajeno = f"el registro incompleto no corresponde a este worktree: {pendiente}"
+                if not anterior.is_absolute() or anterior.resolve().is_relative_to(ruta.parent.resolve()):
+                    raise traspasos.ErrorRegistro(ajeno)
+                try:
+                    liberar_worktree_ajeno(anterior, estado["branch"], p.repo)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                    raise traspasos.ErrorRegistro(f"{ajeno} (no pude copiar y liberar {anterior}: {e})") from e
+                archivar_registro_huerfano(pendiente)
             else:
                 actual = sh("git", "branch", "--show-current", cwd=ruta)
                 if actual != estado.get("branch"):
