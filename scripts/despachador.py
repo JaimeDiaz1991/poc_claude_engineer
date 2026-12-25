@@ -1453,9 +1453,142 @@ def subir_version(version: str, tipo: str) -> str:
     return f"{mayor}.{menor + 1}.0"
 
 
+# --- Versión propia (ARQ-256) ---------------------------------------------------------------
+def commit_del_tag(cwd: Path, version: str) -> Optional[str]:
+    """Commit al que apunta v{version} en origin; "" si no existe y None si no se pudo consultar."""
+    ref = f"refs/tags/v{version}"
+    codigo, salida, error = sh_resultado("git", "ls-remote", "--tags", "origin", ref, ref + "^{}", cwd=cwd)
+    if codigo != 0:
+        log(f"No pude consultar el tag v{version} (código {codigo}): {error[-300:]}")
+        return None
+    refs = {partes[1]: partes[0] for partes in (linea.split() for linea in salida.splitlines()) if len(partes) == 2}
+    return refs.get(ref + "^{}") or refs.get(ref, "")
+
+
+def version_en(cwd: Path, rev: str) -> Optional[str]:
+    """VERSION en una revisión: None si git no pudo leerla y "" si no es X.Y.Z."""
+    codigo, salida, _ = sh_resultado("git", "show", f"{rev}:VERSION", cwd=cwd)
+    texto = salida.strip()
+    if codigo != 0:
+        return None
+    return texto if re.fullmatch(r"\d+\.\d+\.\d+", texto) else ""
+
+
+def comprobar_version_libre(ruta: Path, version: str) -> bool:
+    """Lanza ErrorVersionOcupada si main ya llegó a `version` o existe su tag. False si no se pudo
+    comprobar (el despachador no fusiona él mismo en ese sondeo)."""
+    try:
+        git_fetch("main", ruta)
+    except Exception as e:
+        log(f"No pude actualizar main para comprobar la versión v{version}: {e}")
+        return False
+    principal = version_en(ruta, "origin/main")
+    tag = commit_del_tag(ruta, version)
+    if principal and tuple(map(int, principal.split("."))) >= tuple(map(int, version.split("."))):
+        raise ErrorVersionOcupada(f"main ya está en v{principal} y el PR lleva v{version}")
+    if tag:
+        raise ErrorVersionOcupada(f"el tag v{version} ya existe ({tag[:12]})")
+    return principal is not None and tag is not None  # solo un error de git impide fusionar
+
+
+def desactivar_automerge(url_pr: str, cwd: Path) -> Optional[dict]:
+    """Desactiva el auto-merge y devuelve el estado confirmado del PR (None si no se pudo leer)."""
+    sh_resultado("gh", "pr", "merge", url_pr, "--disable-auto", cwd=cwd)
+    respuesta = sh_resultado("gh", "pr", "view", url_pr, "--json", "state,autoMergeRequest", cwd=cwd)
+    estado = _leer_json(*respuesta, "el auto-merge") if respuesta[0] == 0 else None
+    return estado if isinstance(estado, dict) else None
+
+
+def automerge_parado(estado: Optional[dict]) -> bool:
+    return bool(estado) and estado.get("state") == "OPEN" and estado.get("autoMergeRequest", True) is None
+
+
+def recalcular_version(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
+    """Integra main, sube VERSION desde la de origin/main saltando tags usados y hace push a la
+    misma rama (sin --force). Devuelve el SHA nuevo."""
+    integrar_main(ruta)
+    base = version_en(ruta, "origin/main")
+    if not base:
+        raise RuntimeError("no pude leer VERSION de origin/main")
+    nueva = subir_version(base, t["tipo"])
+    while True:
+        tag = commit_del_tag(ruta, nueva)
+        if tag is None:
+            raise RuntimeError(f"no pude comprobar si el tag v{nueva} está libre")
+        if not tag:
+            break
+        nueva = subir_version(nueva, t["tipo"])
+    (ruta / "VERSION").write_text(nueva + "\n")
+    sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+    sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
+    t["version"] = nueva
+    sh("gh", "pr", "edit", url_pr, "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", cwd=ruta, check=False)
+    sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    esperar_cabeza(url_pr, ruta, sha)  # sin ruleset, los checks viejos podrían verse aún en verde
+    return sha
+
+
+def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha: str,
+                                fusionar: Callable[[str, dict], str],
+                                al_cambiar_sha: Callable[[str], None]) -> str:
+    """Fusiona con `fusionar(sha, extra)`; si la versión del PR ya está ocupada, la recalcula y
+    vuelve a esperar los checks del SHA nuevo. Sin t["version"] no comprueba nada."""
+    for intento in range(VUELTAS_VERSION + 1):
+        version = t.get("version")
+        extra = {"version_libre": lambda: comprobar_version_libre(ruta, version)} if version else {}
+        try:
+            return fusionar(sha, extra)
+        except ErrorVersionOcupada as e:
+            t["pr_abierto"] = (url_pr, rama)  # ante cualquier fallo de aquí en adelante, el PR no se cierra
+            for _ in range(3):
+                estado = desactivar_automerge(url_pr, ruta)
+                if estado:
+                    break
+                time.sleep(5)
+            if estado and estado.get("state") == "MERGED":
+                fusion = _leer_json(*sh_resultado("gh", "pr", "view", url_pr, "--json", "mergeCommit", cwd=ruta),
+                                    "el merge")
+                return ((fusion or {}).get("mergeCommit") or {}).get("oid", "")  # lo juzga la publicación
+            if not automerge_parado(estado) or intento == VUELTAS_VERSION:
+                raise ErrorRevisionHumana(f"{e}. No se recalculó la versión (auto-merge sin confirmar o "
+                                          f"demasiados intentos). PR: {url_pr}") from e
+            log(f"{e}: recalculo VERSION en {url_pr}.")
+            try:
+                sha = recalcular_version(t, ruta, rama, url_pr)
+                al_cambiar_sha(sha)
+            except (ErrorRevisionHumana, ErrorRevisionRechaza):
+                raise  # un rechazo de la validación bloquea: no es «espera a una persona»
+            except Exception as error:
+                raise ErrorRevisionHumana(f"{e}. No pude recalcular la versión: {error}. PR: {url_pr}") from error
+    raise AssertionError("inalcanzable")
+
+
+def _contiene(ruta: Path, rev: str, sha: str) -> bool:
+    """¿`rev` incluye el commit `sha`? (otro merge posterior pudo recibir el tag, con nuestro código)."""
+    git_fetch("main", ruta)
+    return sh_resultado("git", "merge-base", "--is-ancestor", sha, rev, cwd=ruta)[0] == 0
+
+
+def exigir_version_propia(ruta: Path, version: str, sha_merge: str) -> None:
+    """ARQ-256: el número publicado tiene que ser de este merge; si no, el ticket se bloquea con aviso."""
+    tag = commit_del_tag(ruta, version)
+    if version_en(ruta, f"{sha_merge}^") == version:
+        motivo = "el commit anterior de main ya llevaba ese número"
+    elif tag and tag != sha_merge and not _contiene(ruta, tag, sha_merge):
+        motivo = f"el tag v{version} apunta a otro commit ({tag[:12]})"
+    else:
+        return
+    raise ErrorPublicacion(f"v{version} ya está en main, pero no es una versión propia: {motivo}. No se reutiliza "
+                           "el número: sube VERSION en un PR nuevo, publica y cierra el ticket a mano.")
+
+
 # --- Puerta de CI ---------------------------------------------------------------------------
 class ErrorFusion(RuntimeError):
     """El PR no llegó a fusionarse (CI que no arranca, timeout, PR cerrado...)."""
+
+
+class ErrorVersionOcupada(ErrorFusion):
+    """ARQ-256: la VERSION del PR ya está en main o tiene tag: se recalcula antes de fusionar."""
 
 
 class ErrorCI(ErrorFusion):
@@ -1634,7 +1767,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                    dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                    requeridos=CHECKS_REQUERIDOS,
                    al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None,
-                   al_ver_checks: Optional[Callable[[list], None]] = None) -> str:
+                   al_ver_checks: Optional[Callable[[list], None]] = None,
+                   antes_de_fusionar: Optional[Callable[[], bool]] = None) -> str:
     """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
 
     - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
@@ -1682,6 +1816,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
             if conflictos >= 2:
                 raise ErrorFusion(f"PR en conflicto con main: {url_pr}")
 
+        libre = antes_de_fusionar() if antes_de_fusionar else True  # ARQ-256
         checks = _leer_json(*ejecutar("gh", "pr", "checks", url_pr, "--json",
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
         transcurrido = reloj() - inicio
@@ -1708,7 +1843,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 if resultado == "fallo":
                     raise ErrorFusion(f"la revisión externa falló sin revisar en {url_pr} → "
                                       f"{rev.get('link') or '(sin enlace)'}")
-            if resultado == "ok" and al_pasar_checks and not fusionado_por_mi and not conflictos:
+            if resultado == "ok" and libre and al_pasar_checks and not fusionado_por_mi and not conflictos:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
             if ausentes and transcurrido - inicio_recuperacion > ESPERA_APARICION_CHECKS:
@@ -1728,10 +1863,26 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
         dormir(INTERVALO_SONDEO)
 
 
+def esperar_cabeza(url_pr: str, cwd: Path, sha_head: str, dormir: Optional[Callable] = None,
+                   reloj: Optional[Callable] = None) -> None:
+    """ARQ-170: GitHub tarda en reflejar el push; no se sigue hasta ver el sha nuevo."""
+    _dormir, _reloj = dormir or time.sleep, reloj or time.monotonic
+    limite = _reloj() + 60
+    while True:
+        c, salida, error = sh_resultado("gh", "pr", "view", url_pr, "--json", "headRefOid", cwd=cwd)
+        datos = _leer_json(c, salida, error, "la cabeza del PR")
+        if isinstance(datos, dict) and (datos.get("headRefOid") or sha_head) == sha_head:
+            return
+        if _reloj() >= limite:
+            raise ErrorFusion("la cabeza del PR no coincide con el push")
+        _dormir(3)
+
+
 def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
                         dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                         avisar_preview: Optional[Callable] = None,
-                        checks_requeridos=CHECKS_REQUERIDOS) -> str:
+                        checks_requeridos=CHECKS_REQUERIDOS,
+                        version_libre: Optional[Callable[[], bool]] = None) -> str:
     """Activa el auto-merge cuando la ruleset exige los checks configurados y espera al resto.
     Devuelve el SHA del merge.
 
@@ -1748,19 +1899,6 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
     """
     def ejecutar(*args, **kw):
         return sh_resultado(*args, **kw)  # se resuelve en cada llamada (los tests lo parchean)
-
-    def esperar_cabeza() -> None:
-        """ARQ-170: GitHub tarda en reflejar el push; no se activa el auto-merge hasta ver el sha nuevo."""
-        _dormir, _reloj = dormir or time.sleep, reloj or time.monotonic
-        limite = _reloj() + 60
-        while True:
-            c, salida, error = ejecutar("gh", "pr", "view", url_pr, "--json", "headRefOid", cwd=cwd)
-            datos = _leer_json(c, salida, error, "la cabeza del PR")
-            if isinstance(datos, dict) and (datos.get("headRefOid") or sha_head) == sha_head:
-                return
-            if _reloj() >= limite:
-                raise ErrorFusion("la cabeza del PR no coincide con el push")
-            _dormir(3)
 
     def activar_auto():
         for intento in range(3):
@@ -1801,8 +1939,10 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
         # Se espera a los checks configurados y a los adicionales que exige la ruleset.
         requeridos = base + tuple(sorted(exigidos - set(base)))
 
+        if version_libre:
+            version_libre()  # ARQ-256: antes de activar el auto-merge o fusionar
         if puerta:
-            esperar_cabeza()
+            esperar_cabeza(url_pr, cwd, sha_head, dormir, reloj)
             codigo, salida, error = activar_auto()
             if codigo == 0:
                 al_pasar = fusionar_si_no_hay_auto
@@ -1814,12 +1954,15 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
         else:
             log(f"main no exige todos los checks configurados ({', '.join(base)}). Espero a los checks y fusiono yo.")
             al_pasar = fusionar_yo
+        extra = {"antes_de_fusionar": version_libre} if version_libre else {}
         return esperar_fusion(url_pr, cwd, ejecutar=ejecutar, requeridos=requeridos, al_pasar_checks=al_pasar,
-                              al_ver_checks=avisar_preview)
+                              al_ver_checks=avisar_preview, **extra)
     except ErrorCambiosPedidos:
         if avisar_preview:
             avisar_preview()
         raise  # el PR sigue abierto: lo corrige el bucle de publicar() (ni cierre ni borrado de rama)
+    except ErrorVersionOcupada:
+        raise  # ARQ-256: el PR sigue abierto; lo recalcula fusionar_con_version_propia
     except Exception as e:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
         if isinstance(datos, dict) and estado_pr(datos) == "fusionado":
@@ -3172,6 +3315,7 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/version"
 MODELO_OPENCODE = "ollama/nemotron-bolt-64k:latest"
 TALLAS_OPENCODE = contrato_motores.CONTRATOS["opencode"].tallas  # alias de compatibilidad
 VUELTAS_REVISOR = 2
+VUELTAS_VERSION = 3  # ARQ-256: recálculos de VERSION por PR
 REINTENTOS_SIN_MODELO, ESPERA_SIN_MODELO = 2, 3          # arranques de opencode sin el proveedor cargado
 ETIQUETA_OPENCODE = "motor-opencode"                     # la pone una persona (ARQ-35)
 SECCIONES_OPENCODE = ("OBJETIVO", "FICHEROS", "HECHO CUANDO")
@@ -4360,6 +4504,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
+    t["version"], t["revision_local"] = nueva, (datos["veredicto"], str(datos.get("resumen", "")))
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta).strip()
     cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{datos.get('resumen', '')}\n\n"
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
@@ -4379,10 +4524,9 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     return nueva, url_pr
 
 
-def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str, t: Optional[dict] = None) -> str:
+def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str, t: Optional[dict] = None, **extra) -> str:
     """Exige los tests y la revisión remota, incluido el fallback local, antes del merge."""
     requeridos = ("tests", CHECK_REVISION)
-    extra = {}
     if t:
         _anotar_espera_fusion(t)
         extra["avisar_preview"] = _aviso_de_fase(t, requeridos)
@@ -4391,7 +4535,16 @@ def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str, t: Option
 
 def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: str, sha: str) -> str:
     """Fusiona tras la puerta y reutiliza el ciclo normal de publicación y cierre en Jira."""
-    sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama, t=t)
+    def comentar_revision(sha_nuevo: str) -> None:
+        # Tras recalcular solo cambian VERSION y la integración de main: el veredicto se ata al SHA nuevo
+        veredicto, resumen = t["revision_local"]
+        sh("gh", "pr", "comment", url_pr, "--body",
+           revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen), cwd=ruta)
+
+    sha_merge = fusionar_con_version_propia(
+        t, ruta, rama, url_pr, sha,
+        lambda actual, extra: fusionar_pr_opencode(url_pr, ruta, actual, rama, t=t, **extra), comentar_revision)
+    version = t.get("version", version)
     t["pr_fusionado"] = True
     try:
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
@@ -5011,6 +5164,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
+    t["version"] = nueva
 
     # Extracto saneado de la descripción, como dato delimitado: el revisor externo no ve Jira
     pide = texto_de_tercero_para_pr(texto_de_descripcion(t.get("descripcion")), MAX_TICKET_PR) or "(sin descripción)"
@@ -5035,6 +5189,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     puerta_de_riesgo(t, ruta, rama, url_pr)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
     sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
+    nueva = t.get("version", nueva)  # ARQ-256: pudo recalcularse antes de fusionar
     t["pr_fusionado"] = True
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
     # A partir de aquí el código ya está en main: cualquier fallo es ErrorPublicacion
@@ -5113,12 +5268,19 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     extra = {"avisar_preview": aviso} if aviso else {}
     proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
     extra["checks_requeridos"] = proyecto.checks if proyecto else CHECKS_REQUERIDOS
+    def revalidar(sha_nuevo: str) -> None:
+        if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
+            validar_contra_preview(t, ruta, url_pr, sha_nuevo)
+            publicar_validacion(t, ruta, rama, url_pr, sha_nuevo)
+
     if "clave" in t:
         extra["avisar_preview"] = _aviso_de_fase(t, extra["checks_requeridos"], aviso)
     for vuelta in range(VUELTAS_REVISOR + 1):
         _anotar_espera_fusion(t)
         try:
-            sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama, **extra)
+            sha_merge = fusionar_con_version_propia(
+                t, ruta, rama, url_pr, sha,
+                lambda actual, mas: fusionar_con_puerta(url_pr, ruta, actual, rama, **extra, **mas), revalidar)
             t.pop("pr_abierto", None)
             return sha_merge
         except ErrorCambiosPedidos as e:
@@ -5140,10 +5302,7 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                 raise
             # GitHub puede conservar el auto-merge al cambiar el SHA. Incluso si ya
             # estaba desactivado, exigir confirmación explícita antes de subir la corrección.
-            sh_resultado("gh", "pr", "merge", url_pr, "--disable-auto", cwd=ruta)
-            respuesta = sh_resultado("gh", "pr", "view", url_pr, "--json", "state,autoMergeRequest", cwd=ruta)
-            estado = _leer_json(*respuesta, "el auto-merge") if respuesta[0] == 0 else None
-            if not isinstance(estado, dict) or estado.get("state") != "OPEN" or estado.get("autoMergeRequest", True) is not None:
+            if not automerge_parado(desactivar_automerge(url_pr, ruta)):
                 raise ErrorRevisionHumana(f"No se subió la corrección: no pude confirmar que el PR "
                                           f"siga abierto y sin auto-merge. PR: {url_pr}")
             sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
@@ -5174,6 +5333,7 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     if not sha_merge:
         sha_merge = sh("git", "rev-parse", "origin/main", cwd=ruta)
         log(f"gh no dio el SHA del merge: uso origin/main ({sha_merge[:12]})")
+    exigir_version_propia(ruta, nueva, sha_merge)
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     modo = proyecto.publicacion if proyecto else "auto"  # ARQ-55
     if modo == "actions" or (modo != "deploy-ci" and publica_en_actions(ruta)):
@@ -5195,6 +5355,7 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
         log("Sin publicar.yml ni job deploy: etiqueto y despliego desde el Mac (scripts/publish.sh o publicar.sh)")
         anotar_estado(t, "publicacion", "desplegando desde el Mac", 900)
         publicar_desde_el_mac(t, ruta, nueva, url_pr)
+    exigir_version_propia(ruta, nueva, sha_merge)  # otro run pudo crear el tag mientras tanto
     comprobar_produccion(t, ruta, nueva, modo)
 
 
