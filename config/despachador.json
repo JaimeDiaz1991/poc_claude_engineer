@@ -8,6 +8,8 @@
   "reserva_codex_sesion_pct": 15,
   "reserva_codex_semana_pct": 40,
   "modelo": "sonnet",
+  "cache_ttl": null,
+  "cache_ttl_fases": {"validacion": null, "correccion": null, "retrospectiva": null},
   "nitro_horas": null,
   "tope_diario": {"total": 12, "por_proyecto": {}},
   "pesos_proyectos": {"ARQ": 1, "BOLO": 1},

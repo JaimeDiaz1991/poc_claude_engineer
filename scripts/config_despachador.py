@@ -33,7 +33,10 @@ CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tar
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
           "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
-          "enrutado_coste", "freno_gasto_perdido", "topes_fases")
+          "enrutado_coste", "freno_gasto_perdido", "topes_fases",
+          "cache_ttl", "cache_ttl_fases")
+CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
+FASES_CACHE_TTL = ("validacion", "correccion", "retrospectiva")
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -46,7 +49,7 @@ VARIABLES = {"dia": "DESPACHADOR_PRESUPUESTO_DIA", "5h": "DESPACHADOR_PRESUPUEST
              "semana": "DESPACHADOR_PRESUPUESTO_SEMANA"}
 MODELOS = re.compile(r"sonnet|haiku|claude-(sonnet|haiku)-[a-z0-9-]+")  # nunca Opus en automático
 TALLAS_AJUSTES = ("xs", "s", "m", "l")
-CLAVES_TALLA = ("turnos", "contexto", "roles", "skills", "skills_web")
+CLAVES_TALLA = ("turnos", "contexto", "roles", "skills", "skills_web", "cache_ttl")
 # ARQ-28: las vendorizadas en .claude/skills (ARQ-16); «skills_web» solo valen si se toca web/ o web-pyodide/
 SKILLS = ("search-first", "python-testing", "security-review", "accessibility", "modern-web-guidance")
 CLAVES_CONTEXTO = ("max_skills", "max_tokens")
@@ -99,6 +102,8 @@ class Config:
     reserva_codex_semana_pct: float = 40.0  # ARQ-304: ídem de la semanal
     # ARQ-253: elegir motor por coste por PR; apagado por defecto
     enrutado_coste: dict = field(default_factory=lambda: {"activo": False, "min_muestras": 5})
+    cache_ttl: Optional[str] = None      # ARQ-315
+    cache_ttl_fases: dict = field(default_factory=dict)
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -223,6 +228,12 @@ def _entero(valor, donde: str) -> int:
     return valor
 
 
+def _cache_ttl(valor, donde: str) -> Optional[str]:
+    if valor is not None and valor not in CACHE_TTLS:
+        raise ErrorConfig(f"{donde}: usa null, \"5m\" o \"1h\", no {valor!r}")
+    return valor
+
+
 def _tallas(valor, donde: str) -> dict:
     """Valida la tabla por talla y rol y devuelve solo lo que tiene valor (null = como hoy)."""
     salida = {}
@@ -232,6 +243,8 @@ def _tallas(valor, donde: str) -> dict:
         ajuste = {}
         if datos.get("turnos") is not None:
             ajuste["turnos"] = _entero(datos["turnos"], f"{aqui}.turnos")
+        if _cache_ttl(datos.get("cache_ttl"), f"{aqui}.cache_ttl"):
+            ajuste["cache_ttl"] = datos["cache_ttl"]
         contexto = _objeto(datos.get("contexto", {}), f"{aqui}.contexto", CLAVES_CONTEXTO)
         contexto = {k: _entero(v, f"{aqui}.contexto.{k}") for k, v in contexto.items() if v is not None}
         if contexto:
@@ -411,6 +424,11 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     topes_fases = _topes_fases(datos.get("topes_fases", {}), f"{ruta}: topes_fases")
     enrutado = _enrutado_coste(datos.get("enrutado_coste", {}), f"{ruta}: enrutado_coste")
 
+    cache_ttl = _cache_ttl(datos.get("cache_ttl"), f"{ruta}: cache_ttl")
+    cache_ttl_fases = {
+        fase: _cache_ttl(v, f"{ruta}: cache_ttl_fases.{fase}")
+        for fase, v in _objeto(datos.get("cache_ttl_fases", {}), f"{ruta}: cache_ttl_fases", FASES_CACHE_TTL).items()}
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -429,4 +447,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
-                  freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, **reservas_codex)
+                  freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, **reservas_codex)

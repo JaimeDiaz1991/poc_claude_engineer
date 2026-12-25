@@ -1384,6 +1384,25 @@ def entorno_agente(env: Mapping[str, str]) -> dict:
     return limpio
 
 
+VARIABLE_CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL"  # Claude Code 2.1.242 o posterior
+
+
+def cache_ttl_de(fase: str, talla: Optional[str]) -> Optional[str]:
+    """ARQ-315: duración de la caché configurada (fase > talla > global); None = no tocar nada."""
+    c = cargar_config()
+    de_talla = c.tallas.get((talla or "").lower(), {}).get("cache_ttl")
+    return c.cache_ttl_fases.get(fase) or de_talla or c.cache_ttl
+
+
+def entorno_claude(env: Mapping[str, str], fase: str, talla: Optional[str]) -> dict:
+    """Entorno de `claude -p`: el del agente (sin secretos) más la duración de caché, si se configuró."""
+    limpio = entorno_agente(env)
+    ttl = cache_ttl_de(fase, talla)
+    if ttl:
+        limpio[VARIABLE_CACHE_TTL] = ttl
+    return limpio
+
+
 def entorno_opencode(env: Mapping[str, str], config_dir: Optional[Path] = None) -> dict:
     """OpenCode recibe solo su entorno permitido y agentes temporales externos al producto."""
     permitidas = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
@@ -4127,7 +4146,7 @@ def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str
              "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, *skills_vetadas(ajuste),
              f"Read(/{validador.dir_escenarios(LOGS)}/**)", "--output-format", "json", "--strict-mcp-config", *extra],
             cwd=ruta, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-            env=entorno_agente(os.environ))
+            env=entorno_claude(os.environ, contexto.get("fase", "completa"), talla.nombre))
     salida_json = leer_salida_claude(log_agente)
     return salida_json, {"proceso": proceso, "modelo": modelo, "principal": principal, "extra": extra}
 
@@ -4301,8 +4320,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             res_gasto, causa_gasto = "error", normalizado.error
         else:
             res_gasto, causa_gasto = "ok", None
-        tokens_gasto = tokens_de_codex(normalizado.uso) if motor == "codex" else gasto.tokens_de_model_usage(
-            salida_json.get("modelUsage"))
+        tokens_gasto = tokens_de_codex(normalizado.uso) if motor == "codex" else gasto.tokens_de_claude(salida_json)
         unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope_real)
         roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
         return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
@@ -5331,7 +5349,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                      "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, f"Read(/{ruta}/**)", f"Read(/{LOGS}/**)",
                      "--output-format", "json", "--strict-mcp-config", *aislar],
                     cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-                    env=entorno_agente(os.environ))
+                    env=entorno_claude(os.environ, "validacion", getattr(t.get("talla"), "nombre", None)))
             salida_json = leer_salida_claude(log_agente)
             if (salida_json.get("api_error") == "error_max_budget_usd"
                     or salida_json.get("subtype") == "error_max_budget_usd"
@@ -5362,7 +5380,8 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
-        "modelo": medida.get("modelo"), "tokens": medida.get("tokens"),
+        "modelo": medida.get("modelo"),
+        "tokens": gasto.tokens_de_claude(salida_json) if motor == "claude" else medida.get("tokens"),
         "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
         "unidad": unidad,
         "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
@@ -6393,7 +6412,8 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
                      "--max-budget-usd", f"{tope_calibrado('retrospectiva', retrospectiva.TOPE):.2f}", "--permission-prompts", "none",
                      "--disallowedTools", *retrospectiva.SIN_HERRAMIENTAS, "--output-format", "json",
                      "--strict-mcp-config"],
-                    cwd=vacio, capture_output=True, text=True, timeout=600, env=entorno_agente(os.environ))
+                    cwd=vacio, capture_output=True, text=True, timeout=600,
+                    env=entorno_claude(os.environ, "retrospectiva", getattr(t.get("talla"), "nombre", None)))
             salida = json.loads(r.stdout)
             anotar_consumo(CONSUMO, {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": clave,
                                      "fase": "retrospectiva", "talla": (t.get("talla") or TALLAS["talla-s"]).nombre,
@@ -6401,7 +6421,7 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
             _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
                            talla=(t.get("talla") or TALLAS["talla-s"]).nombre,
                            coste_nativo_micro=gasto.a_micro(salida.get("total_cost_usd")), unidad="eq_usd",
-                           fuente="total_cost_usd", resultado="ok")
+                           fuente="total_cost_usd", resultado="ok", tokens=gasto.tokens_de_claude(salida))
             analisis = retrospectiva.interpretar(str(salida.get("result") or ""))
         except Exception as e:
             _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
