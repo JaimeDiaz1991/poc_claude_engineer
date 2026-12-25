@@ -92,7 +92,7 @@ stateDiagram-v2
 | `In Review` | En revisión |
 | `Listo` | Finalizada |
 
-La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta.
+La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta. También la sacan `manual` (necesita una persona) y `aplazado` (faltan datos o evidencia), que el agente puede declarar con su motivo; no cuentan como fallo.
 
 ## 5. De código a producción
 

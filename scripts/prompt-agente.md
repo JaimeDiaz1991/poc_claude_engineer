@@ -45,6 +45,9 @@ Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cu
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
 - Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>", "skills": ["<skill usada>"]}} (`skills` puede ir vacía)
 - Si no puedes completarlo (ticket ambiguo, imposible, tests que no consigues arreglar, revisor que rechaza tras 2 vueltas): escribe {{"resultado": "bloqueado", "motivo": "<por qué>"}}
+- Si el ticket necesita una persona (compras, cuentas, secretos, configuración o pasos manuales que ningún agente puede hacer): {{"resultado": "manual", "motivo": "<qué tiene que hacer la persona>"}}
+- Si faltan datos o evidencia para hacerlo (p. ej. un alta sin fuente que la respalde, o una decisión sin tomar): {{"resultado": "aplazado", "motivo": "<qué falta exactamente>"}}
+`manual` y `aplazado` no son para fallos: un error del motor, de los tests, de la red o de una herramienta, o un rechazo del revisor, es `bloqueado`.
 
 <!-- MODO:hallazgos -->
 Trabajas en MODO AUTÓNOMO: nadie va a responderte ni a aprobar nada. No hagas preguntas; decide tú con criterio.
