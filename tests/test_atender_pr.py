@@ -46,7 +46,9 @@ class Mundo:
                 return ""
             return real_sh(*args, **kw)
 
+        self.jira, self.rojo, self.review, self.log_check = [], "", False, "boom token=abc123"
         monkeypatch.setattr(d, "sh", sh)
+        monkeypatch.setattr(d, "jira", lambda *a: self.jira.append(a))
         monkeypatch.setattr(d, "sh_resultado", self.ejecutar)
         monkeypatch.setattr(d, "log", self.logs.append)
         self.estados = []
@@ -62,6 +64,20 @@ class Mundo:
         self.gh.append(args)
         if args[:3] == ("gh", "pr", "list"):
             return 0, json.dumps(self.prs if "body" in args[-1] else []), ""
+        if args[:3] == ("gh", "run", "view"):
+            return 0, self.log_check, ""
+        if args[:3] == ("gh", "run", "rerun"):
+            return 0, "", ""
+        if args[:3] == ("gh", "pr", "view"):
+            sha = next(p for p in self.prs if p["url"] == args[3]).get("headRefOid", "")
+            review = {"state": "CHANGES_REQUESTED", "author": {"login": "bot"}, "commit": {"oid": sha},
+                      "body": "falta un caso"}
+            return 0, json.dumps({"reviewDecision": "CHANGES_REQUESTED" if self.review else "",
+                                  "headRefOid": sha, "reviews": [review] if self.review else []}), ""
+        if args[:3] == ("gh", "pr", "checks") and self.rojo:
+            return 1, json.dumps([{"name": self.rojo, "bucket": "fail", "startedAt": "2026-12-20T10:00:00Z",
+                                   "workflow": d.WORKFLOW_DE_CHECK.get(self.rojo, ""),
+                                   "link": "https://github.com/o/r/actions/runs/1/job/2"}]), ""
         if args[:3] == ("gh", "pr", "checks"):
             bucket = self.checks.get(args[3], "pass")
             return 0, json.dumps([{"name": n, "bucket": bucket, "workflow": d.WORKFLOW_DE_CHECK.get(n, ""),
@@ -142,9 +158,10 @@ def test_rojo_arreglado_en_main_se_integra_una_sola_vez(m):
     m.atender()
     primera = m.punta(1)
     assert m.ver(1, "arreglo.txt") == "ok"
+    assert m.correcciones == []
     m.avanzar_main({"otro.txt": "x\n"})
-    m.atender()
-    assert m.punta(1) == primera and m.correcciones == []
+    m.atender()  # sigue rojo tras integrar main: es del diff
+    assert m.punta(1) != primera and [v for v, _ in m.correcciones] == [1]
 
 
 @pytest.mark.parametrize("bucket,en_main", [("pass", "success"), ("fail", "failure"), ("pending", "success")])
@@ -310,3 +327,173 @@ def test_camino_real_hasta_el_programador(m, monkeypatch, tmp_path):
     ATENDER_REAL(d.Presupuesto(), d.dt.datetime(2026, 12, 25, 10), False)
     assert len(prompts) == 1 and "app.txt" in prompts[0][0] and prompts[0][1] > 0, m.logs
     assert m.ver(1, "app.txt") == "los dos", m.logs
+
+
+@pytest.mark.parametrize("check", ["tests", "a11y", "CodeQL", "validacion-aceptacion"])
+def test_check_rojo_vuelve_al_programador_dos_veces_y_bloquea(m, monkeypatch, check):
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = check, "neutral"
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda *a: ("ok", ""))
+    monkeypatch.setattr(d, "publicar_validacion", lambda *a: None)
+    for _ in range(4):
+        m.atender(resolver=False)
+    assert [v for v, _ in m.correcciones] == [1, 2]
+    hallazgos = m.correcciones[0][1]
+    assert check in hallazgos and "boom" in hallazgos and "abc123" not in hallazgos
+    assert len(m.comentarios) == 1 and check in m.comentarios[0][1] and "actions/runs/1" in m.comentarios[0][1]
+    assert d.ETIQUETA_BLOQUEO in m.jira[0] and m.jira[1] == ("issue", "move", "ARQ-1", d.T_POR_HACER)
+    assert len(m.jira) == 2
+
+
+def test_cambios_pedidos_sin_nadie_esperando(m):
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE", reviewDecision="CHANGES_REQUESTED", headRefOid="abc")
+    m.review = True
+    antes = m.punta(1)
+    m.atender()
+    assert "falta un caso" in m.correcciones[0][1] and m.punta(1) != antes
+
+
+def test_revision_sin_veredicto_se_relanza_una_vez(m):
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE", headRefOid="abc")
+    m.rojo = d.CHECK_REVISION
+    for _ in range(3):
+        m.atender()
+    assert sum(a[:3] == ("gh", "run", "rerun") for a in m.gh) == 1
+    assert m.correcciones == [] and len(m.comentarios) == 1
+
+
+def test_los_reintentos_de_validacion_cuentan(m):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "tests", "neutral"
+    atender_pr.validador.guardar_reintento(d.LOGS, "ARQ-1", {"url_pr": pr["url"], "rama": "x", "reintentos": 2})
+    m.atender()
+    assert m.correcciones == [] and len(m.comentarios) == 1
+
+
+def test_al_quitar_bloqueado_se_continua_el_pr(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "tests", "neutral"
+    atender_pr._guardar_estado(d, {pr["url"]: {"intentos": 2, "agotado": True}})
+    ruta = tmp_path / "ticket"
+    git(m.repo, "fetch", "origin")
+    git(m.repo, "worktree", "add", "-B", pr["headRefName"], str(ruta), "origin/" + pr["headRefName"])
+    hechas = []
+
+    def corregir(t, r, hallazgos, vuelta, origen):
+        hechas.append(vuelta)
+        escribir(r, {"a.txt": "arreglado\n"}, "ARQ-1: arregla")
+
+    monkeypatch.setattr(d, "corregir_con_programador", corregir)
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    with pytest.raises(d.ErrorRevisionHumana, match="pull/1"):
+        d.continuar_pr_si_hay({"clave": "ARQ-1", "tipo": "Tarea"}, pr["headRefName"], ruta)
+    assert hechas == [1] and m.ver(1, "a.txt") == "arreglado"
+
+
+def test_rama_suelta_sin_pr_sigue_bloqueando(m, tmp_path):
+    pr = m.pr(1, {"a.txt": "a\n"})
+    m.prs.clear()
+    with pytest.raises(d.ErrorRamaPrevia):
+        d.continuar_pr_si_hay({"clave": "ARQ-1"}, pr["headRefName"], m.repo)
+
+
+def test_extracto_de_validacion_ignora_comentarios_ajenos(m, monkeypatch):
+    marca = "La validación de aceptación no se superó. "
+    comentarios = [{"body": marca + "propio", "viewerDidAuthor": True},
+                   {"body": marca + "ajeno", "viewerDidAuthor": False}]
+    monkeypatch.setattr(atender_pr, "_json", lambda *a: {"comments": comentarios})
+    texto = atender_pr.extracto(d, d.PROYECTOS["ARQ"], {"url": "u", "clave": "ARQ-1"},
+                                {"name": "validacion-aceptacion", "link": ""})
+    assert "propio" in texto and "ajeno" not in texto
+
+
+@pytest.mark.parametrize("agotado,quedan", [(False, 1), (True, 0)])
+def test_continuar_solo_reinicia_los_intentos_agotados(m, monkeypatch, agotado, quedan):
+    pr = {"url": "u", "clave": "ARQ-1"}
+    atender_pr._guardar_estado(d, {"u": {"intentos": 1, "agotado": agotado}})
+    monkeypatch.setattr(atender_pr, "_atender", lambda *a: False)
+    atender_pr.continuar(d, None, pr, {}, m.repo)
+    assert atender_pr.intentos_de(d, "u") == quedan
+
+
+def test_rojo_tambien_en_main_avisa_una_vez_tras_varias_pasadas(m):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.checks[pr["url"]], m.en_main = "fail", "failure"
+    m.atender()
+    m.atender()
+    assert not m.comentarios
+    m.atender()
+    m.atender()
+    assert len(m.comentarios) == 1 and "también falla en main" in m.comentarios[0][1]
+    assert not m.correcciones
+
+
+def test_reintento_de_validacion_muere_con_los_intentos_del_pr_agotados(m, monkeypatch):
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    url = "https://github.com/o/r/pull/1"
+    datos = {"url_pr": url, "rama": "ARQ-1-x", "pendiente": True, "reintentos": 0}
+    assert d.reintento_vivo(datos)
+    atender_pr._guardar_estado(d, {url: {"intentos": 2}})
+    assert not d.reintento_vivo(datos)
+    d.validador.guardar_reintento(d.LOGS, "ARQ-1", datos)
+    assert d.liberar_fallos_validacion(leer_issue=lambda _k: pytest.fail("no debe consultar Jira")) == []
+    assert not m.jira
+
+
+def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
+    """El fallo deja un reintento de ARQ-311 pendiente sin «bloqueado»: el PR debe seguir atendido."""
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "validacion-aceptacion", "neutral"
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda *a: ("fallo", ""))
+
+    def falla(t, ruta, rama, url, sha):
+        d.validador.guardar_reintento(d.LOGS, "ARQ-1", {"url_pr": url, "rama": rama, "reintentos": 0,
+                                                       "pendiente": True, "turno": False})
+        raise d.ErrorValidacionRechaza("no se superó")
+
+    monkeypatch.setattr(d, "publicar_validacion", falla)
+    for n in range(3):
+        escribir_vuelta = lambda t, ruta, *a, n=n: (m.correcciones.append(n),
+                                                    escribir(ruta, {"a.txt": f"{n}\n"}, "ARQ-1: arregla"))
+        atender_pr.atender_prs(d, detalle=lambda k: {"clave": k, "tipo": "Tarea"}, puede_modelo=lambda t: "",
+                               corregir=escribir_vuelta)
+    assert m.correcciones == [0, 1], m.logs
+    assert len(m.comentarios) == 1 and pr["url"] in m.comentarios[0][1]
+    assert d.ETIQUETA_BLOQUEO in m.jira[0]
+
+
+@pytest.mark.parametrize("linea", ["AWS_SECRET_ACCESS_KEY=valorejemplo", "aws_access_key: valorejemplo",
+                                   "PRIVATE_KEY=valorejemplo", "GITHUB_TOKEN_CI=valorejemplo"])
+def test_extracto_oculta_variables_con_sufijo(linea):
+    assert "valorejemplo" not in atender_pr.senales.quitar_secretos(linea)
+
+
+def test_el_aviso_apaga_el_reintento_de_validacion_pendiente(m):
+    pr = {"url": "u", "clave": "ARQ-1"}
+    atender_pr.validador.guardar_reintento(d.LOGS, "ARQ-1", {"url_pr": "u", "rama": "x", "reintentos": 0,
+                                                             "pendiente": True, "turno": False})
+    atender_pr._avisar_agotado(d, {}, pr, "sin tope de gasto")
+    previo = atender_pr.validador.leer_reintento(d.LOGS, "ARQ-1")
+    assert not previo["pendiente"] and not previo["turno"]
+
+
+@pytest.mark.parametrize("log", [
+    "DATABASE_URL=postgres://admin:S3cretPass@localhost:5432/db",
+    "redis://:S3cretPass@cache:6379",
+    "git clone https://S3cretPass@github.com/a/b",
+    "postgres://admin:S3cr@S3cretPass@db/x",
+    "-----BEGIN PRIVATE KEY-----\nS3cretPass+/abc\n-----END PRIVATE KEY-----",
+    "job\tpaso -----BEGIN RSA PRIVATE KEY-----\njob\tpaso S3cretPass",
+    "S3cretPass+/abc\n-----END OPENSSH PRIVATE KEY-----",
+    "PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nS3cretPass\\n-----END PRIVATE KEY-----",
+])
+def test_extracto_oculta_credenciales_en_url_y_claves_pem(log):
+    assert "S3cretPass" not in atender_pr.senales.quitar_secretos(log)
+
+
+def test_quitar_secretos_conserva_las_urls_sin_credenciales():
+    texto = "fallo en https://github.com/a/b/actions/runs/1"
+    assert atender_pr.senales.quitar_secretos(texto) == texto
