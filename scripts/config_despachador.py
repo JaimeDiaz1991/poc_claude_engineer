@@ -56,7 +56,8 @@ ESFUERZOS = ("low", "medium", "high", "xhigh", "max")  # los que lista `claude -
 
 
 FRENO_POR_DEFECTO = {"activo": False, "umbral_pct": 30, "min_tickets": 5, "dias": 7}
-TOPES_FASES_POR_DEFECTO = {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5}
+TOPES_FASES_POR_DEFECTO = {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5,
+                           "correccion_min": 0.40}  # ARQ-314: mínimo para lanzar una corrección
 
 
 class ErrorConfig(ValueError):
