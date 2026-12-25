@@ -23,7 +23,7 @@
 <h1>Oficina de agentes</h1>
 <p id="frescura" role="status" tabindex="-1">Conectando…</p>
 <nav aria-label="Secciones de la Oficina">
- <a href="#board">Tablero</a><a href="#saco">Saco</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#meter">Consumo</a><a href="/factoria">Factoría</a>
+ <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a>
 </nav>
 <div class="acciones">
 <button id="pausar" type="button" title="El despachador no coge tickets nuevos durante 3 horas">⏸ Pausar 3 h</button>
@@ -41,6 +41,10 @@
 <div id="coste"></div>
 <div id="detalle"></div>
 </div>
+</section>
+<section id="cuota-portada" class="panel" aria-labelledby="h-cuota">
+<h2 id="h-cuota">Cuota de Claude</h2>
+<div id="saco-cuerpo"></div>
 </section>
 <section id="salud" aria-labelledby="h-salud">
 <h2 id="h-salud">Salud del despachador</h2>
@@ -65,18 +69,9 @@
 </section>
 <div id="racha" class="panel" role="status" aria-live="polite" hidden></div>
 <div id="prevision" class="panel">Calculando la previsión…</div>
-<section id="saco" class="panel" aria-labelledby="h-saco">
-<h2 id="h-saco">El saco de la Factoría</h2>
-<p id="saco-frase" class="mut" role="status" aria-live="polite"></p>
-<div id="saco-cuerpo" class="saco-grid"></div>
-</section>
-
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 </div>
- <details id="meter" class="panel"><summary>Consumo y presupuesto</summary><div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cuota de Claude (/usage)</h2><div id="cuota"></div></div><div><h2 class="mut titulo" style="font-size:13px;font-weight:600">Despachador</h2><div id="bars"></div></div></div></details>
-<details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-nav"><button type="button" id="cal-prev" aria-label="Mes anterior">‹</button> <span id="cal-mes" aria-live="polite"></span> <button type="button" id="cal-next" aria-label="Mes siguiente">›</button></div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
-<details id="sacos" class="panel"><summary>Sacos de dinero: coste por ticket</summary><div id="sacos-cuerpo"></div></details>
 <section tabindex="-1" id="cola" class="panel" aria-labelledby="h-cola"></section>
 <div id="filtros" role="search" aria-label="Filtrar el tablero">
  <label>Buscar <input type="search" id="buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
@@ -89,6 +84,22 @@
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cómo leerlo</h2>
   <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
+<section id="consumo" aria-labelledby="h-consumo" hidden>
+<h2 id="h-consumo" tabindex="-1">Consumo</h2>
+<p class="mut">Un $eq es lo que costaría ese trabajo pagado por uso. Sirve para comparar, no es una factura.</p>
+<div id="meter" class="panel"><div><h3>Cuota de Claude (/usage)</h3><div id="cuota"></div></div><div><h3>Despachador</h3><div id="bars"></div></div></div>
+<section id="saco" class="panel" aria-labelledby="h-saco">
+<h3 id="h-saco">El saco de la Factoría: en qué se va el gasto</h3>
+<p id="saco-frase" class="mut" role="status" aria-live="polite"></p>
+<div class="saco-grid"><div id="saco-pipe"></div><div id="g-categorias"></div></div>
+</section>
+<section id="sacos" class="panel" aria-labelledby="h-sacos"><h3 id="h-sacos"><span aria-hidden="true">💰</span> Sacos de dinero: coste por ticket</h3><div id="sacos-cuerpo"></div></section>
+<section class="panel" aria-labelledby="h-evolucion"><h3 id="h-evolucion">Evolución del gasto por día</h3>
+<div id="cal-nav"><button type="button" id="cal-prev" aria-label="Mes anterior">‹</button> <span id="cal-mes" aria-live="polite"></span> <button type="button" id="cal-next" aria-label="Mes siguiente">›</button></div>
+<div id="g-evolucion"></div></section>
+<details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
+<section class="panel" aria-labelledby="h-metricas"><h3 id="h-metricas">Cómo trabaja la factoría</h3><dl id="metricas"></dl><p><a href="/factoria">Abrir el informe de la factoría</a></p></section>
+</section>
 </main>
 <dialog id="control" closedby="any" aria-labelledby="h-control">
 <div class="tapa"><h2 id="h-control">Control</h2><form method="dialog"><button id="cerrar-control" autofocus>Cerrar</button></form></div>
