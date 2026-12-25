@@ -694,3 +694,10 @@ def test_codex_registra_la_version_al_validar(entorno, con_codex, estado, escrib
     assert json.loads(con_codex["logs_extra"][-1].read_text())["version_cli"] == "0.179.0"
     if not escribe and estado == "ok":
         assert "codex-cli 0.179.0" in con_codex["validacion_nota"]
+
+
+def test_validacion_lanza_con_la_duracion_de_cache_configurada(entorno, monkeypatch):  # ARQ-315
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    monkeypatch.setattr(d, "cache_ttl_de", lambda fase, talla: "5m" if fase == "validacion" else None)
+    _, llamadas = _validar_registrando(entorno)
+    assert llamadas[-1][1]["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"

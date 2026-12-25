@@ -59,6 +59,7 @@ def codex_child_environment(env: Mapping[str, str] | None = None) -> dict[str, s
         "GH_TOKEN", "GITHUB_TOKEN", "DESPACHADOR_GH_TOKEN", "JIRA_API_TOKEN", "JIRA_LOGIN",
         "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
         "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "GIT_ASKPASS", "SSH_ASKPASS",
+        "CLAUDE_CODE_PROMPT_CACHE_TTL",  # ARQ-315: solo es de Claude
     }
     return {
         k: v for k, v in origen.items()
