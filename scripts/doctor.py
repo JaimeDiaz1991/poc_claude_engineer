@@ -21,6 +21,7 @@ import config_proyecto
 
 TRANSICIONES = ("Por hacer", "En curso", "In Review", "Listo")
 ETIQUETA_LAUNCHD = "dev.agentes-lab.despachador"
+ETIQUETA_GUARDIAN = "dev.agentes-lab.guardian"
 
 
 def ejecutar(orden: list, cwd: Path = None) -> tuple:
@@ -151,6 +152,8 @@ def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.envir
 
     if plataforma == "darwin":
         orden("launchd (despachador)", ["launchctl", "print", f"gui/{os.getuid()}/{ETIQUETA_LAUNCHD}"],
+              "./scripts/despachador-control.sh encender")
+        orden("launchd (guardián)", ["launchctl", "print", f"gui/{os.getuid()}/{ETIQUETA_GUARDIAN}"],
               "./scripts/despachador-control.sh encender")
     else:
         res.append(("launchd (despachador)", False, "solo en macOS: usa despachador.yml en Actions"))

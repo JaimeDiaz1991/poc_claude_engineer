@@ -47,6 +47,16 @@ def sin_produccion(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_atender_prs(request, monkeypatch):
+    """ARQ-336: main() en los tests no mira PR reales."""
+    import despachador
+    for modulo in (despachador, getattr(request.module, "d", None),
+                   getattr(request.module, "despachador", None)):
+        if hasattr(modulo, "atender_prs_abiertos"):
+            monkeypatch.setattr(modulo, "atender_prs_abiertos", lambda *a: None)
+
+
+@pytest.fixture(autouse=True)
 def sin_retrospectiva(request, monkeypatch):
     """ARQ-98: ningún test lanza la retrospectiva real (claude) al simular un fallo."""
     import despachador
