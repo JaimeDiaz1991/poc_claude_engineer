@@ -74,7 +74,9 @@ def test_codex_no_crece(modo):
 def test_codex_ejemplos_de_prueba_los_acepta_el_validador(modo):
     seccion = _codex()[modo].split("## Pruebas")[1].split("## Respuesta")[0]
     ejemplos = re.findall(r"(?m)^- `([^`]+)`$", seccion)
-    assert {motor_codex._tipo_comando_test(c) for c in ejemplos} == {"pytest", "node"}
+    reconocidas = [motor_codex._invocaciones_test(c) for c in ejemplos]
+    assert all(reconocidas)
+    assert {invocacion[0] for r in reconocidas for invocacion, _ in r} == {"pytest", "node"}
 
 
 def test_codex_conserva_reglas_de_codigo_y_mision():
