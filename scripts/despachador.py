@@ -2101,7 +2101,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                    al_pasar_checks: Optional[Callable[[Optional[dict]], bool]] = None,
                    al_ver_checks: Optional[Callable[[list], None]] = None,
                    antes_de_fusionar: Optional[Callable[[], bool]] = None,
-                   sin_saltos: bool = False) -> str:
+                   sin_saltos: bool = False,
+                   sin_fusionar: bool = False) -> str:
     """Sondea el PR y sus checks hasta que esté fusionado. Devuelve el SHA del merge.
 
     - Un check requerido en rojo lanza ErrorCI sin esperar al timeout.
@@ -2117,6 +2118,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
       devuelve True (ha fusionado). Lo usa el despachador para fusionar él mismo cuando no hay
       auto-merge.
+    - `sin_fusionar` (ARQ-231): el PR espera a una persona; devuelve "" con los checks en verde y sin
+      cambios pedidos, sin fusionar nada.
     Los errores puntuales de gh se registran y se reintenta en el siguiente sondeo.
     """
     ejecutar = ejecutar or sh_resultado
@@ -2184,6 +2187,13 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                     raise ErrorFusion(f"check requerido omitido, no en verde: {', '.join(saltados)}")
             if resultado == "ok" and libre and al_pasar_checks and not fusionado_por_mi and not conflictos:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
+            if sin_fusionar and resultado == "ok" and not conflictos:
+                # La review pudo llegar entre la lectura del PR y la de los checks: se relee antes de entregar
+                datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
+                if isinstance(datos, dict) and not cambios_pedidos(datos):
+                    return ""
+                if isinstance(datos, dict):
+                    continue  # el siguiente sondeo lanza ErrorCambiosPedidos
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
             if ausentes and transcurrido - inicio_recuperacion > ESPERA_APARICION_CHECKS:
                 if not recuperado:
@@ -2197,8 +2207,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                                   f"en {url_pr} tras {ESPERA_APARICION_CHECKS // 60} min"
                                   f"{f' ({sin_recuperar})' if sin_recuperar else ' y un intento de recuperación'}.")
         if transcurrido > TIEMPO_MAX_FUSION:
-            raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando a que "
-                              f"se fusione {url_pr}.")
+            espera = "los checks y la revisión de" if sin_fusionar else "a que se fusione"
+            raise ErrorFusion(f"Tiempo agotado ({TIEMPO_MAX_FUSION // 60} min) esperando {espera} {url_pr}.")
         dormir(INTERVALO_SONDEO)
 
 
@@ -6227,9 +6237,13 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
 
 def fusionar_y_publicar(t: dict, ruta: Path, rama: str, url_pr: str, nueva: str) -> tuple[str, str]:
     """Desde el PR ya validado: puerta de riesgo, fusión y publicación."""
-    puerta_de_riesgo(t, ruta, rama, url_pr)
+    humano = {}
+    try:
+        puerta_de_riesgo(t, ruta, rama, url_pr)
+    except ErrorRevisionHumana as e:
+        humano = {"humano": e}  # ARQ-231: antes de entregarlo se esperan checks y revisión
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
-    sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
+    sha_merge = fusionar_con_revision(t, ruta, rama, url_pr, **humano)
     nueva = t.get("version", nueva)  # ARQ-256: pudo recalcularse antes de fusionar
     t["pr_fusionado"] = True
     log(f"PR fusionado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
@@ -6292,8 +6306,8 @@ def registrar_discrepancia(t: dict, url_pr: str, e: ErrorCambiosPedidos, hallazg
 
 
 def revisar_discrepancias() -> None:
-    """ARQ-257: los PR que esperan a una persona no pasan por fusionar_con_revision; en cada pasada se anota
-    la primera petición de cambios de los que el revisor interno aprobó. Nunca interrumpe la pasada."""
+    """ARQ-257: una persona puede pedir cambios en los PR que la esperan, ya fuera de fusionar_con_revision;
+    en cada pasada se anota la primera petición de cambios de los que el revisor interno aprobó. Nunca interrumpe la pasada."""
     for p in TODOS_LOS_PROYECTOS.values():
         try:
             prs = _leer_json(*sh_resultado("gh", "pr", "list", "--state", "all", "--label", riesgo.ETIQUETA_HUMANO,
@@ -6346,7 +6360,64 @@ def _aviso_de_fase(t: dict, requeridos, original: Optional[Callable] = None) -> 
     return avisar
 
 
-def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
+def requeridos_antes_de_entregar(url_pr: str, ruta: Path, base) -> tuple:
+    """ARQ-231: checks a esperar antes de entregar un PR a una persona: los del proyecto, los que exija
+    la ruleset y la revisión externa si el repo la tiene."""
+    requeridos = list(base)
+    try:
+        reglas = _leer_json(*sh_resultado("gh", "api", f"repos/{repo_de_url_pr(url_pr)}/rules/branches/main",
+                                          cwd=ruta), "las reglas de main")
+        if isinstance(reglas, list):
+            requeridos += sorted(checks_requeridos_en_reglas(reglas) - {None})
+    except ValueError as e:
+        log(f"No pude leer las reglas de main: {e}")
+    if (ruta / ".github" / "workflows" / "revision-claude.yml").is_file():
+        requeridos.append(CHECK_REVISION)
+    return tuple(dict.fromkeys(requeridos))
+
+
+def esperar_antes_de_entregar(url_pr: str, ruta: Path, sha: str, base, avisar: Optional[Callable] = None) -> str:
+    """ARQ-231: espera checks y revisión de un PR que necesita a una persona, SIN fusionar ni activar el
+    auto-merge. Devuelve la línea de estado para el aviso; lanza como esperar_fusion."""
+    requeridos = requeridos_antes_de_entregar(url_pr, ruta, base)
+    esperar_cabeza(url_pr, ruta, sha)  # tras un push, los checks viejos podrían verse aún en verde
+    fusionado = esperar_fusion(url_pr, ruta, requeridos=requeridos, al_ver_checks=avisar, sin_fusionar=True)
+    if fusionado:
+        return "El PR ya está fusionado."
+    datos = _leer_json(*sh_resultado("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=ruta), "el estado")
+    if not isinstance(datos, dict) or datos.get("reviewDecision") == "CHANGES_REQUESTED":
+        # Review vieja que nadie ha levantado (el bot solo comentó, o la pidió una persona): sigue bloqueando
+        return ("Checks requeridos en verde.\n⚠️ Falta: GitHub mantiene una petición de cambios (o no pude "
+                "confirmarlo): revísala y apruébala o descártala antes de fusionar.")
+    revision = ("revisión en verde" if CHECK_REVISION in requeridos
+                else "este repo no tiene revisión automática")
+    otros = ", ".join(c for c in requeridos if c != CHECK_REVISION)
+    return f"✅ Checks requeridos en verde ({otros}); {revision}."
+
+
+def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str,
+                          humano: Optional["ErrorRevisionHumana"] = None) -> str:
+    """Vueltas de corrección de _fusionar_con_revision. Con `humano` (o si una corrección sube el riesgo)
+    el PR nunca se fusiona: siempre termina en excepción, con el PR abierto y diciendo qué falta."""
+    estado = {"humano": humano}
+    try:
+        return _fusionar_con_revision(t, ruta, rama, url_pr, estado)
+    except ErrorSinCambios as s:
+        if not estado["humano"]:
+            raise
+        raise ErrorSinCambios(f"{s}\n\nAdemás, el PR necesita a una persona para fusionarse: {url_pr}\n"
+                              "⚠️ Falta: resolver los cambios pedidos por la revisión.") from s
+    except (ErrorRevisionHumana, ErrorRevisionRechaza, ErrorLimiteUso, ErrorGuardarrailes):
+        raise
+    except Exception as e:
+        # Con una corrección a medias o sin subir se bloquea (bloquear() la rescata): no se entrega
+        if not estado["humano"] or estado.get("corrigiendo"):
+            raise
+        t["pr_abierto"] = (url_pr, rama)
+        raise ErrorRevisionHumana(f"{estado['humano']}\n⚠️ Falta: {e}") from e
+
+
+def _fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str, estado: dict) -> str:
     """fusionar_con_puerta con hasta VUELTAS_REVISOR vueltas del programador si el revisor pide cambios.
     Cada vuelta: hallazgos de la review → programador (mismo worktree) → push SIN --force a la misma
     rama → de nuevo la puerta con el SHA nuevo. Tras agotarlas, ErrorRevisionRechaza: el PR sigue abierto."""
@@ -6372,6 +6443,11 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
             extra.pop("con_permiso", None)
         extra["checks_requeridos"] = exigidos
         try:
+            if estado["humano"]:
+                t["pr_abierto"] = (url_pr, rama)
+                verde = esperar_antes_de_entregar(url_pr, ruta, sha, extra["checks_requeridos"],
+                                                  extra.get("avisar_preview"))
+                raise ErrorRevisionHumana(f"{estado['humano']}\n{verde}")
             sha_merge = fusionar_con_version_propia(
                 t, ruta, rama, url_pr, sha,
                 lambda actual, mas: fusionar_con_puerta(url_pr, ruta, actual, rama, **extra, **mas), revalidar)
@@ -6384,11 +6460,15 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                 enlace = e.url_review or (review_rest or {}).get("html_url") or "(sin enlace a la review)"
                 raise ErrorRevisionRechaza(
                     f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas de corrección. "
-                    f"Revisión: {enlace} — PR: {url_pr}\n\n{acotar(e.cuerpo, 1000)}") from e
+                    f"Revisión: {enlace} — PR: {url_pr}\n\n{acotar(e.cuerpo, 1000)}"
+                    + (f"\n\nAdemás, el PR necesita a una persona para fusionarse.\n{estado['humano']}\n"
+                       "⚠️ Falta: atender los cambios pedidos por la revisión y comprobar los checks."
+                       if estado["humano"] else "")) from e
             try:
                 hallazgos = hallazgos_de_pr(e, url_pr, ruta)
                 if vuelta == 0:  # solo el SHA original pasó por el revisor interno
                     registrar_discrepancia(t, url_pr, e, hallazgos)
+                estado["corrigiendo"] = True
                 sha = corregir_con_programador(t, ruta, hallazgos, vuelta + 1, "revisión")
                 t["sin_revisor_interno"] = True
             except ErrorTope as tope:  # ARQ-343: el PR ya existe; los hallazgos quedan escritos en él
@@ -6403,12 +6483,16 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                 except Exception as err:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
+            except ErrorTope:
+                estado["corrigiendo"] = False  # no se lanzó nada
+                raise
             # GitHub puede conservar el auto-merge al cambiar el SHA. Incluso si ya
             # estaba desactivado, exigir confirmación explícita antes de subir la corrección.
             if not automerge_parado(desactivar_automerge(url_pr, ruta)):
                 raise ErrorRevisionHumana(f"No se subió la corrección: no pude confirmar que el PR "
                                           f"siga abierto y sin auto-merge. PR: {url_pr}")
             sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
+            estado["corrigiendo"] = False
             if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
                 t["pr_abierto"], t["vuelta_validacion"] = (url_pr, rama), vuelta + 1
                 t["validacion"] = validar(t, ruta, sha)[0]
@@ -6416,7 +6500,10 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                               motivo=t.get("_motivo_correccion"))
                 validar_contra_preview(t, ruta, url_pr, sha)
                 publicar_validacion(t, ruta, rama, url_pr, sha)
-            puerta_de_riesgo(t, ruta, rama, url_pr)
+            try:
+                puerta_de_riesgo(t, ruta, rama, url_pr)
+            except ErrorRevisionHumana as h:
+                estado["humano"] = h  # se espera también a la revisión del SHA corregido
         except ErrorRevisionHumana:
             t["pr_abierto"] = (url_pr, rama)
             sh("gh", "pr", "edit", url_pr, "--add-label", riesgo.ETIQUETA_HUMANO, cwd=ruta, check=False)

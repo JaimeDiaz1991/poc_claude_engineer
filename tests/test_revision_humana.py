@@ -1,0 +1,157 @@
+"""ARQ-231: un PR que necesita a una persona se entrega con los checks y la revisión atendidos."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import despachador as d  # noqa: E402
+
+URL = "https://github.com/o/r/pull/7"
+
+
+def pr(head, pide=False):
+    reviews = [{"state": "CHANGES_REQUESTED", "author": {"login": "bot"}, "commit": {"oid": head},
+                "body": "arregla", "url": "u"}] if pide else []
+    return {"state": "OPEN", "headRefOid": head, "reviews": reviews,
+            "reviewDecision": "CHANGES_REQUESTED" if pide else ""}
+
+
+@pytest.fixture
+def gh(monkeypatch, tmp_path):
+    """gh simulado: `pide` son los SHA con cambios pedidos y `tests` el bucket del check."""
+    estado = {"head": "s0", "pide": set(), "tests": "pass", "ordenes": [], "vueltas": 0}
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows" / "revision-claude.yml").write_text("x")
+
+    def sh_resultado(*args, **kwargs):
+        estado["ordenes"].append(args)
+        if args[1] == "api":
+            return 0, "[]", ""
+        if args[1:3] == ("pr", "view"):
+            datos = pr(estado["head"], estado["head"] in estado["pide"])
+            if estado.get("vieja"):
+                datos["reviewDecision"] = "CHANGES_REQUESTED"
+            return 0, json.dumps(datos), ""
+        if args[1:3] == ("pr", "checks"):
+            estado["pide"] |= estado.pop("tardia", set())
+            return 0, json.dumps([
+                {"name": "tests", "bucket": estado["tests"], "workflow": d._workflow_de("tests")},
+                {"name": d.CHECK_REVISION, "bucket": "pass",
+                 "workflow": d._workflow_de(d.CHECK_REVISION)}]), ""
+        return 0, "", ""
+
+    def sh(*args, **kwargs):
+        estado["ordenes"].append(args)
+        return estado["head"]
+
+    def corregir(t, ruta, hallazgos, vuelta, origen):
+        estado["vueltas"], estado["head"] = vuelta, f"s{vuelta}"
+        return estado["head"]
+
+    def puerta(*args):
+        raise d.ErrorRevisionHumana(f"👤 Revisión humana necesaria: {URL}")
+
+    monkeypatch.setattr(d, "sh_resultado", sh_resultado)
+    monkeypatch.setattr(d, "sh", sh)
+    monkeypatch.setattr(d, "corregir_con_programador", corregir)
+    monkeypatch.setattr(d, "puerta_de_riesgo", puerta)
+    monkeypatch.setattr(d, "hallazgos_de_pr", lambda *a: "h")
+    monkeypatch.setattr(d, "registrar_discrepancia", lambda *a: None)
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "anotar_estado", lambda *a, **k: None)
+    monkeypatch.setattr(d.time, "sleep", lambda s: None)
+    estado["ruta"] = tmp_path
+    return estado
+
+
+def entregar(gh, error):
+    t = {}
+    with pytest.raises(error) as e:
+        d.fusionar_y_publicar(t, gh["ruta"], "rama", URL, "1.0.0")
+    assert t["pr_abierto"] == (URL, "rama")
+    assert not [o for o in gh["ordenes"] if o[1:3] in (("pr", "merge"), ("pr", "close"))]
+    return str(e.value)
+
+
+def test_revision_aprobada(gh):
+    aviso = entregar(gh, d.ErrorRevisionHumana)
+    assert "en verde" in aviso and "revisión en verde" in aviso and gh["vueltas"] == 0
+
+
+def test_cambios_pedidos_y_corregidos(gh):
+    gh["pide"] = {"s0"}
+    aviso = entregar(gh, d.ErrorRevisionHumana)
+    assert "revisión en verde" in aviso and gh["vueltas"] == 1
+    assert ("git", "push", "origin", "rama") in gh["ordenes"]
+
+
+def test_vueltas_agotadas(gh):
+    gh["pide"] = {"s0", "s1", "s2"}
+    aviso = entregar(gh, d.ErrorRevisionRechaza)
+    assert gh["vueltas"] == d.VUELTAS_REVISOR and "Falta" in aviso and URL in aviso
+
+
+def test_checks_en_rojo(gh):
+    gh["tests"] = "fail"
+    aviso = entregar(gh, d.ErrorRevisionHumana)
+    assert "Falta: Falló el CI" in aviso
+
+
+def test_sin_tope_para_corregir_se_entrega_diciendo_que_falta(gh, monkeypatch):
+    def sin_tope(*a):
+        raise d.ErrorTope("sin tope")
+
+    gh["pide"] = {"s0"}
+    monkeypatch.setattr(d, "corregir_con_programador", sin_tope)
+    assert "Falta: sin tope" in entregar(gh, d.ErrorRevisionHumana)
+
+
+def test_peticion_vieja_vigente_no_se_anuncia_en_verde(gh):
+    gh["vieja"] = True
+    aviso = entregar(gh, d.ErrorRevisionHumana)
+    assert "Falta: GitHub mantiene" in aviso and "revisión en verde" not in aviso
+
+
+def test_review_que_llega_mientras_se_leen_los_checks(gh):
+    gh["tardia"] = {"s0"}
+    entregar(gh, d.ErrorRevisionHumana)
+    assert gh["vueltas"] == 1
+
+
+def test_programador_rechaza_los_hallazgos(gh, monkeypatch):
+    def nada(*a):
+        raise d.ErrorSinCambios("no procede")
+
+    gh["pide"] = {"s0"}
+    monkeypatch.setattr(d, "corregir_con_programador", nada)
+    aviso = entregar(gh, d.ErrorSinCambios)
+    assert "no procede" in aviso and "necesita a una persona" in aviso
+
+
+def test_correccion_sin_subir_bloquea(gh, monkeypatch):
+    def falla(*a):
+        raise RuntimeError("tests rotos")
+
+    gh["pide"] = {"s0"}
+    monkeypatch.setattr(d, "corregir_con_programador", falla)
+    assert entregar(gh, RuntimeError) == "tests rotos"
+
+
+def test_correccion_que_sube_el_riesgo_no_se_fusiona(gh, monkeypatch):
+    fusiones = []
+
+    def puerta(*a):
+        if gh["vueltas"]:
+            raise d.ErrorRevisionHumana(f"Revisión humana necesaria: {URL}")
+
+    def fusion(*a, **k):
+        fusiones.append(a)
+        raise d.ErrorCambiosPedidos("cambios", "u", "arregla", "bot", "s0")
+
+    monkeypatch.setattr(d, "puerta_de_riesgo", puerta)
+    monkeypatch.setattr(d, "fusionar_con_puerta", fusion)
+    monkeypatch.setattr(d, "avisador_preview", lambda *a: None)
+    assert "en verde" in entregar(gh, d.ErrorRevisionHumana)
+    assert len(fusiones) == 1 and gh["vueltas"] == 1
