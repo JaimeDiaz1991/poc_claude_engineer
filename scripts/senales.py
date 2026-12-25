@@ -33,7 +33,7 @@ CONSULTA = """query($cuenta: string!, $desde: Time!, $hasta: Time!) {
 
 _SECRETOS = (
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"), r"\1 ***"),
-    (re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|authorization|cookie)([\"']?\s*[=:]\s*)[^\s,;&]+"),
+    (re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)[\w-]*)([\"']?\s*[=:]\s*)[^\s,;&]+"),
      r"\1\2***"),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "***"),
     (re.compile(r"\b(?:sk-|gh[pousr]_|github_pat_|ATATT|AKIA|xox[a-z]-|eyJ)[A-Za-z0-9_.=-]{8,}"), "***"),

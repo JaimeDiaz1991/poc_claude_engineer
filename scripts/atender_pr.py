@@ -191,6 +191,9 @@ def _avisar_agotado(d, estado: dict, pr: dict, causa: str) -> None:
     """Final sin salida automática: «bloqueado» con check, causa y enlace. No se reintenta sin una persona."""
     datos = estado.setdefault(pr["url"], {})
     datos["agotado"] = True
+    previo = validador.leer_reintento(d.LOGS, pr["clave"])
+    if previo and previo.get("url_pr") == pr["url"]:  # o ARQ-311 quitaría «bloqueado» y lo relanzaría
+        validador.guardar_reintento(d.LOGS, pr["clave"], {**previo, "pendiente": False, "turno": False})
     if datos.get("avisado"):
         return
     try:
@@ -292,10 +295,13 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
         if not cambios:
             arreglados = [n for n in pr["rojos"] if n not in datos.get("repetidos", []) and main.get(n) == "success"]
         review = _review(d, proyecto, pr) if cambios else None
-        # lo que también falla en main no es del diff; la validación con reintento pendiente es de ARQ-311
+        # la validación la lleva ARQ-311 mientras tenga turno, o pendiente si aquí aún no se gastó nada: con un
+        # intento de atender_pr nadie pone «bloqueado» y ese pendiente no se liberaría nunca
+        previo = validador.leer_reintento(d.LOGS, clave) or {}
+        de_arq311 = d.reintento_vivo(previo) and bool(previo.get("turno") or not datos.get("intentos"))
+        # lo que también falla en main no es del diff
         rojos = [c for c in pr["fallidos"] if c["name"] != d.CHECK_REVISION and main.get(c["name"]) != "failure"
-                 and not (c["name"] == validador.CONTEXTO
-                          and d.reintento_vivo(validador.leer_reintento(d.LOGS, clave)))]
+                 and not (c["name"] == validador.CONTEXTO and de_arq311)]
         if d.CHECK_REVISION in pr["rojos"] and not rojos and not review and not arreglados:
             revision = next(c for c in pr["fallidos"] if c["name"] == d.CHECK_REVISION)
             sin_veredicto = cambios or not _review(d, proyecto, pr)

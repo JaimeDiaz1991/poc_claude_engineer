@@ -439,3 +439,42 @@ def test_reintento_de_validacion_muere_con_los_intentos_del_pr_agotados(m, monke
     d.validador.guardar_reintento(d.LOGS, "ARQ-1", datos)
     assert d.liberar_fallos_validacion(leer_issue=lambda _k: pytest.fail("no debe consultar Jira")) == []
     assert not m.jira
+
+
+def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
+    """El fallo deja un reintento de ARQ-311 pendiente sin «bloqueado»: el PR debe seguir atendido."""
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "validacion-aceptacion", "neutral"
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda *a: ("fallo", ""))
+
+    def falla(t, ruta, rama, url, sha):
+        d.validador.guardar_reintento(d.LOGS, "ARQ-1", {"url_pr": url, "rama": rama, "reintentos": 0,
+                                                       "pendiente": True, "turno": False})
+        raise d.ErrorValidacionRechaza("no se superó")
+
+    monkeypatch.setattr(d, "publicar_validacion", falla)
+    for n in range(3):
+        escribir_vuelta = lambda t, ruta, *a, n=n: (m.correcciones.append(n),
+                                                    escribir(ruta, {"a.txt": f"{n}\n"}, "ARQ-1: arregla"))
+        atender_pr.atender_prs(d, detalle=lambda k: {"clave": k, "tipo": "Tarea"}, puede_modelo=lambda t: "",
+                               corregir=escribir_vuelta)
+    assert m.correcciones == [0, 1], m.logs
+    assert len(m.comentarios) == 1 and pr["url"] in m.comentarios[0][1]
+    assert d.ETIQUETA_BLOQUEO in m.jira[0]
+
+
+@pytest.mark.parametrize("linea", ["AWS_SECRET_ACCESS_KEY=valorejemplo", "aws_access_key: valorejemplo",
+                                   "PRIVATE_KEY=valorejemplo", "GITHUB_TOKEN_CI=valorejemplo"])
+def test_extracto_oculta_variables_con_sufijo(linea):
+    assert "valorejemplo" not in atender_pr.senales.quitar_secretos(linea)
+
+
+def test_el_aviso_apaga_el_reintento_de_validacion_pendiente(m):
+    pr = {"url": "u", "clave": "ARQ-1"}
+    atender_pr.validador.guardar_reintento(d.LOGS, "ARQ-1", {"url_pr": "u", "rama": "x", "reintentos": 0,
+                                                             "pendiente": True, "turno": False})
+    atender_pr._avisar_agotado(d, {}, pr, "sin tope de gasto")
+    previo = atender_pr.validador.leer_reintento(d.LOGS, "ARQ-1")
+    assert not previo["pendiente"] and not previo["turno"]
