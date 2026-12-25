@@ -75,7 +75,7 @@ PAGINA = RAIZ / "oficina" / "index.html"
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -419,12 +419,17 @@ def leer_tickets() -> list[dict]:
     return tickets
 
 
+def dependencias_pendientes(t: dict, todos: list[dict]) -> list[str]:
+    estados = {x["clave"]: x["estado"] for x in todos}
+    bloqueantes = t.get("bloqueantes") or []
+    return list(bloqueantes) + [k for k in t.get("citadas") or []
+                                if estados.get(k) not in (None, "hecho") and k not in bloqueantes]
+
+
 def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
     """Por qué el despachador no cogería este ticket «por hacer» (vacío si es elegible). Solo mira Jira."""
     et = t.get("etiquetas") or []
-    estados = {x["clave"]: x["estado"] for x in todos}
-    pend = list(t.get("bloqueantes") or []) + [k for k in t.get("citadas") or []
-                                               if estados.get(k) not in (None, "hecho") and k not in (t.get("bloqueantes") or [])]
+    pend = dependencias_pendientes(t, todos)
     if "manual" in et:
         return "manual: lo hace una persona"
     if "aplazado" in et:
@@ -533,6 +538,9 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
 _prs_abiertas: dict = {"t": 0.0, "claves": None}  # ARQ-280: caché corta de las PR abiertas
 
 
+_urls_pr: dict = {}  # ARQ-278: URL de cada PR abierta, para el detalle del ticket
+
+
 def _repos_proyectos() -> list:
     """ARQ-280: cada proyecto de config/proyecto.json tiene su repo; sus PR están ahí, no en RAIZ."""
     return [p.repo for p in motor_cola.TODOS_LOS_PROYECTOS.values()]
@@ -547,7 +555,7 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
     claves: set = set()
     try:
         for repo in _repos_proyectos():
-            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json", "headRefName,title", "--limit", "200"],
+            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json", "headRefName,title,url", "--limit", "200"],
                                capture_output=True, text=True, timeout=30, cwd=str(repo))
             if r.returncode:
                 return None
@@ -556,6 +564,8 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
                     m = re.search(r"\b([A-Z]+-\d+)\b", texto)
                     if m:
                         claves.add(m.group(1))
+                        if pr.get("url"):
+                            _urls_pr[m.group(1)] = pr["url"]
                         break
     except (subprocess.SubprocessError, OSError, ValueError):
         return None
@@ -584,6 +594,10 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
                   "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
     # Un ticket puede estar a la vez bloqueado y XL: el total cuenta claves únicas, no filas.
     avisos = {x["clave"] for grupo in (bloq, tallas, xl, humanos) for x in grupo}
+    por_clave = {t["clave"]: t for t in vivos}
+    for x in (*bloq, *tallas, *xl, *humanos):
+        if pend := dependencias_pendientes(por_clave[x["clave"]], tickets):
+            x["depende"] = pend
     return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos, "en_espera": en_espera,
             "total": len(avisos)}
 
@@ -858,6 +872,27 @@ def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
     if _cache_pr["ticket"] != ticket or time.time() - _cache_pr["t"] > 30:
         _cache_pr.update(t=time.time(), ticket=ticket, valor=semaforo_pr(ticket))
     return _cache_pr["valor"]
+
+
+def _url_jira(clave: str) -> Optional[str]:
+    try:
+        m = re.search(r"^server:\s*(https?://\S+)", motor_cola.leer_config_jira(dict(os.environ)) or "", re.M)
+    except (OSError, ValueError):
+        return None
+    return f"{m.group(1).rstrip('/')}/browse/{clave}" if m else None
+
+
+def detalle_ticket(clave: str) -> dict:
+    """ARQ-278: viaje, coste y enlaces de un ticket para el panel lateral. Lo desconocido es None."""
+    traza = _traza_segura(clave)
+    registros, integro = leer_consumo_seguro(CONSUMO)
+    propios = [r for r in registros if r.get("clave") == clave]
+    fiable = integro and bool(propios) and all(
+        _numero(r.get("coste")) and r.get("coste_verificado") is not False for r in propios)
+    pr = str((traza or {}).get("pr_url") or _urls_pr.get(clave) or "")
+    return {"clave": clave, "etapas": (_etapas_traza(traza) or None) if traza else None,
+            "coste": round(sum(r["coste"] for r in propios), 4) if fiable else None,
+            "jira": _url_jira(clave), "pr": pr if pr.startswith("https://") else None}
 
 
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
@@ -1866,6 +1901,8 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
         elif ruta in ESTATICOS:
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
+        elif re.fullmatch(r"/ticket/[A-Z][A-Z0-9]+-\d+\.json", ruta):
+            cuerpo, tipo = json.dumps(detalle_ticket(ruta[8:-5])).encode(), "application/json"
         elif re.fullmatch(r"/traza/[A-Z][A-Z0-9]+-\d+\.json", ruta):
             try:
                 traza = traza_ticket.cargar(motor_cola.LOGS, ruta[7:-5])
