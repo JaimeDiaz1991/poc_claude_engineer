@@ -7,7 +7,7 @@ El coste desconocido, la salida inválida o el sandbox no aplicado fallan cerrad
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from decimal import Decimal, InvalidOperation
 import json
 import math
@@ -27,7 +27,8 @@ try:  # módulo importado como scripts.motor_codex
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from .poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        WEB_SEARCH_CON_ETIQUETA, WEB_SEARCH_POR_DEFECTO, start_local_app_server, cerrar_grupo,
+        VERSION_DESCONOCIDA, avisar_version_no_probada, leer_version_cli, start_local_app_server,
+        WEB_SEARCH_CON_ETIQUETA, WEB_SEARCH_POR_DEFECTO, cerrar_grupo,
     )
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
@@ -35,7 +36,8 @@ except ImportError:  # scripts/ en sys.path (despachador y pytest)
     from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        WEB_SEARCH_CON_ETIQUETA, WEB_SEARCH_POR_DEFECTO, start_local_app_server, cerrar_grupo,
+        VERSION_DESCONOCIDA, avisar_version_no_probada, leer_version_cli, start_local_app_server,
+        WEB_SEARCH_CON_ETIQUETA, WEB_SEARCH_POR_DEFECTO, cerrar_grupo,
     )
     from poc.arq191_codex_probe import AppServerProbe
 
@@ -439,7 +441,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
                  probe_factory: Callable[[Any], AppServerProbe] = AppServerProbe,
                  binary_exists: Callable[[], bool] | None = None,
                  cwd: str | os.PathLike[str] | None = None,
+                 version_reader: Callable[[], str] | None = None,
                  tarifas: Callable[[], dict] | None = None):
+        self._version_reader = version_reader or (lambda: leer_version_cli(codex_child_environment()))
         self._tarifas = tarifas or gasto.cargar_tarifas
         self._process_factory = process_factory
         self._probe_factory = probe_factory
@@ -451,6 +455,13 @@ class CodexAppServerAdapter(AdaptadorMotor):
             return self._process_factory()
         return _start_sanitized_app_server(tmpdir, web_search)
 
+    def _version_cli(self) -> str:
+        if not self._binary_exists():
+            return VERSION_DESCONOCIDA
+        version = self._version_reader()
+        avisar_version_no_probada(version)
+        return version
+
     def diagnosticar(self) -> DiagnosticoMotor:
         """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno."""
         if not self._binary_exists():
@@ -458,6 +469,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
         if not self._cwd.is_dir():
             return DiagnosticoMotor(False, "El directorio de trabajo de Codex no existe")
         proceso = probe = None
+        version = self._version_cli()
         try:
             proceso = self._arrancar()
             probe = self._probe_factory(proceso)
@@ -465,10 +477,10 @@ class CodexAppServerAdapter(AdaptadorMotor):
             probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy)
             modelo, _, _ = self._modelo_del_hilo(probe)
             avisos = "".join(f"; {aviso}" for aviso in probe.avisos)
-            return DiagnosticoMotor(True, f"app-server listo; modelo={modelo}; "
+            return DiagnosticoMotor(True, f"app-server listo; codex-cli {version}; modelo={modelo}; "
                                     f"model_context_window={CONTEXT_WINDOW}{avisos}")
         except Exception as exc:  # el diagnóstico informa; nunca inicia turn/start
-            return DiagnosticoMotor(False, f"Codex app-server no disponible: {exc}")
+            return DiagnosticoMotor(False, f"Codex app-server no disponible (codex-cli {version}): {exc}")
         finally:
             if probe is not None:
                 try:
@@ -522,6 +534,16 @@ class CodexAppServerAdapter(AdaptadorMotor):
 
     def ejecutar(self, *, roles: tuple[str, ...], prompt: str, presupuesto_usd: float | None,
                  contexto: Mapping[str, object]) -> ResultadoMotor:
+        version = self._version_cli()
+        resultado = self._ejecutar(roles, prompt, presupuesto_usd, contexto)
+        return replace(
+            resultado,
+            uso=None if resultado.uso is None else {**resultado.uso, "version_cli": version},
+            error=None if resultado.error is None else f"{resultado.error} [codex-cli {version}]",
+            metadatos={**(resultado.metadatos or {}), "version_cli": version})
+
+    def _ejecutar(self, roles: tuple[str, ...], prompt: str, presupuesto_usd: float | None,
+                  contexto: Mapping[str, object]) -> ResultadoMotor:
         rol = contexto.get("rol")
         if rol not in self.contrato.roles or rol not in roles:
             return ResultadoMotor(1, "error", None, None, {}, f"rol Codex no admitido: {rol!r}")
