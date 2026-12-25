@@ -22,6 +22,13 @@ def sin_cuota_real(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_cuota_codex_real(monkeypatch):
+    """ARQ-304: los tests no lanzan el app-server de Codex de la máquina."""
+    import despachador
+    monkeypatch.setattr(despachador, "leer_limites_codex", lambda: {})
+
+
+@pytest.fixture(autouse=True)
 def sin_ajustes_manuales(tmp_path_factory, monkeypatch):
     """ARQ-143: los tests no leen logs/hoy-desde ni logs/sin-tope-diario reales."""
     import despachador

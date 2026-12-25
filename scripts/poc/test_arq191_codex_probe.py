@@ -1,3 +1,4 @@
+from decimal import Decimal
 import io
 import json
 import subprocess
@@ -238,7 +239,8 @@ def test_bounded_turn_accepts_codex_notifications_without_jsonrpc(monkeypatch, j
     ]:
         p.process.stdout.add(event)
 
-    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
     assert result["status"] == "completed"
     assert result["usage"].total == 3
@@ -261,7 +263,8 @@ def test_bounded_turn_sigue_contabilizando_durante_reconexion(monkeypatch):
         {"id": 5, "result": {"turn": {"id": "tu"}}},
         aviso_reconexion(), uso, terminal(status="completed"),
     ])
-    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
     assert result["status"] == "completed" and result["usage"].total == 3
     assert len(enviados) == 1
 
@@ -270,7 +273,8 @@ def test_bounded_turn_sigue_contabilizando_durante_reconexion(monkeypatch):
 def test_bounded_turn_no_acepta_reconexion_de_otro_turno_o_hilo(monkeypatch, aviso):
     p, _ = fake_canary(monkeypatch, [{"id": 5, "result": {"turn": {"id": "tu"}}}, aviso])
     with pytest.raises(GuardError, match="unknown thread or turn"):
-        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
 
 @pytest.mark.parametrize("como_terminal", [False, True])
@@ -283,7 +287,8 @@ def test_bounded_turn_clasifica_reconexion_agotada(monkeypatch, como_terminal):
         {"id": 5, "result": {"turn": {"id": "tu"}}}, aviso_reconexion(), fallo,
     ])
     with pytest.raises(CodexConnectionError, match="Reconnecting"):
-        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
 
 def test_bounded_turn_returns_final_answer_without_intermediate_commentary(monkeypatch):
@@ -317,7 +322,8 @@ def test_bounded_turn_returns_final_answer_without_intermediate_commentary(monke
     ]:
         p.process.stdout.add(event)
 
-    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
     assert result["status"] == "completed"
     assert result["output"] == final_json
@@ -341,7 +347,8 @@ def test_bounded_turn_ignores_status_updates_for_other_threads(monkeypatch):
     ]:
         p.process.stdout.add(event)
 
-    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+    result = p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
     assert result["status"] == "completed"
     assert result["usage"].total == 3
@@ -361,7 +368,8 @@ def test_bounded_turn_rejects_malformed_thread_status(monkeypatch, params):
     p.process.stdout.add({"method": "thread/status/changed", "params": params})
 
     with pytest.raises(GuardError, match="thread status malformed"):
-        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
 
 def test_bounded_turn_rejects_invalid_jsonrpc_version(monkeypatch):
@@ -370,7 +378,8 @@ def test_bounded_turn_rejects_invalid_jsonrpc_version(monkeypatch):
     p.process.stdout.add({"jsonrpc": "1.0", "method": "server/ready", "params": {}})
 
     with pytest.raises(GuardError, match="malformed JSON-RPC"):
-        p.execute_bounded_turn("th", "safe prompt", BudgetGuard(), timeout=1)
+        p.execute_bounded_turn("th", "safe prompt", BudgetGuard({"input": Decimal("0.10"), "cached": Decimal("0.01"),
+                                                      "cache_write": Decimal("0.25"), "output": Decimal("0.50")}), timeout=1)
 
 
 @pytest.mark.parametrize("reverse", [True, False])

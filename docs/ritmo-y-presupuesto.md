@@ -35,10 +35,13 @@ Todo en `config/despachador.json`. Solo impiden **arrancar**: un ticket ya en ma
   - Solo noches y fines de semana: `{"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}`
   - Fuera del horario laboral: `{"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}`
 - `reserva_pct` (40): parte de la cuota del plan que queda para ti. El tope real de 5 h y de semana es `min(presupuesto, cuota × (1 − reserva_pct/100))`. Cuotas totales estimadas en $eq (5 h / semana): `pro` 8/110, `max5` 40/550, `max20` 160/2200 (extrapoladas); `api` no tiene reserva. Con los presupuestos por defecto y 40 % no recorta nada (`pro`: 4,8 y 66 frente a 4 y 35); actúa si subes los presupuestos o la reserva. Solo cuenta el gasto del despachador, no el tuyo en web o escritorio.
+- **Cuota real de Codex (ARQ-304)**: con `DESPACHADOR_MOTOR=codex`, en cada pasada (y antes de encadenar otro ticket) se leen con `account/rateLimits/read` el % usado y el reinicio de la ventana de 5 h y de la semanal, sin iniciar ningún turno ni gastar cuota; es la misma lectura que usa `scripts/cuadre.py`. `reserva_codex_sesion_pct` (15) y `reserva_codex_semana_pct` (40) son la parte de cada ventana que queda para ti, independientes de las de Claude. Al llegar a la reserva no se reclama ningún ticket ni se marca `bloqueado`, y el latido dice qué ventana es y cuándo se reinicia. El modo Nitro ignora las reservas, pero tampoco reclama con una ventana al 100 %. Si un turno acaba en `usageLimitExceeded`, la pausa usa el reinicio de la API (el texto del error es el respaldo). Si la lectura falla o falta una ventana, se anota en el log y esa ventana no frena. El dato no se escribe en `logs/cuota.json`. La pausa por límite de uso (`logs/pausa-hasta`) es común a todos los motores: un límite semanal de Codex la deja hasta su reinicio aunque se cambie a Claude; bórrala a mano si quieres seguir con otro motor. Los presupuestos en $eq y la cuota real de Claude siguen aplicándose como antes.
 - `pausa_sesion_interactiva` (`false`): no arranca si hay un `claude` abierto en una terminal (aunque esté inactivo).
 - `enfoque` (`[]`): lista de etiquetas de Jira (p. ej. `["innovacion", "investigacion"]`). Si no está vacía, Claude solo coge tickets con alguna de ellas; los de prioridad Highest y los `arregla-main` pasan siempre, y opencode no se ve afectado. Sirve para dedicar el resto de la cuota semanal a un departamento; `[]` vuelve al reparto normal. Desde la oficina de agentes (sección «Salud del despachador») se elige con casillas y se guarda en `logs/enfoque` (pisa al fichero; «todos» lo anula). La variable `DESPACHADOR_ENFOQUE` (`innovacion,investigacion`, o vacía para quitarlo) pisa al fichero.
 - `aceptar_talla_auto` (`false`): antes de buscar trabajo, el despachador estima la talla de los tickets pendientes sin ninguna etiqueta `talla-*` (heurística sin coste: longitud, puntos de lista y palabras clave; `scripts/estimar_talla.py`), les pone `talla-propuesta-x` y comenta el motivo. Confírmala cambiándola a `talla-x`. Con `true`, XS y S se aceptan solas (salvo tickets sin descripción). XL solo se propone, con la recomendación de partirlo. `--estimar` hace únicamente este paso.
 - `./scripts/despachador-control.sh pausar 3` / `reanudar`: pausa manual (admite decimales). `estado` muestra consumo, reserva, franja, pausas y sesión.
+
+Los tickets con la etiqueta `manual` (trabajo de una persona) o `aplazado` (en pausa) no se despachan nunca, aunque tengan talla y estén en «Tareas por hacer».
 
 La pausa manual y la detección de sesión son locales: el despachador en la nube solo aplica franjas y reserva.
 
@@ -85,12 +88,16 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 
 ## Informe de consumo y alertas
 
-`./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con proyección, topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
+`./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con un aviso del gasto acumulado respecto a la cuota semanal (gastado, presupuesto semanal en $eq y porcentaje), topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
 
 - `--json`, `--semana-pasada`, `--logs DIR`, `--html [RUTA]` (por defecto `logs/informe-semanal.html`: un solo fichero con CSS y SVG inline, sin JS ni URLs externas) y `--alertas`.
 - El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
 - `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `ARQ-30`, donde comentar las alertas; sin ella solo log).
 - Solo vale en local: la ejecución en Actions no conserva `logs/`.
+
+El informe muestra también los intentos por ticket de la ventana (ARQ-259; en texto, HTML y `--json`, clave `intentos`), sin contar correcciones, refinado, validación ni retrospectiva.
+
+**Revisión del tope de talla M (ARQ-259, datos locales a 24-12-2026)**: de 37 ejecuciones M con éxito, la mediana costó 1,06 $eq y la más cara 1,65 $eq; solo una fallida llegó al tope de 1,8 $eq. Ninguna de las 3 marcadas como límite de uso llegó a 1,8 $eq (máximo 0,94 $eq). No hay indicios de que el tope corte trabajo útil de forma habitual, así que no se cambia.
 
 ## Modelo, esfuerzo y contexto por talla (ARQ-27)
 
@@ -116,6 +123,21 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 - **Tarifas**: `config/tarifas.json` versionado (Claude Pro 18 EUR/mes + IVA 21 %, capacidad 120 $eq/semana; Codex Plus 23 EUR/mes, precios USD por millón de tokens y `usd_eur`; opencode con `eur_hora_maquina` 0, se apuntan minutos). Cada evento congela la versión que usó; al cambiar precios, súbase `version`.
 - **Importación**: `python3 scripts/importar_consumo.py [consumo.jsonl] [logs/gasto]` crea un evento `importado` por línea (id derivado de clave+inicio+fase, reimportar no duplica). Imprime `suma_micro` de consumo.jsonl y la del libro, que coinciden al micro.
 - **`logs/consumo.jsonl` no cambia**: se sigue escribiendo igual (calibración y frenos).
+
+## Freno por gasto perdido y topes calibrados (ARQ-254)
+
+En `config/despachador.json`:
+
+```json
+"freno_gasto_perdido": {"activo": false, "umbral_pct": 30, "min_tickets": 5, "dias": 7},
+"topes_fases": {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5}
+```
+
+**Freno** (apagado por defecto). Si un motor pierde más del `umbral_pct` de su gasto en los últimos `dias`, con `min_tickets` tickets cerrados y con coste conocido, baja su prioridad: cuando es el motor de la pasada (Claude o Codex), antes se intenta un ticket `motor-opencode`; si no hay ninguno, sigue el motor de siempre. No veta, y el desvío puede adelantar un ticket local a otros de más prioridad (salvo que opencode también esté frenado). Si el frenado es opencode, en las pasadas de Claude o Codex los tickets `motor-opencode` aptos van al final de la cola (salvo prioridad Highest). Cuando opencode es el motor de la pasada o la única alternativa (sin presupuesto o con límite de uso) no hay otro motor: solo se avisa y sigue trabajando.
+
+**Guardarraíl.** Desde que el freno empieza a actuar, compara el éxito a la primera y la tasa de rollback (como máximo los últimos 7 días) con los 7 días anteriores; cada métrica necesita 5 tickets en ambas ventanas. La vigilancia (y el no repetir avisos) dura al menos 7 días aunque el porcentaje baje antes del umbral. Si empeora una, el freno se desactiva solo y queda anotado en `logs/freno-gasto.json`, el log y el ticket. Para rearmarlo: `activo: false` durante una pasada (o borra ese fichero). El rollback se anota en `logs/consumo.jsonl` desde esta versión, con el resultado de la prueba de humo, así que las primeras semanas puede faltar muestra.
+
+**Topes.** La validación de aceptación y la retrospectiva de Claude usan la media de sus 10 últimos costes reales por `margen`, sin pasar del `*_max`. Con menos de 3 muestras valen 0,40 y 0,30 $eq. El margen evita que el tope se encoja al cortar ejecuciones. El validador de Codex conserva su tope.
 
 ## Cuadre semanal contra la cuota real (ARQ-249, fase 3)
 
@@ -168,3 +190,26 @@ python3 scripts/costes_sesion.py --recuperar                # tickets cerrados c
 - Se excluyen las sesiones `claude -p` y las ventanas de ejecución del despachador, que ya tienen su coste exacto.
 - El presupuesto solo se fija si el ticket tiene etiqueta de talla.
 - Solo se leen fechas, modelos y contadores, nunca el contenido de los mensajes.
+### Enrutado por coste por PR (ARQ-253)
+
+Apagado por defecto. Se activa en `config/despachador.json`:
+
+```json
+"enrutado_coste": {"activo": true, "min_muestras": 5}
+```
+
+Con él activo, antes del preflight el despachador compara, para la talla del ticket, los motores que permite la pasada (una pasada `claude` puede ir con `codex` u `opencode`; una `codex`, con `opencode`; una `opencode` no cambia):
+
+- **EUR por PR fusionado**: todas las llamadas cerradas del [libro de gasto](#libro-de-gasto-por-motor-arq-247-fase-1) de ese motor y talla (incluido lo perdido), entre los PR fusionados. Todo el coste de un PR, incluida su revisión en CI, se carga al motor que lo entregó; una revisión sin entregador conocido no cuenta. Con algún importe desconocido o sin PR, no hay dato.
+- **Éxito a la primera**: de `logs/consumo.jsonl`, por motor y talla.
+- Un motor solo compite con al menos `min_muestras` PR fusionados y `min_muestras` tickets con éxito a la primera anotado. Gana el más barato cuyo éxito no esté más de 10 puntos por debajo del mejor. Si el motor actual no tiene muestras, no se cambia nada.
+- Se respetan el contrato de cada motor (tallas y prioridades excluidas), las condiciones de `motor-opencode`, el preflight de presupuesto y un motor ya fijado en el ticket. Cada cambio queda en el log con sus cifras.
+
+**Guardarraíl**: compara los últimos 7 días (desde la activación) con los 7 anteriores a ese corte (la primera semana, la semana anterior a la activación), con todos los motores juntos. Si baja el éxito a la primera o sube la tasa de rollback, con al menos `min_muestras` datos en cada ventana, el enrutado se desactiva, se anota en el log y se comenta en `ticket_tracker` (si el comentario falla, se reintenta). El estado está en `logs/enrutado_coste.json`; la configuración no se reescribe. Para reactivarlo, revisa la causa y borra ese fichero. Si está corrupto, no se enruta.
+
+Limitaciones conocidas:
+
+- Un límite de uso del motor desviado pausa la pasada igual que uno del motor original, y el aviso de `anotar_limite` no indica qué motor lo alcanzó; míralo en el log del cambio de motor.
+- Apagar y volver a encender `activo` conserva la fecha `activado` anterior. Para empezar con una base nueva, borra `logs/enrutado_coste.json`.
+
+El rollback se anota como `rollback` en `consumo.jsonl` tras la prueba de humo de producción (sin dato si es inconclusa o no la hay).
