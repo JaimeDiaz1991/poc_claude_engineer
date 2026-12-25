@@ -162,6 +162,50 @@ class TestEsperarFusionRevisionExterna(unittest.TestCase):
         self.assertEqual(self.reruns(ej), [])
 
 
+class TestEsperarFusionConflicto(unittest.TestCase):
+    """ARQ-145: un PR en conflicto con main no se espera hasta el tiempo máximo."""
+
+    @staticmethod
+    def pr(estado="OPEN", **extra):
+        return {**vista(estado, decision="", reviews=[]), **extra}
+
+    def esperar(self, vistas, checks=None):
+        ej = EjecutorRevision(vistas, respuestas_checks=[checks or tanda(tests="pending")])
+        reloj = td.Reloj()
+        try:
+            return d.esperar_fusion(URL_PR, Path("/x"), ejecutar=ej, dormir=reloj.dormir, reloj=reloj,
+                                    requeridos=TRES), reloj, ej
+        except d.ErrorFusion as e:
+            return e, reloj, ej
+
+    def assert_conflicto_al_segundo_sondeo(self, resultado, reloj, ej):
+        self.assertIsInstance(resultado, d.ErrorFusion)
+        self.assertIn("PR en conflicto con main", str(resultado))
+        self.assertIn(URL_PR, str(resultado))
+        self.assertEqual(len(ej.comandos("gh", "pr", "view")), 2)
+        self.assertEqual(reloj(), d.INTERVALO_SONDEO)
+
+    def test_conflicting_dos_sondeos_no_espera_al_timeout(self):
+        self.assert_conflicto_al_segundo_sondeo(*self.esperar([self.pr(mergeable="CONFLICTING")] * 2))
+
+    def test_dirty_dos_sondeos(self):
+        self.assert_conflicto_al_segundo_sondeo(*self.esperar([self.pr(mergeStateStatus="DIRTY")] * 2))
+
+    def test_sin_el_check_requerido_el_motivo_es_el_conflicto(self):
+        self.assert_conflicto_al_segundo_sondeo(
+            *self.esperar([self.pr(mergeable="CONFLICTING")] * 2, checks=td.checks_json()))
+
+    def test_un_conflicto_aislado_reinicia_la_cuenta(self):
+        vistas = [self.pr(mergeable="CONFLICTING"), self.pr(mergeable="UNKNOWN"),
+                  self.pr(mergeable="CONFLICTING"), self.pr(mergeable="MERGEABLE"), self.pr("MERGED")]
+        self.assertEqual(self.esperar(vistas)[0], td.SHA_MERGE)
+
+    def test_el_sondeo_pide_los_campos_de_conflicto(self):
+        campos = d.CAMPOS_PR.split(",")
+        self.assertIn("mergeable", campos)
+        self.assertIn("mergeStateStatus", campos)
+
+
 class TestRequeridosEnFusionarConPuerta(td.BasePublicar, unittest.TestCase):
     def requeridos_usados(self, reglas):
         visto = {}
