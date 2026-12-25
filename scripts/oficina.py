@@ -5,7 +5,8 @@
     python3 scripts/oficina.py --puerto 9000
 
 Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
-y `logs/pausa-hasta`. Sirve `oficina/` (lista cerrada) y `/estado.json`. En logs solo escribe ficheros
+y `logs/pausa-hasta`. Sirve `oficina/` (lista cerrada), `/estado.json` y `/ritmo-entregas.json`
+(ARQ-324, con caché en `logs/entregas-cache.json`). En logs solo escribe ficheros
 señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`).
 `POST /reiniciar` (solo desde esta máquina) relanza el propio proceso para cargar el código nuevo.
 `POST /nitro` con `{"activo": true|false}` (solo desde esta máquina) activa o desactiva el Modo Nitro
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -47,6 +49,7 @@ import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
+import ritmo_entregas  # noqa: E402
 import informe_consumo  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
@@ -357,7 +360,8 @@ def _entorno_jira() -> dict:
 PAGINA_JIRA, MAX_ABIERTOS = 100, 1000  # ARQ-269: ARQ superó 300 tickets abiertos
 
 
-def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS) -> list[dict]:
+def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS,
+                 campos: Optional[list[str]] = None) -> list[dict]:
     """ARQ-269: búsqueda paginada por la API REST (search/jql con nextPageToken).
     `jira issue list --paginate` ignora el desplazamiento cuando hay orden y repite la primera página:
     por eso la Oficina veía 300 «abiertos» que eran 100 repetidos."""
@@ -370,7 +374,7 @@ def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS) -> list[dict]:
     datos: list[dict] = []
     siguiente = None
     while len(datos) < limite:
-        cuerpo = {"jql": jql, "maxResults": PAGINA_JIRA, "fields": ["*all"]}
+        cuerpo = {"jql": jql, "maxResults": PAGINA_JIRA, "fields": campos or ["*all"]}
         if siguiente:
             cuerpo["nextPageToken"] = siguiente
         req = urllib.request.Request(
@@ -1016,6 +1020,81 @@ def calendario_mes(mes: str) -> dict:
     franjas = _franjas_config()  # ARQ-70: las franjas viven en config/despachador.json, no en config_proyecto
     return hitos.calendario(mes, versiones, eventos, registros, leer_cuota(), franjas,
                             hitos.leer_hitos_propios(RAIZ / "config" / "hitos.json"))
+
+
+ENTREGAS_TTL = 600  # segundos entre consultas a Jira
+ENTREGAS_MARGEN = 15  # minutos de solape en la consulta incremental
+MAX_ENTREGAS = 20_000
+ENTREGAS_REINTENTO = 60  # segundos sin volver a llamar a Jira tras un fallo
+_fallo_entregas: dict[Path, float] = {}
+_cerrojo_entregas = threading.Lock()
+
+
+class EntregasSinDatos(Exception):
+    """Jira no responde y no hay caché: devolver ceros sería mentir."""
+
+
+def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> tuple[list[dict], bool]:
+    """ARQ-324: (tickets en caché, desactualizado); EntregasSinDatos si falla Jira y no hay caché. La primera vez carga los finalizados; después solo
+    pide lo cambiado desde la última consulta buena, en cualquier estado (así salen los reabiertos)."""
+    ruta = ruta or motor_cola.LOGS / "entregas-cache.json"
+    ahora = time.time() if ahora is None else ahora
+    with _cerrojo_entregas:
+        try:
+            cache = json.loads(ruta.read_text())
+            tickets, visto = dict(cache["tickets"]), float(cache["visto"])
+            completa = cache["proyectos"] == list(PROYECTOS)
+        except (OSError, ValueError, KeyError, TypeError):
+            tickets, visto, completa = {}, 0.0, False
+        if completa and 0 <= ahora - visto < ENTREGAS_TTL:
+            return list(tickets.values()), False
+        fallo = _fallo_entregas.get(ruta)
+        if fallo is not None and ahora - fallo < ENTREGAS_REINTENTO:
+            if not completa:
+                raise EntregasSinDatos
+            return list(tickets.values()), True
+        jql = f"project in ({', '.join(PROYECTOS)})"
+        if completa:
+            jql += f' AND updated >= "-{int((ahora - visto) // 60) + ENTREGAS_MARGEN}m"'
+        else:
+            jql += " AND statusCategory = Done"
+        empieza = time.monotonic()
+        try:
+            datos = _buscar_jira(jql + " ORDER BY updated DESC", _entorno_jira(), MAX_ENTREGAS,
+                                 ritmo_entregas.CAMPOS_JIRA)
+        except (subprocess.SubprocessError, ValueError, OSError, RuntimeError) as e:  # RuntimeError: sin login
+            _fallo_entregas[ruta] = ahora + time.monotonic() - empieza  # desde el fallo: Jira tarda 60 s en rendirse
+            if not completa:
+                raise EntregasSinDatos from e
+            return list(tickets.values()), True
+        if not completa:
+            tickets = {}
+        for t in map(ritmo_entregas.ticket_de_jira, datos):
+            tickets[t["clave"]] = t
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        _escribir_atomico(ruta, json.dumps({"visto": ahora, "proyectos": list(PROYECTOS),
+                                            "tickets": tickets}).encode())
+        return list(tickets.values()), False
+
+
+def entregas(consulta: str, hoy: Optional[dt.date] = None) -> dict:
+    """ARQ-324: datos de /ritmo-entregas.json. ValueError si la consulta no es válida."""
+    q = dict(urllib.parse.parse_qsl(consulta))
+    hasta = dt.date.fromisoformat(q["hasta"]) if "hasta" in q else (
+        hoy or dt.datetime.now(ritmo_entregas.ZONA).date())
+    desde = dt.date.fromisoformat(q["desde"]) if "desde" in q else hasta - dt.timedelta(days=29)
+    agrupacion = q.get("agrupacion", "dia")
+    ritmo_entregas.validar_intervalo(desde, hasta, agrupacion)
+    tickets, viejo = tickets_entregas()
+    registros, integro = leer_consumo_seguro(CONSUMO)
+    try:
+        eventos = parsear_log(LOG.read_text(errors="replace"))
+    except OSError:
+        eventos = []
+    datos = ritmo_entregas.agregar(
+        tickets, registros, eventos, hitos.leer_hitos_propios(RAIZ / "config" / "hitos.json"),
+        desde, hasta, agrupacion, list(PROYECTOS), config_proyecto.cargar().sitio)
+    return {**datos, "desactualizado": viejo, "consumo_integro": integro}
 
 
 HOSTS_LOCALES = {"127.0.0.1", "localhost"}
@@ -1958,6 +2037,16 @@ class Manejador(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
             cuerpo, tipo = json.dumps(calendario_mes(mes)).encode(), "application/json"
+        elif ruta == "/ritmo-entregas.json":
+            try:
+                datos = entregas(urllib.parse.urlsplit(self.path).query)
+            except (ValueError, OverflowError):  # fuera del calendario: 0001-01-01, 9999-12-31
+                self.send_error(400)
+                return
+            except EntregasSinDatos:
+                self.send_error(503)
+                return
+            cuerpo, tipo = json.dumps(datos).encode(), "application/json"
         elif ruta == "/factoria":
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
         elif ruta in ESTATICOS:
