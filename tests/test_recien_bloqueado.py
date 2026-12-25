@@ -95,3 +95,16 @@ def test_via_opencode_prueba_el_siguiente(monkeypatch):
     assert d.intentar_con_opencode(mock.Mock(), [], AHORA, salida) == 0
     assert pedidos == [set(), {"ARQ-1"}, {"ARQ-1", "ARQ-2"}]
     assert salida == {}
+
+
+def test_procesar_ticket_saltado_deja_probar_el_siguiente(monkeypatch):
+    def reclamar(t):
+        t["no_disponible"] = True
+        return False
+
+    for nombre in ("ruta_resultado", "aplicar_enrutado_coste", "preflight_ticket_motor", "_marca"):
+        monkeypatch.setattr(d, nombre, mock.Mock())
+    monkeypatch.setattr(d, "cortar_reintentos", lambda t: False)
+    monkeypatch.setattr(d, "reclamar_seguro", reclamar)
+    assert d.procesar_ticket(_t("ARQ-1"), mock.Mock(), []) == (0, True)
+    d._marca.assert_not_called()

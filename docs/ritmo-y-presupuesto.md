@@ -1,6 +1,6 @@
 # Ritmo, presupuesto y consumo
 
-Con **Nitro** activo se ignoran los presupuestos de ritmo y ambos límites de `tope_diario` (total y por proyecto). Los tickets iniciados siguen contando al apagarlo. En `config/despachador.json`, `nitro_horas` admite horas positivas (también fracciones) desde la última modificación de la señal. Si falta, dura 2 h. El repositorio usa `null` y la Oficina muestra «sin caducidad». El botón de apagado borra `logs/nitro`. Se mantienen el tope por ticket, las pausas manual y por límite real de uso, las franjas, los bloqueos, la puerta de riesgo y el CI.
+Con **Nitro** activo se ignoran los presupuestos de ritmo y ambos límites de `tope_diario` (total y por proyecto). Los tickets iniciados siguen contando al apagarlo. En `config/despachador.json`, `nitro_horas` admite horas positivas (también fracciones) desde la última modificación de la señal. Si falta, dura 2 h. El repositorio usa `null` y la Oficina muestra «sin caducidad». El botón de apagado borra `logs/nitro`. Se mantienen el tope por ticket, las pausas manual y por límite real de uso, las franjas, los bloqueos, la puerta de riesgo y el CI. Con opencode o Codex se mantiene además el corte por 3 fallos seguidos (ARQ-294).
 
 ### Ritmo y presupuesto (tallas)
 
