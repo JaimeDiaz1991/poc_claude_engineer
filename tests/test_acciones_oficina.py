@@ -130,6 +130,12 @@ def test_sin_confirmar_no_fusiona(libro, dialogo):
     assert estado == 409 and "Sin confirmar" in res["error"] and not mac.de("gh", "pr", "merge")
 
 
+def test_un_pr_que_no_esta_entre_los_abiertos_no_se_consulta(libro):
+    mac = Mac(_pr(numero=13))
+    estado, res = _fusionar(mac, libro, numero=12)
+    assert estado == 409 and "ya no está abierto" in res["error"] and not mac.de("gh", "pr", "view")
+
+
 def test_sin_osascript_no_fusiona(libro):
     mac = Mac(dialogo=FileNotFoundError("osascript"))
     assert _fusionar(mac, libro)[0] == 503 and not mac.de("gh", "pr", "merge")

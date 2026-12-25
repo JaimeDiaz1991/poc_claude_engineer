@@ -185,6 +185,18 @@ def confirmar(titulo: str, mensaje: str, ejecutar: Callable) -> bool:
     return codigo == 0 and salida.strip() == BOTON
 
 
+def _localizar(proyecto, clave: str, numero: int, ejecutar: Callable) -> tuple[str, int]:
+    """Clave y número tomados de GitHub: lo que manda el navegador solo se compara, nunca llega a una orden."""
+    for x in _gh(ejecutar, proyecto.repo, "pr", "list", "--state", "open", "--limit", "200",
+                 "--json", "number,headRefName"):
+        if x["number"] == numero:
+            m = re.match(r"([A-Z][A-Z0-9]{1,19}-[0-9]{1,9})-", str(x["headRefName"]))
+            if not m or m.group(1) != clave:
+                raise Rechazo(f"El PR no es de una rama de {clave}")
+            return m.group(1), x["number"]
+    raise Rechazo("El PR ya no está abierto")
+
+
 def _exigir_listo(visto: dict, commit: str) -> None:
     if visto["commit"] != commit:
         raise Rechazo("El PR tiene un commit nuevo desde que lo viste: revísalo y vuelve a intentarlo")
@@ -193,8 +205,10 @@ def _exigir_listo(visto: dict, commit: str) -> None:
 
 
 def _fusionar(proyecto, clave: str, numero: int, commit: str, ejecutar: Callable) -> None:
+    clave, numero = _localizar(proyecto, clave, numero, ejecutar)
     pr = consultar(proyecto, clave, numero, ejecutar)
     _exigir_listo(pr, commit)
+    commit = pr["commit"]
     mensaje = (f"Proyecto {proyecto.clave}: ¿aprobar y fusionar el PR {numero} en main?\n\nTicket: {clave}\n"
                f"Título: {pr['titulo']}\nRiesgo: {_limpio(pr['riesgo'], 20) or 'sin dato'}\nCommit: {commit[:7]}\n\n"
                "Si no has pulsado tú el botón de la Oficina, cancela.")

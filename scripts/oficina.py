@@ -1760,7 +1760,7 @@ class Manejador(BaseHTTPRequestHandler):
             if not isinstance(d, dict) or set(d) != {"clave", "numero", "commit"}:
                 raise ValueError
             clave, numero, commit = d["clave"], d["numero"], d["commit"]
-            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]+-[0-9]+", clave)
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
                     and clave.rsplit("-", 1)[0] in motor_cola.TODOS_LOS_PROYECTOS
                     and type(numero) is int and numero > 0
                     and isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
