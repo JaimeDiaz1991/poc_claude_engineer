@@ -213,15 +213,20 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                     if intentos + 1 >= MAX_INTENTOS:
                         _avisar_agotado(d, estado, pr, dificil)
                     raise
+                finally:  # el programador deja el estado en «corrigiendo»
+                    d.anotar_estado(t, "bloqueado", "espera revisión humana", motivo=f"PR abierto: {pr['url']}")
             else:
                 poner_al_dia(d, t, ruta, pr)
                 if pr["rojos"] and pr["mergeable"] == "MERGEABLE":
                     estado.setdefault(pr["url"], {})["repetidos"] = sorted(
                         set(datos.get("repetidos", [])) | set(pr["rojos"]))
+            estado.get(pr["url"], {}).pop("fallos", None)
         except d.ErrorLimiteUso:
             raise
         except Exception as e:  # ya se tocó algo: no se sigue con otro PR en esta pasada
             d.log(f"{clave}: no pude poner al día {pr['url']}: {e}")
+            datos = estado.setdefault(pr["url"], {})
+            datos["fallos"] = datos.get("fallos", 0) + 1
         return True
     finally:
         _cerrar_worktree(d, proyecto, ruta)
@@ -238,7 +243,8 @@ def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optio
             except Exception as e:
                 d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
                 continue
-            for pr in lista:
+            # los que ya fallaron van detrás: uno que siempre falla no tapa a los demás
+            for pr in sorted(lista, key=lambda x: estado.get(x["url"], {}).get("fallos", 0)):
                 try:
                     if _atender(d, proyecto, pr, estado, detalle, corregir, puede_modelo):
                         break

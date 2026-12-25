@@ -5564,13 +5564,17 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
     def detalle(clave: str) -> dict:
         etiquetas = api("GET", f"/rest/api/2/issue/{clave}", params={"fields": "labels"})["fields"]["labels"]
         t = _detalle_ticket({"clave": clave, "etiquetas": etiquetas}, leer_consumo(CONSUMO))
-        t["plantilla_hallazgos"] = plantilla_de_hallazgos(proyecto_de(clave))
+        proyecto = proyecto_de(clave)
+        texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
+        t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
         return t
 
     def puede_modelo(t: dict) -> str:
         registros = leer_consumo(CONSUMO)
         if en_pausa:
             return "en pausa por límite de uso"
+        if motor_de(os.environ) == "opencode" and not elegibles_para_motor([t], "opencode"):
+            return "el ticket no es apto para opencode"
         cabe_ya, motivo = cabe(t["talla"], registros, ahora, presupuesto, nitro=nitro_activo(),
                                sin_cuota_claude=sin_limites_claude(os.environ))
         return freno_motor(registros) or ("" if cabe_ya else motivo)

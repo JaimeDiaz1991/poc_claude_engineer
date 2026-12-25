@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import atender_pr  # noqa: E402
 import despachador as d  # noqa: E402
 
+ATENDER_REAL = d.atender_prs_abiertos  # conftest la anula en cada test
+
 
 def git(ruta, *args):
     return subprocess.run(["git", *args], cwd=ruta, check=True, capture_output=True, text=True).stdout.strip()
@@ -47,6 +49,8 @@ class Mundo:
         monkeypatch.setattr(d, "sh", sh)
         monkeypatch.setattr(d, "sh_resultado", self.ejecutar)
         monkeypatch.setattr(d, "log", self.logs.append)
+        self.estados = []
+        monkeypatch.setattr(d, "anotar_estado", lambda t, fase, detalle, *a, **kw: self.estados.append(fase))
         monkeypatch.setattr(d, "comentar", lambda k, t: self.comentarios.append((k, t)))
         monkeypatch.setattr(d, "LOGS", tmp_path / "logs")
         monkeypatch.setattr(d, "preparar_raiz_worktrees", lambda _p: self.raiz)
@@ -199,3 +203,110 @@ def test_con_automerge_sin_confirmar_no_sube(m, monkeypatch):
     monkeypatch.setattr(d, "desactivar_automerge", lambda *a: None)
     m.atender()
     assert m.punta(1) == antes
+
+
+def test_pr_que_siempre_falla_no_tapa_a_los_demas(m):
+    m.pr(1, {"app.txt": "rama\n"})
+    m.pr(2, {"VERSION": "1.0.1\n"})
+    antes = m.punta(2)
+    m.avanzar_main({"app.txt": "main\n", "VERSION": "1.1.0\n"})
+    m.atender(resolver=False)
+    assert m.punta(2) == antes and m.estados[-1] == "bloqueado"
+    m.atender(resolver=False)
+    assert m.punta(2) != antes
+
+
+@pytest.mark.parametrize("error", ["tope", "limite"])
+def test_tope_agota_y_limite_de_uso_no_gasta_intento(m, error):
+    m.pr(1, {"app.txt": "rama\n"})
+    m.avanzar_main({"app.txt": "main\n"})
+    lanzados = []
+
+    def corregir(*_a):
+        lanzados.append(1)
+        if error == "tope":
+            raise d.ErrorTope("sin tope")
+        raise d.ErrorLimiteUso("límite", d.dt.datetime(2026, 12, 25, 12))
+
+    for _ in range(2):
+        try:
+            atender_pr.atender_prs(d, detalle=lambda k: {"clave": k, "tipo": "Tarea"},
+                                   puede_modelo=lambda t: "", corregir=corregir)
+        except d.ErrorLimiteUso:
+            pass
+    assert len(lanzados) == (1 if error == "tope" else 2)
+    assert len(m.comentarios) == (1 if error == "tope" else 0)
+
+
+def enganche(monkeypatch, tmp_path, motor, etiquetas=(), en_pausa=False, cabe=(True, "ok")):
+    """Ejecuta atender_prs_abiertos real y devuelve (ticket, motivo para no lanzar)."""
+    visto = {}
+    monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
+    monkeypatch.setattr(d, "PAUSA", tmp_path / "pausa")
+    monkeypatch.setattr(d, "CONSUMO", tmp_path / "consumo.jsonl")
+    monkeypatch.setattr(d, "api", lambda *a, **kw: {"fields": {"labels": list(etiquetas)}})
+    monkeypatch.setattr(d, "_detalle_ticket", lambda e, r: {**e, "talla": d.TALLAS["talla-s"],
+                                                             "descripcion": "Ficheros: a.py"})
+    monkeypatch.setattr(d, "proyecto_de", lambda k: d.Proyecto("ARQ", tmp_path, ""))
+    monkeypatch.setattr(d, "cabe", lambda *a, **kw: cabe)
+    monkeypatch.setattr(d, "freno_motor", lambda r: "")
+
+    def falso(_d, *, detalle, puede_modelo):
+        t = detalle("ARQ-1")
+        visto.update(t=t, motivo=puede_modelo(t))
+
+    monkeypatch.setattr(atender_pr, "atender_prs", falso)
+    ATENDER_REAL(d.Presupuesto(), d.dt.datetime(2026, 12, 25, 10), en_pausa)
+    return visto["t"], visto["motivo"]
+
+
+@pytest.mark.parametrize("motor", ["claude", "codex"])
+def test_enganche_respeta_pausa_y_presupuesto(monkeypatch, tmp_path, motor):
+    t, motivo = enganche(monkeypatch, tmp_path, motor)
+    assert motivo == "" and "{resultado}" in t["plantilla_hallazgos"]
+    assert "pausa" in enganche(monkeypatch, tmp_path, motor, en_pausa=True)[1]
+    assert enganche(monkeypatch, tmp_path, motor, cabe=(False, "sin presupuesto"))[1] == "sin presupuesto"
+
+
+def test_enganche_opencode_solo_tickets_aptos(monkeypatch, tmp_path):
+    assert "opencode" in enganche(monkeypatch, tmp_path, "opencode")[1]
+
+
+def test_enganche_anota_el_limite_de_uso(monkeypatch, tmp_path):
+    anotados = []
+    monkeypatch.setattr(d, "PAUSA", tmp_path / "pausa")
+    monkeypatch.setattr(d, "log", lambda _m: None)
+    monkeypatch.setattr(d, "anotar_limite", lambda e, k, a: anotados.append(k))
+
+    def falso(*_a, **_k):
+        raise d.ErrorLimiteUso("límite", d.dt.datetime(2026, 12, 25, 12))
+
+    monkeypatch.setattr(atender_pr, "atender_prs", falso)
+    ATENDER_REAL(d.Presupuesto(), d.dt.datetime(2026, 12, 25, 10), False)
+    assert (tmp_path / "pausa").read_text() == "2026-12-25T12:00" and anotados == ["PR abiertos"]
+
+
+def test_camino_real_hasta_el_programador(m, monkeypatch, tmp_path):
+    m.pr(1, {"app.txt": "rama\n"})
+    m.avanzar_main({"app.txt": "main\n"})
+    prompts = []
+
+    def lanzar(t, ruta, prompt, talla, tope, log, resultado, **kw):
+        prompts.append((prompt, tope))
+        escribir(ruta, {"app.txt": "los dos\n"}, "ARQ-1: resuelve")
+        resultado.write_text(json.dumps({"resultado": "ok", "resumen": "hecho"}))
+
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    monkeypatch.setattr(d, "_ejecutar_motor", lanzar)
+    monkeypatch.setattr(d, "verificar", lambda ruta: None)
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    monkeypatch.setattr(d, "ruta_resultado", lambda clave, sufijo="": tmp_path / "resultado.json")
+    monkeypatch.setattr(d, "CONSUMO", tmp_path / "consumo.jsonl")
+    monkeypatch.setattr(d, "cabe", lambda *a, **kw: (True, "ok"))
+    monkeypatch.setattr(d, "api", lambda *a, **kw: {"fields": {"labels": []}})
+    monkeypatch.setattr(d, "_detalle_ticket", lambda e, r: {
+        **e, "tipo": "Tarea", "resumen": "x", "descripcion": "d", "comentarios": "-", "talla": d.TALLAS["talla-s"]})
+    ATENDER_REAL(d.Presupuesto(), d.dt.datetime(2026, 12, 25, 10), False)
+    assert len(prompts) == 1 and "app.txt" in prompts[0][0] and prompts[0][1] > 0, m.logs
+    assert m.ver(1, "app.txt") == "los dos", m.logs
