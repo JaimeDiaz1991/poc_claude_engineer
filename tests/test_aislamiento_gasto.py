@@ -26,8 +26,10 @@ def test_la_bateria_no_cambia_la_carpeta_de_despachador_logs(tmp_path):
         assert _foto(tmp_path) == antes, r.stderr[-2000:]
 
 
-def test_en_pruebas_no_se_escribe_fuera_de_la_carpeta_temporal():
-    fuera = RAIZ / "no-debe-existir-arq292"
+def test_en_pruebas_no_se_escribe_fuera_de_la_carpeta_temporal(tmp_path, monkeypatch):
+    # El actualizador del runtime prueba cada versión desde la carpeta temporal: el repo puede estar dentro.
+    monkeypatch.setattr(gasto.tempfile, "gettempdir", lambda: str(tmp_path / "temporal"))
+    fuera = tmp_path / "fuera"
     assert gasto.apuntar({"ticket": "XXX-1"}, raiz=fuera) is None
     assert not fuera.exists()
 
