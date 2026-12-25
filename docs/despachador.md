@@ -179,6 +179,11 @@ Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecucio
 no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
 solo incluye el gasto.
 
+## Revisión semanal de arquitectura (ARQ-128)
+
+Después del sprint, `scripts/resumen-semanal.sh` ejecuta `scripts/revision_semanal.py` (sin LLM, coste 0) sobre la semana de cuota recién cerrada y escribe `logs/revision-semanal.md`: bloqueos por causa, tickets con reintentos y coste perdido, ejecuciones M/L más caras, e2e sin ejecutar y comparación con la semana anterior. Si existe el `notas/sprints/AAAA-Wss.md` de esa semana, añade la misma sección tras su marcador de diagnóstico (el comentario de ARQ-66 no la incluye).
+La causa sale de `causa_fallo` de `logs/consumo.jsonl` y, si falta, del texto de las líneas `BLOQUEADO` de `logs/despachador.log`; en la salida solo van claves, causas fijas y cifras. Un fallo solo deja un aviso y no cambia el código de salida del job.
+
 ## Definición de «listo» y spec (ARQ-93)
 
 Un ticket con talla solo se construye si su descripción tiene criterios de aceptación (un apartado «Criterios de aceptación» con contenido, «HECHO CUANDO» o líneas Dado / Cuando / Entonces) o si lleva la etiqueta `spec-ok`.
