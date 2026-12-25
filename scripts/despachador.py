@@ -612,13 +612,28 @@ MIN_TOPE_VUELTA_CODEX = 0.20  # su reserva en curso es 0,128 $: con menos se cor
 
 
 def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
-    """Tope de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil."""
+    """Tope de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil.
+    ARQ-314: si queda algo pero menos del mínimo de corrección, se reserva el mínimo."""
     desde = dt.datetime.fromisoformat(t.get("inicio_ticket") or t.get("inicio") or dt.datetime.min.isoformat())
     restante = talla.tope - gastado_en_ticket(registros, t["clave"], desde)
     if restante <= MIN_TOPE_VUELTA:
         raise ErrorTope(f"Tope de la talla {talla.nombre} agotado antes de corregir "
                         f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
+    minimo = minimo_correccion()
+    if restante < minimo:
+        log(f"{t['clave']}: quedan {restante:.2f} $eq del tope {talla.nombre}, menos que el mínimo para corregir: "
+            f"se reservan {minimo:.2f} $eq.")
+        return minimo
     return restante
+
+
+def minimo_correccion() -> float:
+    """ARQ-314: config topes_fases.correccion_min. Si la configuración falla, el valor por defecto."""
+    try:
+        return cargar_config().topes_fases["correccion_min"]
+    except Exception as err:
+        log(f"No pude leer el mínimo de corrección: {err}")
+        return config_despachador.TOPES_FASES_POR_DEFECTO["correccion_min"]
 
 
 def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
@@ -4018,6 +4033,11 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     if salida_json.get("subtype") == "error_max_turns":  # como el tope de gasto: se corta y se bloquea
         raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
                            f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
+    if fase == "correccion" and (returncode != 0 or normalizado.estado != "ok") and (
+            "error_max_budget_usd" in (salida_json.get("api_error"), salida_json.get("subtype"))
+            or salida_json.get("terminal_reason") == "budget_exhausted"):
+        raise ErrorTope(f"La corrección (vuelta {vuelta}, {origen}) se quedó sin presupuesto (error_max_budget_usd): "
+                        f"gastó {coste_contabilizado:.2f} $eq con un tope de {tope_real:.2f} $eq. Ver {log_agente}")
     if normalizado.estado != "ok":
         if es_red(normalizado.error, salida_json.get("api_error"), salida_json.get("result")):
             raise ErrorRed(f"Sin conexión con la API ({normalizado.error or 'error de red'}). Ver {log_agente}")
