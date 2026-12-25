@@ -155,3 +155,20 @@ def test_correccion_que_sube_el_riesgo_no_se_fusiona(gh, monkeypatch):
     monkeypatch.setattr(d, "avisador_preview", lambda *a: None)
     assert "en verde" in entregar(gh, d.ErrorRevisionHumana)
     assert len(fusiones) == 1 and gh["vueltas"] == 1
+
+
+@pytest.mark.parametrize("bucket,esperado", [("pass", "en verde (tests)"), ("fail", "en rojo: tests")])
+def test_vueltas_agotadas_espera_los_checks_y_dice_su_estado(gh, bucket, esperado):
+    gh["pide"], gh["tests"] = {"s0", "s1", "s2"}, bucket
+    aviso = entregar(gh, d.ErrorRevisionRechaza)
+    assert [o for o in gh["ordenes"] if o[1:3] == ("pr", "checks")]
+    assert f"Checks requeridos: {esperado}" in aviso[:600] and "Revisión: cambios pedidos" in aviso[:600]
+
+
+def test_vueltas_agotadas_con_checks_pendientes_espera_a_que_terminen(gh, monkeypatch):
+    def dormir(_):
+        gh["tests"] = "fail"
+
+    monkeypatch.setattr(d.time, "sleep", dormir)
+    gh["pide"], gh["tests"] = {"s0", "s1", "s2"}, "pending"
+    assert "en rojo: tests" in entregar(gh, d.ErrorRevisionRechaza)

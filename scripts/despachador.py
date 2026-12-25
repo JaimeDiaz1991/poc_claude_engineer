@@ -6395,6 +6395,37 @@ def esperar_antes_de_entregar(url_pr: str, ruta: Path, sha: str, base, avisar: O
     return f"✅ Checks requeridos en verde ({otros}); {revision}."
 
 
+def estado_checks_requeridos(url_pr: str, ruta: Path, sha: str, base, avisar: Optional[Callable] = None) -> str:
+    """ARQ-231: con las vueltas agotadas, espera a que terminen los checks requeridos (la revisión ya se
+    conoce) y devuelve la línea de estado para el aviso. No lanza: lo que no se sepa se dice."""
+    try:
+        requeridos = tuple(c for c in requeridos_antes_de_entregar(url_pr, ruta, base) if c != CHECK_REVISION)
+        esperar_cabeza(url_pr, ruta, sha)
+        inicio = time.monotonic()
+        while True:
+            checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json",
+                                              "name,bucket,state,link,workflow,startedAt", cwd=ruta), "checks")
+            por_nombre = [(c, "pendiente", []) for c in requeridos]
+            if isinstance(checks, list):
+                if avisar:
+                    avisar(checks)
+                por_nombre = [(c, *clasificar_checks(checks, (c,))) for c in requeridos]
+            pendientes = [c for c, resultado, _ in por_nombre if resultado == "pendiente"]
+            ausentes = [c for c, _, malos in por_nombre if any(m.get("bucket") == "ausente" for m in malos)]
+            transcurrido = time.monotonic() - inicio
+            if (not pendientes or transcurrido > TIEMPO_MAX_FUSION
+                    or (ausentes == pendientes and transcurrido > ESPERA_APARICION_CHECKS)):
+                break
+            time.sleep(INTERVALO_SONDEO)
+    except Exception as e:
+        return f"Checks requeridos: no pude comprobarlos ({str(e)[:200]})."
+    rojos = [f"{c} ({malos[0].get('link') or 'sin enlace'})" for c, resultado, malos in por_nombre
+             if resultado == "fallo"]
+    partes = ([f"en rojo: {', '.join(rojos)}"] if rojos else []) + (
+        [f"sin terminar: {', '.join(pendientes)}"] if pendientes else [])
+    return f"Checks requeridos: {'; '.join(partes) or f'en verde ({chr(44).join(requeridos)})'}."
+
+
 def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str,
                           humano: Optional["ErrorRevisionHumana"] = None) -> str:
     """Vueltas de corrección de _fusionar_con_revision. Con `humano` (o si una corrección sube el riesgo)
@@ -6458,12 +6489,18 @@ def _fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str, estado: 
             if vuelta == VUELTAS_REVISOR:
                 review_rest = None if e.url_review else localizar_review(url_pr, e.head, ruta)
                 enlace = e.url_review or (review_rest or {}).get("html_url") or "(sin enlace a la review)"
+                falta = ""
+                if estado["humano"]:  # ARQ-231: lo que falta va delante, bloquear() recorta el motivo
+                    checks = estado_checks_requeridos(url_pr, ruta, sha, extra["checks_requeridos"],
+                                                      extra.get("avisar_preview"))
+                    falta = ("El PR necesita a una persona para fusionarse.\n"
+                             f"{checks}\nRevisión: cambios pedidos, sin atender.\n"
+                             "⚠️ Falta: atender los cambios de la revisión"
+                             f"{'' if 'en verde' in checks else ' y dejar los checks en verde'}.\n")
                 raise ErrorRevisionRechaza(
                     f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas de corrección. "
-                    f"Revisión: {enlace} — PR: {url_pr}\n\n{acotar(e.cuerpo, 1000)}"
-                    + (f"\n\nAdemás, el PR necesita a una persona para fusionarse.\n{estado['humano']}\n"
-                       "⚠️ Falta: atender los cambios pedidos por la revisión y comprobar los checks."
-                       if estado["humano"] else "")) from e
+                    f"Revisión: {enlace} — PR: {url_pr}\n{falta}\n{acotar(e.cuerpo, 1000)}"
+                    + (f"\n\n{estado['humano']}" if estado["humano"] else "")) from e
             try:
                 hallazgos = hallazgos_de_pr(e, url_pr, ruta)
                 if vuelta == 0:  # solo el SHA original pasó por el revisor interno
