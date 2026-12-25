@@ -8,9 +8,13 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 - La versión de `wrangler` está fijada en `WRANGLER_VERSION` dentro de `publicar.yml`. Dependabot no la actualiza: es mantenimiento manual.
 - `concurrency: produccion` (en el job `publicar`, no en todo el workflow) evita dos despliegues a la vez. Al estar en el job, los pushes a `main` sin release (cuyo job `publicar` se salta) no ocupan el grupo ni cancelan un despliegue pendiente. Aun así, GitHub solo guarda **un** job pendiente por grupo: con tres despliegues seguidos, el del medio se cancela. El despachador lo verá como fallo y bloqueará el ticket; se relanza con `workflow_dispatch` y `forzar`.
 
+## La versión se asigna tras la fusión (ARQ-322)
+
+En los proyectos con `publicar.yml`, la rama del ticket **no toca `VERSION`**: dos PR abiertos no chocan por ella. Tras fusionar, el despachador abre un PR `version/CLAVE-N-<sha>` que solo cambia `VERSION` (parche para Bug, menor el resto), lo fusiona cuando pasan los checks y espera a `publicar.yml`; el ticket queda con esa versión. También lo hace la conciliación cuando una persona fusionó el PR. Detalle: `docs/adr/ADR-322-version-tras-la-fusion.md`.
+
 ## Una versión por merge (ARQ-256)
 
-Dos PRs en paralelo pueden subir `VERSION` al mismo número sin conflicto en git. El despachador lo impide así:
+Para los proyectos sin `publicar.yml` (su PR sigue subiendo `VERSION`), los PR abiertos con el sistema anterior y el propio PR de versión. El despachador impide repetir número así:
 
 - **Al calcular el número**: parte de la `VERSION` más alta entre `main` y los PR abiertos contra `main` (también los que esperan a una persona; los de forks no cuentan). Si no puede leer los PR, usa la de `main` y deja un aviso en el log.
 - **Antes de fusionar** (antes de activar el auto-merge y en cada sondeo de la espera): si la `VERSION` de `origin/main` es igual o mayor que la del PR, o el tag `vX.Y.Z` ya existe, desactiva el auto-merge, integra `main`, recalcula el número desde `origin/main` (saltando tags usados), hace push a la misma rama **sin `--force`** y vuelve a esperar a `tests` (máx. 3 recálculos). Si no puede, el PR queda abierto esperando a una persona.
