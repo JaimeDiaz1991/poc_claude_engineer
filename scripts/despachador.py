@@ -129,6 +129,7 @@ import gasto  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
 import senales  # noqa: E402
+import vigia  # noqa: E402
 import estado_ticket  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
@@ -303,6 +304,7 @@ TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
 ETIQUETAS_EN_ESPERA = ("manual", "aplazado")               # ARQ-223: nunca se despachan, sin «bloqueado»
+ETIQUETA_ATASCO = vigia.ETIQUETA_ATASCO                   # ARQ-132: en un ciclo de bloqueos; la gestiona el vigía
 ETIQUETA_SPEC_PROPUESTA = "spec-propuesta"               # ARQ-93: espera la aprobación humana
 ETIQUETA_SPEC_OK = "spec-ok"                             # ARQ-93: spec aprobada, se construye
 MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del comentario con la spec
@@ -1240,7 +1242,7 @@ def construir_jql(claves) -> str:
     return (
         f'project IN ({", ".join(claves)}) AND status = "To Do" '
         f'AND labels IN ({", ".join(TALLAS)}) '
-        f'AND labels NOT IN ({", ".join([ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA])}) '
+        f'AND labels NOT IN ({", ".join([ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA, ETIQUETA_ATASCO])}) '
         'AND issuetype != Epic '
         "ORDER BY priority DESC, created ASC"
     )
@@ -2628,6 +2630,158 @@ def enfoque_configurado() -> tuple:
     return cfg if delfichero is None else delfichero
 
 
+# --- Vigía de atascos (ARQ-132) ------------------------------------------------------------
+VIGIA_ESTADO = LOGS / "vigia.json"
+MARCA_VIGIA = "[vigia-atasco]"
+CICLOS_AVISO = 3                        # aviso en el Mac: atasco global más de 2 pasadas seguidas
+SIN_PENDIENTES = "No hay tickets pendientes."
+
+
+def leer_grafo() -> tuple[dict, dict]:
+    """Tickets sin terminar de todos los proyectos: (grafo, ids de enlace por (ticket, bloqueador))."""
+    params = {"jql": f"project IN ({', '.join(TODOS_LOS_PROYECTOS)}) AND statusCategory != Done",
+              "fields": "status,labels,issuetype,issuelinks", "maxResults": "100"}
+    issues: list[dict] = []
+    while True:
+        r = api("GET", "/rest/api/3/search/jql", params=params)
+        issues += r["issues"]
+        if not r.get("nextPageToken"):
+            break
+        params = {**params, "nextPageToken": r["nextPageToken"]}
+    return vigia.grafo_desde_issues(issues)
+
+
+def _diagnostico(grafo: dict) -> dict:
+    """Diagnóstico con el mismo motivo de atasco que usa el aviso (otros proyectos, solo como freno)."""
+    return {**vigia.diagnosticar(grafo, set(PROYECTOS)),
+            "atasco": vigia.plan_acciones(grafo, {}, set(PROYECTOS))["atasco"]}
+
+
+def mensaje_sin_candidatos() -> str:
+    """«No hay tickets pendientes» solo si de verdad no queda nada abierto."""
+    try:
+        grafo, _ = leer_grafo()
+        abiertos = vigia.abiertos(grafo, set(PROYECTOS))
+        if not abiertos:
+            return SIN_PENDIENTES
+        atasco = _diagnostico(grafo)["atasco"]
+    except Exception as e:
+        log(f"Vigía: no pude leer los tickets abiertos: {e}")
+        return "Nada que despachar (no pude comprobar si quedan tickets abiertos)"
+    if atasco is None:
+        detalle = "filtros del despachador"
+    else:
+        desglose = ", ".join(f"{k} {v}" for k, v in sorted(atasco["desglose"].items()))
+        detalle = f"{atasco['codigo']}: {desglose or 'ninguno en «Tareas por hacer»'}"
+    return f"Nada que despachar: {len(abiertos)} abiertos ({detalle})"
+
+
+def _linea_vigia(informe: dict, cabezas: list[dict]) -> str:
+    partes = []
+    if informe["ciclos"]:
+        n = len(informe["ciclos"])
+        partes.append(f"{n} ciclo{'s' if n > 1 else ''} "
+                      f"({'; '.join('↔'.join(c) for c in informe['ciclos'])})")
+    partes += [f"cabeza {c['clave']} ({c['motivo']}) retiene {c['retiene']}" for c in cabezas]
+    return "; ".join(partes)
+
+
+def _comentar_cabeza(cabeza: dict) -> None:
+    clave = cabeza["clave"]
+    previos = api("GET", f"/rest/api/3/issue/{clave}/comment",
+                  params={"maxResults": "100", "orderBy": "-created"})["comments"]
+    if any(MARCA_VIGIA in json.dumps(c.get("body"), ensure_ascii=False) for c in previos):
+        return
+    comentar(clave, f"{MARCA_VIGIA} Cuello de botella: este ticket no se va a despachar ({cabeza['motivo']}) "
+                    f"y retiene {cabeza['retiene']}: {', '.join(cabeza['retenidos'])}.")
+
+
+def _leer_estado_vigia() -> dict:
+    try:
+        estado = json.loads(VIGIA_ESTADO.read_text())
+        return estado if isinstance(estado, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def vigilar_atascos(config, escribir: bool = True) -> None:
+    """Una pasada del vigía: arreglos seguros, etiqueta, comentarios y aviso. Nunca tumba la pasada."""
+    def intentar(que: str, accion: Callable) -> bool:
+        try:
+            accion()
+            return True
+        except Exception as e:
+            log(f"Vigía: no pude {que}: {e}")
+            return False
+
+    try:
+        grafo, ids = leer_grafo()
+        plan = vigia.plan_acciones(grafo, ids, set(PROYECTOS))
+        if escribir:
+            for ticket, bloqueador, ident in plan["borrar"]:
+                if intentar(f"retirar el enlace {ticket}←{bloqueador}",
+                            lambda: api("DELETE", f"/rest/api/3/issueLink/{ident}")):
+                    log(f"Vigía: retirado el enlace {ticket}←{bloqueador}.")
+                    if bloqueador in grafo[ticket]["bloqueado_por"]:
+                        grafo[ticket]["bloqueado_por"].remove(bloqueador)
+            plan = vigia.plan_acciones(grafo, ids, set(PROYECTOS))
+        informe = _diagnostico(grafo)
+        linea = _linea_vigia(informe, plan["cabezas"])
+        if linea:
+            log(f"Vigía: {linea}")
+        if not escribir:
+            return
+        for operacion, claves in (("add", plan["poner"]), ("remove", plan["quitar"])):
+            for clave in claves:
+                intentar(f"cambiar la etiqueta de {clave}", lambda: api(
+                    "PUT", f"/rest/api/3/issue/{clave}",
+                    {"update": {"labels": [{operacion: ETIQUETA_ATASCO}]}}))
+        estado = _leer_estado_vigia()
+        previo = dict(estado)
+        comentadas = list(estado.get("comentadas") or [])
+        for cabeza in plan["cabezas"]:
+            if cabeza["clave"] not in comentadas and intentar(
+                    f"comentar {cabeza['clave']}", lambda: _comentar_cabeza(cabeza)):
+                comentadas.append(cabeza["clave"])
+        atasco = plan["atasco"]
+        if atasco is None or atasco["codigo"] in ("vacio", "solo_manuales"):  # no son aviso
+            ciclos, avisado = 0, False
+        else:
+            ciclos, avisado = int(estado.get("ciclos_atasco") or 0) + 1, bool(estado.get("avisado"))
+            if ciclos >= CICLOS_AVISO and not avisado:
+                import informe_consumo
+                informe_consumo.notificar("Despachador atascado",
+                                          f"Nada que despachar: {atasco['codigo']}", config.notificar)
+                avisado = True
+        estado = {"ciclos_atasco": ciclos, "avisado": avisado, "comentadas": comentadas}
+        if estado != previo and (previo or ciclos or comentadas):
+            VIGIA_ESTADO.parent.mkdir(parents=True, exist_ok=True)
+            VIGIA_ESTADO.write_text(json.dumps(estado))
+    except Exception as e:
+        log(f"Vigía: pasada fallida: {e}")
+
+
+def informe_atascos() -> int:
+    """`--atascos`: solo lectura."""
+    try:
+        grafo, _ = leer_grafo()
+    except Exception as e:
+        print(f"No pude leer los tickets de Jira: {e}")
+        return 1
+    informe = _diagnostico(grafo)
+    pares = lambda lista: ", ".join(f"{a}←{b}" for a, b in lista)
+    for titulo, texto in (
+            ("Ciclos", "; ".join("↔".join(c) for c in informe["ciclos"])),
+            ("Auto-enlaces", ", ".join(informe["autoenlaces"])),
+            ("Enlaces a Finalizada", pares(informe["bloqueos_finalizada"])),
+            ("Enlaces rotos", pares(informe["enlaces_rotos"])),
+            ("Cabezas", "; ".join(f"{c['clave']} ({c['motivo']}) retiene {c['retiene']}"
+                                  for c in informe["cabezas"])),
+            ("Motivo del atasco", informe["atasco"]["codigo"] if informe["atasco"] else "")):
+        print(f"{titulo}: {texto or 'ninguno'}")
+    return 0
+
+
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
@@ -2704,7 +2858,10 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         if candidatos:
             log(f"Hay {len(candidatos)} tickets, pero espero: {motivo}.")
         else:
-            log("No hay tickets pendientes.")
+            mensaje = mensaje_sin_candidatos()
+            log(mensaje)
+            if salida is not None:  # sin motivo, el latido dice «sin_tickets»
+                salida["motivo"] = "" if mensaje == SIN_PENDIENTES else mensaje
         return None
     return _detalle_ticket(elegido, registros)
 
@@ -2887,7 +3044,7 @@ def reclamar(t: dict) -> None:
     estado = campos["status"]["name"].casefold()
     if estado not in _ESTADOS_RECLAMABLES:
         raise TicketNoDisponible(f"{clave} está en «{estado}» y ya no se puede reclamar")
-    vetos = {ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA}.intersection(campos.get("labels") or [])
+    vetos = {ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA, ETIQUETA_ATASCO}.intersection(campos.get("labels") or [])
     if vetos:
         raise TicketNoDisponible(f"{clave} tiene la etiqueta «{', '.join(sorted(vetos))}»")
 
@@ -6314,7 +6471,7 @@ def motivo_de_pausa(config: config_despachador.Config, momento: dt.datetime, aho
 
 def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """Ejecuta main() y deja el latido; si hay excepción lo escribe como «error» y la relanza."""
-    if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular")):
+    if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular", "--atascos")):
         return main(reloj)
     import traceback
     inicio = dt.datetime.now()
@@ -6373,6 +6530,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
             return 1
         print(informe_estado(config, momento, ahora))
         return 0
+    if "--atascos" in sys.argv:
+        cargar_token()
+        return informe_atascos()
     if "--estimar" in sys.argv:  # solo proponer tallas (lo usa el workflow de la nube)
         try:
             config = cargar_config()
@@ -6441,6 +6601,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         conciliar_revisiones()
         liberar_fallos_validacion()
         revisar_senales()
+    vigilar_atascos(config, escribir="--simular" not in sys.argv)
+    if "--simular" not in sys.argv:
         publicar_lecciones(ahora)
     parado = freno_motor(registros)
     if parado:
