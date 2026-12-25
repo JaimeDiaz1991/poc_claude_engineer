@@ -33,7 +33,7 @@ Se usa `jira` (jira-cli), ya configurado con `CLAVE` como proyecto por defecto.
 ## Modo autónomo (despachador)
 
 Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
-ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin las etiquetas `bloqueado`, `manual` ni `aplazado` (estas dos marcan trabajo de una persona o en pausa y la oficina no las cuenta como aviso),
+ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin las etiquetas `bloqueado`, `manual` ni `aplazado` (estas dos marcan trabajo de una persona o en pausa y la oficina no las cuenta como aviso) ni `atasco` (la pone y quita el vigía a los tickets en un ciclo de bloqueos),
 sin enlaces «is blocked by» a tickets sin terminar y que no sea una épica aunque tenga etiqueta de talla, de cualquiera
 de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
@@ -43,6 +43,7 @@ versión publicada en Jira como fixVersion → «Finalizada». En los repos sin 
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
 Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
 
+- **Atascos**: `python3 scripts/despachador.py --atascos` muestra el diagnóstico del vigía sin escribir nada. Antes de enlazar tickets, `vigia.validar_enlace` detecta si se cerraría un ciclo; las dependencias escritas solo en el texto se proponen con `vigia.proponer_enlaces`, sin crear enlaces (ver `docs/despachador.md`).
 - **Alternancia**: dentro de la misma prioridad el despachador alterna de proyecto (si el último despachado fue de un proyecto, prefiere el primer candidato de otro); la prioridad manda, y con un solo proyecto o sin registros el orden es el de siempre. Se aplica también en `solo_opencode`. Se registra en el log.
 - **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver `docs/publicacion.md`. No interpolar `${{ }}` dentro de `run:` (usar `env`).
 

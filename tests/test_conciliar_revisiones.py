@@ -209,3 +209,27 @@ def test_el_destino_es_el_ultimo_commit_con_la_version_en_git_real(tmp_path):
     with mock.patch.object(d, "log"):
         d._release_si_falta("1.2.0", fusion, tmp_path, ejecutar)
     assert creadas[0][creadas[0].index("--target") + 1] == esperado
+
+
+def test_spec_ya_aprobada_si_se_concilia():
+    m = Mundo([pr()], {"s1": "1.2.0"}, tags=["v1.2.0"])
+    m.issues[0]["fields"]["labels"] = [d.ETIQUETA_SPEC_PROPUESTA, d.ETIQUETA_SPEC_OK]
+    assert m.conciliar() == ["BOLO-1"]
+
+
+def _bloqueado(m, devuelto):
+    m.issues[0]["fields"].update(status={"name": "Tareas por hacer"}, labels=[d.ETIQUETA_BLOQUEO])
+    m.issues[0]["changelog"] = {"histories": [
+        {"created": devuelto, "items": [{"field": "status", "toString": "Tareas por hacer"}]}]}
+
+
+@pytest.mark.parametrize("estado,devuelto,cierra", [
+    ("MERGED", "2026-12-19T10:00:00.000+0000", True),    # fusionado después de volver a la cola
+    ("MERGED", "2026-12-21T10:00:00.000+0000", False),   # reabierto después de la fusión
+    ("CLOSED", "2026-12-19T10:00:00.000+0000", False),   # PR cerrado: ya está bloqueado, no se repite
+])
+def test_bloqueado_en_por_hacer_solo_se_cierra_con_fusion_posterior(estado, devuelto, cierra):
+    m = Mundo([pr(estado=estado)], {"s1": "1.2.0"}, tags=["v1.2.0"])
+    _bloqueado(m, devuelto)
+    assert m.conciliar() == (["BOLO-1"] if cierra else [])
+    assert [a[0] for a in m.acciones] == (["cerrar"] if cierra else [])

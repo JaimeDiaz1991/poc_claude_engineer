@@ -37,7 +37,7 @@ class TestTallas(unittest.TestCase):
     def test_jql_exige_talla_y_excluye_bloqueados(self):
         jql = d.construir_jql(["BOLO"])
         self.assertIn("labels IN (talla-xs, talla-s, talla-m, talla-l)", jql)
-        self.assertIn("NOT IN (bloqueado, manual, aplazado)", jql)
+        self.assertIn("NOT IN (bloqueado, manual, aplazado, atasco)", jql)
         self.assertNotIn("talla-xl", jql)
 
 

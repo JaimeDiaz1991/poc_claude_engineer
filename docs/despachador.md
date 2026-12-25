@@ -75,7 +75,7 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
-| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq. Tras reiniciarse la sesión sin dato vigente, la ventana de 5 h solo cuenta el gasto posterior a ese último reinicio (hasta 5 h después; `cuota.json` lo conserva en `ultimo_reinicio_sesion_ts`); sin reinicio conocido, ventana móvil de 5 h | 15 % y 40 % |
 | Cuota real de Codex | Con motor Codex, lectura en vivo (`account/rateLimits/read`): ventana >= 100 - su reserva; con Nitro, solo al 100 %. Se suma a los demás frenos |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos»; con opencode o Codex, también con Nitro | 60 min |
@@ -83,6 +83,8 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 | 5 h y semana | Presupuestos en $eq (y su reserva); solo frenan si no hay cuota real fresca que los sustituya | ver perfil |
 
 Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Un ticket ya procesado no se repite en la misma pasada (la búsqueda de Jira tarda en ver `bloqueado`), salvo tras refinar su spec con éxito. Antes de reclamar se leen del propio ticket su estado y sus etiquetas: si tiene `bloqueado`, `manual` o `aplazado`, o ya no está en «Tareas por hacer», no se reclama y se prueba el siguiente (ARQ-294). Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log). Con `DESPACHADOR_MOTOR=opencode` no se miran presupuesto, cuota real ni pausa por límite de uso de Claude, pero el corte por fallos sí corta (ARQ-181).
+
+**Apartar lo que no es del motor (ARQ-312)**: el agente puede terminar con `resultado` `manual` (el ticket necesita una persona) o `aplazado` (faltan datos o evidencia), siempre con `motivo`. El despachador pone esa etiqueta (no `bloqueado`), devuelve el ticket a «Tareas por hacer» y comenta el motivo. No cuenta como fallo ni lanza retrospectiva. Sin `motivo`, o si Jira no acepta la etiqueta, se bloquea; los fallos del motor o transitorios siguen igual. Vale para Claude y Codex, también al refinar; opencode no lo declara.
 
 **Tope de intentos por ticket (ARQ-259)**: con 2 fallos seguidos en el mismo ticket, el despachador le pone `bloqueado`, comenta un resumen (fecha, causa y coste de cada intento) y no lanza otro. Se cuenta desde `logs/consumo.jsonl`: un éxito reinicia la cuenta; los fallos de red (tienen su propio tope) y el límite de uso ni suman ni reinician, y las correcciones, el refinado, la validación y la retrospectiva no son intentos. Quitar la etiqueta es la intervención humana: la cuenta empieza de cero. Si Jira no acepta la etiqueta, tampoco se lanza. Vale para Claude y opencode. Los tickets que ya acumulaban 2 fallos antes de este cambio se bloquean una vez al volver a cogerlos. En el despachador de la nube, donde `logs/` no persiste, no actúa.
 
@@ -132,7 +134,7 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 
 ## Tickets «En revisión» fusionados a mano (ARQ-261)
 
-En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` no toca nada. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
+En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` sin `spec-ok` no toca nada. También mira los tickets `bloqueado` en «Por hacer»: solo los cierra si el PR se fusionó después de volver a la cola. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
 
 ## Integrar `main` antes del PR (ARQ-124)
 GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`. Mientras espera la fusión, si el PR da conflicto (`mergeable=CONFLICTING` o `mergeStateStatus=DIRTY`) en dos sondeos seguidos, bloquea al momento con «PR en conflicto con main», sin esperar a los tiempos máximos (ARQ-145); la limpieza del PR y la rama es la de cualquier fallo de fusión.
@@ -142,7 +144,8 @@ GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y des
 - `claude -p` recibe `--add-dir` de `logs/ejecuciones/CLAVE/<id>` (plan, hallazgos, evidencia y `estado.json`), además de la carpeta del resultado, para poder confirmar los checkpoints.
 - `prompt-agente.md` pide el checkpoint justo tras cada fase; sin checkpoints completos el resultado se rechaza (no se relaja).
 - Los checkpoints son fases del trabajo, no delegaciones: en XS y S, donde la talla manda trabajar sin (todos los) subagentes, el agente hace la fase y la confirma él mismo (`NORMA_CHECKPOINTS`).
-- Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero. Si existe en otra ruta, se sigue bloqueando.
+- Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero.
+- Si ese worktree existe fuera de la raíz actual de worktrees (p. ej. tras cambiar de carpeta de trabajo), se guarda su trabajo, incluido el que está sin commit (no los archivos ignorados), en la rama local `rescate/<rama>-wip-<sha>` de su repositorio, se retira el worktree, se archiva el registro y el ticket empieza de cero. Si la copia o la retirada fallan, se bloquea y no se borra nada. Si está dentro de la raíz actual pero en otra ruta, se sigue bloqueando.
 - Antes de borrar una rama local con commits sin fusionar, se guarda en `rescate/<rama>-<sha>`.
 - Si el resultado es `ok` pero el registro no está en «completada», el bloqueo indica las fases que faltan y si la rama tiene commits (causa: checkpoints sin confirmar).
 - Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
@@ -215,7 +218,8 @@ Antes de abrir el PR, un validador independiente del motor elegido comprueba la 
 - **Con OpenCode o Codex elegidos, la factoría no llama nunca a Claude**: tampoco hace la retrospectiva de fallos, que solo existe con Claude.
 - Los escenarios los propone el refinado (campo `escenarios`) o, si no hay, el propio validador; se guardan en `logs/escenarios/CLAVE.json`, fuera del worktree y vetados al programador.
 - Si algún escenario falla, el programador recibe solo los fallidos (máx. 2 vueltas). Un `error` (sin veredicto) no se corrige.
-- El resultado se publica como commit status `validacion-aceptacion` en el SHA final; si no se supera, el PR queda abierto sin fusionar. Tras una vuelta de revisión se valida de nuevo. Si esa nueva validación falla, no vuelve al programador: se bloquea con el PR abierto. Si el check no se puede publicar (3 intentos), el PR también queda abierto.
+- El resultado se publica como commit status `validacion-aceptacion` en el SHA final; si no se supera, el PR queda abierto sin fusionar. Tras una vuelta de revisión se valida de nuevo. Si esa nueva validación falla, en esa pasada se bloquea con el PR abierto y el reintento llega en una posterior (ver abajo). Si el check no se puede publicar (3 intentos), el PR también queda abierto.
+- **Reintentos (ARQ-311)**: al bloquear por un fallo de validación, el comentario de Jira y el PR listan los escenarios que fallan y lo observado. En una pasada posterior, si el PR sigue abierto y el ticket no tiene `manual` ni `aplazado`, se quita `bloqueado` y el programador sigue sobre la misma rama con esos escenarios, como máximo 2 veces; agotados, se queda bloqueado con el detalle. Un límite de uso o un corte de red no gasta reintento; cualquier otro fallo lo deja bloqueado. Mientras queden reintentos no actúa el corte por fallos seguidos (ARQ-259). Si el PR ya no está abierto, el estado se descarta y el ticket empieza de cero. El estado es local (`logs/reintentos-validacion/`), así que los tickets bloqueados antes de este cambio no se reintentan solos. Para impedir un reintento, añade `manual`. Un veredicto «error» del validador no se reintenta.
 - Sin criterios de aceptación el check sale `success` con «sin criterios: no validado».
 - Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope propio del validador Claude: 0,40 $eq por validación (calibrado con su coste real, ver [ritmo y presupuesto](ritmo-y-presupuesto.md)), independiente del presupuesto restante del ticket. Si Claude informa `error_max_budget_usd` o `budget_exhausted`, el log y Jira identifican el tope agotado. Con OpenCode el validador no invoca Claude.
 - Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
@@ -234,6 +238,30 @@ Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, veri
 ## Retrospectiva de fallos (ARQ-98)
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
+
+## Vigía de atascos (ARQ-130 y ARQ-131)
+
+`scripts/vigia.py` es un módulo puro (sin red ni IA) sobre el grafo de bloqueos. El despachador lo ejecuta al inicio de cada pasada (ARQ-132, ver `adr/ADR-132-vigia-en-despachador.md`).
+
+- `analizar`: auto-enlaces, ciclos, enlaces rotos y bloqueos por tickets finalizados.
+- `detectar_cabezas`: tickets sin dependencias pendientes que el despachador nunca cogerá (proyecto sin despacho, épica, `bloqueado`, `manual`, `aplazado`, `talla-xl`, talla propuesta o sin talla), con cuántos tickets retiene cada uno.
+- `motivo_atasco`: `vacio`, `dependencias`, `esperan_talla`, `solo_manuales`, `varios` o `None` si hay algo cogible.
+- `diagnosticar`: reúne todo lo anterior.
+- `validar_enlace(a, b, grafo)` (ARQ-133): antes de enlazar «`a` is blocked by `b`»; devuelve `None` si se puede o el ciclo que cerraría (un auto-enlace también).
+- `proponer_enlaces(textos, grafo)` (ARQ-133): lee por regex las dependencias escritas solo en la descripción (`depende de`, `bloqueado por`, `requiere`, `blocked by`, `depends on`…) y propone los pares (ticket, bloqueador) sin crearlos. Omite lo ya enlazado, lo terminado y lo que cerraría un ciclo.
+
+Las dos últimas son funciones de prevención: el despachador todavía no las llama.
+
+En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos y actuando solo en los despachados:
+
+- Retira los auto-enlaces y los bloqueos por tickets finalizados (una línea de log por enlace). No toca nada más.
+- Pone la etiqueta `atasco` a los tickets de un ciclo y la quita a los que ya no lo están, también si se puso a mano. Un ticket con `atasco` no se busca ni se reclama.
+- Comenta una sola vez cada cabeza de cuello de botella que retiene tickets (marca `[vigia-atasco]`).
+- Escribe una línea `Vigía: …` en el log si hay ciclos, cabezas o arreglos.
+- Si no hay nada cogible durante más de 2 pasadas seguidas, avisa en el Mac (`notificar`), una vez por episodio (no cuenta si solo quedan tickets `manual` o `aplazado`). El estado queda en `logs/vigia.json`.
+- Sin candidatos, el log solo dice `No hay tickets pendientes.` si no queda ningún ticket abierto; si no, `Nada que despachar: N abiertos (…)`.
+
+`scripts/despachador.py --atascos` muestra el diagnóstico sin escribir nada. `--simular` tampoco escribe.
 
 ## Estado por ticket (ARQ-156)
 

@@ -60,3 +60,71 @@ def test_guardar_conserva_reinicio_ts(tmp_path):
     sl.guardar(sl.extraer(PAYLOAD, AHORA), f, AHORA)
     c = oficina.leer_cuota(f)
     assert c["reinicio_semana_ts"] == int(PAYLOAD["rate_limits"]["seven_day"]["resets_at"])
+
+
+# ARQ-236: tras el reinicio de la sesión no cuenta el gasto de la anterior
+REINICIO = dt.datetime(2026, 12, 19, 7, 20)
+
+
+def _inicio_5h(ruta, ahora, limite=None, monkeypatch=None):
+    import despachador as d
+    monkeypatch.setattr(d, "LIMITE_USO", ruta.parent / "limite.json")
+    if limite:
+        d.LIMITE_USO.write_text(json.dumps(limite))
+    p = d.con_ventanas_reales(d.presupuesto_desde_env({}), ahora, ruta)
+    return d.ventanas_desde(ahora, p)["5h"]
+
+
+def _cuota_con_sesion(ruta):
+    oficina.guardar_cuota({"sesion": 90, "reinicio_sesion_ts": REINICIO.timestamp()}, ruta,
+                          REINICIO - dt.timedelta(hours=1), origen="claude-code")
+
+
+def test_reinicio_pasado_recorta_la_ventana_de_5h(tmp_path, monkeypatch):
+    f = tmp_path / "cuota.json"
+    _cuota_con_sesion(f)
+    ahora = REINICIO + dt.timedelta(minutes=9)
+    assert _inicio_5h(f, ahora, monkeypatch=monkeypatch) == REINICIO
+    tarde = REINICIO + dt.timedelta(hours=5)                          # hace 5 h o más: ventana móvil
+    assert _inicio_5h(f, tarde, monkeypatch=monkeypatch) == tarde - dt.timedelta(hours=5)
+
+
+def test_se_libera_cuando_el_gasto_sale_de_la_ventana_movil(tmp_path, monkeypatch):
+    import despachador as d
+    f = tmp_path / "cuota.json"
+    _cuota_con_sesion(f)
+    monkeypatch.setattr(d, "LIMITE_USO", tmp_path / "limite.json")
+    ahora = REINICIO + dt.timedelta(hours=1)
+    gasto = REINICIO + dt.timedelta(minutes=40)
+    p = d.con_ventanas_reales(d.presupuesto_desde_env({}), ahora, f)
+    registros = [{"inicio": gasto.isoformat(), "coste": 3.9, "resultado": "ok"}]
+    assert d.cuando_cabe(d.TALLAS["talla-s"], registros, ahora, p) == gasto + dt.timedelta(hours=5)
+
+
+def test_reinicio_se_conserva_al_reescribir_sin_sesion(tmp_path, monkeypatch):
+    f = tmp_path / "cuota.json"
+    _cuota_con_sesion(f)
+    ahora = REINICIO + dt.timedelta(minutes=9)
+    for origen in ("claude-code", "manual", "claude-code"):
+        oficina.guardar_cuota({"semana": 30}, f, ahora, origen=origen)
+        assert oficina.leer_cuota(f)["ultimo_reinicio_sesion_ts"] == int(REINICIO.timestamp())
+        assert _inicio_5h(f, ahora, monkeypatch=monkeypatch) == REINICIO
+
+
+def test_sin_reinicio_conocido_se_mantiene_la_ventana_movil(tmp_path, monkeypatch):
+    f = tmp_path / "cuota.json"
+    ahora = REINICIO + dt.timedelta(minutes=9)
+    movil = ahora - dt.timedelta(hours=5)
+    assert _inicio_5h(f, ahora, monkeypatch=monkeypatch) == movil      # sin fichero
+    oficina.guardar_cuota({"semana": 30}, f, ahora, origen="claude-code")
+    assert "ultimo_reinicio_sesion_ts" not in oficina.leer_cuota(f)
+    assert _inicio_5h(f, ahora, monkeypatch=monkeypatch) == movil
+
+
+def test_un_limite_de_uso_vigente_manda_sobre_el_reinicio_anterior(tmp_path, monkeypatch):
+    f = tmp_path / "cuota.json"
+    _cuota_con_sesion(f)
+    ahora = REINICIO + dt.timedelta(minutes=9)
+    fin = REINICIO + dt.timedelta(hours=3)
+    limite = {"tipo": "5h", "reinicio": fin.isoformat()}
+    assert _inicio_5h(f, ahora, limite, monkeypatch) == fin - dt.timedelta(hours=5)

@@ -83,3 +83,13 @@ def sin_red(tmp_path_factory, monkeypatch):
         binario.write_text("#!/bin/sh\necho 'red desactivada en los tests' >&2\nexit 1\n")
         binario.chmod(0o755)
     monkeypatch.setenv("PATH", f"{falsos}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+@pytest.fixture(autouse=True)
+def sin_vigia(request, monkeypatch):
+    """ARQ-132: las pasadas de prueba no ejecutan el vigía (lee y escribe en Jira)."""
+    import despachador
+    if request.module.__name__.split(".")[-1] != "test_vigia_despachador":
+        for modulo in (despachador, getattr(request.module, "d", None)):  # algún test recarga el módulo
+            if hasattr(modulo, "vigilar_atascos"):
+                monkeypatch.setattr(modulo, "vigilar_atascos", lambda *a, **k: None)
