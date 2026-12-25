@@ -96,6 +96,16 @@ def sin_red(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_resolutor(request, monkeypatch):
+    """ARQ-319: main() no debe leer Jira con el resolutor salvo en sus propios tests."""
+    import despachador
+    if request.module.__name__.split(".")[-1] != "test_resolutor":
+        for modulo in (despachador, getattr(request.module, "d", None)):
+            if modulo is not None:
+                monkeypatch.setattr(modulo, "resolver_atascos", lambda simular=False: [], raising=False)
+
+
+@pytest.fixture(autouse=True)
 def sin_vigia(request, monkeypatch):
     """ARQ-132: las pasadas de prueba no ejecutan el vigía (lee y escribe en Jira)."""
     import despachador

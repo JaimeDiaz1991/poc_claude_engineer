@@ -132,6 +132,7 @@ import revisar_claude  # noqa: E402
 import senales  # noqa: E402
 import vigia  # noqa: E402
 import estado_ticket  # noqa: E402
+import resolutor  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
@@ -3476,11 +3477,13 @@ def _fecha_reclamo_legado(comentarios: list[dict], cuenta: str, fecha_cambio: dt
 
 def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, comentarios=None,
                       pr_de=None, mover=None, etiquetar=None, comentar_fn=None, vigente=None,
-                      historial=None, cuenta: Optional[str] = None) -> list[str]:
+                      historial=None, cuenta: Optional[str] = None,
+                      espera: Optional[dt.timedelta] = None, fase: str = "bloqueado") -> list[str]:
     """Recolector (ARQ-162): se llama con el cerrojo ya tomado (ningún otro despachador vivo). Un ticket
     «En curso» reclamado hace más de 3 h y sin PR abierto vuelve a «Por hacer» con «bloqueado»; con PR
     abierto solo se comenta y se etiqueta. Nunca lanza: cada ticket va aparte."""
     ahora_utc = ahora_utc or dt.datetime.now(dt.timezone.utc)
+    espera = dt.timedelta(hours=HORAS_HUERFANO) if espera is None else espera
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
         "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Progress" AND assignee = currentUser() AND labels NOT IN ({ETIQUETA_BLOQUEO})',
         "fields": "summary", "maxResults": "50"})["issues"])
@@ -3507,21 +3510,21 @@ def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, c
         try:
             cambio = historial(k, cuenta)
             fecha = _fecha_jira(cambio.get("created"))
-            if fecha is None or ahora_utc - fecha < dt.timedelta(hours=HORAS_HUERFANO):
+            if fecha is None or ahora_utc - fecha < espera:
                 continue
             if (cambio.get("historyMetadata") or {}).get("type") == _TIPO_RECLAMO:
                 if not _id_en_historial(cambio):
                     continue
             else:
                 legado = _fecha_reclamo_legado(comentarios(k), cuenta, fecha)
-                if legado is None or ahora_utc - legado < dt.timedelta(hours=HORAS_HUERFANO):
+                if legado is None or ahora_utc - legado < espera:
                     continue
             hora = ahora_utc.astimezone().strftime("%H:%M")
             pr = pr_de(k)
             if not vigente(k, cuenta, cambio):
                 continue
             huerfano = {"clave": k, "url_pr": pr or None, "vueltas": estado_ticket.vuelta_previa(LOGS, k)}
-            anotar_estado(huerfano, "bloqueado", "ejecución interrumpida", motivo="ejecución interrumpida")
+            anotar_estado(huerfano, fase, "ejecución interrumpida", motivo="ejecución interrumpida")
             if pr:
                 etiquetar(k)
                 comentar_fn(k, f"Recuperado: la ejecución anterior se interrumpió ({hora}). Hay un PR abierto "
@@ -6807,6 +6810,193 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     return rc
 
 
+# --- ARQ-319: resolutor sin IA (la decisión está en scripts/resolutor.py) ---
+
+def _historial_resolutor() -> list[dict]:
+    lineas = []
+    try:
+        texto = (LOGS / "resolutor.jsonl").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return lineas  # cualquier otro error se propaga: sin historial no hay tope
+    for linea in texto.splitlines():
+        try:
+            dato = json.loads(linea)
+        except ValueError:
+            continue
+        if isinstance(dato, dict) and dato.get("ticket"):
+            lineas.append(dato)
+    return lineas
+
+
+def _anotar_resolutor(a: "resolutor.Accion", resultado: str) -> None:
+    LOGS.mkdir(parents=True, exist_ok=True)
+    with (LOGS / "resolutor.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                            "ticket": a.ticket, "causa": a.causa, "receta": a.receta, "intento": a.intento,
+                            "resultado": resultado, "evento": a.evento, "huella": a.huella},
+                           ensure_ascii=False) + "\n")
+
+
+def _ramas_locales(clave: str, repo: Path, *prefijos: str) -> list[str]:
+    patrones = [f"refs/heads/{p}{clave}-*" for p in ("", *prefijos)]
+    return sh("git", "for-each-ref", "--format=%(refname:short)", *patrones, cwd=repo).split()
+
+
+def _diff_del_ticket(clave: str) -> Optional[list[str]]:
+    repo = proyecto_de(clave).repo
+    ramas = _ramas_locales(clave, repo, "rescate/")
+    ficheros = {f for rama in ramas
+                for f in sh("git", "diff", "--name-only", f"origin/main...{rama}", cwd=repo).splitlines()}
+    return sorted(ficheros) or None
+
+
+def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> dict:
+    clave, campos = issue["key"], issue["fields"]
+    categoria = ((campos.get("status") or {}).get("statusCategory") or {}).get("key")
+    t = {"clave": clave, "etiquetas": campos.get("labels") or [],
+         "estado": {"new": "por_hacer", "indeterminate": "en_curso"}.get(categoria)}
+    if set(t["etiquetas"]) & resolutor.ETIQUETAS_INTOCABLES:
+        return t
+    if t["estado"] == "en_curso" and ETIQUETA_BLOQUEO not in t["etiquetas"]:
+        t["mio"] = (campos.get("assignee") or {}).get("accountId") == cuenta
+        t["estado_local"] = (LOGS / f"{clave}.estado.json").exists()
+        if t["mio"] and t["estado_local"] and arranque:
+            t["reclamo"] = _fecha_jira(_ultimo_reclamo_del_historial(clave, cuenta).get("created"))
+            if t["reclamo"] and t["reclamo"] < arranque:
+                t["pr"] = pr_abierto_de(clave)
+    elif t["estado"] == "por_hacer":
+        comentarios = api("GET", f"/rest/api/3/issue/{clave}/comment",
+                          params={"maxResults": "100", "orderBy": "-created"})["comments"]
+        for c in comentarios:  # del más nuevo al más antiguo
+            texto = texto_de_descripcion(c.get("body")).strip()
+            # Solo vale el ⛔ propio más reciente: cualquier otro comentario posterior puede ser
+            # de otro bloqueo o de una persona, y ante la duda no se toca.
+            if (c.get("author") or {}).get("accountId") != cuenta:
+                break
+            if texto.startswith(("🔁 Retrospectiva", MARCA_VIGIA)):
+                continue
+            if texto.startswith("⛔"):
+                fecha = _fecha_jira(c.get("created"))
+                t["fecha"] = fecha.isoformat() if fecha else ""
+                cabecera, _, resto = texto.partition("\n")
+                if "intentos fallidos seguidos" in cabecera:
+                    resto = texto
+                t["motivo"] = resto.split("Para reintentarlo")[0].strip()
+            break
+        if resolutor.tests_con_tiempo_agotado(t.get("motivo", "")):
+            t["diff"] = _diff_del_ticket(clave)
+        if resolutor.clasificar(t):
+            t["pr"] = pr_abierto_de(clave)
+            t["reintento"] = reintento_vivo(validador.leer_reintento(LOGS, clave))
+    return t
+
+
+def _recoger_tras_reinicio(clave: str) -> str:
+    repo = proyecto_de(clave).repo
+    for rama in _ramas_locales(clave, repo):
+        if not rescatar_rama(rama, repo):
+            raise error_rescate_imposible(rama, repo)
+    hechos = recoger_huerfanos(
+        buscar=lambda: [{"key": clave}], espera=dt.timedelta(0), fase="en_cola", etiquetar=lambda k: None,
+        comentar_fn=lambda k, _: comentar(k, "Resolutor: el Mac se reinició con este ticket en curso. Vuelve a "
+                                             "la cola; los commits se conservan (ramas rescate/)."))
+    return "ok" if clave in hechos else "no recuperado"
+
+
+def _etiqueta_causa(causa: str) -> str:
+    etiqueta = slug(causa)
+    if len(re.sub(r"[^a-z0-9]+", "-", causa.lower()).strip("-")) > len(etiqueta):  # truncada
+        etiqueta += "-" + hashlib.sha1(causa.encode()).hexdigest()[:6]
+    return f"causa-{etiqueta}"
+
+
+def _causas_abiertas(historial: list[dict]) -> frozenset:
+    """Causas ya escaladas cuyo arregla-motor sigue sin cerrar."""
+    escaladas = {h["causa"] for h in historial if h.get("receta") == "escalar" and h.get("causa")}
+    if not escaladas:
+        return frozenset()
+    abiertos = api("GET", "/rest/api/3/search/jql", params={
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND labels = "arregla-motor" AND statusCategory != Done',
+        "fields": "labels", "maxResults": "100"})["issues"]
+    etiquetas = {e for i in abiertos for e in (i["fields"].get("labels") or [])}
+    return frozenset(c for c in escaladas if _etiqueta_causa(c) in etiquetas)
+
+
+def _ticket_motor(causa: str, afectados: list[str]) -> bool:
+    """Crea o actualiza el único arregla-motor abierto de la causa. False si ya estaba al día."""
+    etiqueta = _etiqueta_causa(causa)
+    abiertos = api("GET", "/rest/api/3/search/jql", params={
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND labels = "arregla-motor" AND labels = "{etiqueta}" '
+               "AND statusCategory != Done", "fields": "description,comment", "maxResults": "1"})["issues"]
+    if abiertos:
+        campos = abiertos[0]["fields"]
+        visto = texto_de_descripcion(campos.get("description")) + "".join(
+            texto_de_descripcion(c.get("body")) for c in (campos.get("comment") or {}).get("comments", []))
+        nuevos = [k for k in afectados if not re.search(rf"\b{re.escape(k)}\b", visto)]
+        if not nuevos:
+            return False
+        comentar(abiertos[0]["key"], f"Resolutor: más tickets afectados por «{causa}»: {', '.join(nuevos)}")
+        return True
+    jira("issue", "create", "--no-input", "-tTask", "-p", CONFIG_PROYECTO.proyectos[0].clave,
+         "-s", f"Arreglar el motor: {causa}",
+         "-b", f"El resolutor vio la causa «{causa}» en 3 tickets o más en 24 h y dejó de reintentarlos.\n"
+               f"Afectados: {', '.join(afectados)}",
+         "-larregla-motor", f"-l{etiqueta}", "-lmanual")
+    return True
+
+
+def resolver_atascos(simular: bool = False) -> list:
+    """Al principio de cada pasada. Nunca lanza; con simular no escribe nada."""
+    try:
+        ahora = dt.datetime.now(dt.timezone.utc)
+        historial = _historial_resolutor()
+        arranque = resolutor.parsear_arranque(sh_resultado("sysctl", "-n", "kern.boottime")[1])
+        issues = api("GET", "/rest/api/3/search/jql", params={
+            "jql": f'project IN ({", ".join(PROYECTOS)}) AND (labels = "{ETIQUETA_BLOQUEO}" AND statusCategory '
+                   '!= Done OR status = "In Progress" AND assignee = currentUser())',
+            "fields": "status,labels,assignee", "maxResults": "100"})["issues"]
+        cuenta = api("GET", "/rest/api/3/myself")["accountId"] if issues else None
+        tickets = []
+        for issue in issues:
+            try:
+                tickets.append(_datos_atasco(issue, cuenta, arranque))
+            except Exception as e:  # noqa: BLE001
+                log(f"Resolutor: no pude revisar {issue.get('key')}: {e}")
+        acciones = resolutor.planificar(tickets, historial, ahora, arranque, _causas_abiertas(historial))
+    except Exception as e:  # noqa: BLE001
+        log(f"Resolutor: no pude analizar los atascos: {e}")
+        return []
+    motor: dict[str, object] = {}  # causa → resultado de crear o actualizar su ticket
+    for a in acciones:
+        if simular:
+            log(f"Resolutor (simulado): {a.ticket} · {a.causa or 'sin causa'} · {a.receta}")
+            continue
+        try:
+            resultado = a.resultado
+            if a.receta == "devolver":
+                jira("issue", "edit", a.ticket, "--label", f"-{ETIQUETA_BLOQUEO}", "--no-input")
+                resultado = "ok"
+            elif a.receta == "huerfano":
+                resultado = _recoger_tras_reinicio(a.ticket)
+            elif a.receta == "escalar":
+                if any(h.get("huella") == a.huella and h.get("resultado") == "ok" for h in historial):
+                    continue
+                if a.causa not in motor:
+                    motor[a.causa] = _ticket_motor(a.causa, resolutor.afectados_de(a.causa, historial, acciones,
+                                                                                   ahora))
+                resultado = "ok"
+            log(f"Resolutor: {a.ticket} · {a.causa or 'sin causa'} · {a.receta} · {resultado}")
+        except Exception as e:  # noqa: BLE001 - un ticket no corta los demás
+            resultado = f"error: {str(e)[:200]}"
+            log(f"Resolutor: falló {a.receta} en {a.ticket}: {e}")
+        try:
+            _anotar_resolutor(a, resultado)
+        except OSError as e:
+            log(f"Resolutor: no puedo escribir el registro, paro: {e}")
+            break
+    return acciones
+
+
 def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
@@ -6897,6 +7087,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
 
     cargar_token()
+    resolver_atascos(simular="--simular" in sys.argv)
     if "--simular" not in sys.argv:
         recoger_huerfanos()
         conciliar_revisiones()
