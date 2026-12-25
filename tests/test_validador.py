@@ -3,6 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 from unittest import mock
+import datetime as dt
 
 import pytest
 
@@ -354,7 +355,7 @@ def test_validar_contra_preview(monkeypatch, bucket, segundo, final):
     t, urls = {**ticket(), "validacion": "ok", "validacion_nota": "previa"}, []
     monkeypatch.setattr(d, "proyecto_de", lambda clave: {})
     monkeypatch.setattr(d.config_proyecto, "url_preview", lambda p, n: f"https://bolo-pr-{n}.x.workers.dev")
-    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: ())
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: (0, d.WORKFLOW_PREVIEW, ""))
     monkeypatch.setattr(d, "_leer_json", lambda *a: [{"name": "preview", "bucket": bucket}] if bucket else [])
 
     def validar(t_, ruta, sha):
@@ -367,6 +368,20 @@ def test_validar_contra_preview(monkeypatch, bucket, segundo, final):
     assert t["validacion"] == final and "preview_url" not in t
     assert urls == (["https://bolo-pr-7.x.workers.dev"] if bucket == "pass" else [])
     assert t["validacion_nota"] == ("nueva" if final == "fallo" else "previa")
+
+
+def test_validar_contra_preview_sin_workflow_no_espera(monkeypatch):
+    t, ordenes, lineas = {**ticket(), "validacion": "ok", "validacion_nota": "previa"}, [], []
+    monkeypatch.setattr(d, "proyecto_de", lambda clave: {})
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda p, n: f"https://bolo-pr-{n}.x.workers.dev")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: ordenes.append(a) or (0, "", ""))
+    monkeypatch.setattr(d, "log", lineas.append)
+    monkeypatch.setattr(d, "validar", lambda *a: pytest.fail("no debe revalidar"))
+    d.validar_contra_preview(t, Path("/x"), "https://github.com/o/r/pull/7", "abc",
+                             dormir=lambda s: pytest.fail("no debe esperar"))
+    assert ordenes == [("git", "ls-tree", "--name-only", "abc", "--", d.WORKFLOW_PREVIEW)]
+    assert t["validacion"] == "ok" and t["validacion_nota"] == "previa" and "preview_url" not in t
+    assert d.WORKFLOW_PREVIEW in lineas[0]
 
 
 def evento(texto: str, mensaje: str = "msg_2", *, fin=True) -> str:
@@ -655,4 +670,34 @@ def test_limite_de_codex_pausa_y_no_bloquea(entorno, con_codex):
     with pytest.raises(d.ErrorLimiteUso) as e:
         validar_con(Agotado(), con_codex, entorno)
     assert (e.value.reinicio.hour, e.value.reinicio.minute) == (2, 55) and e.value.hasta > e.value.reinicio
+    assert e.value.motor == "codex"
+    fin = (dt.datetime.now() + dt.timedelta(days=2)).replace(microsecond=0)  # ARQ-304: manda la API
+    with mock.patch.object(d, "leer_limites_codex",
+                           return_value={"semana": {"pct": 100.0, "reinicio": fin.timestamp()}}):
+        with pytest.raises(d.ErrorLimiteUso) as api:
+            validar_con(Agotado(), con_codex, entorno)
+    assert (api.value.reinicio, api.value.tipo) == (fin, "semana")
     assert d.leer_consumo(d.CONSUMO)[-1]["limite"] is True
+
+
+@pytest.mark.parametrize("estado,escribe", [("ok", True), ("ok", False), ("error", False)])
+def test_codex_registra_la_version_al_validar(entorno, con_codex, estado, escribe):  # ARQ-306
+    class ConVersion:
+        def ejecutar(self, **kw):
+            if escribe:
+                kw["contexto"]["resultado"].write_text(json.dumps({"escenarios": [{**ESC, "pasa": True, "detalle": ""}]}))
+            return motores.ResultadoMotor(1, estado, 0.01, {}, {}, None if estado == "ok" else "se cayó",
+                                          metadatos={"version_cli": "0.179.0"})
+
+    validar_con(ConVersion(), con_codex, entorno)
+    assert d.leer_consumo(d.CONSUMO)[-1]["version_cli"] == "0.179.0"
+    assert json.loads(con_codex["logs_extra"][-1].read_text())["version_cli"] == "0.179.0"
+    if not escribe and estado == "ok":
+        assert "codex-cli 0.179.0" in con_codex["validacion_nota"]
+
+
+def test_validacion_lanza_con_la_duracion_de_cache_configurada(entorno, monkeypatch):  # ARQ-315
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    monkeypatch.setattr(d, "cache_ttl_de", lambda fase, talla: "5m" if fase == "validacion" else None)
+    _, llamadas = _validar_registrando(entorno)
+    assert llamadas[-1][1]["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"

@@ -636,6 +636,24 @@ class TestPublicar(BasePublicar, unittest.TestCase):
                 self.assertFalse(self.cierres())
                 self.assertFalse(d.debe_devolver(ctx.exception))
 
+    def test_ci_rojo_limpia_y_bloquea_el_ticket_con_el_enlace(self):  # ARQ-188 (E3)
+        ej = EjecutorFalso(["OPEN"], [checks_json(check("fail"), codigo=1)])
+        with self.assertRaises(d.ErrorCI) as ctx:
+            self.publicar(ej)
+        self.assertEqual(len(self.cierres()), 1)
+        self.assertEqual(len(self.borrados_remotos()), 1)
+
+        llamadas, comentarios = [], []
+        with mock.patch.object(d, "jira", lambda *a, **k: llamadas.append(a)), \
+                mock.patch.object(d, "comentar", lambda clave, texto: comentarios.append(texto)):
+            d.bloquear({"clave": "ARQ-9"}, str(ctx.exception), Path("/tmp/x.log"),
+                       devolver=d.debe_devolver(ctx.exception))
+        self.assertIn(("issue", "move", "ARQ-9", d.T_POR_HACER), llamadas)
+        self.assertIn(("issue", "edit", "ARQ-9", "--label", d.ETIQUETA_BLOQUEO, "--no-input"), llamadas)
+        enlace = check("fail")["link"]
+        self.assertTrue(enlace)
+        self.assertIn(enlace, comentarios[0])
+
     def test_integra_main_antes_de_version_y_pr(self):  # ARQ-124
         """En los dos caminos: primero main, luego VERSION (sobre la de main) y al final push y PR."""
         datos = {"resumen": "r", "veredicto": "APROBADO"}
@@ -1273,7 +1291,7 @@ class TestFiltroProyectos(unittest.TestCase):
         self.assertIn("issuetype != Epic", jql)
         self.assertNotIn("BOLO", jql)
         # ARQ-223: lo manual o aplazado nunca se despacha, sin tener que marcarlo «bloqueado».
-        self.assertIn("labels NOT IN (bloqueado, manual, aplazado)", jql)
+        self.assertIn("labels NOT IN (bloqueado, manual, aplazado, atasco)", jql)
 
     def test_siguiente_ticket_descarta_epica_con_etiqueta_de_talla(self):
         epic = {"key": "ARQ-42", "fields": {

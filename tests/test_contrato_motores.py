@@ -47,7 +47,7 @@ def test_codex_preflight_ajusta_talla_por_encima_de_su_cap(monkeypatch, tmp_path
 
     diagnostico = mock.Mock(return_value=motores.DiagnosticoMotor(True))
     monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server",
-                        CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path,
+                        CodexAppServerAdapter(binary_exists=lambda: True, version_reader=lambda: "0.179.0", cwd=tmp_path,
                                               process_factory=lambda: None))
     monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
 
@@ -66,7 +66,7 @@ def test_codex_preflight_rechaza_presupuesto_inferior_al_minimo_antes_de_claim(m
 
     diagnostico = mock.Mock(return_value=motores.DiagnosticoMotor(True))
     monkeypatch.setitem(despachador.ADAPTADORES_EJECUCION, "codex-app-server",
-                        CodexAppServerAdapter(binary_exists=lambda: True, cwd=tmp_path,
+                        CodexAppServerAdapter(binary_exists=lambda: True, version_reader=lambda: "0.179.0", cwd=tmp_path,
                                               process_factory=lambda: None))
     monkeypatch.setattr(despachador.ADAPTADORES_EJECUCION["codex-app-server"], "diagnosticar", diagnostico)
 
@@ -134,19 +134,6 @@ def test_codex_persists_validated_handoff_checkpoints(tmp_path):
     assert not (almacen.raiz / "ARQ-219" / "incompleta.json").exists()
 
 
-def test_codex_prompt_uses_sequential_roles_without_claude_delegation():
-    import despachador
-
-    prompt = despachador.prompt_codex_roles(
-        "Delega en `planificador` (pásale el ticket completo). Conserva el plan.\n"
-        "Delega en `programador` pasando explícitamente el plan de esta ejecución; prueba el cambio.\n"
-        "Delega en `revisor` pasando el mismo plan y los hallazgos de esta ejecución."
-    )
-
-    assert "Delega" not in prompt
-    assert prompt.count("Actúa") == 3
-
-
 def test_coste_desconocido_exige_tope_finito(monkeypatch):
     monkeypatch.setattr(motores, "CONTRATOS", {
         **motores.CONTRATOS,
@@ -180,6 +167,7 @@ def test_preflight_fallido_no_reclama_ticket(monkeypatch, tmp_path):
     reclamar = mock.Mock()
     refinar = mock.Mock()
     monkeypatch.setattr(despachador, "LOGS", tmp_path)
+    monkeypatch.setattr(despachador, "CONSUMO", tmp_path / "consumo.jsonl")  # ARQ-227: anota el fallo
     monkeypatch.setattr(despachador, "ruta_resultado", lambda _clave: tmp_path / "resultado.json")
     monkeypatch.setattr(despachador, "reclamar_seguro", reclamar)
     monkeypatch.setattr(despachador, "refinar_ticket", refinar)

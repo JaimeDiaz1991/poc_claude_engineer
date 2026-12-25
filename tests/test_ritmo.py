@@ -37,7 +37,7 @@ class TestTallas(unittest.TestCase):
     def test_jql_exige_talla_y_excluye_bloqueados(self):
         jql = d.construir_jql(["BOLO"])
         self.assertIn("labels IN (talla-xs, talla-s, talla-m, talla-l)", jql)
-        self.assertIn("NOT IN (bloqueado, manual, aplazado)", jql)
+        self.assertIn("NOT IN (bloqueado, manual, aplazado, atasco)", jql)
         self.assertNotIn("talla-xl", jql)
 
 
@@ -582,7 +582,8 @@ class TestEncadenar(unittest.TestCase):
                     return next(ts) if ts else ahora_real.now(tz)
             with mock.patch.multiple(d, LOGS=Path(tmp), PAUSA=Path(tmp) / "pausa", CONSUMO=Path(tmp) / "c.jsonl",
                                      cargar_token=mock.DEFAULT, proponer_tallas=mock.DEFAULT, log=mock.DEFAULT,
-                                     recoger_huerfanos=mock.DEFAULT), \
+                                     recoger_huerfanos=mock.DEFAULT,
+                                     conciliar_revisiones=mock.DEFAULT), \
                     mock.patch.object(d, "siguiente_ticket", side_effect=siguiente), \
                     mock.patch.object(d, "procesar_ticket", side_effect=procesar), \
                     mock.patch.object(d.config_despachador, "cargar", return_value=cfg), \

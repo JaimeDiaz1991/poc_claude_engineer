@@ -30,8 +30,14 @@ PERFILES = {
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
-          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
-          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes")
+          "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
+          "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
+          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
+          "enrutado_coste", "freno_gasto_perdido", "topes_fases",
+          "cache_ttl", "cache_ttl_fases", "fases")
+CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
+FASES_CACHE_TTL = ("validacion", "correccion", "retrospectiva")
+FASES_CLAUDE = ("refinado", "validacion", "correccion", "retrospectiva")  # ARQ-316
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -44,13 +50,18 @@ VARIABLES = {"dia": "DESPACHADOR_PRESUPUESTO_DIA", "5h": "DESPACHADOR_PRESUPUEST
              "semana": "DESPACHADOR_PRESUPUESTO_SEMANA"}
 MODELOS = re.compile(r"sonnet|haiku|claude-(sonnet|haiku)-[a-z0-9-]+")  # nunca Opus en automático
 TALLAS_AJUSTES = ("xs", "s", "m", "l")
-CLAVES_TALLA = ("turnos", "contexto", "roles", "skills", "skills_web")
+CLAVES_TALLA = ("turnos", "contexto", "roles", "skills", "skills_web", "cache_ttl")
 # ARQ-28: las vendorizadas en .claude/skills (ARQ-16); «skills_web» solo valen si se toca web/ o web-pyodide/
 SKILLS = ("search-first", "python-testing", "security-review", "accessibility", "modern-web-guidance")
 CLAVES_CONTEXTO = ("max_skills", "max_tokens")
 ROLES = ("principal", "planificador", "constructor", "programador", "revisor")  # principal = la sesión de `claude -p`
 CLAVES_ROL = ("modelo", "esfuerzo")
 ESFUERZOS = ("low", "medium", "high", "xhigh", "max")  # los que lista `claude --help` en --effort
+
+
+FRENO_POR_DEFECTO = {"activo": False, "umbral_pct": 30, "min_tickets": 5, "dias": 7}
+TOPES_FASES_POR_DEFECTO = {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5,
+                           "correccion_min": 0.40}  # ARQ-314: mínimo para lanzar una corrección
 
 
 class ErrorConfig(ValueError):
@@ -86,6 +97,15 @@ class Config:
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
     nitro_horas: Optional[float] = 2
+    freno_gasto_perdido: dict = field(default_factory=lambda: dict(FRENO_POR_DEFECTO))  # ARQ-254
+    topes_fases: dict = field(default_factory=lambda: dict(TOPES_FASES_POR_DEFECTO))
+    reserva_codex_sesion_pct: float = 15.0  # ARQ-304: % de la ventana de 5 h de Codex que se deja libre
+    reserva_codex_semana_pct: float = 40.0  # ARQ-304: ídem de la semanal
+    # ARQ-253: elegir motor por coste por PR; apagado por defecto
+    enrutado_coste: dict = field(default_factory=lambda: {"activo": False, "min_muestras": 5})
+    cache_ttl: Optional[str] = None      # ARQ-315
+    cache_ttl_fases: dict = field(default_factory=dict)
+    fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -210,6 +230,22 @@ def _entero(valor, donde: str) -> int:
     return valor
 
 
+def _cache_ttl(valor, donde: str) -> Optional[str]:
+    if valor is not None and valor not in CACHE_TTLS:
+        raise ErrorConfig(f"{donde}: usa null, \"5m\" o \"1h\", no {valor!r}")
+    return valor
+
+
+def _modelo_esfuerzo(valor, donde: str) -> dict:
+    """Modelo y esfuerzo de Claude, solo lo que tiene valor (mismas reglas para rol y fase)."""
+    r = {k: v for k, v in _objeto(valor, donde, CLAVES_ROL).items() if v is not None}
+    if "modelo" in r and (not isinstance(r["modelo"], str) or not MODELOS.fullmatch(r["modelo"])):
+        raise ErrorConfig(f"{donde}.modelo: {r['modelo']!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
+    if "esfuerzo" in r and r["esfuerzo"] not in ESFUERZOS:
+        raise ErrorConfig(f"{donde}.esfuerzo: {r['esfuerzo']!r} no admitido ({', '.join(ESFUERZOS)})")
+    return r
+
+
 def _tallas(valor, donde: str) -> dict:
     """Valida la tabla por talla y rol y devuelve solo lo que tiene valor (null = como hoy)."""
     salida = {}
@@ -219,18 +255,15 @@ def _tallas(valor, donde: str) -> dict:
         ajuste = {}
         if datos.get("turnos") is not None:
             ajuste["turnos"] = _entero(datos["turnos"], f"{aqui}.turnos")
+        if _cache_ttl(datos.get("cache_ttl"), f"{aqui}.cache_ttl"):
+            ajuste["cache_ttl"] = datos["cache_ttl"]
         contexto = _objeto(datos.get("contexto", {}), f"{aqui}.contexto", CLAVES_CONTEXTO)
         contexto = {k: _entero(v, f"{aqui}.contexto.{k}") for k, v in contexto.items() if v is not None}
         if contexto:
             ajuste["contexto"] = contexto
         roles = {}
         for rol, r in _objeto(datos.get("roles", {}), f"{aqui}.roles", ROLES).items():
-            donde_rol = f"{aqui}.roles.{rol}"
-            r = {k: v for k, v in _objeto(r, donde_rol, CLAVES_ROL).items() if v is not None}
-            if "modelo" in r and (not isinstance(r["modelo"], str) or not MODELOS.fullmatch(r["modelo"])):
-                raise ErrorConfig(f"{donde_rol}.modelo: {r['modelo']!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
-            if "esfuerzo" in r and r["esfuerzo"] not in ESFUERZOS:
-                raise ErrorConfig(f"{donde_rol}.esfuerzo: {r['esfuerzo']!r} no admitido ({', '.join(ESFUERZOS)})")
+            r = _modelo_esfuerzo(r, f"{aqui}.roles.{rol}")
             if r:
                 roles[rol] = r
         if roles:
@@ -250,6 +283,15 @@ def _tallas(valor, donde: str) -> dict:
 ETIQUETA = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
+def _enrutado_coste(valor, donde: str) -> dict:
+    datos = _objeto(valor, donde, ("activo", "min_muestras"))
+    activo = datos.get("activo", False)
+    if not isinstance(activo, bool):
+        raise ErrorConfig(f"{donde}: activo: usa true o false, no {activo!r}")
+    return {"activo": activo,
+            "min_muestras": _entero_positivo(datos.get("min_muestras", 5), f"{donde}: min_muestras")}
+
+
 def _enfoque(valor, donde: str) -> tuple:
     """Lista de etiquetas de Jira (p. ej. ["innovacion", "investigacion"]); [] o null = sin enfoque."""
     if valor is None:
@@ -258,6 +300,27 @@ def _enfoque(valor, donde: str) -> tuple:
         raise ErrorConfig(f"{donde}: usa una lista de etiquetas de Jira en minúsculas, p. ej. "
                           f"[\"innovacion\", \"investigacion\"] ([] = todas), no {valor!r}")
     return tuple(valor)
+
+
+def _freno(valor, donde: str) -> dict:
+    datos = {**FRENO_POR_DEFECTO, **_objeto(valor, donde, tuple(FRENO_POR_DEFECTO))}
+    if not isinstance(datos["activo"], bool):
+        raise ErrorConfig(f"{donde}.activo: usa true o false, no {datos['activo']!r}")
+    for clave in ("umbral_pct", "dias"):
+        datos[clave] = _numero(datos[clave], f"{donde}.{clave}")
+    datos["min_tickets"] = _entero_positivo(datos["min_tickets"], f"{donde}.min_tickets")
+    if not 0 <= datos["umbral_pct"] <= 100 or not 0 < datos["dias"] <= 365:
+        raise ErrorConfig(f"{donde}: umbral_pct va de 0 a 100 y dias de 0 (sin incluir) a 365")
+    return datos
+
+
+def _topes_fases(valor, donde: str) -> dict:
+    datos = {**TOPES_FASES_POR_DEFECTO, **_objeto(valor, donde, tuple(TOPES_FASES_POR_DEFECTO))}
+    for clave in datos:
+        datos[clave] = _numero(datos[clave], f"{donde}.{clave}")
+        if not 0 < datos[clave] <= 100:
+            raise ErrorConfig(f"{donde}.{clave}: tiene que ser un número positivo razonable")
+    return datos
 
 
 def _leer_fichero(ruta: Optional[Path]) -> dict:
@@ -329,6 +392,11 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     reserva_sesion = _numero(datos.get("reserva_sesion_pct", 15), f"{ruta}: reserva_sesion_pct")
     if reserva_sesion > 100:
         raise ErrorConfig(f"{ruta}: reserva_sesion_pct: tiene que estar entre 0 y 100, no {reserva_sesion:g}")
+    reservas_codex = {}
+    for clave, defecto in (("reserva_codex_sesion_pct", 15), ("reserva_codex_semana_pct", 40)):
+        reservas_codex[clave] = _numero(datos.get(clave, defecto), f"{ruta}: {clave}")
+        if reservas_codex[clave] > 100:
+            raise ErrorConfig(f"{ruta}: {clave}: tiene que estar entre 0 y 100, no {reservas_codex[clave]:g}")
     tras_fallo = _numero(datos.get("descanso_tras_fallo_minutos", 15), f"{ruta}: descanso_tras_fallo_minutos")
     pausa_sesion = datos.get("pausa_sesion_interactiva", False)
     if not isinstance(pausa_sesion, bool):
@@ -359,6 +427,19 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     if esquema not in ESQUEMAS_AGENTES:
         raise ErrorConfig(f"{ruta}: esquema_agentes {esquema!r} no válido (usa {', '.join(ESQUEMAS_AGENTES)})")
 
+    freno = _freno(datos.get("freno_gasto_perdido", {}), f"{ruta}: freno_gasto_perdido")
+    topes_fases = _topes_fases(datos.get("topes_fases", {}), f"{ruta}: topes_fases")
+    enrutado = _enrutado_coste(datos.get("enrutado_coste", {}), f"{ruta}: enrutado_coste")
+
+    cache_ttl = _cache_ttl(datos.get("cache_ttl"), f"{ruta}: cache_ttl")
+    cache_ttl_fases = {
+        fase: _cache_ttl(v, f"{ruta}: cache_ttl_fases.{fase}")
+        for fase, v in _objeto(datos.get("cache_ttl_fases", {}), f"{ruta}: cache_ttl_fases", FASES_CACHE_TTL).items()}
+
+    fases = {
+        fase: _modelo_esfuerzo(v, f"{ruta}: fases.{fase}")
+        for fase, v in _objeto(datos.get("fases", {}), f"{ruta}: fases", FASES_CLAUDE).items()}
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -376,4 +457,6 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
-                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas)
+                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
+                  freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, fases={k: v for k, v in fases.items() if v}, **reservas_codex)

@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import sys
+import tempfile
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
@@ -22,10 +23,26 @@ DEPARTAMENTOS = ("innovacion", "investigacion", "seguridad", "factoria", "despac
 FUENTES = ("total_cost_usd", "tokens_x_precio", "tope_supuesto")
 FUENTES_ROL = ("medido", "reparto_estimado")  # ARQ-252: fuente del coste de cada rol
 CLAVES_TOKENS = ("entrada", "salida", "cache_lectura", "cache_creacion", "razonamiento")
-CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket", "departamentos",
+# ARQ-315: escritura en caché por duración; solo aparecen en el evento si la CLI las informa
+CLAVES_CACHE_TTL = {"cache_creacion_5m": "ephemeral_5m_input_tokens", "cache_creacion_1h": "ephemeral_1h_input_tokens"}
+CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "esfuerzo", "proyecto", "ticket", "departamentos",
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
           "resultado", "causa", "roles", "estimacion_micro")
 logger = logging.getLogger("gasto")
+
+
+def _en_pruebas() -> bool:
+    """¿Este proceso es una batería de tests? (pytest, `-m unittest` o un fichero de tests/ lanzado a mano)."""
+    main = sys.modules.get("__main__")
+    fichero = getattr(main, "__file__", None)
+    return ("pytest" in sys.modules or getattr(main, "__package__", None) == "unittest"
+            or bool(fichero) and Path(fichero).resolve().parent == RAIZ_REPO / "tests")
+
+
+def exigir_aislamiento(ruta) -> None:
+    """ARQ-292: en pruebas solo se escribe gasto o consumo dentro de la carpeta temporal del sistema."""
+    if _en_pruebas() and not Path(ruta).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        raise PermissionError(f"los tests no escriben en el libro de gasto ni en el consumo reales: {ruta}")
 
 
 def departamentos_de(etiquetas) -> list[str]:
@@ -63,13 +80,33 @@ def semana_cuota(ts: dt.datetime, reinicio=REINICIO) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
-def coste_codex_micro(tokens: dict, tarifas: dict) -> Optional[int]:
-    """Micro-USD de Codex a partir de tokens x precio (None si faltan tokens o precios)."""
-    precios = ((tarifas.get("motores") or {}).get("codex") or {}).get("precio_usd_por_millon")
+CLASES_PRECIO = ("input", "cached", "cache_write", "output")
+
+
+def modelo_codex(tarifas: dict, modelo) -> tuple[dict, Decimal]:
+    """(precios en USD por millón, tope en USD por turno) de un modelo de Codex. ValueError dice qué falta:
+    nunca se usa el precio de otro modelo."""
+    modelos = ((tarifas.get("motores") or {}).get("codex") or {}).get("modelos") or {}
+    datos = modelos.get(modelo) or {}
+    crudos = datos.get("precio_usd_por_millon") or {}
+    valores = {**{k: crudos.get(k) for k in CLASES_PRECIO}, "tope_usd": datos.get("tope_usd")}
     try:
+        numeros = {k: Decimal(str(v)) for k, v in valores.items() if v is not None and not isinstance(v, bool)}
+    except ArithmeticError:
+        numeros = {}
+    faltan = [k for k in valores if k not in numeros or not numeros[k].is_finite() or numeros[k] <= 0]
+    if faltan:
+        raise ValueError(f"config/tarifas.json no tiene {', '.join(faltan)} del modelo de Codex «{modelo}»")
+    tope = numeros.pop("tope_usd")
+    return numeros, tope
+
+
+def coste_codex_micro(tokens: dict, tarifas: dict, modelo=None) -> Optional[int]:
+    """Micro-USD de Codex a partir de tokens x precio del modelo (None si faltan tokens o precios)."""
+    try:
+        p, _ = modelo_codex(tarifas, modelo)
         ent, sal = int(tokens["entrada"]), int(tokens["salida"])
         cl, cc = int(tokens.get("cache_lectura") or 0), int(tokens.get("cache_creacion") or 0)
-        p = {k: Decimal(str(v)) for k, v in precios.items()}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
     sin_cache = max(ent - cl - cc, 0)
@@ -221,7 +258,19 @@ def tokens_de_model_usage(model_usage) -> Optional[dict]:
     return total
 
 
-def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict) -> Optional[list]:
+def tokens_de_claude(salida: dict) -> Optional[dict]:
+    """Tokens de una salida de `claude -p`: totales de `modelUsage` más, si `usage.cache_creation` los da,
+    los escritos en caché de 5 minutos y de 1 hora (ARQ-315). Sin datos, None."""
+    total = tokens_de_model_usage(salida.get("modelUsage"))
+    uso = salida.get("usage")
+    creacion = uso.get("cache_creation") if isinstance(uso, dict) else None
+    creacion = creacion if isinstance(creacion, dict) else {}
+    por_ttl = {clave: creacion[nombre] for clave, nombre in CLAVES_CACHE_TTL.items()
+               if _entero_o_none(creacion.get(nombre)) is not None}
+    return {**(total or {}), **por_ttl} or None
+
+
+def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict, modelo=None) -> Optional[list]:
     """Coste de Codex por rol: cada turno trae su rol y sus tokens, sin estimar (fuente `medido`).
     Se valora cada turno con la tarifa y el redondeo se absorbe para que la suma sea el total."""
     if total_micro is None or not turnos:
@@ -231,7 +280,7 @@ def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict) -> O
         acum = por_rol.setdefault(tu["rol"], dict.fromkeys(CLAVES_TOKENS, 0))
         for k in CLAVES_TOKENS:
             acum[k] += int((tu.get("tokens") or {}).get(k) or 0)
-    costes = {r: coste_codex_micro(t, tarifas) for r, t in por_rol.items()}
+    costes = {r: coste_codex_micro(t, tarifas, modelo) for r, t in por_rol.items()}
     if any(c is None for c in costes.values()):
         return None
     partes = repartir_micro(total_micro, costes)
@@ -256,10 +305,11 @@ def normalizar(evento: dict, tarifas: dict, ahora: Optional[dt.datetime] = None)
     e["intento"] = e["intento"] or 1
     tokens = evento.get("tokens") or {}
     e["tokens"] = {k: _entero_o_none(tokens.get(k)) for k in CLAVES_TOKENS}
+    e["tokens"].update({k: tokens[k] for k in CLAVES_CACHE_TTL if _entero_o_none(tokens.get(k)) is not None})
     if e["fuente"] not in FUENTES + (None,):
         raise ValueError(f"fuente desconocida: {e['fuente']}")
     if e["coste_nativo_micro"] is None and e["fuente"] == "tokens_x_precio" and e["motor_pagador"] == "codex":
-        e["coste_nativo_micro"] = coste_codex_micro(e["tokens"], tarifas)
+        e["coste_nativo_micro"] = coste_codex_micro(e["tokens"], tarifas, e.get("modelo"))
     if e["coste_nativo_micro"] is not None:
         e["coste_nativo_micro"] = _entero_o_none(e["coste_nativo_micro"])
     e["eur_micro"] = evento.get("eur_micro")
@@ -300,6 +350,7 @@ def apuntar(evento: dict, *, raiz=None) -> Optional[dict]:
         e = normalizar(evento, cargar_tarifas())
         ts = e.pop("_ts")
         ruta = _ruta_libro(Path(raiz), ts)
+        exigir_aislamiento(ruta)
         ruta.parent.mkdir(parents=True, exist_ok=True)
         if e["id"] in _ids_existentes(ruta):
             return e  # idempotente: ya estaba
@@ -312,7 +363,8 @@ def apuntar(evento: dict, *, raiz=None) -> Optional[dict]:
         return None
 
 
-def leer_libro(raiz) -> list:
+def leer_libro(raiz, bruto: bool = False) -> list:
+    """Eventos vigentes: sin los corregidos (`corrige`) ni las anulaciones. `bruto=True` devuelve todo."""
     eventos = []
     for ruta in sorted(Path(raiz).glob("*.jsonl")):
         for linea in ruta.read_text(encoding="utf-8").splitlines():
@@ -320,7 +372,11 @@ def leer_libro(raiz) -> list:
                 eventos.append(json.loads(linea))
             except json.JSONDecodeError:
                 continue
-    return eventos
+    if bruto:
+        return eventos
+    corregidos = {e["corrige"] for e in eventos if isinstance(e, dict) and e.get("corrige")}
+    return [e for e in eventos
+            if not isinstance(e, dict) or e.get("id") not in corregidos and e.get("origen") != "anulacion"]
 
 
 def _lineas_consumo(ruta_consumo) -> list:
@@ -355,7 +411,7 @@ def importar_historico(ruta_consumo, raiz) -> int:
             "id_clave": f"importado|{r['clave']}|{r['inicio']}|{fase}",
             "id": hashlib.sha256(f"importado|{r['clave']}|{r['inicio']}|{fase}".encode()).hexdigest()[:20],
             "ts": r["inicio"], "origen": "importado", "motor_pagador": motor, "motor_ticket": motor,
-            "modelo": r.get("modelo"), "ticket": r["clave"], "proyecto": r["clave"].split("-")[0],
+            "modelo": r.get("modelo"), "esfuerzo": r.get("esfuerzo"), "ticket": r["clave"], "proyecto": r["clave"].split("-")[0],
             "talla": r.get("talla"), "fase": fase, "vuelta": r.get("vuelta") or 0,
             "coste_nativo_micro": a_micro(r.get("coste")),
             "unidad": "eq_usd" if motor == "claude" else "usd",
@@ -367,6 +423,7 @@ def importar_historico(ruta_consumo, raiz) -> int:
             e = normalizar(evento, cargar_tarifas())
             ts = e.pop("_ts")
             ruta = _ruta_libro(Path(raiz), ts)
+            exigir_aislamiento(ruta)
             ruta.parent.mkdir(parents=True, exist_ok=True)
             if e["id"] in _ids_existentes(ruta):
                 continue

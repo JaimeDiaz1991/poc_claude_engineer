@@ -37,6 +37,20 @@ Solo se usa ante el 429 temprano de cuota de Claude. El workflow ejecuta el veri
 3. Crear la ruleset de `main` exigiendo todo lo que necesite el deploy (los checks de los que depende `publicar.yml`, p. ej. `tests` y `a11y`) más `revision-claude` (se hace a mano, en *Settings → Rules* o con `gh api`), y comprobarla con `gh api repos/<repo>/rules/branches/main`. El despachador espera exactamente a esos checks (`tests` más los que lea de la ruleset): un check en rojo cierra el PR, salvo `revision-claude`, que si falla sin haber revisado se relanza una vez y, si vuelve a fallar, bloquea el ticket («la revisión externa falló sin revisar») con el enlace al run.
 4. **Solo después**, fusionar esa rama. Hasta que existan los ajustes y la ruleset, ni el despachador ni el workflow de Dependabot usan `--auto`: el despachador espera a los checks él mismo y Dependabot no fusiona nada.
 
+## Perfil mínimo de Codex (ARQ-308)
+
+La factoría arranca Codex con un `CODEX_HOME` temporal y este perfil. Los valores y su motivo están en un solo sitio, `scripts/poc/arq191_codex_guard.py`; la configuración personal del Mac no se modifica. Claves comprobadas con `config/read` en `codex-cli 0.179.0`.
+
+| Clave | Valor | Si `config/read` no lo confirma |
+|---|---|---|
+| `features.multi_agent`, `features.multi_agent_v2`, `agents.enabled` | `false` (sin subagentes) | No hay turno |
+| `features.goals` | `false` (sin continuación automática) | No hay turno |
+| `web_search` | `disabled`; `cached` solo con la etiqueta `web` del ticket | No hay turno |
+| `tool_output_token_limit` | `6000` | Aviso en el log y se sigue |
+| `model_auto_compact_token_limit` | `80000` | Aviso en el log y se sigue |
+
+Las claves de seguridad se pasan por argumentos (una versión que no las conozca no arranca). Las de ahorro van en el `config.toml` temporal, donde una clave desconocida se ignora. La búsqueda web no depende de la red del sandbox, por eso se apaga aparte.
+
 ## Check de validación de aceptación (ARQ-94)
 
 En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio:

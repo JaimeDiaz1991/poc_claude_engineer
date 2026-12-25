@@ -53,6 +53,8 @@ Tres ideas sostienen el diseño:
 - **Quien construye no se aprueba.** Un validador independiente prueba los criterios de aceptación sobre una copia limpia, sin ver el plan ni el historial. La vía automática de opencode [aún no tiene esta puerta ni la de riesgo](docs/arquitectura/motores-y-recuperacion.md#límites-conocidos).
 - **El motor es una pieza.** Claude, opencode y Codex cumplen el [mismo contrato](docs/arquitectura/motores-y-recuperacion.md).
 
+Un [vigía de atascos](docs/despachador.md#vigía-de-atascos-arq-130-y-arq-131) sin IA revisa los bloqueos entre tickets: pone la etiqueta `atasco` a los que forman un ciclo (no se despachan) y `python3 scripts/despachador.py --atascos` muestra el diagnóstico sin escribir nada.
+
 Para profundizar: [componentes y fronteras](docs/arquitectura/README.md) · [agentes y contexto](docs/arquitectura/agentes-y-contexto.md) · [motores y recuperación](docs/arquitectura/motores-y-recuperacion.md) · [cómo extenderla](docs/arquitectura/extender.md)
 
 ## Motores
