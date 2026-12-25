@@ -106,10 +106,15 @@ def _estado(modo: str) -> dict:
     }
 
 
+def _sin_entregas(consulta: str) -> dict:
+    return {"periodos": [], "tramos": {}, "desactualizado": False, "consumo_integro": True}
+
+
 @pytest.fixture
 def oficina_en_marcha(monkeypatch):
     escena = {"modo": "trabajando", "caida": False, "posts": []}
     monkeypatch.setattr(oficina, "estado", lambda: _estado(escena["modo"]))
+    monkeypatch.setattr(oficina, "entregas", _sin_entregas)  # nunca consulta el Jira real
 
     class Simulada(oficina.Manejador):
         def do_GET(self):  # noqa: N802

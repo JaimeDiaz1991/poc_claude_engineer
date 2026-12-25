@@ -78,9 +78,9 @@ MAX_CUERPO = 1024
 PAGINA = RAIZ / "oficina" / "index.html"
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -1080,10 +1080,15 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
 def entregas(consulta: str, hoy: Optional[dt.date] = None) -> dict:
     """ARQ-324: datos de /ritmo-entregas.json. ValueError si la consulta no es válida."""
     q = dict(urllib.parse.parse_qsl(consulta))
-    hasta = dt.date.fromisoformat(q["hasta"]) if "hasta" in q else (
-        hoy or dt.datetime.now(ritmo_entregas.ZONA).date())
-    desde = dt.date.fromisoformat(q["desde"]) if "desde" in q else hasta - dt.timedelta(days=29)
+    ahora = dt.datetime.now(ritmo_entregas.ZONA)
+    hasta = dt.date.fromisoformat(q["hasta"]) if "hasta" in q else (hoy or ahora.date())
     agrupacion = q.get("agrupacion", "dia")
+    if "desde" in q:
+        desde = dt.date.fromisoformat(q["desde"])
+    elif "ultimos" in q:  # ARQ-325: el rango de la vista lo decide el servidor
+        desde = ritmo_entregas.inicio_ultimos(hasta, agrupacion)
+    else:
+        desde = hasta - dt.timedelta(days=29)
     ritmo_entregas.validar_intervalo(desde, hasta, agrupacion)
     tickets, viejo = tickets_entregas()
     registros, integro = leer_consumo_seguro(CONSUMO)
@@ -1094,7 +1099,8 @@ def entregas(consulta: str, hoy: Optional[dt.date] = None) -> dict:
     datos = ritmo_entregas.agregar(
         tickets, registros, eventos, hitos.leer_hitos_propios(RAIZ / "config" / "hitos.json"),
         desde, hasta, agrupacion, list(PROYECTOS), config_proyecto.cargar().sitio)
-    return {**datos, "desactualizado": viejo, "consumo_integro": integro}
+    return {**datos, "desactualizado": viejo, "consumo_integro": integro,
+            "tramos": ritmo_entregas.mismo_tramo(tickets, ahora, list(PROYECTOS))}
 
 
 HOSTS_LOCALES = {"127.0.0.1", "localhost"}
