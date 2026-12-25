@@ -305,7 +305,7 @@ def a_texto(inf: dict) -> str:
 
 
 # --- HTML autocontenido --------------------------------------------------------------------
-def _barras(items: list, ancho: int = 560, titulo: str = "") -> str:
+def _barras(items: list, ancho: int = 560, titulo: str = "", unidad: str = "$eq") -> str:
     """SVG de barras horizontales para [(etiqueta, valor, marca_opcional)]. Sin JS ni recursos externos."""
     if not items:
         return "<p>Sin datos.</p>"
@@ -314,11 +314,13 @@ def _barras(items: list, ancho: int = 560, titulo: str = "") -> str:
     filas = []
     for i, (et, v, m) in enumerate(items):
         y = 4 + i * 22
-        w = v / maximo * (ancho - 220)
-        filas.append(f'<text x="0" y="{y + 13}" font-size="11">{html.escape(str(et))}</text>'
-                     f'<rect x="150" y="{y}" width="{w:.1f}" height="16" fill="#3b82f6"/>')
+        w = v / maximo * (ancho - 250)
+        filas.append(f'<text x="0" y="{y + 13}" font-size="11" fill="currentColor">{html.escape(str(et))}</text>'
+                     f'<rect x="150" y="{y}" width="{w:.1f}" height="16" fill="#3b82f6"/>'
+                     f'<text x="{154 + w:.1f}" y="{y + 13}" font-size="11" fill="currentColor">'
+                     f'{v if isinstance(v, int) else format(v, ".2f")} {unidad}</text>')
         if m:
-            filas.append(f'<line x1="{150 + m / maximo * (ancho - 220):.1f}" x2="{150 + m / maximo * (ancho - 220):.1f}" '
+            filas.append(f'<line x1="{150 + m / maximo * (ancho - 250):.1f}" x2="{150 + m / maximo * (ancho - 250):.1f}" '
                          f'y1="{y - 2}" y2="{y + 18}" stroke="#dc2626" stroke-width="2"/>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{ancho}" height="{alto}" role="img" '
             f'aria-label="{html.escape(titulo)}">{"".join(filas)}</svg>')
@@ -353,7 +355,7 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
         ("Reparto por proyecto y talla", _barras(reparto, titulo="Reparto"),
          _tabla(["Grupo", "$eq"], [(a, f"{b:.2f}") for a, b, _ in reparto])),
         ("Ejecuciones fallidas o cortadas por límite",
-         _barras([(f["clave"], 1, None) for f in fall], titulo="Fallidas"),
+         _barras([(f["clave"], 1, None) for f in fall], titulo="Fallidas", unidad="ejecución"),
          _tabla(["Ticket", "Inicio", "Estado"], [(f["clave"], f["inicio"], f["estado"]) for f in fall])),
         ("Sin presupuesto / sin dato", "",
          _tabla(["Ticket"], [(c,) for c in inf["sin_dato"]]) if inf["sin_dato"] else "<p>Ninguno.</p>"),
@@ -375,7 +377,9 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
             f"{cabecera}"
             f"<h1>Consumo semanal {e(inf['semana_inicio'])} a {e(inf['semana_fin'])}</h1>"
             f"<p>{inf['total_usd']:.2f} $eq = {inf['total_eur']:.2f} EUR ({inf['cuota_pct']:.1f} % de la cuota); "
-            f"{e(_pct(pt['pct_presupuesto']))} del presupuesto.</p>{cuerpo}</body></html>")
+            f"{e(_pct(pt['pct_presupuesto']))} del presupuesto.</p>"
+            "<p>$eq es una estimación del consumo en dólares equivalentes; no es una factura.</p>"
+            f"{cuerpo}</body></html>")
 
 
 # --- CLI -----------------------------------------------------------------------------------

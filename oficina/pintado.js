@@ -1,6 +1,6 @@
 function pintar(){
  const foco=document.activeElement,grupo=foco.closest("details,#atencion .grupo")?.id,antes=sitios();
- const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarRacha(S.racha);pintarPortada();
+ const ds=S.despachador;paneles();pintarSacos(S.sacos);pintarMetricas(S);pintarRacha(S.racha);pintarPortada();
  if(!(Date.parse(ds.siguiente)-Date.now()<=15000&&ds.modo!=="trabajando")){
   let [a,b]=traducir(ds);if(ds.pausa_hasta)b="⏸ Pausa manual hasta "+ds.pausa_hasta;
   if(ds.nitro&&ds.modo!=="nitro")b="🚀 Modo Nitro: sin límite de ritmo"+(b?" · "+b:"");

@@ -1004,7 +1004,7 @@ def test_pagina_tiene_boton_motor_accesible():
 
 def test_prioridad_operativa_y_nombres_de_regiones():
     h = _html()
-    orden = ("portada", "salud", "atencion", "meter", "cola", "board")
+    orden = ("portada", "salud", "atencion", "cola", "board", "consumo")
     posiciones = [h.index(f'id="{nombre}"') for nombre in orden]
     assert posiciones == sorted(posiciones)
     assert '<section id="portada" aria-labelledby="ticket">' in h and '<h2 id="ticket">' in h
@@ -1151,7 +1151,7 @@ def test_opencode_directo_ignora_limite_claude():
 def test_resumen_antes_de_las_listas_y_navegacion():
     h = _html()
     assert h.index("<nav") < h.index("<button")
-    for nombre in ("board", "atencion", "cola", "meter"):
+    for nombre in ("board", "atencion", "cola", "consumo"):
         assert f'href="#{nombre}"' in h
     assert h.index('id="prevision"') < h.index('id="atencion"')
     assert "<details" in h and "<summary" in h
