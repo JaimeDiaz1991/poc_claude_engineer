@@ -369,7 +369,7 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                     raise
                 except d.ErrorTope as e:
                     d.log(f"{clave}: {e}")
-                    _avisar_agotado(d, estado, pr, f"{causa}; sin tope de gasto")
+                    _avisar_agotado(d, estado, pr, f"{causa}; tope agotado, no es un fallo del código: {e}")
                 except Exception:
                     if gastados + 1 >= MAX_INTENTOS:
                         _avisar_agotado(d, estado, pr, causa)
