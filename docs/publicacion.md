@@ -12,6 +12,7 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 
 Dos PRs en paralelo pueden subir `VERSION` al mismo número sin conflicto en git. El despachador lo impide así:
 
+- **Al calcular el número**: parte de la `VERSION` más alta entre `main` y los PR abiertos contra `main` (también los que esperan a una persona; los de forks no cuentan). Si no puede leer los PR, usa la de `main` y deja un aviso en el log.
 - **Antes de fusionar** (antes de activar el auto-merge y en cada sondeo de la espera): si la `VERSION` de `origin/main` es igual o mayor que la del PR, o el tag `vX.Y.Z` ya existe, desactiva el auto-merge, integra `main`, recalcula el número desde `origin/main` (saltando tags usados), hace push a la misma rama **sin `--force`** y vuelve a esperar a `tests` (máx. 3 recálculos). Si no puede, el PR queda abierto esperando a una persona.
 - **Tras fusionar**: si el tag `vX.Y.Z` apunta a otro commit o el commit anterior de `main` ya llevaba ese número (se comprueba antes y después de publicar), no lo reutiliza: bloquea el ticket con aviso. Hay que subir `VERSION` en un PR nuevo, publicar y cerrar el ticket a mano. Puede pasar porque el auto-merge de GitHub no es atómico con la comprobación.
 
