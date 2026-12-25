@@ -1697,6 +1697,87 @@ def exigir_version_propia(ruta: Path, version: str, sha_merge: str) -> None:
                            "el número: sube VERSION en un PR nuevo, publica y cierra el ticket a mano.")
 
 
+# --- Versión tras la fusión (ARQ-322, ADR-322) ----------------------------------------------
+def version_al_fusionar(clave: str, ruta: Path) -> bool:
+    """Con publicar.yml la rama del ticket no toca VERSION: se asigna después de fusionar."""
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-")[0])
+    modo = proyecto.publicacion if proyecto else "auto"
+    return modo == "actions" or (modo != "deploy-ci" and publica_en_actions(ruta))
+
+
+def _version_asignada(cwd: Path, sha_merge: str) -> Optional[tuple[str, str]]:
+    """(versión, commit) del PR de versión de `sha_merge` que ya esté en origin/main y suba VERSION."""
+    commits = sh("git", "log", "--first-parent", "--format=%H", "--fixed-strings",
+                 f"--grep=versión de {sha_merge[:12]}", f"{sha_merge}..origin/main", cwd=cwd).split()
+    for commit in commits:
+        version = version_en(cwd, commit)
+        if version and version != version_en(cwd, f"{commit}^"):
+            return version, commit
+    return None
+
+
+def asignar_version(t: dict, repo: Path, sha_merge: str) -> tuple[str, str]:
+    """Sube VERSION con un PR propio (main no admite push directo) que solo toca ese fichero, y devuelve
+    (versión, commit en main). Idempotente: si `sha_merge` ya tiene versión, devuelve esa."""
+    clave = t["clave"]
+    rama = f"version/{clave}-{sha_merge[:12]}"
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-")[0])
+    checks = proyecto.checks if proyecto else CHECKS_REQUERIDOS
+    for _ in range(VUELTAS_VERSION + 1):
+        git_fetch("main", repo)
+        hecha = _version_asignada(repo, sha_merge)
+        if hecha:
+            return hecha
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "version"
+            sh("git", "worktree", "add", "--detach", str(wt), "origin/main", cwd=repo)
+            try:
+                base = version_en(wt, "origin/main")
+                if not base:
+                    raise RuntimeError("no pude leer VERSION de origin/main")
+                nueva = subir_version(base, t.get("tipo", ""))
+                while True:
+                    tag = commit_del_tag(wt, nueva)
+                    if tag is None:
+                        raise RuntimeError(f"no pude comprobar si el tag v{nueva} está libre")
+                    if not tag:
+                        break
+                    nueva = subir_version(nueva, t.get("tipo", ""))
+                titulo = f"{clave}: versión de {sha_merge[:12]}: {nueva}"
+                (wt / "VERSION").write_text(nueva + "\n")
+                sh("git", "commit", "-am", titulo, cwd=wt)
+                # resto de un intento interrumpido (borrar la rama cierra su PR); sin --force
+                sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+                sh("git", "push", "origin", f"HEAD:refs/heads/{rama}", cwd=wt, timeout=300)
+                url = sh("gh", "pr", "create", "--base", "main", "--head", rama, "--title", titulo,
+                         "--body", f"Ticket: {JIRA}/browse/{clave}\n\nAsigna la versión v{nueva} a la fusión "
+                         f"{sha_merge}. Solo cambia VERSION.", cwd=wt)
+                log(f"PR de versión de {clave} (v{nueva}) → {url}")
+                try:
+                    fusionar_con_puerta(url, wt, sh("git", "rev-parse", "HEAD", cwd=wt), rama,
+                                        checks_requeridos=checks,
+                                        version_libre=lambda: comprobar_version_libre(wt, nueva))
+                except ErrorVersionOcupada as e:
+                    estado = desactivar_automerge(url, wt)
+                    if not estado or (estado.get("state") != "MERGED" and not automerge_parado(estado)):
+                        raise
+                    log(f"{e}: repito el PR de versión de {clave}.")
+                sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+            finally:
+                sh("git", "worktree", "remove", "--force", str(wt), cwd=repo, check=False)
+    git_fetch("main", repo)
+    hecha = _version_asignada(repo, sha_merge)
+    if hecha:
+        return hecha
+    raise RuntimeError(f"no conseguí una versión propia para {sha_merge[:12]}: sube VERSION en un PR a mano")
+
+
+def merge_sin_version(cwd: Path, sha_merge: str) -> bool:
+    """¿El merge dejó VERSION como estaba? False en los PR del sistema anterior, que la traen subida."""
+    version = version_en(cwd, sha_merge)
+    return bool(version) and version == version_en(cwd, f"{sha_merge}^")
+
+
 # --- Puerta de CI ---------------------------------------------------------------------------
 class ErrorEnEspera(RuntimeError):
     """ARQ-312: el agente declara que el ticket no es cosa del motor: lo aparta con «manual» (lo hace una
@@ -3284,7 +3365,7 @@ def _release_si_falta(version: str, sha: str, cwd: Path, ejecutar: Callable) -> 
 
 
 def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fetch=None, mover=None,
-                         etiquetar=None, comentar_fn=None, cerrar=None) -> list[str]:
+                         etiquetar=None, comentar_fn=None, cerrar=None, asignar=None) -> list[str]:
     """ARQ-261: un ticket «En revisión» cuyo PR se fusionó a mano pasa a «Finalizada» (con autonomía 1,
     además se etiqueta y publica la release); si se cerró sin fusionar, vuelve a «Por hacer» bloqueado.
     También cierra un ticket «bloqueado» devuelto a «Por hacer» si su PR se fusionó después.
@@ -3292,13 +3373,14 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
         "jql": f'project IN ({", ".join(PROYECTOS)}) AND (status = "In Review" OR '
                f'(status = "To Do" AND labels = "{ETIQUETA_BLOQUEO}"))',
-        "fields": "summary,labels,status", "expand": "changelog", "maxResults": "100"})["issues"])
+        "fields": "summary,labels,status,issuetype", "expand": "changelog", "maxResults": "100"})["issues"])
     ejecutar = ejecutar or sh_resultado
     fetch = fetch or git_fetch
     mover = mover or (lambda k, estado: jira("issue", "move", k, estado))
     etiquetar = etiquetar or (lambda k: jira("issue", "edit", k, "--label", ETIQUETA_BLOQUEO, "--no-input"))
     comentar_fn = comentar_fn or comentar
     cerrar = cerrar or cerrar_en_jira
+    asignar = asignar or asignar_version
     hechos: list[str] = []
     try:
         issues = buscar()
@@ -3348,13 +3430,20 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                 if not re.fullmatch(r"\d+\.\d+\.\d+", version):
                     log(f"{k}: VERSION «{version}» no es X.Y.Z; no se toca.")
                     continue
-                t = {"clave": k, "resumen": issue["fields"]["summary"]}
-                fusionados.append((_version_semver(version), pr["number"], t, p, version, sha, pr["url"]))
+                t = {"clave": k, "resumen": issue["fields"]["summary"],
+                     "tipo": (issue["fields"].get("issuetype") or {}).get("name", "")}
+                # ARQ-322: un PR sin VERSION fusionado a mano aún no tiene número
+                pendiente = version_al_fusionar(k, p.repo) and version == _salida(
+                    ejecutar, p.repo, "git", "show", f"{sha}^:VERSION").strip()
+                orden = (1, ()) if pendiente else (0, _version_semver(version))
+                fusionados.append((orden, pr["number"], t, p, None if pendiente else version, sha, pr["url"]))
         except Exception as e:
             log(f"Conciliación: {k} sin completar (se reintentará): {e}")
     # En orden de versión, para que las notas de cada release partan de la anterior.
     for _, _, t, p, version, sha, url in sorted(fusionados, key=lambda f: f[:2]):
         try:
+            if version is None:
+                version, _sha = asignar(t, p.repo, sha)
             if p.autonomia == 1 and p.publicacion != "actions" and not publica_en_actions(p.repo):
                 _release_si_falta(version, sha, p.repo, ejecutar)
             cerrar(t, version, url)
@@ -4900,12 +4989,16 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
         raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
-    actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
-    (ruta / "VERSION").write_text(nueva + "\n")
-    sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+    nueva = (ruta / "VERSION").read_text().strip()
+    al_fusionar = version_al_fusionar(t["clave"], ruta)  # ARQ-322: la rama no toca VERSION
+    if not al_fusionar:
+        nueva = subir_version(version_de_partida(ruta, nueva, rama), t["tipo"])
+        (ruta / "VERSION").write_text(nueva + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+        t["version"] = nueva
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
-    t["version"], t["revision_local"] = nueva, (datos["veredicto"], str(datos.get("resumen", "")))
+    etiqueta = "" if al_fusionar else f" (v{nueva})"
+    t["revision_local"] = (datos["veredicto"], str(datos.get("resumen", "")))
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta).strip()
     cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{datos.get('resumen', '')}\n\n"
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
@@ -4913,7 +5006,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
               "requeridos y el check `revision-claude`.\n\n"
               "🤖 Desarrollado por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
-                "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+                "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)
     t["url_pr"] = url_pr
     anotar_estado(t, "pr", "PR abierto")
     comentario = revision_opencode.cuerpo_comentario(datos["veredicto"], sha, str(datos.get("resumen", "")))
@@ -4958,6 +5051,7 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
     t["pr_fusionado"] = True
     try:
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
+        version = t.get("version", version)
         cerrar_en_jira(t, version, url_pr)
     except ErrorPublicacion:
         raise
@@ -5670,16 +5764,20 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     if not previo.get("corregido"):  # ya subida antes de un límite de uso: solo falta validar
         corregir_con_programador(t, ruta, validador.texto_fallidos(previo.get("fallidos") or []), vuelta,
                                  "validación", verificar_fn=lambda _r: None)
+    # ARQ-322: un PR del sistema anterior lleva su VERSION; hay que mirarlo antes de integrar main
+    lleva_version = not version_al_fusionar(t["clave"], ruta) or bool(
+        sh("git", "diff", "--name-only", "origin/main...HEAD", "--", "VERSION", cwd=ruta).strip())
     integrar_main(ruta)
     base = version_en(ruta, "origin/main")
-    if base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
+    if lleva_version and base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
         nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
         (ruta / "VERSION").write_text(nueva + "\n")
         sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     verificar_con_correccion(t, ruta)
     sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
     validador.guardar_reintento(LOGS, t["clave"], {**estado, "corregido": True})
-    t["version"] = (ruta / "VERSION").read_text().strip()
+    if lleva_version:
+        t["version"] = (ruta / "VERSION").read_text().strip()
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
     esperar_cabeza(url_pr, ruta, sha)
     anotar_estado(t, "verificacion", "validando los criterios de aceptación")
@@ -5687,7 +5785,9 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     t["validacion"] = validar(t, ruta, sha)[0]
     validar_contra_preview(t, ruta, url_pr, sha)
     publicar_validacion(t, ruta, rama, url_pr, sha)
-    resultado = fusionar_y_publicar(t, ruta, rama, url_pr, t["version"])
+    # sin t["version"] (ARQ-322) no hay número que comprobar antes de fusionar
+    resultado = fusionar_y_publicar(t, ruta, rama, url_pr,
+                                    t.get("version") or (ruta / "VERSION").read_text().strip())
     validador.borrar_reintento(LOGS, t["clave"])
     return resultado
 
@@ -5748,12 +5848,15 @@ def esperar_humano(t: dict, aviso: str) -> None:
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
-    actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
-    (ruta / "VERSION").write_text(nueva + "\n")
-    sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+    nueva = (ruta / "VERSION").read_text().strip()
+    al_fusionar = version_al_fusionar(t["clave"], ruta)  # ARQ-322: la rama no toca VERSION
+    if not al_fusionar:
+        nueva = subir_version(version_de_partida(ruta, nueva, rama), t["tipo"])
+        (ruta / "VERSION").write_text(nueva + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+        t["version"] = nueva
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
-    t["version"] = nueva
+    etiqueta = "" if al_fusionar else f" (v{nueva})"
 
     # Extracto saneado de la descripción, como dato delimitado: el revisor externo no ve Jira
     pide = texto_de_tercero_para_pr(texto_de_descripcion(t.get("descripcion")), MAX_TICKET_PR) or "(sin descripción)"
@@ -5765,7 +5868,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
                  if "validacion" in t else "") +
               "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
-                "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+                "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)
     log(f"PR abierto {t['clave']} → {url_pr}")  # ARQ-73: la oficina deduce la fase de esta línea
     t["url_pr"] = url_pr
     anotar_estado(t, "pr", "PR abierto")
@@ -5793,8 +5896,8 @@ def fusionar_y_publicar(t: dict, ruta: Path, rama: str, url_pr: str, nueva: str)
     except ErrorPublicacion:
         raise
     except Exception as e:
-        raise ErrorPublicacion(f"v{nueva} ya está en main, pero falló su publicación: {e}") from e
-    return nueva, url_pr
+        raise ErrorPublicacion(f"v{t.get('version', nueva)} ya está en main, pero falló su publicación: {e}") from e
+    return t.get("version", nueva), url_pr
 
 
 def avisador_preview(clave: str, url_pr: str, cwd: Path) -> Optional[Callable]:
@@ -5976,6 +6079,12 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     if not sha_merge:
         sha_merge = sh("git", "rev-parse", "origin/main", cwd=ruta)
         log(f"gh no dio el SHA del merge: uso origin/main ({sha_merge[:12]})")
+    if version_al_fusionar(t["clave"], ruta) and merge_sin_version(ruta, sha_merge):
+        anotar_estado(t, "publicacion", "asignando la versión")
+        nueva, sha_merge = asignar_version(t, ruta, sha_merge)
+        t["version"] = nueva
+        git_fetch("main", ruta)
+        sh("git", "checkout", "--detach", "origin/main", cwd=ruta)
     exigir_version_propia(ruta, nueva, sha_merge)
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     modo = proyecto.publicacion if proyecto else "auto"  # ARQ-55
