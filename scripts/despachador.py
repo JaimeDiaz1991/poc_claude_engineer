@@ -5113,6 +5113,11 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         log(diagnostico.detalle + ": no hay alternativa local.")
         return 0
     contrato_motores.preflight("opencode", diagnostico=diagnostico)
+    frenado = freno_pr_abiertos(config)
+    if frenado:
+        log(frenado)
+        _marca("espera", frenado)
+        return 0
     saltados: set[str] = set()
     while True:  # ARQ-294: si el elegido ya no está disponible, se prueba el siguiente
         t = siguiente_ticket(registros, solo_opencode=True, exigir_spec=True,
@@ -5778,6 +5783,7 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
         return freno_motor(registros) or ("" if cabe_ya else motivo)
 
     try:
+        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle)  # ARQ-323: antes que nada
         atender_pr.atender_prs(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)
     except ErrorLimiteUso as e:
         PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
@@ -5785,6 +5791,16 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
         log(f"LÍMITE DE USO al atender los PR: pausa hasta {e.hasta:%Y-%m-%d %H:%M}.")
     except Exception as e:  # noqa: BLE001
         log(f"No pude atender los PR abiertos: {e}")
+
+
+def freno_pr_abiertos(config: config_despachador.Config) -> str:
+    """ARQ-323: motivo para no coger tickets nuevos porque hay demasiados PR abiertos; "" si no frena.
+    Deja además el estado de cada PR en logs/pr-abiertos.json."""
+    try:
+        return atender_pr.motivo_freno(atender_pr.estado_abiertos(sys.modules[__name__], config.max_pr_abiertos))
+    except Exception as e:  # noqa: BLE001
+        log(f"No pude contar los PR abiertos: {e}")
+        return ""
 
 
 def cerrar_turno_reintento(clave: str, sin_contar: bool) -> None:
@@ -5875,6 +5891,14 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
     t["riesgo"] = {"nivel": nivel, "motivos": list(motivos), "decision": por_que}
     con_permiso = auto and permiso and nivel != "bajo"
     t["fusion_con_permiso"] = con_permiso
+    try:  # ARQ-323: para fusionar en otra pasada sin fiarse de la memoria de esta
+        atender_pr.anotar_registro(
+            LOGS, url_pr, sha=sh("git", "rev-parse", "HEAD", cwd=ruta),
+            validacion=t.get("validacion"), validacion_nota=t.get("validacion_nota"),
+            veredicto=t.get("veredicto", ""), talla=talla.nombre if talla else "",
+            sin_revisor_interno=bool(t.get("sin_revisor_interno")), espera_persona="" if auto else por_que)
+    except Exception as e:
+        log(f"No pude guardar el registro de {url_pr}: {e}")
     if permiso and nivel != "bajo":  # el PR dice qué regla decidió; en bajo basta la etiqueta
         sh("gh", "pr", "comment", url_pr, "--body",
            f"Puerta de riesgo: {nivel} → {por_que}.\nMotivos: {'; '.join(motivos)}", cwd=ruta, check=False)
@@ -7189,6 +7213,13 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
         _marca("espera", "Ollama no responde")
         return 0
+    frenado = freno_pr_abiertos(config)
+    if frenado:
+        log(frenado)
+        _marca("espera", frenado)
+        if "--simular" in sys.argv:
+            escribir_salida(None, os.environ)
+        return 0
     if "--simular" not in sys.argv:
         rc = desviar_a_opencode(config, registros, ahora, motor)
         if rc is not None:
@@ -7243,6 +7274,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         motivo = motivo_de_pausa(config, ahora.astimezone(), ahora, con_limite=not local)
         if motivo:
             log(f"Pasada terminada sin encadenar: {motivo}")
+            return rc
+        frenado = freno_pr_abiertos(config)
+        if frenado:
+            log(f"Pasada terminada sin encadenar: {frenado}")
             return rc
         registros = leer_consumo(CONSUMO)
         presupuesto = con_cuota_codex(

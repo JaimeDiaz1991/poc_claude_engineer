@@ -54,6 +54,8 @@ def sin_atender_prs(request, monkeypatch):
                    getattr(request.module, "despachador", None)):
         if hasattr(modulo, "atender_prs_abiertos"):
             monkeypatch.setattr(modulo, "atender_prs_abiertos", lambda *a: None)
+        if hasattr(modulo, "freno_pr_abiertos"):  # ARQ-323
+            monkeypatch.setattr(modulo, "freno_pr_abiertos", lambda *a: "")
 
 
 @pytest.fixture(autouse=True)

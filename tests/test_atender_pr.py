@@ -11,6 +11,7 @@ import atender_pr  # noqa: E402
 import despachador as d  # noqa: E402
 
 ATENDER_REAL = d.atender_prs_abiertos  # conftest la anula en cada test
+FUSIONAR_REAL = d.fusionar_con_puerta
 
 
 def git(ruta, *args):
@@ -497,3 +498,144 @@ def test_extracto_oculta_credenciales_en_url_y_claves_pem(log):
 def test_quitar_secretos_conserva_las_urls_sin_credenciales():
     texto = "fallo en https://github.com/a/b/actions/runs/1"
     assert atender_pr.senales.quitar_secretos(texto) == texto
+
+
+# ARQ-323: fusionar los listos, límite de PR abiertos y estado para la Oficina
+
+class Fusion:
+    def __init__(self, m, monkeypatch):
+        self.m, self.fusiones, self.publicados, self.cerrados = m, [], [], []
+        monkeypatch.setattr(d, "fusionar_con_puerta",
+                            lambda url, ruta, sha, rama, **kw: self.fusiones.append((url, sha, kw)) or "m" * 40)
+        monkeypatch.setattr(d, "fusionar_con_version_propia",
+                            lambda t, ruta, rama, url, sha, fusionar, revalidar: fusionar(sha, {}))
+        monkeypatch.setattr(d, "_publicar_lo_fusionado", lambda *a: self.publicados.append(a[4]))
+        monkeypatch.setattr(d, "cerrar_en_jira", lambda t, v, url: self.cerrados.append(url))
+
+    def listo(self, numero, registrar=True, sha=None, **extra):
+        pr = self.m.pr(numero, {f"f{numero}.txt": "a\n"}, mergeable="MERGEABLE", **extra)
+        pr["headRefOid"] = self.m.punta(numero)
+        if registrar:
+            atender_pr.anotar_registro(d.LOGS, pr["url"], sha=sha or pr["headRefOid"], validacion="ok",
+                                       validacion_nota="", veredicto="APROBADO", talla=d.TALLAS["talla-s"].nombre)
+        return pr
+
+    def pasada(self, etiquetas=()):
+        atender_pr.fusionar_listos(d, detalle=lambda k: {"clave": k, "tipo": "Tarea", "resumen": "x",
+                                                         "etiquetas": list(etiquetas)})
+
+
+@pytest.fixture
+def f(m, monkeypatch):
+    return Fusion(m, monkeypatch)
+
+
+def test_listo_se_fusiona_publica_y_cierra_de_uno_en_uno(f):
+    uno, _dos = f.listo(1), f.listo(2)
+    f.pasada()
+    assert [(u, s) for u, s, _ in f.fusiones] == [(uno["url"], uno["headRefOid"])]
+    assert f.fusiones[0][2]["con_permiso"] is True
+    assert f.publicados == f.cerrados == [uno["url"]]
+    assert not any(a[0] == "git" and "--force" in a for a in f.m.gh) and list(f.m.raiz.iterdir()) == []
+
+
+@pytest.mark.parametrize("caso", [
+    {"registrar": False}, {"sha": "0" * 40}, {"isDraft": True},
+    {"labels": [{"name": "revision-humana"}]}, {"reviewDecision": "CHANGES_REQUESTED"},
+    {"autoMergeRequest": {"x": 1}}, {"body": "PR de una persona"}])
+def test_no_se_fusiona(f, caso):
+    f.listo(1, **caso)
+    f.pasada()
+    assert f.fusiones == [] and f.publicados == []
+
+
+@pytest.mark.parametrize("etiqueta", ["manual", "aplazado"])
+def test_ticket_apartado_no_se_fusiona(f, etiqueta):
+    f.listo(1)
+    f.pasada([etiqueta])
+    assert f.fusiones == []
+    datos = atender_pr.estado_abiertos(d, 0)
+    assert datos["cuentan"] == 0 and datos["prs"][0]["depende_de"] == "persona"
+    f.pasada()  # quitada la etiqueta, se fusiona
+    assert len(f.fusiones) == 1
+
+
+def test_con_version_en_la_rama_se_comprueba_que_siga_libre(f, monkeypatch):
+    versiones = []
+    monkeypatch.setattr(d, "fusionar_con_version_propia",
+                        lambda t, *a: versiones.append(t.get("version")) or "m" * 40)
+    f.listo(1)
+    f.pasada()
+    assert versiones == ["1.0.0"]
+
+
+def test_ruta_reservada_espera_a_una_persona_y_no_se_repite(f, monkeypatch):
+    monkeypatch.setattr(d.riesgo, "decidir", lambda *a: (False, "ruta reservada"))
+    pr = f.listo(1)
+    f.pasada()
+    f.pasada()
+    assert f.fusiones == []
+    assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"] == "ruta reservada"
+    assert sum("revision-humana" in a and "--add-label" in a for a in f.m.gh) == 1
+
+
+def test_fallo_al_fusionar_no_cierra_el_pr(m, monkeypatch):
+    def falla(*a, **kw):
+        raise d.ErrorCI("tests en rojo")
+
+    f = Fusion(m, monkeypatch)
+    monkeypatch.setattr(d, "fusionar_con_version_propia", lambda t, ruta, rama, url, sha, fusionar, rev:
+                        fusionar(sha, {}))
+    monkeypatch.setattr(d, "fusionar_con_puerta", FUSIONAR_REAL)
+    monkeypatch.setattr(d, "esperar_fusion", falla)
+    pr = f.listo(1)
+    f.pasada()
+    assert f.publicados == []
+    assert not any(a[:3] == ("gh", "pr", "close") or "--delete" in a for a in m.gh)
+    assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"]
+    assert m.punta(1)
+
+
+def test_limite_cuenta_solo_lo_que_puede_avanzar_la_factoria(f):
+    m = f.m
+    for n in (1, 2, 3):
+        m.pr(n, {f"c{n}.txt": "a\n"})  # en conflicto
+    f.listo(4, registrar=False)  # solo espera a una persona
+    m.pr(5, {"e.txt": "a\n"})
+    atender_pr._guardar_estado(d, {"https://github.com/o/r/pull/5": {"agotado": True, "intentos": 2}})
+    datos = atender_pr.estado_abiertos(d, 3)
+    assert datos["cuentan"] == 3 and atender_pr.motivo_freno(datos) == ""
+    m.pr(6, {"g.txt": "a\n"})
+    motivo = atender_pr.motivo_freno(atender_pr.estado_abiertos(d, 3))
+    assert "4 PR abiertos (límite 3)" in motivo and "ARQ-6 #6 conflicto" in motivo
+    assert "ARQ-4" not in motivo and "ARQ-5" not in motivo
+    filas = {x["clave"]: x for x in json.loads((d.LOGS / "pr-abiertos.json").read_text())["prs"]}
+    assert filas["ARQ-4"]["depende_de"] == filas["ARQ-5"]["depende_de"] == "persona"
+    assert filas["ARQ-5"]["intentos"] == 2 and filas["ARQ-1"]["depende_de"] == "despachador"
+    assert "antiguedad_horas" in filas["ARQ-1"]
+    assert atender_pr.motivo_freno(atender_pr.estado_abiertos(d, None)) == ""
+
+
+def test_con_freno_no_se_coge_ticket(monkeypatch):
+    marcas = []
+    monkeypatch.setattr(d, "freno_pr_abiertos", lambda _c: "4 PR abiertos")
+    monkeypatch.setattr(d, "_marca", lambda *a: marcas.append(a))
+    monkeypatch.setattr(d, "siguiente_ticket", lambda *a, **k: pytest.fail("cogió un ticket"))
+    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, "legacy-opencode", type("A", (), {
+        "diagnosticar": lambda _s: d.contrato_motores.DiagnosticoMotor(True, "")})())
+    monkeypatch.setattr(d.contrato_motores, "preflight", lambda *a, **k: None)
+    assert d.intentar_con_opencode(None, [], None) == 0
+    assert marcas == [("espera", "4 PR abiertos")]
+    # las tres vías (main, encadenado y opencode) pasan por el freno
+    assert Path(d.__file__).read_text(encoding="utf-8").count("frenado = freno_pr_abiertos(config)") == 3
+
+
+def test_config_max_pr_abiertos(tmp_path):
+    import config_despachador as c
+    ruta = tmp_path / "despachador.json"
+    assert c.cargar(ruta, {}).max_pr_abiertos == 3
+    ruta.write_text('{"max_pr_abiertos": null}')
+    assert c.cargar(ruta, {}).max_pr_abiertos is None
+    ruta.write_text('{"max_pr_abiertos": -1}')
+    with pytest.raises(c.ErrorConfig):
+        c.cargar(ruta, {})
