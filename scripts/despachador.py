@@ -128,6 +128,7 @@ import gasto  # noqa: E402
 import horarios  # noqa: E402
 import revisar_claude  # noqa: E402
 import senales  # noqa: E402
+import estado_ticket  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter  # noqa: E402
 import revision_opencode  # noqa: E402
@@ -1150,6 +1151,12 @@ def ahora() -> str:
 
 def log(msg: str) -> None:
     print(f"[{ahora()}] {msg}", flush=True)
+
+
+def anotar_estado(t: dict, fase: str, detalle: str, timeout_s: Optional[float] = None,
+                  motivo: Optional[str] = None, hasta: Optional[dt.datetime] = None) -> None:
+    """ARQ-156: fase actual del ticket en LOGS/<CLAVE>.estado.json."""
+    estado_ticket.anotar(LOGS, t, fase, detalle, timeout_s=timeout_s, motivo=motivo, log=log, hasta=hasta)
 
 
 def sh(*args: str, cwd: Path | None = None, timeout: int = 600, check: bool = True) -> str:
@@ -2741,6 +2748,8 @@ def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, c
             pr = pr_de(k)
             if not vigente(k, cuenta, cambio):
                 continue
+            huerfano = {"clave": k, "url_pr": pr or None, "vueltas": estado_ticket.vuelta_previa(LOGS, k)}
+            anotar_estado(huerfano, "bloqueado", "ejecución interrumpida", motivo="ejecución interrumpida")
             if pr:
                 etiquetar(k)
                 comentar_fn(k, f"Recuperado: la ejecución anterior se interrumpió ({hora}). Hay un PR abierto "
@@ -3954,6 +3963,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     if es_codex and tope < MIN_TOPE_VUELTA_CODEX:
         raise ErrorTope(f"Quedan {tope:.2f} $ para {t['clave']}: Codex necesita {MIN_TOPE_VUELTA_CODEX:.2f} para corregir.")
     t["vueltas"] = vuelta
+    t["_motivo_correccion"] = f"{origen}: {hallazgos}"
     sha_antes = correr("git", "rev-parse", "HEAD", cwd=ruta)
 
     marca = f"{dt.datetime.now():%Y%m%d-%H%M%S}"
@@ -3972,6 +3982,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     if es_codex:
         prompt += NORMA_CODEX
     puntero = puntero_git(ruta) if es_codex else None
+    anotar_estado(t, "agente", "programador corrigiendo", TIEMPO_MAX_AGENTE, t["_motivo_correccion"])
     lanzar(t, ruta, prompt, talla, tope, log_vuelta, resultado, fase="correccion", vuelta=vuelta, origen=origen)
 
     if not resultado.exists():
@@ -3988,6 +3999,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     sha = correr("git", "rev-parse", "HEAD", cwd=ruta)
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
+    anotar_estado(t, "verificacion", "verificando la corrección", motivo=t["_motivo_correccion"])
     verificar_fn(ruta)
     comentar_info(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
                          + (f"\n\nHallazgos rechazados:\n{texto_rechazos}" if texto_rechazos else ""))
@@ -4008,6 +4020,8 @@ def verificar_con_correccion(t: dict, ruta: Path, *, verificar_fn: Optional[Call
     # La verificación de la vuelta la hace este bucle en la iteración siguiente: no se duplica
     corregir_fn = corregir_fn or (lambda *a: corregir_con_programador(*a, verificar_fn=lambda _r: None))
     for vuelta in range(VUELTAS_REVISOR + 1):
+        if t.get("vueltas"):
+            anotar_estado(t, "verificacion", "verificando la corrección", motivo=t.get("_motivo_correccion"))
         try:
             return verificar_fn(ruta)
         except (ErrorLimiteUso, ErrorGuardarrailes):
@@ -4049,6 +4063,7 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
         pass
     if not mover:  # ARQ-93: el refinado no reclama el ticket
         return
+    anotar_estado(t, "bloqueado", "en pausa por límite de uso", motivo=f"Límite de uso ({e.tipo}): {e}")
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as err:
@@ -4088,6 +4103,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     """Camino de opencode: publica el PR y ata el fallback de revisión a su SHA actual."""
     if datos.get("veredicto") != "APROBADO":
         raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
+    anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
@@ -4102,6 +4118,8 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
               "🤖 Desarrollado por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+    t["url_pr"] = url_pr
+    anotar_estado(t, "pr", "PR abierto")
     comentario = revision_opencode.cuerpo_comentario(datos["veredicto"], sha, str(datos.get("resumen", "")))
     try:
         sh("gh", "pr", "comment", url_pr, "--body", comentario, cwd=ruta)
@@ -4111,15 +4129,19 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     return nueva, url_pr
 
 
-def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str) -> str:
+def fusionar_pr_opencode(url_pr: str, ruta: Path, sha: str, rama: str, t: Optional[dict] = None) -> str:
     """Exige los tests y la revisión remota, incluido el fallback local, antes del merge."""
-    return fusionar_con_puerta(url_pr, ruta, sha, rama,
-                               checks_requeridos=("tests", CHECK_REVISION))
+    requeridos = ("tests", CHECK_REVISION)
+    extra = {}
+    if t:
+        _anotar_espera_fusion(t)
+        extra["avisar_preview"] = _aviso_de_fase(t, requeridos)
+    return fusionar_con_puerta(url_pr, ruta, sha, rama, checks_requeridos=requeridos, **extra)
 
 
 def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: str, sha: str) -> str:
     """Fusiona tras la puerta y reutiliza el ciclo normal de publicación y cierre en Jira."""
-    sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama)
+    sha_merge = fusionar_pr_opencode(url_pr, ruta, sha, rama, t=t)
     t["pr_fusionado"] = True
     try:
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
@@ -4134,6 +4156,7 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
 def descartar_opencode(t: dict, motivo: str) -> None:
     """El intento falló: se descarta y el ticket vuelve a la cola normal de Claude (sin «bloqueado»)."""
     log(f"opencode descartado en {t['clave']}: {motivo}")
+    anotar_estado(t, "bloqueado", "intento con opencode descartado", motivo=motivo)
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
         jira("issue", "edit", t["clave"], "--label", f"-{ETIQUETA_OPENCODE}", "--no-input")
@@ -4169,11 +4192,13 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
     try:
         ruta, rama = preparar_worktree(t)
         t["rama"] = rama
+        anotar_estado(t, "agente", "agente opencode trabajando", TIEMPO_MAX_AGENTE)
         datos = lanzar_agente(t, ruta, resultado, log_agente)
         cambiados = sh("git", "diff", "--name-only", "origin/main..HEAD", cwd=ruta).split()
         fuera = fuera_de_ficheros(cambiados, ficheros_permitidos(t["descripcion"]))
         if fuera:
             raise RuntimeError("opencode tocó ficheros fuera de los del ticket: " + ", ".join(fuera[:10]))
+        anotar_estado(t, "verificacion", "verificando tests y commit")
         verificar(ruta)
         verificado = True
         version, url_pr = publicar_pr_abierto(t, ruta, rama, datos)
@@ -4193,6 +4218,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
             if isinstance(error, ErrorPublicacion):
                 final = "fallo"
                 log(f"PR de opencode fusionado; publicación pendiente: {error}")
+                anotar_estado(t, "bloqueado", "publicación pendiente", motivo=str(error))
                 try:
                     jira("issue", "move", t["clave"], T_EN_CURSO)
                     bloquear(t, str(error), log_agente, devolver=False, mover=False)
@@ -4203,16 +4229,19 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime) -> 
             t["revision_humana"] = True
             t["pr_revision"] = url_pr
             log(f"PR de opencode {url_pr} sigue abierto; auto-merge pendiente: {error}")
+            anotar_estado(t, "bloqueado", "PR abierto sin fusionar", motivo=str(error))
             try:
                 jira("issue", "move", t["clave"], "In Review")
                 comentar(t["clave"], f"⏳ El PR sigue abierto sin fusionar: {url_pr}\n\n{str(error)[:1500]}")
             except Exception as jira_error:
                 log(f"Además falló al actualizar Jira para {url_pr}: {jira_error}")
             return 0
+        anotar_estado(t, "hecho", f"publicado v{version}")
         log(f"PR de opencode fusionado y publicado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
         return 1
     except Exception as e:
         if isinstance(e, traspasos.ErrorRegistro):
+            anotar_estado(t, "bloqueado", "traspaso de agentes bloqueado", motivo=str(e))
             try:
                 jira("issue", "move", t["clave"], T_POR_HACER)
                 jira("issue", "edit", t["clave"], "--label", ETIQUETA_BLOQUEO, "--no-input")
@@ -4713,6 +4742,7 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
 def esperar_humano(t: dict, aviso: str) -> None:
     """Deja el ticket en revisión con el aviso; el PR sigue abierto."""
     log(f"{t['clave']}: {aviso}")
+    anotar_estado(t, "bloqueado", "espera revisión humana", motivo=aviso)
     try:
         jira("issue", "move", t["clave"], "In Review")
         comentar(t["clave"], aviso)
@@ -4721,6 +4751,7 @@ def esperar_humano(t: dict, aviso: str) -> None:
 
 
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
+    anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
     nueva = subir_version(actual, t["tipo"])
@@ -4740,8 +4771,11 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
     log(f"PR abierto {t['clave']} → {url_pr}")  # ARQ-73: la oficina deduce la fase de esta línea
+    t["url_pr"] = url_pr
+    anotar_estado(t, "pr", "PR abierto")
     if "validacion" in t:
         sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+        anotar_estado(t, "verificacion", "validando contra la preview")
         validar_contra_preview(t, ruta, url_pr, sha)
         publicar_validacion(t, ruta, rama, url_pr, sha)
     t["veredicto"] = str(datos.get("veredicto", ""))
@@ -4790,6 +4824,33 @@ def avisador_preview(clave: str, url_pr: str, cwd: Path) -> Optional[Callable]:
     return avisar
 
 
+def _anotar_espera_fusion(t: dict) -> None:
+    """ARQ-156: un solo límite por intento de fusión, compartido por ci, revision y fusion."""
+    t["_limite_fusion"] = dt.datetime.now().astimezone() + dt.timedelta(seconds=TIEMPO_MAX_FUSION)
+    anotar_estado(t, "ci", "esperando el CI", hasta=t["_limite_fusion"])
+
+
+def _aviso_de_fase(t: dict, requeridos, original: Optional[Callable] = None) -> Callable:
+    """ARQ-156: deduce ci/revision/fusion de los checks leídos, sin tocar la puerta de fusión."""
+    def avisar(checks: Optional[list] = None) -> None:
+        if checks is not None:
+            try:
+                otros = [c for c in requeridos if c != CHECK_REVISION]
+                if clasificar_checks(checks, otros)[0] != "ok":
+                    fase, detalle = "ci", "esperando el CI"
+                elif CHECK_REVISION in requeridos and clasificar_checks(checks, [CHECK_REVISION])[0] != "ok":
+                    fase, detalle = "revision", "esperando la revisión externa"
+                else:
+                    fase, detalle = "fusion", "checks en verde: esperando la fusión"
+                anotar_estado(t, fase, detalle, TIEMPO_MAX_FUSION, hasta=t.get("_limite_fusion"))
+            except Exception as e:
+                log(f"No pude deducir la fase de los checks (se sigue): {e}")
+        if original:
+            original(checks)
+
+    return avisar
+
+
 def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     """fusionar_con_puerta con hasta VUELTAS_REVISOR vueltas del programador si el revisor pide cambios.
     Cada vuelta: hallazgos de la review → programador (mismo worktree) → push SIN --force a la misma
@@ -4799,7 +4860,10 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     extra = {"avisar_preview": aviso} if aviso else {}
     proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
     extra["checks_requeridos"] = proyecto.checks if proyecto else CHECKS_REQUERIDOS
+    if "clave" in t:
+        extra["avisar_preview"] = _aviso_de_fase(t, extra["checks_requeridos"], aviso)
     for vuelta in range(VUELTAS_REVISOR + 1):
+        _anotar_espera_fusion(t)
         try:
             sha_merge = fusionar_con_puerta(url_pr, ruta, sha, rama, **extra)
             t.pop("pr_abierto", None)
@@ -4833,6 +4897,8 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
             if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
                 t["pr_abierto"], t["vuelta_validacion"] = (url_pr, rama), vuelta + 1
                 t["validacion"] = validar(t, ruta, sha)[0]
+                anotar_estado(t, "verificacion", "validando contra la preview",
+                              motivo=t.get("_motivo_correccion"))
                 validar_contra_preview(t, ruta, url_pr, sha)
                 publicar_validacion(t, ruta, rama, url_pr, sha)
             puerta_de_riesgo(t, ruta, rama, url_pr)
@@ -4858,19 +4924,23 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     modo = proyecto.publicacion if proyecto else "auto"  # ARQ-55
     if modo == "actions" or (modo != "deploy-ci" and publica_en_actions(ruta)):
+        anotar_estado(t, "publicacion", "esperando la publicación en Actions", TIEMPO_MAX_PUBLICACION)
         log(f"Publicación en GitHub Actions ({WORKFLOW_PUBLICAR}): espero al run de {sha_merge[:12]}")
         url_run = esperar_publicacion(sha_merge, nueva, ruta)
         log(f"Publicado v{nueva} por Actions: {url_run}")
     elif modo == "ninguna":  # ARQ-57: solo merge, tag y release
+        anotar_estado(t, "publicacion", "creando tag y release")
         crear_tag_y_release(t, ruta, nueva, url_pr)
         log(f"v{nueva} sin despliegue (publicacion: ninguna)")
     elif modo == "deploy-ci" or (modo in ("auto", "cloudflare") and tiene_job_deploy(ruta)):
+        anotar_estado(t, "publicacion", "esperando el despliegue del CI", TIEMPO_MAX_PUBLICACION)
         log(f"Job {JOB_DEPLOY} en {ARCHIVO_CI}: creo el tag y la release y espero al run de {sha_merge[:12]}")
         crear_tag_y_release(t, ruta, nueva, url_pr)
         url_run = esperar_publicacion(sha_merge, nueva, ruta, workflow=ARCHIVO_CI, job=JOB_DEPLOY)
         log(f"Publicado v{nueva} por el job {JOB_DEPLOY} de {ARCHIVO_CI}: {url_run}")
     else:
         log("Sin publicar.yml ni job deploy: etiqueto y despliego desde el Mac (scripts/publish.sh o publicar.sh)")
+        anotar_estado(t, "publicacion", "desplegando desde el Mac", 900)
         publicar_desde_el_mac(t, ruta, nueva, url_pr)
     comprobar_produccion(t, ruta, nueva, modo)
 
@@ -4971,6 +5041,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
     """Etiqueta el ticket como bloqueado y comenta el motivo. Con devolver=False (el código ya
     está en main pero falló la publicación) el ticket se queda en «En curso»."""
     log(f"BLOQUEADO {t['clave']}: {motivo}")
+    anotar_estado(t, "bloqueado", "bloqueado" if devolver else "publicación fallida", motivo=motivo)
     try:
         if devolver and mover:
             jira("issue", "move", t["clave"], T_POR_HACER)
@@ -5012,6 +5083,7 @@ def devolver_por_red(t: dict, motivo: str, log_agente: Path) -> None:
     """Fallo de red con la API: el ticket vuelve a «Tareas por hacer» SIN etiqueta de bloqueo.
     Si Jira no deja moverlo, se bloquea como cualquier otro fallo para no dejarlo en «En curso»."""
     log(f"Sin conexión con la API al procesar {t['clave']}; devuelvo el ticket a la cola sin bloquearlo: {motivo[:160]}")
+    anotar_estado(t, "bloqueado", "devuelto a la cola por fallo de red", motivo=motivo)
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as e:
@@ -5799,6 +5871,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         if previa and traza_ticket.debe_saltar(previa, "validando") and previa.get("pr_url") \
                 and str(previa.get("despliegue", "")).startswith("v"):
             version, url_pr = previa["despliegue"][1:], previa["pr_url"]
+            t["url_pr"] = url_pr
             log(f"{t['clave']}: PR ya publicado en la traza; salto agente, verificación y publicación")
             verificado = True
         else:
@@ -5818,17 +5891,21 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                     _traza_iniciar(t, repetir=True)
                 _traza(t, "planificado")
                 _traza(t, "construyendo")
+                anotar_estado(t, "agente", "agente trabajando", TIEMPO_MAX_AGENTE)
                 datos = lanzar_agente(t, ruta, resultado, log_agente)
             _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
+            anotar_estado(t, "verificacion", "verificando tests y commit")
             verificar_con_correccion(t, ruta)  # también al reanudar: la caída pudo dejar una corrección a medias
             verificado = True
             _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
+            anotar_estado(t, "verificacion", "validando los criterios de aceptación")
             validar_con_correccion(t, ruta)
             version, url_pr = publicar(t, ruta, rama, datos)
             _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}", **_traza_datos_publicados(t, ruta))
         cerrar_en_jira(t, version, url_pr)
         _traza(t, "desplegado", despliegue=f"v{version}", coste=_traza_coste(t))
         final = "ok"
+        anotar_estado(t, "hecho", f"publicado v{version}")
         _marca("hecho", f"v{version} {url_pr}", t["clave"])
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorRevisionHumana as e:
