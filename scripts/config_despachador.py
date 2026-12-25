@@ -31,7 +31,8 @@ PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
-          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes")
+          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
+          "enrutado_coste")
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -86,6 +87,8 @@ class Config:
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
     nitro_horas: Optional[float] = 2
+    # ARQ-253: elegir motor por coste por PR; apagado por defecto
+    enrutado_coste: dict = field(default_factory=lambda: {"activo": False, "min_muestras": 5})
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -250,6 +253,15 @@ def _tallas(valor, donde: str) -> dict:
 ETIQUETA = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
+def _enrutado_coste(valor, donde: str) -> dict:
+    datos = _objeto(valor, donde, ("activo", "min_muestras"))
+    activo = datos.get("activo", False)
+    if not isinstance(activo, bool):
+        raise ErrorConfig(f"{donde}: activo: usa true o false, no {activo!r}")
+    return {"activo": activo,
+            "min_muestras": _entero_positivo(datos.get("min_muestras", 5), f"{donde}: min_muestras")}
+
+
 def _enfoque(valor, donde: str) -> tuple:
     """Lista de etiquetas de Jira (p. ej. ["innovacion", "investigacion"]); [] o null = sin enfoque."""
     if valor is None:
@@ -359,6 +371,8 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     if esquema not in ESQUEMAS_AGENTES:
         raise ErrorConfig(f"{ruta}: esquema_agentes {esquema!r} no válido (usa {', '.join(ESQUEMAS_AGENTES)})")
 
+    enrutado = _enrutado_coste(datos.get("enrutado_coste", {}), f"{ruta}: enrutado_coste")
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -376,4 +390,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   descanso, modelo, tareas, franjas, reserva, pausa_sesion,
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
-                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas)
+                  pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
+                  enrutado_coste=enrutado)
