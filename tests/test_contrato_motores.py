@@ -167,6 +167,7 @@ def test_preflight_fallido_no_reclama_ticket(monkeypatch, tmp_path):
     reclamar = mock.Mock()
     refinar = mock.Mock()
     monkeypatch.setattr(despachador, "LOGS", tmp_path)
+    monkeypatch.setattr(despachador, "CONSUMO", tmp_path / "consumo.jsonl")  # ARQ-227: anota el fallo
     monkeypatch.setattr(despachador, "ruta_resultado", lambda _clave: tmp_path / "resultado.json")
     monkeypatch.setattr(despachador, "reclamar_seguro", reclamar)
     monkeypatch.setattr(despachador, "refinar_ticket", refinar)
