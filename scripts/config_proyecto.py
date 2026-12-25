@@ -43,6 +43,7 @@ class DatosProyecto:
     preview: bool = False          # ARQ-95: preview por PR (docs/preview.md)
     rutas_riesgo_alto: tuple = ()   # ARQ-96: se suman a las fijas de riesgo.py
     checks: tuple = CHECKS_POR_DEFECTO
+    fusion_automatica: bool = False   # ARQ-321: fusiona riesgo medio y alto no reservado
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,8 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
 
 def _proyecto(valor, donde: str) -> DatosProyecto:
     d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia",
-                        "spec_xs_sin_aprobacion", "preview", "rutas_riesgo_alto", "checks"), ("clave", "repo"))
+                        "spec_xs_sin_aprobacion", "preview", "rutas_riesgo_alto", "checks",
+                        "fusion_automatica"), ("clave", "repo"))
     rutas = d.get("rutas_riesgo_alto", [])
     if not isinstance(rutas, list) or not all(isinstance(r, str) and r for r in rutas):
         raise ErrorProyecto(f"{donde}.rutas_riesgo_alto: debe ser una lista de patrones")
@@ -152,6 +154,9 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
     spec_xs = d.get("spec_xs_sin_aprobacion", False)
     if type(spec_xs) is not bool:
         raise ErrorProyecto(f"{donde}.spec_xs_sin_aprobacion: debe ser true o false")
+    fusion = d.get("fusion_automatica", False)
+    if type(fusion) is not bool:
+        raise ErrorProyecto(f"{donde}.fusion_automatica: debe ser true o false")
     web = _url(d["web"], f"{donde}.web") if d.get("web") else ""
     preview = d.get("preview", False)
     if type(preview) is not bool:
@@ -160,7 +165,7 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
         raise ErrorProyecto(f"{donde}.preview: exige «web» de la forma https://<worker>.<subdominio>.workers.dev")
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
                          _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
-                         autonomia, spec_xs, preview, tuple(rutas), checks)
+                         autonomia, spec_xs, preview, tuple(rutas), checks, fusion)
 
 
 def validar(datos) -> ConfigProyecto:

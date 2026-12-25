@@ -8,6 +8,7 @@
     {
       "clave": "ARQ",
       "autonomia": 2,
+      "fusion_automatica": true,
       "repo": ".",
       "web": "https://poc-conversor.agentes-lab.workers.dev",
       "en_actions": true,
