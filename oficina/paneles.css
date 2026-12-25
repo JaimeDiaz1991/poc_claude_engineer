@@ -35,7 +35,28 @@ nav{margin-bottom:10px}
 nav a{color:inherit;text-decoration:none;padding:6px 10px;background:var(--tarjeta);border-radius:8px;font-weight:600}
 nav a:hover,summary:hover{background:color-mix(in srgb,var(--agente) 13%,var(--tarjeta))}
 nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px solid var(--agente);outline-offset:2px}
-.acciones button{margin:0!important}
+/* ARQ-277: cabecera, chips y panel de control */
+.acciones button,.chip button,#control button{font:inherit;font-size:13px;min-height:32px;padding:5px 12px;border-radius:8px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
+.acciones button:focus-visible,.chip button:focus-visible,#control :focus-visible{outline:3px solid var(--agente);outline-offset:2px}
+.acciones [hidden]{display:none}
+.acciones{margin-bottom:8px}
+#chips{clear:both;display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0 0 10px;padding:0}
+#chips:empty{display:none}
+.chip{display:flex;gap:8px;align-items:center;padding:3px 4px 3px 12px;border:2px solid var(--control);border-radius:var(--r3);background:var(--tarjeta);font-weight:600;font-size:13px}
+.chip button{border-radius:var(--r3);min-height:26px;padding:2px 10px;font-weight:400}
+.chip-nitro,.chip-motor{border-color:var(--motor)}
+.chip-pausa{border-style:dashed}
+#control{position:fixed;inset:0 0 0 auto;margin:0;height:100%;max-height:100%;width:min(440px,100%);padding:0 16px 16px;border:0;border-left:2px solid var(--linea);background:var(--tarjeta);color:var(--tinta);box-shadow:var(--sombra3);overflow:auto;overscroll-behavior:contain}
+#control::backdrop{background:var(--velo)}
+#control .tapa{display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:var(--tarjeta);z-index:1}
+#control h3,#control legend{font-size:var(--t2);font-weight:600}
+#control fieldset{margin:0 0 12px;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px}
+#control label{display:inline-block;margin:2px 8px 2px 0}
+#motor label{display:block}
+#motor[data-estado="pendiente"]{opacity:.7}
+#control .nota{margin:2px 0 10px;color:var(--suave);font-size:var(--t1)}
+#nitro[aria-pressed="true"]{border:2px solid var(--motor);background:var(--motor);color:var(--sobre);font-weight:600}
+#control-estado{margin:0;font-weight:600}
 #boss svg.fig{width:64px}
 #clock{flex-direction:row;gap:10px;justify-content:center}
 #clock svg{width:68px;height:68px}
@@ -46,3 +67,16 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 .confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
 @keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
 @media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
+/* ARQ-278: bandeja, tablero compacto y detalle */
+#atencion.vacia{background:none;border:0;padding:0;box-shadow:none}#nada{margin:0}#atencion.vacia h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#atencion .grupo{border-top:1px solid var(--linea);padding:var(--e2) 0}#atencion .grupo h3{margin:0;font-size:var(--t2);overflow-wrap:anywhere}
+.siguiente{margin:var(--e1) 0;font-size:var(--t1);color:var(--suave)}
+#atencion button.abrir{font-weight:700;border-color:transparent;background:none;color:inherit;text-decoration:underline;padding:2px 4px}
+#filtros{display:flex;flex-wrap:wrap;gap:var(--e3);margin-bottom:var(--e2)}#filtros label{display:grid;gap:var(--e1);font-size:var(--t1);color:var(--suave)}
+#filtros input,#filtros select{font:inherit;font-size:var(--t2);min-height:32px;padding:0 var(--e2);border:1px solid var(--borde);border-radius:var(--r1);background:var(--tarjeta);color:var(--tinta)}#filtros input{width:280px;max-width:100%}
+#board .t{padding:0}#board .t button{display:flex;gap:var(--e1);align-items:center;width:100%;min-height:28px;padding:2px var(--e2);border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+#board .t .res{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#board .t b,#board .t i{white-space:nowrap}
+#board .crew svg{width:22px;height:auto}
+#detalle-ticket{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(420px,100vw);box-sizing:border-box;padding:var(--e4);border:0;border-left:1px solid var(--borde);background:var(--tarjeta);color:var(--tinta);overflow:auto;overflow-wrap:anywhere}
+#detalle-ticket::backdrop{background:var(--velo)}#detalle-ticket .tapa{display:flex;justify-content:space-between;align-items:center}#detalle-ticket dl{display:grid;grid-template-columns:auto 1fr;gap:var(--e1) var(--e3)}#detalle-ticket dd{margin:0}
+#detalle-ticket :focus-visible,#atencion button:focus-visible,#filtros :focus-visible{outline:3px solid var(--agente);outline-offset:1px}

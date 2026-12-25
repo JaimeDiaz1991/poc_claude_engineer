@@ -6,7 +6,8 @@ del PR está en verde. El motor no despliega nada: lo hace el workflow del repo 
 
 El validador de aceptación recibe esa URL: tras abrir el PR, si la validación previa pasó, el despachador espera
 (hasta 10 min) al check `preview` y la repite contra la preview. Un fallo deja el PR abierto y bloquea el ticket; sin
-preview o sin veredicto se mantiene el resultado anterior. La repetición consume presupuesto del ticket.
+preview o sin veredicto se mantiene el resultado anterior. Si el commit validado no tiene `.github/workflows/preview.yml`,
+no se espera y el log lo dice. La repetición consume presupuesto del ticket.
 
 ## Adopción (BOLO)
 

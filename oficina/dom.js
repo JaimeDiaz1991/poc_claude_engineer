@@ -69,7 +69,7 @@ function ocultarAviso(){
  aviso.hidden=true;vuelta=null;
 }
 function avisar(mensaje,deshacer){
- clearTimeout(relojAviso);vuelta=deshacer;texto($("estado"),mensaje);
+ clearTimeout(relojAviso);vuelta=deshacer;texto($("estado"),mensaje);texto($("control-estado"),mensaje);
  $("aviso-texto").textContent=mensaje;$("aviso").hidden=false;$("deshacer").hidden=!deshacer;
  relojAviso=setTimeout(ocultarAviso,8000);
 }

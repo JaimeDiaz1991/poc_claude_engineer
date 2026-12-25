@@ -693,7 +693,7 @@ def test_pagina_panel_atencion_cola_y_titulo():
     assert 'lista("humanos","PR a la espera de una persona"' in h
     inicio_xl = h.index('lista("grandes","XL por partir"')
     inicio_humanos = h.index('lista("humanos","PR a la espera de una persona"')
-    assert "+" in h[inicio_xl:inicio_humanos] and ";" not in h[inicio_xl:inicio_humanos]
+    assert "a.xl," in h[inicio_xl:inicio_humanos]
     assert "<summary" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
     assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
     for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):
@@ -993,18 +993,18 @@ def test_prevision_bloquea_codex_si_falla_diagnostico():
 
 def test_pagina_tiene_boton_motor_accesible():
     h = _html()
-    assert 'id="motor"' in h and 'id="motor" type="button"' in h and 'id="avisomotor"' in h
+    assert '<fieldset id="motor">' in h and 'id="avisomotor"' in h
+    for motor in ("claude", "codex", "opencode"):
+        assert f'type="radio" name="motor" value="{motor}"' in h
     assert '"/motor"' in h and "ds.motor" in h and "ds.ollama" in h
-    assert "#motor:focus-visible" in h
-    i = h.index('id="motor"')
-    assert "aria-pressed" in h[i:i + 200]
+    assert "#control :focus-visible" in h
     assert 'id="avisomotor" hidden role="status"' in h
     assert 'codex:"Codex"' in h and 'ds.codex.disponible' in h
 
 
 def test_prioridad_operativa_y_nombres_de_regiones():
     h = _html()
-    orden = ("portada", "salud", "atencion", "meter", "cola", "board")
+    orden = ("portada", "salud", "atencion", "cola", "board", "consumo")
     posiciones = [h.index(f'id="{nombre}"') for nombre in orden]
     assert posiciones == sorted(posiciones)
     assert '<section id="portada" aria-labelledby="ticket">' in h and '<h2 id="ticket">' in h
@@ -1151,7 +1151,7 @@ def test_opencode_directo_ignora_limite_claude():
 def test_resumen_antes_de_las_listas_y_navegacion():
     h = _html()
     assert h.index("<nav") < h.index("<button")
-    for nombre in ("board", "atencion", "cola", "meter"):
+    for nombre in ("board", "atencion", "cola", "consumo"):
         assert f'href="#{nombre}"' in h
     assert h.index('id="prevision"') < h.index('id="atencion"')
     assert "<details" in h and "<summary" in h
@@ -1365,3 +1365,41 @@ def test_etiqueta_estado_ignora_solo_lo_que_cambia_por_el_tiempo():
     assert oficina.etiqueta_estado(datos("b", 61)) == base
     assert oficina.etiqueta_estado(datos("a", 59)) != base
     assert oficina.etiqueta_estado(datos("a", 119, 1)) != base
+
+
+def test_la_portada_no_tiene_ajustes_fuera_del_panel():
+    """ARQ-277: los ajustes viven en el panel «Control»; en la cabecera, pausa/reanudación y su acceso."""
+    pagina = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text(encoding="utf-8")
+    ini, fin = pagina.index('<dialog id="control"'), pagina.index("</dialog>")
+    fuera = pagina[:ini] + pagina[fin:]
+    # ARQ-278: los filtros del tablero no son ajustes (no escriben nada)
+    fuera = fuera[:fuera.index('<div id="filtros"')] + fuera[fuera.index('<div id="board"'):]
+    for control in ("<fieldset", "<input", "<select", 'id="nitro"', 'id="despertar"', 'id="reiniciar"'):
+        assert control not in fuera
+    for dentro in ('id="motor"', 'id="proyectos"', 'id="enfoque"', 'id="franjas"', 'id="nitro"'):
+        assert dentro in pagina[ini:fin]
+    for cabecera in ('id="pausar"', 'id="reanudar"', 'id="abrir-control"', 'id="chips"'):
+        assert cabecera in fuera
+
+
+def test_detalle_ticket_con_y_sin_traza(tmp_path, monkeypatch):
+    """ARQ-278: fases, coste y enlaces con traza; sin ella, todo «sin dato» (None)."""
+    monkeypatch.setattr(oficina.motor_cola, "leer_config_jira", lambda env: "server: https://ejemplo.invalid/\n")
+    consumo = tmp_path / "consumo.jsonl"
+    consumo.write_text('{"clave": "A-1", "coste": 0.5, "inicio": "2026-01-01T10:00:00"}\n')
+    monkeypatch.setattr(oficina, "CONSUMO", consumo)
+    traza = {"ticket": "A-1", "etapa": "en_pr", "pr_url": "https://github.com/o/r/pull/1",
+             "historial": [{"etapa": "en_pr", "ts": "2026-01-01T10:00:00"}]}
+    monkeypatch.setattr(oficina, "_traza_segura", lambda c: traza if c == "A-1" else None)
+    d = oficina.detalle_ticket("A-1")
+    assert d["etapas"][0]["etapa"] == "en_pr" and d["coste"] == 0.5 and d["pr"] == traza["pr_url"]
+    assert d["jira"] == "https://ejemplo.invalid/browse/A-1"
+    vacio = oficina.detalle_ticket("A-2")
+    assert vacio["etapas"] is None and vacio["coste"] is None and vacio["pr"] is None
+
+
+def test_atencion_bloqueado_y_dependiente_dice_de_quien():
+    base = {"resumen": "r", "estado": "por_hacer", "etiquetas": [], "bloqueado": False}
+    ts = [dict(base, clave="A-1", bloqueado=True, etiquetas=["bloqueado"], bloqueantes=["A-2"]),
+          dict(base, clave="A-2")]
+    assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]

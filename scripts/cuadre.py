@@ -15,17 +15,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import queue
-import subprocess
 import sys
-import threading
-import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gasto  # noqa: E402
+import motor_codex  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
 LOGS = RAIZ / "logs"
@@ -53,6 +50,7 @@ def anotar_lectura(motor: str, pct, ts: Optional[dt.datetime] = None, origen: st
         if previas and previas[-1]["semana_pct"] == lectura["semana_pct"] \
                 and gasto.semana_cuota(dt.datetime.fromisoformat(previas[-1]["ts"])) == gasto.semana_cuota(ts):
             return None  # sin cambio: no se llena el fichero con lo mismo
+        gasto.exigir_aislamiento(ruta)
         ruta.parent.mkdir(parents=True, exist_ok=True)
         with open(ruta, "a", encoding="utf-8") as f:
             f.write(json.dumps(lectura, ensure_ascii=False) + "\n")
@@ -74,69 +72,12 @@ def anotar_desde_cuota_json(ruta_cuota=None, raiz=None) -> Optional[dict]:
 
 def extraer_pct_codex(resultado) -> Optional[float]:
     """% usado de la ventana semanal en la respuesta de `account/rateLimits/read` (None si no está)."""
-    try:
-        limites = resultado["rateLimits"]
-        ventanas = [v for v in (limites.get("secondary"), limites.get("primary")) if isinstance(v, dict)]
-        # La ventana semanal dura 10080 min; si no se indica, la secundaria es la semanal.
-        for v in ventanas:
-            if v.get("windowDurationMins") == 10080 and isinstance(v.get("usedPercent"), (int, float)):
-                return float(v["usedPercent"])
-        sec = limites.get("secondary")
-        if isinstance(sec, dict) and isinstance(sec.get("usedPercent"), (int, float)):
-            return float(sec["usedPercent"])
-    except (KeyError, TypeError, AttributeError):
-        pass
-    return None
+    return (motor_codex.extraer_limites_codex(resultado).get("semana") or {}).get("pct")
 
 
 def leer_codex_app_server(lanzar: Optional[Callable] = None, timeout: float = 15.0) -> Optional[float]:
-    """Lee el % semanal de Codex Plus del app-server (`codex app-server`, JSON-RPC por stdio).
-    Devuelve None si no hay codex, no responde o no expone el %. Nunca lanza."""
-    try:
-        if lanzar is None:
-            def lanzar():
-                return subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL, text=True)
-        proc = lanzar()
-        try:
-            limite = time.monotonic() + timeout
-            cola: queue.Queue = queue.Queue()
-
-            def lector():  # readline() bloquea: se lee en un hilo y el plazo se aplica al consumir
-                for linea in iter(proc.stdout.readline, ""):
-                    cola.put(linea)
-                cola.put(None)
-
-            threading.Thread(target=lector, daemon=True).start()
-
-            def pedir(id_, metodo, params):
-                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": id_, "method": metodo, "params": params}) + "\n")
-                proc.stdin.flush()
-                while True:
-                    restante = limite - time.monotonic()
-                    if restante <= 0:
-                        return None
-                    try:
-                        linea = cola.get(timeout=restante)
-                    except queue.Empty:
-                        return None
-                    if linea is None:
-                        return None
-                    msg = json.loads(linea)
-                    if isinstance(msg, dict) and msg.get("id") == id_:
-                        return msg.get("result") if "error" not in msg else None
-            if pedir(1, "initialize", {"clientInfo": {"name": "cuadre", "title": "cuadre", "version": "1"}}) is None:
-                return None
-            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
-            proc.stdin.flush()
-            return extraer_pct_codex(pedir(2, "account/rateLimits/read", {}))
-        finally:
-            try:
-                proc.kill()
-            except Exception:  # noqa: BLE001
-                pass
-    except Exception:  # noqa: BLE001 - la lectura automática es best-effort
-        return None
+    """% semanal de Codex Plus; misma lectura que usa el despachador (ARQ-304). Nunca lanza."""
+    return (motor_codex.leer_limites_codex(lanzar, timeout).get("semana") or {}).get("pct")
 
 
 def leer_lecturas(raiz) -> list:

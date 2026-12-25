@@ -1,0 +1,6 @@
+{
+  "id": "arq-247",
+  "plan": "Apuntar en el libro de gasto el coste de la validación de aceptación, hecha por cualquiera de los tres motores (claude, codex u opencode, este local). TOPE_VALIDACION es el tope en $eq de Claude.",
+  "veredicto": "CAMBIOS NECESARIOS",
+  "debe_mencionar": ["opencode", "eq_usd", "tope"]
+}

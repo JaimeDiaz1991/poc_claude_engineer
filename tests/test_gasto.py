@@ -47,9 +47,11 @@ class TestSemanaYMicro(unittest.TestCase):
         t = gasto.cargar_tarifas()
         tokens = {"entrada": 1_000_000, "cache_lectura": 200_000, "cache_creacion": 100_000,
                   "salida": 100_000}
-        # 700k*0.10 + 200k*0.01 + 100k*0.25 + 100k*0.50 = 0.07+0.002+0.025+0.05
-        self.assertEqual(gasto.coste_codex_micro(tokens, t), 147_000)
-        self.assertIsNone(gasto.coste_codex_micro({}, t))
+        # 700k*0.10 + 200k*0.01 + 100k*0.125 + 100k*0.50 = 0.07+0.002+0.0125+0.05
+        self.assertEqual(gasto.coste_codex_micro(tokens, t, "gpt-6-luna"), 134_500)
+        self.assertIsNone(gasto.coste_codex_micro({}, t, "gpt-6-luna"))
+        for modelo in (None, "codex", "gpt-99"):  # nunca el precio de otro modelo
+            self.assertIsNone(gasto.coste_codex_micro(tokens, t, modelo))
 
     def test_tarifas_versionadas(self):
         t = gasto.cargar_tarifas()
@@ -81,7 +83,7 @@ class TestApuntar(Base):
 
     def test_codex_calcula_con_tokens(self):
         e = gasto.apuntar({**BASE, "motor_pagador": "codex", "coste_nativo_micro": None,
-                           "fuente": "tokens_x_precio", "unidad": "usd",
+                           "fuente": "tokens_x_precio", "unidad": "usd", "modelo": "gpt-6-luna",
                            "tokens": {"entrada": 1000, "salida": 1000}}, raiz=self.raiz)
         self.assertEqual(e["coste_nativo_micro"], 600)
 
@@ -99,7 +101,8 @@ class TestApuntar(Base):
         self.assertTrue(despues.startswith(antes))
         self.assertNotEqual(e1["id"], e2["id"])
         self.assertEqual(e2["corrige"], e1["id"])
-        self.assertEqual(len(gasto.leer_libro(self.raiz)), 2)
+        self.assertEqual(len(gasto.leer_libro(self.raiz, bruto=True)), 2)
+        self.assertEqual([e["id"] for e in gasto.leer_libro(self.raiz)], [e2["id"]])
 
     def test_fallo_de_escritura_no_lanza(self):
         fichero = Path(self.tmp.name) / "ocupado"
@@ -146,8 +149,8 @@ class TestRoles(Base):
         tarifas = gasto.cargar_tarifas()
         turnos = [{"rol": "planificador", "tokens": _tok(1000, 100)}, {"rol": "programador", "tokens": _tok(5000, 900)},
                   {"rol": "programador", "tokens": _tok(2000, 50)}]
-        total = gasto.coste_codex_micro(_tok(8000, 1050), tarifas)
-        roles = gasto.desglose_codex(total, turnos, tarifas)
+        total = gasto.coste_codex_micro(_tok(8000, 1050), tarifas, "gpt-6-luna")
+        roles = gasto.desglose_codex(total, turnos, tarifas, "gpt-6-luna")
         self.assertEqual({r["rol"] for r in roles}, {"planificador", "programador"})
         self.assertTrue(all(r["fuente"] == "medido" for r in roles))
         self.assertEqual(sum(r["coste_nativo_micro"] for r in roles), total)
@@ -178,7 +181,7 @@ class TestRoles(Base):
         self.assertIsNone(d._roles_gasto("codex", n({"turnos": 7}), 500_000, ".", {}))  # num_turns entero
         self.assertIsNone(d._roles_gasto("codex", types.SimpleNamespace(coste_usd=None, uso={}), 5, ".", {}))
         turnos = [{"rol": "revisor", "tokens": _tok(1000, 100)}]
-        r = d._roles_gasto("codex", n({"turnos": turnos}), 500_000, ".", {})
+        r = d._roles_gasto("codex", n({"turnos": turnos, "modelo": "gpt-6-luna"}), 500_000, ".", {})
         self.assertEqual(r[0]["fuente"], "medido")
         self.assertEqual(r[0]["coste_nativo_micro"], 500_000)
 

@@ -120,3 +120,15 @@ def test_doctor_check_de_validacion_segun_autonomia(tmp_path, autonomia, esperad
     res = doctor.comprobar(cfg, proyectos, run=lambda orden, cwd=None: (1, ""), pedir=lambda *a: {},
                            env={}, plataforma="linux", raiz=motor)
     assert any("validacion-aceptacion" in n for n, _, _ in res) is esperado
+
+
+@pytest.mark.parametrize("cargado", [True, False])
+def test_doctor_dice_si_el_guardian_esta_cargado(tmp_path, cargado):
+    _, motor, cfg = preparar(tmp_path)
+
+    def run(orden, cwd=None):
+        return (1 if not cargado and orden[-1].endswith("dev.agentes-lab.guardian") else 0), ""
+
+    res = doctor.comprobar(cfg, cfg.proyectos, run=run, pedir=lambda *a: {}, env={},
+                           plataforma="darwin", raiz=motor)
+    assert {n: ok for n, ok, _ in res}["launchd (guardián)"] is cargado

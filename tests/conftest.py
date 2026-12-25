@@ -1,6 +1,5 @@
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -8,8 +7,7 @@ import pytest
 # ARQ-205: cada prueba elige su motor sin heredar el del despachador que lanza pytest.
 os.environ.pop("DESPACHADOR_MOTOR", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-# ARQ-164: los logs del despachador, en un directorio temporal antes de importarlo (nunca <repo>/logs)
-os.environ["DESPACHADOR_LOGS"] = tempfile.mkdtemp(prefix="despachador-logs-")
+# ARQ-164/ARQ-292: DESPACHADOR_LOGS lo aísla tests/__init__.py (vale también sin pytest)
 # El enfoque por departamento de config/despachador.json no debe filtrar los tickets de prueba
 os.environ["DESPACHADOR_ENFOQUE"] = ""
 
@@ -19,6 +17,13 @@ def sin_cuota_real(tmp_path_factory, monkeypatch):
     """ARQ-142: los tests no leen el logs/cuota.json real (lo escribe la línea de estado de Claude Code)."""
     import despachador
     monkeypatch.setattr(despachador, "CUOTA_REAL", tmp_path_factory.mktemp("cuota") / "cuota.json")
+
+
+@pytest.fixture(autouse=True)
+def sin_cuota_codex_real(monkeypatch):
+    """ARQ-304: los tests no lanzan el app-server de Codex de la máquina."""
+    import despachador
+    monkeypatch.setattr(despachador, "leer_limites_codex", lambda: {})
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +44,16 @@ def sin_produccion(request, monkeypatch):
         for nombre in ("comprobar_produccion", "revisar_senales"):
             if hasattr(modulo, nombre):
                 monkeypatch.setattr(modulo, nombre, lambda *a: None)
+
+
+@pytest.fixture(autouse=True)
+def sin_atender_prs(request, monkeypatch):
+    """ARQ-336: main() en los tests no mira PR reales."""
+    import despachador
+    for modulo in (despachador, getattr(request.module, "d", None),
+                   getattr(request.module, "despachador", None)):
+        if hasattr(modulo, "atender_prs_abiertos"):
+            monkeypatch.setattr(modulo, "atender_prs_abiertos", lambda *a: None)
 
 
 @pytest.fixture(autouse=True)
@@ -78,3 +93,13 @@ def sin_red(tmp_path_factory, monkeypatch):
         binario.write_text("#!/bin/sh\necho 'red desactivada en los tests' >&2\nexit 1\n")
         binario.chmod(0o755)
     monkeypatch.setenv("PATH", f"{falsos}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+@pytest.fixture(autouse=True)
+def sin_vigia(request, monkeypatch):
+    """ARQ-132: las pasadas de prueba no ejecutan el vigía (lee y escribe en Jira)."""
+    import despachador
+    if request.module.__name__.split(".")[-1] != "test_vigia_despachador":
+        for modulo in (despachador, getattr(request.module, "d", None)):  # algún test recarga el módulo
+            if hasattr(modulo, "vigilar_atascos"):
+                monkeypatch.setattr(modulo, "vigilar_atascos", lambda *a, **k: None)

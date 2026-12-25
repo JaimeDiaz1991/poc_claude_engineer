@@ -1,19 +1,49 @@
 function antig(iso){const d=Date.parse(iso);if(!d)return"";const h=(Date.now()-d)/3600000;return h<1?"hace menos de 1 h":h<48?"hace "+Math.floor(h)+" h":"hace "+Math.floor(h/24)+" d"}
-function lista(id,titulo,items){
+function plegado(id,titulo,items){
  return `<details id="${id}"><summary id="grupo-${id}">${titulo} <b>${items.length}</b></summary>`+
   (items.length?`<ul tabindex="0" aria-labelledby="grupo-${id}" id="lista-${id}">${items.join("")}</ul>`:`<p class="mut">Nada pendiente</p>`)+"</details>";
 }
+// ARQ-278: un grupo de la bandeja; «claves» sirve para ordenarlo por lo que desbloquea
+function lista(id,titulo,entradas,siguiente,fila){
+ return{id,titulo,siguiente,claves:entradas.map(x=>x.clave),filas:entradas.map(fila)};
+}
+const abrir=c=>`<button type="button" class="abrir" data-abrir="${esc(c)}" aria-haspopup="dialog">${esc(c)}</button>`;
+function huellaMotivo(m){
+ return m.replace(/^(?:⛔|⚠️?)\s*/,"").split("\n")[0].replace(/https?:\/\/\S+/g,"").replace(/\b[A-Z][A-Z0-9]+-\d+\b/g,"#").replace(/\d+/g,"#").replace(/\s+/g," ").trim().toLowerCase();
+}
+// Tickets en espera que se liberan si se resuelve alguno del grupo
+function desbloquea(g,esperando){
+ const de=new Set(g.claves);
+ return new Set([...g.claves,...esperando.filter(e=>e.motivo.startsWith("depende de ")&&(e.motivo.match(/[A-Z][A-Z0-9]+-\d+/g)||[]).some(k=>de.has(k))).map(e=>e.clave)]).size;
+}
 function falloCI(motivo){return /^(Falló el CI\b|El CI no arrancó\b)/i.test(motivo.replace(/^(?:⛔|⚠️?)\s*/,"").trim())}
-function incidencia(x){
+function tipoDe(x){
  const motivo=(x.motivo||"").replace(/^(?:⛔|⚠️?)\s*/,"").trim();
- let icono="🔒",tipo="Bloqueo",gravedad="Gravedad media";
- if(falloCI(motivo)){
-  icono="❌";tipo="Fallo de CI";gravedad="Gravedad alta";
- }else if(/^El revisor (sigue pidiendo cambios|pide cambios|pidió cambios|tiene una petición de cambios vigente)/i.test(motivo)){
-  icono="↩";tipo="Cambios solicitados";
- }
- return `<li data-key="${esc(x.clave)}"><b>${esc(x.clave)}</b> <span aria-hidden="true">${icono}</span> <strong>${tipo}</strong> · ${gravedad}
-  <span class="mut">· ${esc(antig(x.desde)||"Antigüedad desconocida")}</span><br>${esc(motivo||"Motivo no disponible")}</li>`;
+ if(falloCI(motivo))return["❌","Fallo de CI","Gravedad alta","Revisa el check que falló y quita «bloqueado» para reintentar"];
+ if(/^El revisor (sigue pidiendo cambios|pide cambios|pidió cambios|tiene una petición de cambios vigente)/i.test(motivo))
+  return["↩","Cambios solicitados","Gravedad media","Resuelve o cierra el PR y quita «bloqueado»"];
+ return["🔒","Bloqueo","Gravedad media","Resuelve el motivo y quita la etiqueta «bloqueado»"];
+}
+function incidencia(x,esperas){
+ const motivo=(x.motivo||"").replace(/^(?:⛔|⚠️?)\s*/,"").trim(),[icono,tipo,gravedad]=tipoDe(x);
+ return `<li data-key="${esc(x.clave)}">${abrir(x.clave)} <span aria-hidden="true">${icono}</span> <strong>${tipo}</strong> · ${gravedad}
+  <span class="mut">· ${esc(antig(x.desde)||"Antigüedad desconocida")}</span><br>${esc(motivo||"Motivo no disponible")}${dependencia(x.clave,esperas)}</li>`;
+}
+function dependencia(clave,esperas){
+ const m=esperas.get(clave);return m?`<br><span aria-hidden="true">⏳</span> <span class="mut">Además ${esc(m)}</span>`:"";
+}
+function bandeja(a,esperando){
+ const esperas=new Map([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[])].filter(x=>x.depende?.length).map(x=>[x.clave,"depende de "+x.depende.join(", ")]));
+ const todas=[...esperando.filter(e=>!esperas.has(e.clave)),...[...esperas].map(([clave,motivo])=>({clave,motivo}))];
+ const motivos=new Map();
+ for(const x of a.bloqueados){const k=huellaMotivo(x.motivo||"")||"sin motivo";if(!motivos.has(k))motivos.set(k,[]);motivos.get(k).push(x)}
+ const simple=x=>`<li data-key="${esc(x.clave)}">${abrir(x.clave)} ${esc(x.resumen)}${dependencia(x.clave,esperas)}</li>`;
+ const grupos=[...[...motivos].map(([k,xs])=>{const[,tipo,,sig]=tipoDe(xs[0]);
+   return lista("bloq-"+[...k].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7),`${tipo}: ${esc((xs[0].motivo||"Motivo no disponible").replace(/^(?:⛔|⚠️?)\s*/,"").split("\n")[0].slice(0,90))}`,xs,sig,x=>incidencia(x,esperas))}),
+  lista("tallas","Tallas por confirmar",a.tallas,"Confirma la talla para que entre en la cola",x=>`<li data-key="${esc(x.clave)}">${abrir(x.clave)} ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button>${dependencia(x.clave,esperas)}</li>`),
+  lista("grandes","XL por partir",a.xl,"Parte el ticket en otros más pequeños en Jira",simple),
+  lista("humanos","PR a la espera de una persona",a.humanos||[],"Revisa el PR y fusiónalo o ciérralo",x=>simple({...x,resumen:(x.riesgo?`[riesgo ${x.riesgo}] `:"")+x.resumen}))];
+ return grupos.filter(g=>g.claves.length).map(g=>({...g,peso:desbloquea(g,todas)})).sort((x,y)=>y.peso-x.peso||(y.titulo.startsWith("Fallo de CI")-x.titulo.startsWith("Fallo de CI")));
 }
 function paneles(){
  const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
@@ -23,18 +53,17 @@ function paneles(){
  poner($("prevision"),`<span>Próximo ticket</span><strong>${esc(c.siguiente||"Ninguno elegible")}</strong>
   <a id="prevision-atencion" href="#atencion">${a.total} avisos</a><a id="prevision-cola" href="#cola">${enEspera.length} en espera</a>
   <span class="mut">${esc(c.motivo||"Previsión actual")}</span>`);
+ const grupos=bandeja(a,c.esperando);
+ $("atencion").classList.toggle("vacia",!grupos.length);
  poner($("atencion"),`<h2 id="h-atencion">Necesita tu atención</h2>`+
-  lista("bloqueos","Bloqueados",[...a.bloqueados].sort((a,b)=>falloCI(b.motivo||"")-falloCI(a.motivo||"")).map(incidencia))+
-  lista("tallas","Tallas por confirmar",a.tallas.map(x=>`<li data-key="${esc(x.clave)}"><b>${esc(x.clave)}</b> ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button></li>`))+
-  lista("grandes","XL por partir",a.xl.map(x=>`<li data-key="${esc(x.clave)}"><b>${esc(x.clave)}</b> ${esc(x.resumen)}</li>`))+
-  lista("humanos","PR a la espera de una persona",(a.humanos||[]).map(x=>`<li data-key="${esc(x.clave)}"><b>${esc(x.clave)}</b> ${x.riesgo?`[riesgo ${esc(x.riesgo)}] `:""}${esc(x.resumen)}</li>`)));
+  (grupos.length?grupos.map(g=>`<section class="grupo" id="${g.id}" data-key="${g.id}" aria-labelledby="grupo-${g.id}"><h3 id="grupo-${g.id}" tabindex="-1">${g.titulo} <b>${g.claves.length}</b></h3>
+   <p class="siguiente">Siguiente: ${esc(g.siguiente)}${g.peso>g.claves.length?` · desbloquea ${g.peso} tickets`:""}</p><ul id="lista-${g.id}">${g.filas.join("")}</ul></section>`).join(""):`<p id="nada">🎉 Nada pendiente: no te necesito.</p>`));
  poner($("cola"),`<h2 id="h-cola">Cola del despachador</h2>`+(S.despachador.motor==="opencode"?"<p>El presupuesto de Claude no limita a opencode. Se mantienen los descansos por fallo.</p>":S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
   `<p>Siguiente: <strong style="font-size:1.25em">${esc(c.siguiente||"ninguno elegible")}</strong></p>`+
-  lista("esperas","Tickets en espera",enEspera.map(x=>`<li data-key="${esc(x.clave)}"><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+
+  plegado("esperas","Tickets en espera",enEspera.map(x=>`<li data-key="${esc(x.clave)}"><b>${esc(x.clave)}</b>: ${x.motivo.startsWith("depende de ")?'<span aria-hidden="true">⏳</span> Espera por dependencia · ':""}${esc(x.motivo)}</li>`))+
   `<p class="mut" style="margin:0;font-size:12px">${esc(c.motivo||"Previsión con los datos actuales. Puede cambiar antes de la siguiente pasada.")}</p>`);
  const titulo=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";if(document.title!==titulo)document.title=titulo;
 }
 $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-clave]");if(!b)return;
  accion(b,async()=>{const r=await enviar("/talla",{clave:b.dataset.clave,talla:b.dataset.talla}).catch(()=>null);
   if(r&&r.ok){huella="";cargar();return true}$("estado").textContent="No se pudo confirmar la talla";return false})});
-document.querySelector('nav a[href="#meter"]').addEventListener("click",()=>{$("meter").open=true});

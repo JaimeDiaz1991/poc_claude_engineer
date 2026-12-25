@@ -89,6 +89,13 @@ class TestCosteAcumulado(unittest.TestCase):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
         self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(0.5, 0.2)), 1.1)
 
+    def test_reserva_el_minimo_si_queda_poco(self):
+        t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
+        with mock.patch.object(d, "minimo_correccion", return_value=0.4):
+            self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(1.69)), 0.4)
+        with mock.patch.object(d, "minimo_correccion", return_value=0.0):
+            self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(1.69)), 0.11)
+
     def test_error_tope_si_no_queda(self):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
         with self.assertRaises(d.ErrorTope):
@@ -171,7 +178,7 @@ class TestCorregirConProgramador(BaseMotor):
 
     vuelta = 1
 
-    def motor(self, datos, coste=0.2, limite=False):
+    def motor(self, datos, coste=0.2, limite=False, extra=None, returncode=0):
         """Sustituye subprocess.run (claude): escribe el resultado y la salida JSON."""
         self.ordenes = []
 
@@ -179,10 +186,11 @@ class TestCorregirConProgramador(BaseMotor):
             self.ordenes.append((orden, kw))
             kw["stdout"].write(json.dumps({"total_cost_usd": coste,
                                            "api_error": "usage_limit_reached" if limite else None,
-                                           "result": "You've hit your limit · resets 3pm" if limite else ""}))
+                                           "result": "You've hit your limit · resets 3pm" if limite else "",
+                                           **(extra or {})}))
             if datos is not None:
                 d.ruta_resultado("ARQ-1", f"-v{self.vuelta}").write_text(json.dumps(datos))
-            return mock.Mock(returncode=0)
+            return mock.Mock(returncode=returncode)
         return mock.patch.object(d.subprocess, "run", side_effect=falso)
 
     def correr(self, datos, vuelta=1, **kw):
@@ -191,6 +199,12 @@ class TestCorregirConProgramador(BaseMotor):
                 mock.patch.object(d, "exigir_guardarrailes"):
             return d.corregir_con_programador(self.t, self.ruta, "falla test_x", vuelta, "tests",
                                               verificar_fn=lambda r: None)
+
+    def test_sin_presupuesto_dice_gasto_y_tope(self):
+        with self.assertRaises(d.ErrorTope) as e:
+            self.correr(None, coste=1.32, extra={"subtype": "error_max_budget_usd"}, returncode=1)
+        self.assertIn("error_max_budget_usd", str(e.exception))
+        self.assertIn("gastó 1.32 $eq con un tope de 1.30 $eq", str(e.exception))
 
     def test_plantilla_modificada_por_el_agente_no_se_usa(self):
         self.t["plantilla_hallazgos"] = d.PROMPT_HALLAZGOS_POR_DEFECTO

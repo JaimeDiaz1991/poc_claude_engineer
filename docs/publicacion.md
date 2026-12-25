@@ -8,6 +8,14 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 - La versión de `wrangler` está fijada en `WRANGLER_VERSION` dentro de `publicar.yml`. Dependabot no la actualiza: es mantenimiento manual.
 - `concurrency: produccion` (en el job `publicar`, no en todo el workflow) evita dos despliegues a la vez. Al estar en el job, los pushes a `main` sin release (cuyo job `publicar` se salta) no ocupan el grupo ni cancelan un despliegue pendiente. Aun así, GitHub solo guarda **un** job pendiente por grupo: con tres despliegues seguidos, el del medio se cancela. El despachador lo verá como fallo y bloqueará el ticket; se relanza con `workflow_dispatch` y `forzar`.
 
+## Una versión por merge (ARQ-256)
+
+Dos PRs en paralelo pueden subir `VERSION` al mismo número sin conflicto en git. El despachador lo impide así:
+
+- **Al calcular el número**: parte de la `VERSION` más alta entre `main` y los PR abiertos contra `main` (también los que esperan a una persona; los de forks no cuentan). Si no puede leer los PR, usa la de `main` y deja un aviso en el log.
+- **Antes de fusionar** (antes de activar el auto-merge y en cada sondeo de la espera): si la `VERSION` de `origin/main` es igual o mayor que la del PR, o el tag `vX.Y.Z` ya existe, desactiva el auto-merge, integra `main`, recalcula el número desde `origin/main` (saltando tags usados), hace push a la misma rama **sin `--force`** y vuelve a esperar a `tests` (máx. 3 recálculos). Si no puede, el PR queda abierto esperando a una persona.
+- **Tras fusionar**: si el tag `vX.Y.Z` apunta a otro commit o el commit anterior de `main` ya llevaba ese número (se comprueba antes y después de publicar), no lo reutiliza: bloquea el ticket con aviso. Hay que subir `VERSION` en un PR nuevo, publicar y cerrar el ticket a mano. Puede pasar porque el auto-merge de GitHub no es atómico con la comprobación.
+
 ## Puesta en marcha de la publicación (antes de fusionar)
 
 1. Crear el environment `produccion` (*Settings → Environments*) limitado a la rama `main` (*Deployment branches: Selected branches → main*) con los secretos `CLOUDFLARE_API_TOKEN` (token con permiso *Workers Scripts: Edit*) y `CLOUDFLARE_ACCOUNT_ID`, por ejemplo con `gh secret set CLOUDFLARE_API_TOKEN --env produccion` y `gh secret set CLOUDFLARE_ACCOUNT_ID --env produccion`.
@@ -16,3 +24,12 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 4. **Ojo con el propio ARQ-6.** El despachador que esté corriendo en el Mac es el código anterior. Si es él quien publica este ticket, se publicará dos veces a la vez: desde el Mac (tag, `gh release create` y `publicar.sh`) y desde `publicar.yml`, que se dispara al fusionar. Es una carrera de una sola vez: en el workflow la release es idempotente, pero el `gh release create` del despachador viejo puede fallar si el workflow la crea antes, y entonces bloquearía el ticket. Conviene fusionar ARQ-6 a mano (con la etiqueta `bloqueado` para que el despachador no lo coja) o vigilar esa publicación y cerrar el ticket a mano si hace falta.
 
 Puede existir además una copia estática del ejemplo en GitHub Pages, desde un repo aparte. **El despachador no la actualiza**: puede quedarse atrás.
+
+## Releases de los PR fusionados a mano (autonomía 1, ARQ-261)
+
+Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despachador lee `VERSION` en el commit de fusión y, si no existe la etiqueta `vX.Y.Z` en el remoto, ejecuta `gh release create vX.Y.Z --target <sha> --generate-notes`, con `--notes-start-tag` en la etiqueta anterior (y `--latest=false` si ya hay una superior).
+
+- El destino es el último commit de `main` (first-parent) que lleva esa versión: varios PR con la misma versión dan una sola release.
+- Si la etiqueta ya existe no hace nada; los PR cerrados sin fusionar no etiquetan.
+- No despliega ni toca producción (eso lo hace `ci.yml`). No se aplica a repos con `publicar.yml` o `publicacion: actions`.
+- Si falla, el ticket sigue «En revisión» y se reintenta. Después se pone la fixVersion en Jira y se cierra.

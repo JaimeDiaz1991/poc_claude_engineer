@@ -98,10 +98,24 @@ Tras actualizar la copia instalada hay que reiniciar el servidor de la Oficina: 
 
 Arriba, una frase dice si el despachador trabaja, espera (con motivo y hora) o está parado, y cuántas cosas te esperan. Debajo, la línea recorre las nueve estaciones del ticket en curso o, si no hay, del último publicado. Pulsa una estación para ver qué ocurre en ella. Avisa al 80 % del tope de gasto o del tiempo máximo del agente. Lo que no se sabe se escribe «sin dato». El código está en `oficina/portada.js` (textos) y `oficina/linea.js` (dibujo).
 
+## Consumo (ARQ-279)
+
+En la portada, el gasto es solo la cuota de Claude: cuánto queda de la sesión y de la semana y cuándo se reinician (con el límite alcanzado aplicado, si lo hay). El detalle está en la vista `#consumo` de la misma página: cuota y ritmo del despachador, gasto por categoría (el saco), coste por ticket (los sacos de dinero), evolución diaria, calendario de hitos plegado y métricas de la factoría. Las cifras salen de `GET /estado.json` y `GET /calendario.json`; lo que no hay se muestra «sin dato». Los gráficos llevan cifra, unidad y tabla equivalente. `$eq` no es una factura: es lo que costaría ese trabajo pagado por uso. El informe `GET /factoria` se abre desde el final de la vista.
+
+![Vista de consumo de la Oficina, con datos de ejemplo](img/oficina-consumo.png)
+
 ## Actualización en pantalla (ARQ-275)
 
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
 (la ETag no tiene en cuenta `ahora` ni los segundos de Nitro). `oficina/dom.js` actualiza por clave solo lo que
 cambia, conserva foco y desplegables y anima los tickets que se mueven (no con «reducir movimiento»). Los botones
-muestran pendiente, hecho o error; pausar, activar Nitro y cambiar de motor ofrecen «Deshacer». Si fallan las
+muestran pendiente, hecho o error; pausar, activar Nitro y cambiar de motor ofrecen «Deshacer».
+Los ajustes están en el panel «Control» (ver `docs/despachador.md`); la portada muestra como chips lo que se
+aparta del estado normal (ARQ-277). Si fallan las
 consultas, se avisa con la hora del último dato.
+
+## Bandeja, tablero y detalle del ticket (ARQ-278)
+
+- «Necesita tu atención» agrupa los motivos repetidos y ordena los grupos por cuántos tickets desbloquean (los propios más los que dependen de ellos). Cada grupo dice la acción siguiente. Sin avisos se reduce a una línea.
+- El tablero muestra todos los tickets recibidos (las finalizadas, solo las últimas) y busca por clave o texto, proyecto y talla en el navegador, sin peticiones.
+- Al pulsar una clave se abre un panel lateral. Sus datos salen de `GET /ticket/CLAVE.json` (solo lectura): etapas de la traza, coste verificado de `logs/consumo.jsonl`, enlace a Jira y PR. Lo desconocido se muestra «sin dato». No escribe nada en Jira.

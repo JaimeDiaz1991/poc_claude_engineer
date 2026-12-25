@@ -35,6 +35,8 @@ Tu trabajo:
    - cambios en `web/`, workflows, secretos o entradas de usuario: aplica `.claude/agents/security-reviewer.md` y `.claude/skills/security-review/SKILL.md`;
    - cambios de UI: `.claude/skills/accessibility/SKILL.md` (WCAG 2.2).
 6. Checklist general, en este orden: seguridad (secretos, inyección, entradas sin validar), errores sin manejar, casos límite sin test, restos de depuración y código muerto. Informa solo de problemas concretos, con archivo, línea y cómo fallan.
-7. NO modifiques archivos. Solo informas.
+7. Si existe `docs/checklist-revision.md`, léela y aplica al diff cada punto que le toque (unidades y monedas, tipos de motor,
+   casos de borde por motor). Es la misma lista que sigue `revision-claude`; un incumplimiento es [GRAVE].
+8. NO modifiques archivos. Solo informas.
 
 Responde con una lista de hallazgos, cada uno marcado como [GRAVE], [MEJORA] o [OK], y un veredicto final: APROBADO o CAMBIOS NECESARIOS. Antes del veredicto, añade una línea `Skills usadas: …` (solo las que hayas leído o aplicado; `ninguna` si no).

@@ -159,6 +159,36 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         assert escena["posts"][-1] == ("/ritmo/previa", "1")
         assert not navegador.errores
 
+        # ARQ-277: panel modal, Escape lo cierra y devuelve el foco; Nitro se ve y se quita desde la portada
+        assert not navegador.js("document.getElementById('control').open")
+        navegador.js("document.getElementById('abrir-control').focus(); document.activeElement.click()")
+        assert navegador.js("document.getElementById('control').open")
+        assert navegador.js("document.getElementById('control').contains(document.activeElement)")
+        for tipo in ("keyDown", "keyUp"):
+            navegador.orden("Input.dispatchKeyEvent", type=tipo, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        navegador.espera("!document.getElementById('control').open")
+        assert navegador.js("document.activeElement.id") == "abrir-control"
+        navegador.js("pintarChips({nitro: true, nitro_restante: 600, pausa_hasta: '18:00'})")
+        assert navegador.js("document.querySelector('.chip-nitro').textContent").startswith("Nitro, quedan 10 min")
+        assert navegador.js("document.getElementById('pausar').hidden && !document.getElementById('reanudar').hidden")
+        navegador.js("document.querySelector('[data-chip=nitro]').click()")
+        navegador.espera("document.getElementById('estado').textContent === 'Modo Nitro desactivado'")
+        assert escena["posts"][-1] == ("/nitro", "1")
+
+        # elegir un motor no envía nada; si el cambio falla, los radios vuelven a lo real
+        navegador.js("""const real = window.fetch;
+            window.fetch = (u, o) => u === '/motor' ? Promise.reject(new Error('caído')) : real(u, o);
+            window.confirm = () => true; document.querySelector('#motor input[value=opencode]').click()""")
+        assert navegador.js("document.getElementById('motor').dataset.estado || ''") == ""
+        navegador.js("document.getElementById('motor-cambiar').click()")
+        navegador.espera("document.getElementById('motor').dataset.estado === 'error'")
+        navegador.espera("document.querySelector('#motor input[value=claude]').checked")
+
+        # al quitar el chip que tiene el foco, el foco no se pierde
+        navegador.js("pintarChips({nitro: true, nitro_restante: 600}); document.querySelector('[data-chip=nitro]').focus()")
+        navegador.js("pintarChips({})")
+        assert navegador.js("document.activeElement.id") == "abrir-control"
+
         escena["caida"] = True
         navegador.js("cargar()")
         navegador.espera("!document.getElementById('desconexion').hidden")
@@ -223,5 +253,36 @@ def test_actualiza_solo_lo_que_cambia(tmp_path, monkeypatch, oficina_en_marcha):
         navegador.js("cargar()")
         assert navegador.js("document.getElementById('frescura').textContent").startswith(
             "▲ Sin conexión · último dato: ")
+    finally:
+        navegador.cerrar()
+
+
+def test_bandeja_agrupada_buscador_y_detalle(tmp_path, monkeypatch, oficina_en_marcha):
+    """ARQ-278: motivos repetidos en un grupo, búsqueda sin peticiones, detalle sin traza y bandeja vacía."""
+    url, _ = oficina_en_marcha
+    fijo = _estado("dormido")
+    fijo["atencion"] = {"bloqueados": [{"clave": f"ARQ-{n}", "resumen": "x", "motivo": f"Falló el CI en el PR {n}",
+                                        "desde": "", "depende": ["ARQ-9"] if n == 8 else []} for n in (7, 8)], "tallas": [], "xl": [], "total": 2}
+    monkeypatch.setattr(oficina, "estado", lambda: json.loads(json.dumps(fijo)))
+    navegador = Navegador(tmp_path / "perfil")
+    try:
+        navegador.orden("Page.navigate", url=url)
+        navegador.espera("document.querySelector('#atencion .grupo') !== null")
+        assert navegador.js("[...document.querySelectorAll('#atencion .grupo h3 b')].map(b => b.textContent)") == ["2"]
+        assert navegador.js("document.getElementById('atencion').textContent.includes('Además depende de ARQ-9')")
+        for filtro, valor in (("f-proyecto", "ARQ"), ("f-talla", "XL")):
+            navegador.js(f"{{const s = document.getElementById('{filtro}'); s.value = '{valor}'; s.dispatchEvent(new Event('input'))}}")
+        assert navegador.js("document.querySelectorAll('#board .t').length") == 0
+        navegador.js("""window.pedidas = 0; const real = window.fetch;
+            window.fetch = (...a) => { if (!String(a[0]).includes('estado')) pedidas++; return real(...a) };
+            const i = document.getElementById('buscar'); i.value = 'no-existe'; i.dispatchEvent(new Event('input'))""")
+        assert navegador.js("document.querySelectorAll('#board .t').length") == 0
+        assert navegador.js("pedidas") == 0
+        navegador.js("document.querySelector('#atencion [data-abrir]').click()")
+        navegador.espera("document.getElementById('dt-cuerpo').textContent.includes('Sin traza')")
+        fijo["atencion"] = {"bloqueados": [], "tallas": [], "xl": [], "total": 0}
+        navegador.js("cargar()")
+        navegador.espera("document.getElementById('nada') !== null")
+        assert not navegador.errores
     finally:
         navegador.cerrar()

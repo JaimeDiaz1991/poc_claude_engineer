@@ -43,11 +43,6 @@ class TestNucleo(unittest.TestCase):
         self.assertEqual((v["pct_presupuesto"], v["limite"], v["pct_limite"]), (120, 20, 210))
         self.assertEqual(ic.gasto_vs_presupuesto(7, 35)["pct_limite"], 20)
 
-    def test_proyeccion(self):
-        self.assertAlmostEqual(ic.proyeccion(10, D0, D0 + dt.timedelta(days=1)), 70)
-        self.assertIsNone(ic.proyeccion(10, D0, D0 + dt.timedelta(minutes=30)))
-        self.assertIsNone(ic.proyeccion(0, D0, D1))
-
     def test_topes(self):
         r = ic.topes_superados([reg(5, 1.8), reg(5, 1.79), reg(5, 1, talla="Z"), reg(5, None)], TOPES)
         self.assertEqual([x["coste"] for x in r["superados"]], [1.8])
@@ -116,6 +111,14 @@ class TestInforme(unittest.TestCase):
         self.f = costes.Factores()
         self.inf = ic.informe(REGS, self.cfg, T(2026, 12, 9), self.f, {"ARQ-2": "error"})
 
+    def test_aviso_de_gasto_acumulado(self):
+        for coste in (5.0, 1000.0):  # un solo día de datos; el segundo supera la cuota
+            inf = ic.informe([reg(5, coste)], self.cfg, T(2026, 12, 5, 18), self.f)
+            cuota = inf["presupuesto"]["presupuesto"]
+            self.assertIn(f"Gasto acumulado de la semana: {coste:.2f} $eq de una cuota semanal de "
+                          f"{cuota:.2f} $eq ({coste / cuota * 100:.0f} %)", ic.a_texto(inf))
+        self.assertGreater(inf["presupuesto"]["pct_presupuesto"], 100)
+
     def test_cuadra_con_el_calculo(self):
         self.assertEqual(self.inf["total_usd"], 4.5)
         self.assertEqual(self.inf["total_eur"], round(costes.a_eur(4.5, self.f), 4))
@@ -129,6 +132,8 @@ class TestInforme(unittest.TestCase):
 
     def test_texto(self):
         t = ic.a_texto(self.inf)
+        self.assertNotIn("Proyección al reinicio", t)
+        self.assertNotIn("proyeccion_usd", self.inf)
         self.assertIn("EUR", t)
         self.assertIn("ARQ-3", t)
 
