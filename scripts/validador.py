@@ -101,14 +101,16 @@ def texto_fallidos(fallidos: list[dict]) -> str:
         for e in fallidos)
 
 
-def resumen_fallidos(fallidos: list[dict], limite: int = 900) -> str:
-    """ARQ-311: lo que ven Jira y el PR: nombre del escenario y lo observado (no el escenario entero)."""
-    if not fallidos:
-        return ""
-    por_linea = max(80, limite // len(fallidos))
-    lineas = (f"- {e.get('nombre')}: observado: {' '.join(str(e.get('detalle') or 'sin detalle').split())}"
-              for e in fallidos[:MAX_ESCENARIOS])
-    return "\n".join(linea[:por_linea] for linea in lineas)
+def resumen_fallidos(fallidos: list[dict], limite: int = 3600) -> str:
+    """ARQ-311: lo que ven Jira y el PR: nombre del escenario y lo observado (no el escenario entero).
+    El reparto del límite recorta lo observado, que siempre conserva un mínimo: nunca se lo come el nombre."""
+    visibles = fallidos[:MAX_ESCENARIOS]
+    lineas = []
+    for e in visibles:
+        cabecera = f"- {' '.join(str(e.get('nombre')).split())[:150]}: observado: "
+        observado = " ".join(str(e.get("detalle") or "sin detalle").split())
+        lineas.append(cabecera + observado[:max(120, limite // len(visibles) - len(cabecera))])
+    return "\n".join(lineas)
 
 
 # --- ARQ-311: reintentos tras un fallo de validación (estado local, no va al repo) -----------

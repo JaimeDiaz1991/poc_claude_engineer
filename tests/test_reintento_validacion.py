@@ -151,3 +151,12 @@ def test_el_corte_por_fallos_seguidos_no_pisa_un_reintento(entorno, tmp_path, mo
     monkeypatch.setattr(d, "racha_del_ticket", lambda *a: pytest.fail("no debe contar"))
 
     assert d.cortar_reintentos({"clave": CLAVE}) is False
+
+
+def test_con_muchos_escenarios_se_conserva_lo_observado_de_cada_uno():
+    fallidos = [{"nombre": f"escenario {i:02d} " + "n" * 80, "detalle": f"observado-{i:02d} " + "x" * 500}
+                for i in range(12)]
+    detalle = d.texto_de_tercero_para_pr(validador.resumen_fallidos(fallidos), 4000)
+    for i, escenario in enumerate(fallidos):
+        assert f"{escenario['nombre']}: observado: observado-{i:02d}" in detalle
+    assert "[…recortado]" not in detalle

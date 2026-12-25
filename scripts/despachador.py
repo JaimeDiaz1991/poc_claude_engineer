@@ -5152,9 +5152,10 @@ def anotar_fallo_validacion(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     """ARQ-311: deja el detalle en el PR y guarda los escenarios para que una pasada posterior siga sobre
     la misma rama. Devuelve el texto público. Nada de esto puede tapar el rechazo."""
     fallidos = t.get("escenarios_fallidos") or []
-    detalle = texto_de_tercero_para_pr(validador.resumen_fallidos(fallidos), 1100) if fallidos else ""
+    detalle = texto_de_tercero_para_pr(validador.resumen_fallidos(fallidos), 4000) if fallidos else ""
     if not detalle:
         return ""
+    t["detalle_validacion"] = detalle  # bloquear() amplía con él el tope del comentario de Jira
     try:
         previo = validador.leer_reintento(LOGS, t["clave"])
         hechos = previo.get("reintentos", 0) if previo and previo.get("url_pr") == url_pr else 0
@@ -5695,7 +5696,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
                             f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Resuélvelo a mano o "
                             "ciérralo (y borra la rama remota) ANTES de quitar la etiqueta; si no, el reintento "
                             "chocará con ellos.\n\n")
-            texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500]}\n\n{aviso_pr}"
+            texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500 + len(t.get('detalle_validacion', ''))]}\n\n{aviso_pr}"
                      f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
         else:
             id_run = id_de_run(motivo)
