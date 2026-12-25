@@ -9,7 +9,8 @@ from pathlib import Path, PurePosixPath
 from typing import Optional
 
 CONTEXTO = "validacion-aceptacion"
-ESTADOS_GITHUB = {"ok": "success", "fallo": "failure", "error": "error"}
+# «pending»: ni superado ni fallido; lo publica como success quien lo compruebe a mano
+ESTADOS_GITHUB = {"ok": "success", "fallo": "failure", "error": "error", "sin_comprobar": "pending"}
 MAX_ESCENARIOS = 12
 MAX_CAMPO = 600
 CAMPOS = ("nombre", "dado", "cuando", "entonces")
@@ -79,18 +80,31 @@ def instalar_dependencias(copia: Path, env: dict, registrar=lambda mensaje: None
 
 
 def interpretar(texto: str, esperados=()) -> tuple[str, list[dict], list[dict]]:
-    """(estado, fallidos, escenarios). Ante cualquier duda es «error», nunca «ok»."""
+    """(estado, fallidos, escenarios). Ante cualquier duda es «error», nunca «ok».
+    ARQ-237: `comprobado: false` es «sin comprobar», no un fallo (ver `no_comprobados`)."""
     try:
         lista = json.loads(texto)["escenarios"]
         if not lista or not all(isinstance(e, dict) and e.get("nombre") and isinstance(e.get("pasa"), bool)
-                                for e in lista):
+                                and isinstance(e.get("comprobado", True), bool) for e in lista):
             raise ValueError("escenarios sin resultado")
     except (ValueError, KeyError, TypeError):
         return "error", [], []
     if set(esperados) - {str(e["nombre"])[:MAX_CAMPO] for e in lista}:
         return "error", [], []
-    fallidos = [e for e in lista if not e["pasa"]]
-    return ("fallo" if fallidos else "ok"), fallidos, _acotar_escenarios(lista)
+    fallidos = [e for e in lista if not e["pasa"] and e.get("comprobado") is not False]
+    estado = "fallo" if fallidos else "sin_comprobar" if _sin_ejecutar(lista) else "ok"
+    return estado, fallidos, _acotar_escenarios(lista)
+
+
+def _sin_ejecutar(lista: list[dict]) -> list[dict]:
+    return [e for e in lista if e.get("comprobado") is False]
+
+
+def no_comprobados(texto: str) -> list[dict]:
+    """Escenarios que no se pudieron ejecutar, con su motivo en `detalle`. Vacío si el veredicto no vale."""
+    if interpretar(texto)[0] == "error":
+        return []
+    return _sin_ejecutar(json.loads(texto)["escenarios"])
 
 
 def texto_fallidos(fallidos: list[dict]) -> str:
@@ -101,13 +115,13 @@ def texto_fallidos(fallidos: list[dict]) -> str:
         for e in fallidos)
 
 
-def resumen_fallidos(fallidos: list[dict], limite: int = 3600) -> str:
+def resumen_fallidos(fallidos: list[dict], limite: int = 3600, etiqueta: str = "observado") -> str:
     """ARQ-311: lo que ven Jira y el PR: nombre del escenario y lo observado (no el escenario entero).
     El reparto del límite recorta lo observado, que siempre conserva un mínimo: nunca se lo come el nombre."""
     visibles = fallidos[:MAX_ESCENARIOS]
     lineas = []
     for e in visibles:
-        cabecera = f"- {' '.join(str(e.get('nombre')).split())[:150]}: observado: "
+        cabecera = f"- {' '.join(str(e.get('nombre')).split())[:150]}: {etiqueta}: "
         observado = " ".join(str(e.get("detalle") or "sin detalle").split())
         lineas.append(cabecera + observado[:max(120, limite // len(visibles) - len(cabecera))])
     return "\n".join(lineas)

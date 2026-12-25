@@ -206,11 +206,11 @@ def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
                 break
         rojo = False
         if status and anterior != shas[0]:
-            if status.get("state") in ("failure", "error"):
+            if status.get("state") in ("failure", "error", "pending"):  # ARQ-237: pending = «sin comprobar»
                 estados = {v: k for k, v in validador.ESTADOS_GITHUB.items()}
                 validador.publicar_status(lambda *a: d.sh(*a, cwd=proyecto.repo), d.repo_de_url_pr(url), shas[0],
                                           estados[status["state"]], status.get("description") or "")
-                d.log(f"{pr['clave']}: {validador.CONTEXTO} en rojo en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
+                d.log(f"{pr['clave']}: {validador.CONTEXTO} sin superar en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
                 rojo = True
             else:
                 d.log(f"{pr['clave']}: {validador.CONTEXTO} estaba en verde en {anterior[:8]}; no lo copio a "

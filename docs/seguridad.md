@@ -57,7 +57,7 @@ Las claves de seguridad se pasan por argumentos (una versión que no las conozca
 
 ## Check de validación de aceptación (ARQ-94)
 
-En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio:
+En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio: (ARQ-237: con escenarios sin comprobar el status queda en `pending` y se publica igual, tras comprobar la lista del PR.)
 
 ```
 gh api repos/OWNER/REPO/statuses/SHA -f context=validacion-aceptacion -f state=success -f description="revisado a mano"

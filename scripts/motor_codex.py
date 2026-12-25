@@ -92,8 +92,8 @@ def output_schema_for(fase: str) -> dict[str, object]:
         textos = ("nombre", "dado", "cuando", "entonces", "detalle")
         props = {"escenarios": {"type": "array", "items": {
             "type": "object", "properties": {**{campo: {"type": "string"} for campo in textos},
-                                             "pasa": {"type": "boolean"}},
-            "required": [*textos, "pasa"], "additionalProperties": False,
+                                             "pasa": {"type": "boolean"}, "comprobado": {"type": "boolean"}},
+            "required": [*textos, "pasa", "comprobado"], "additionalProperties": False,
         }}}
         required = list(props)
     elif fase == "correccion":

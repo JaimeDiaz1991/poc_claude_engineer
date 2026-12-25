@@ -713,6 +713,13 @@ def test_recupera_el_rojo_perdido_salvo_validacion_posterior(m, posterior):
     assert m.publicados == esperado
 
 
+def test_sin_comprobar_tampoco_se_pierde_al_poner_al_dia(m):  # ARQ-237
+    _, antes = _solo_version(m)
+    m.status[antes] = _status("pending", "1 escenario(s) sin comprobar")
+    m.atender()
+    assert m.publicados == [(m.punta(1), "pending", "1 escenario(s) sin comprobar")]
+
+
 @pytest.mark.parametrize("falla", ["leer", "publicar"])
 def test_error_de_status_se_anota_y_el_pr_no_esta_listo(m, falla):
     pr, antes = _solo_version(m)

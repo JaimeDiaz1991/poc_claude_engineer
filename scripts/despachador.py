@@ -5633,7 +5633,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
     temporales, salida_json, medida, de_claude = [], {}, {}, {}
-    estado, fallidos, motivo = "error", [], ""
+    estado, fallidos, motivo, sin_comprobar = "error", [], "", []
     try:
         if not con_opencode:
             tope = tope_calibrado("validacion", TOPE_VALIDACION)
@@ -5692,6 +5692,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         if salida_json.get("api_error") != "usage_limit_reached":
             estado, fallidos, nuevos = validador.interpretar(
                 texto, [e["nombre"] for e in escenarios])
+            sin_comprobar = validador.no_comprobados(texto) if estado != "error" else []
             if nuevos and not escenarios:  # las vueltas reutilizan los mismos
                 validador.guardar_escenarios(LOGS, t["clave"], nuevos)
     except Exception as e:
@@ -5721,7 +5722,10 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     if limite:
         raise error_limite_uso(salida_json.get("result", ""), motor, dt.datetime.now())
     t["escenarios_fallidos"] = fallidos
-    t["validacion_nota"] = {"ok": "todos los escenarios pasan", "fallo": f"{len(fallidos)} escenario(s) fallan",
+    t["escenarios_sin_comprobar"] = sin_comprobar
+    pendientes = f"{len(sin_comprobar)} escenario(s) sin comprobar"
+    t["validacion_nota"] = {"ok": "todos los escenarios pasan", "sin_comprobar": pendientes,
+                            "fallo": f"{len(fallidos)} escenario(s) fallan" + (f", {pendientes}" if sin_comprobar else ""),
                             "error": f"el validador no dio un veredicto: {motivo[:200]}".rstrip(": ")}[estado]
     return estado, fallidos
 
@@ -5781,7 +5785,7 @@ def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
             return
         t["preview_url"] = url
         estado = validar(t, ruta, sha)[0]
-        if estado == "fallo":
+        if estado in ("fallo", "sin_comprobar"):
             t["validacion"] = estado
             return
     except Exception as e:
@@ -5804,6 +5808,9 @@ def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -
             error = e
             log(f"No pude publicar el check {validador.CONTEXTO}: {e}")
     comentar_info(t["clave"], f"🧪 Validación de aceptación: {estado} ({nota})")
+    anotar_sin_comprobar(t, ruta, url_pr)
+    if estado == "sin_comprobar":  # no es un rechazo: la puerta de riesgo lo deja para una persona
+        return
     if estado != "ok":
         t["pr_abierto"] = (url_pr, rama)
         detalle = anotar_fallo_validacion(t, ruta, rama, url_pr) if estado == "fallo" else ""
@@ -5813,6 +5820,20 @@ def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -
         t["pr_abierto"] = (url_pr, rama)
         raise ErrorValidacionRechaza(
             f"La validación se superó, pero no pude publicar el check ({str(error)[:300]}). PR abierto: {url_pr}")
+
+
+def anotar_sin_comprobar(t: dict, ruta: Path, url_pr: str) -> None:
+    """ARQ-237: deja en el PR la lista de lo no comprobado y la guarda para el aviso a la persona."""
+    t.pop("detalle_sin_comprobar", None)
+    pendientes = t.get("escenarios_sin_comprobar")
+    if not pendientes:
+        return
+    detalle = texto_de_tercero_para_pr(validador.resumen_fallidos(pendientes, etiqueta="motivo"), 4000)
+    t["detalle_sin_comprobar"] = detalle
+    try:
+        sh("gh", "pr", "comment", url_pr, "--body", f"🧪 Sin comprobar por el validador:\n\n{detalle}", cwd=ruta)
+    except Exception as e:
+        log(f"No pude comentar en el PR {url_pr} lo que quedó sin comprobar: {e}")
 
 
 MAX_REINTENTOS_VALIDACION = 2
@@ -6071,8 +6092,10 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
         log(f"No pude etiquetar el riesgo de {t['clave']}: {e}")
     if not auto:
         t["pr_abierto"] = (url_pr, rama)
+        pendientes = t.get("detalle_sin_comprobar")
         raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\n{por_que}.\n"
                                   f"Riesgo {nivel}: {'; '.join(motivos)}\n"
+                                  + (f"Sin comprobar:\n{pendientes}\n" if pendientes else "") +
                                   "Fusiona (o cierra) el PR: el despachador actualizará el ticket en su siguiente pasada.")
 
 
