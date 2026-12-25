@@ -5,6 +5,8 @@
   "descanso_minutos": 0,
   "descanso_tras_fallo_minutos": 15,
   "reserva_sesion_pct": 15,
+  "reserva_codex_sesion_pct": 15,
+  "reserva_codex_semana_pct": 40,
   "modelo": "sonnet",
   "nitro_horas": null,
   "tope_diario": {"total": 12, "por_proyecto": {}},

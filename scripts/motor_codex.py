@@ -12,9 +12,12 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
+import queue
 import re
 import shlex
 import shutil
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -23,7 +26,7 @@ try:  # módulo importado como scripts.motor_codex
     from .motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from .poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        start_local_app_server,
+        start_local_app_server, cerrar_grupo,
     )
     from .poc.arq191_codex_probe import AppServerProbe
 except ImportError:  # scripts/ en sys.path (despachador y pytest)
@@ -31,7 +34,7 @@ except ImportError:  # scripts/ en sys.path (despachador y pytest)
     from motores import AdaptadorMotor, ContratoMotor, DiagnosticoMotor, ResultadoMotor
     from poc.arq191_codex_guard import (
         BudgetGuard, CAP, CONTEXT_WINDOW, IN_FLIGHT_RESERVE, CodexConnectionError, GuardError, UsageLimitError,
-        start_local_app_server,
+        start_local_app_server, cerrar_grupo,
     )
     from poc.arq191_codex_probe import AppServerProbe
 
@@ -298,6 +301,91 @@ def _start_sanitized_app_server(tmpdir: Path | None = None) -> Any:
     if tmpdir is not None:
         entorno.update({"TMPDIR": str(tmpdir), "TMP": str(tmpdir), "TEMP": str(tmpdir)})
     return start_local_app_server(env=entorno)
+
+
+VENTANAS_CUOTA = {300: "sesion", 10080: "semana"}  # duración en minutos → ventana
+
+
+def extraer_limites_codex(resultado: object) -> dict[str, dict[str, float | None]]:
+    """ARQ-304: ventanas de `account/rateLimits/read`, reconocidas por su duración y no por su posición.
+
+    Devuelve {"sesion"|"semana": {"pct": % usado, "reinicio": epoch en segundos o None}}; solo las que vengan.
+    """
+    def numero(v: object) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    res: dict[str, dict[str, float | None]] = {}
+    limites = resultado.get("rateLimits") if isinstance(resultado, Mapping) else None
+    if not isinstance(limites, Mapping):
+        return res
+    for ventana in limites.values():
+        if not isinstance(ventana, Mapping) or not numero(ventana.get("usedPercent")):
+            continue
+        duracion = ventana.get("windowDurationMins")
+        nombre = VENTANAS_CUOTA.get(duracion) if numero(duracion) else None
+        if nombre:
+            reinicio = ventana.get("resetsAt")
+            res[nombre] = {"pct": float(ventana["usedPercent"]),
+                           "reinicio": float(reinicio) if numero(reinicio) else None}
+    return res
+
+
+def leer_limites_codex(lanzar: Callable[[], Any] | None = None,
+                       timeout: float = 15.0) -> dict[str, dict[str, float | None]]:
+    """ARQ-304: cuota real de Codex sin iniciar ningún turno (no consume cuota de modelo).
+    Devuelve {} si no hay codex, no responde o no expone el dato. Nunca lanza."""
+    try:
+        proc = (lanzar or _start_sanitized_app_server)()
+        try:
+            limite = time.monotonic() + timeout
+            cola: queue.Queue = queue.Queue()
+
+            def lector() -> None:  # readline() bloquea: se lee en un hilo y el plazo se aplica al consumir
+                try:
+                    for linea in iter(proc.stdout.readline, ""):
+                        cola.put(linea)
+                except (OSError, ValueError):
+                    pass
+                cola.put(None)
+
+            threading.Thread(target=lector, daemon=True).start()
+
+            def enviar(mensaje: dict) -> None:
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", **mensaje}) + "\n")
+                proc.stdin.flush()
+
+            def pedir(id_: int, metodo: str, params: dict) -> Any:
+                enviar({"id": id_, "method": metodo, "params": params})
+                while True:
+                    restante = limite - time.monotonic()
+                    if restante <= 0:
+                        return None
+                    try:
+                        linea = cola.get(timeout=restante)
+                    except queue.Empty:
+                        return None
+                    if linea is None:
+                        return None
+                    msg = json.loads(linea)
+                    if isinstance(msg, dict) and msg.get("id") == id_:
+                        return msg.get("result") if "error" not in msg else None
+
+            if pedir(1, "initialize", {"clientInfo": {"name": "factoria", "title": "factoria",
+                                                      "version": "1"}}) is None:
+                return {}
+            enviar({"method": "initialized"})
+            return extraer_limites_codex(pedir(2, "account/rateLimits/read", {}))
+        finally:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                cerrar_grupo(proc)  # mata el grupo y borra el CODEX_HOME temporal
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001 - la lectura es best-effort
+        return {}
 
 
 def _borrar_temporal(ruta: Path) -> None:

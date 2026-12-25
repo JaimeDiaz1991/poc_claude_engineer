@@ -67,6 +67,7 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 | `descanso_minutos` | Entre el inicio de dos tickets (ARQ-165: sin descanso fijo) | 0 |
 | `descanso_tras_fallo_minutos` | Espera tras un ticket fallido | 15 |
 | `reserva_sesion_pct` | % de la sesión de 5 h que se deja libre según la cuota real | 15 |
+| `reserva_codex_sesion_pct` / `reserva_codex_semana_pct` | % de las ventanas de 5 h y semanal de Codex que se deja libre (solo motor Codex; ver `ritmo-y-presupuesto.md`) | 15 / 40 |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
 
@@ -75,6 +76,7 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
 | Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
+| Cuota real de Codex | Con motor Codex, lectura en vivo (`account/rateLimits/read`): ventana >= 100 - su reserva; con Nitro, solo al 100 %. Se suma a los demás frenos |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos» | 60 min |
 | Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |

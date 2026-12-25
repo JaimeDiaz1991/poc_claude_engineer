@@ -30,7 +30,8 @@ PERFILES = {
 PLAN_POR_DEFECTO = "pro"
 CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
-          "notificar", "ticket_tracker", "reserva_sesion_pct", "descanso_tras_fallo_minutos", "tallas",
+          "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
+          "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
           "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
           "enrutado_coste")
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
@@ -87,6 +88,8 @@ class Config:
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
     nitro_horas: Optional[float] = 2
+    reserva_codex_sesion_pct: float = 15.0  # ARQ-304: % de la ventana de 5 h de Codex que se deja libre
+    reserva_codex_semana_pct: float = 40.0  # ARQ-304: ídem de la semanal
     # ARQ-253: elegir motor por coste por PR; apagado por defecto
     enrutado_coste: dict = field(default_factory=lambda: {"activo": False, "min_muestras": 5})
 
@@ -341,6 +344,11 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     reserva_sesion = _numero(datos.get("reserva_sesion_pct", 15), f"{ruta}: reserva_sesion_pct")
     if reserva_sesion > 100:
         raise ErrorConfig(f"{ruta}: reserva_sesion_pct: tiene que estar entre 0 y 100, no {reserva_sesion:g}")
+    reservas_codex = {}
+    for clave, defecto in (("reserva_codex_sesion_pct", 15), ("reserva_codex_semana_pct", 40)):
+        reservas_codex[clave] = _numero(datos.get(clave, defecto), f"{ruta}: {clave}")
+        if reservas_codex[clave] > 100:
+            raise ErrorConfig(f"{ruta}: {clave}: tiene que estar entre 0 y 100, no {reservas_codex[clave]:g}")
     tras_fallo = _numero(datos.get("descanso_tras_fallo_minutos", 15), f"{ruta}: descanso_tras_fallo_minutos")
     pausa_sesion = datos.get("pausa_sesion_interactiva", False)
     if not isinstance(pausa_sesion, bool):
@@ -391,4 +399,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
-                  enrutado_coste=enrutado)
+                  enrutado_coste=enrutado, **reservas_codex)
