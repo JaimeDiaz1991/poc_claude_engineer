@@ -8,6 +8,8 @@ Límites estrictos cuando los agentes trabajan con autonomía, comunes a todos l
 - Umbrales de CI, cobertura y presupuestos de tamaño o rendimiento.
 
 ## Nunca se fusiona solo (riesgo alto)
+Salvo el permiso `fusion_automatica` (ver «Puerta de revisión por riesgo»).
+
 - Cambios en `.github/`, secretos, permisos o la propia guía de la factoría.
 - Borrado o migración de datos.
 - Dependencias nuevas o cambios de la puerta de CI y del despachador.
@@ -48,6 +50,11 @@ El despachador clasifica cada PR antes de fusionar (`scripts/riesgo.py`) y lo et
 - `proyectos[].rutas_riesgo_alto` en `config/proyecto.json` añade patrones; no puede quitar los fijos.
 - Si espera a una persona: etiqueta `revision-humana`, PR abierto, ticket en «En revisión» con aviso. Se fusiona (o cierra) y se cierra el ticket a mano; puede haber que resolver el conflicto de `VERSION`.
 - Con esto la autonomía deja de ser declarativa para la fusión: con nivel 0 o 1 nunca se fusiona solo.
+
+### Permiso de fusión automática (`fusion_automatica`, ARQ-321)
+Autorizado por una persona el 25/12/2026. Apagado por defecto; encendido solo en ARQ. Con él, y autonomía 2 o 3, el despachador fusiona también un PR de riesgo medio o alto si **no** toca nada reservado y se cumple todo: checks requeridos en verde (incluido `tests`), revisor interno APROBADO, `revision-claude` aprobada y validación de aceptación «ok». Si falta algo, el diff pasa de 600 líneas o no se puede leer, espera a una persona. En esos proyectos esta sección manda sobre «Nunca se fusiona solo».
+
+**Reservado** (siempre una persona, sea cual sea el riesgo): `.github/`, `.claude/`, `.codex/`, `.opencode/`; reglas, misión, `config/`, `CLAUDE.md` y `AGENTS.md`; secretos y permisos; la propia puerta (`riesgo.py` y sus tests, `despachador.py`, `revision_opencode.py`, `revisar_claude.py`, `validador.py`, `config_proyecto.py`, configuración de tests y publicación); dinero (gasto, tarifas, topes); publicación en redes; dependencias; migraciones y borrado de datos (incluido quitar líneas o ficheros en `data/`, `datos/`, CSV, JSONL y bases de datos); y `rutas_riesgo_alto` del proyecto. La lista exacta está en `scripts/riesgo.py`.
 
 ## Lecciones de la factoría
 
