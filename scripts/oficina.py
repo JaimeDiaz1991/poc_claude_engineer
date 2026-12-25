@@ -1049,7 +1049,7 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
         if completa and 0 <= ahora - visto < ENTREGAS_TTL:
             return list(tickets.values()), False
         fallo = _fallo_entregas.get(ruta)
-        if fallo is not None and 0 <= ahora - fallo < ENTREGAS_REINTENTO:
+        if fallo is not None and ahora - fallo < ENTREGAS_REINTENTO:
             if not completa:
                 raise EntregasSinDatos
             return list(tickets.values()), True
@@ -1058,11 +1058,12 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
             jql += f' AND updated >= "-{int((ahora - visto) // 60) + ENTREGAS_MARGEN}m"'
         else:
             jql += " AND statusCategory = Done"
+        empieza = time.monotonic()
         try:
             datos = _buscar_jira(jql + " ORDER BY updated DESC", _entorno_jira(), MAX_ENTREGAS,
                                  ritmo_entregas.CAMPOS_JIRA)
         except (subprocess.SubprocessError, ValueError, OSError, RuntimeError) as e:  # RuntimeError: sin login
-            _fallo_entregas[ruta] = ahora
+            _fallo_entregas[ruta] = ahora + time.monotonic() - empieza  # desde el fallo: Jira tarda 60 s en rendirse
             if not completa:
                 raise EntregasSinDatos from e
             return list(tickets.values()), True

@@ -57,11 +57,11 @@ No es la cifra de «fusionados» de `metricas_factoria.py`, que incluye lo entre
 | Factoría / producto | Todo el primer proyecto (ARQ) y los tickets con etiqueta de departamento son factoría; el resto, producto |
 | Hitos | Épicas cerradas y `config/hitos.json` |
 | Coste | Lo gastado en el periodo según `logs/consumo.jsonl`, sin mezclar unidades: `eq_usd` (Claude) y `usd` (Codex); opencode es local y no suma. Por entrega, dividido entre las entregas del periodo |
-| Coste supuesto | Ejecuciones cuyo motor no dio el coste (`coste_verificado: false`): se anotó el tope y va aparte, fuera del coste |
+| Coste supuesto | Ejecuciones cuyo motor no dio el coste (`coste_verificado: false`): se anotó el tope y va aparte, fuera del coste. Una validación interrumpida sin coste consta como 0 en `consumo.jsonl` y no se distingue |
 | Gasto en abiertos | Coste del periodo en tickets que hoy no están finalizados |
 | Ciclo | Mediana y percentil 90, en minutos, desde la primera ejecución del ticket hasta la entrega |
 | Espera del PR | Del último «PR abierto» del log a la entrega |
-| Minutos parados | Según los avisos del log: cuota (límite de uso, presupuesto o tope diario), temporizador (espera a la siguiente pasada, descanso entre tickets o fuera de franja), sin tickets, y pausa (manual o sesión interactiva abierta). Cada aviso cuenta 60 min como máximo. Que no haya tickets para opencode no sustituye a la causa anterior de la misma pasada |
+| Minutos parados | Según los avisos del log: cuota (límite de uso, presupuesto o tope diario), temporizador (espera a la siguiente pasada, descanso entre tickets, fallo del motor o fuera de franja), sin tickets, y pausa (manual o sesión interactiva abierta). Cada aviso cuenta 60 min como máximo. Que no haya tickets para opencode no sustituye a la causa anterior de la misma pasada |
 | Intervenciones | Bloqueos, tickets apartados y avisos de revisión humana del log, o etiqueta `revision-humana` (al menos 1). La media es solo de las entregas con constancia; el resto va en `intervenciones_sin_dato` |
 
 Sin datos se escribe «sin dato», nunca 0. Jira se consulta como mucho cada 10 minutos y solo por lo cambiado;

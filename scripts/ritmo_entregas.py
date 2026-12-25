@@ -22,7 +22,7 @@ ETIQUETA_SUSTITUIDO = "sustituido"
 SIN_DATO = "sin dato"
 CAUSAS = ("cuota", "temporizador", "sin_tickets", "pausa")
 TOPE_PARADA = 60  # minutos: el intervalo máximo del despachador; más silencio (Mac dormido) no se atribuye
-MISMA_PASADA = 300  # segundos: menos que el intervalo de launchd (10 min)
+RE_ESPERA_HUMANA = re.compile(r"[A-Z][A-Z0-9]*-\d+: (?:👤 Revisión humana necesaria|Continúo el PR abierto)")
 ACTIVIDAD = ("Motor", "Modo Nitro", "Proyectos atendidos", "Lanzando ", "Siguiente ticket:", "Sin Claude disponible")
 MAX_DIAS = 800
 # Unidad de cada motor (docs/checklist-revision.md); opencode es local y no tiene coste.
@@ -109,7 +109,8 @@ def _causa(msg: str) -> Optional[str]:
     if msg.startswith(("No hay tickets pendientes", "Nada que despachar", "No hay tickets motor-opencode aptos")):
         return "sin_tickets"
     # Fin de un ticket: hasta la próxima línea de actividad se espera a la siguiente pasada.
-    if msg.startswith(("HECHO ", "BLOQUEADO ", "APARTADO ", "Fuera de franja")):
+    if msg.startswith(("HECHO ", "BLOQUEADO ", "APARTADO ", "Fuera de franja", "Fallo del motor con ",
+                       "Sin conexión con la API al procesar", "Parado por ")) or RE_ESPERA_HUMANA.match(msg):
         return "temporizador"
     return None
 
@@ -119,8 +120,7 @@ def paradas(eventos: list[dict]) -> list[tuple[dt.datetime, str, float]]:
     marcas: list = []
     for e in eventos:
         causa, ts = _causa(e["msg"]), fecha_madrid(e["ts"])
-        if e["msg"].startswith("No hay tickets motor-opencode aptos") and marcas and marcas[-1][1] \
-                and (ts - marcas[-1][0]).total_seconds() < MISMA_PASADA:
+        if e["msg"].startswith("No hay tickets motor-opencode aptos") and marcas and marcas[-1][1]:
             continue  # sin cuota se prueba con opencode: que no haya tickets para él no es la causa
         if causa or e["msg"].startswith(ACTIVIDAD):
             marcas.append((ts, causa))

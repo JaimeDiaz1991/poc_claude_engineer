@@ -107,6 +107,8 @@ def test_minutos_parados_por_causa():
     (["Hay 3 tickets, pero espero: descanso entre tickets (tras fallo); se libera a las 10:15."], "temporizador"),
     (["Hay 3 tickets, pero espero: no hay tickets con talla."], "sin_tickets"),
     (["BLOQUEADO ARQ-1: falló"], "temporizador"),
+    (["PR abierto ARQ-1 → u", "ARQ-1: 👤 Revisión humana necesaria: u"], "temporizador"),
+    (["Fallo del motor con ARQ-1: x"], "temporizador"),
     (["Fuera de franja: no arranco nada."], "temporizador"),
     (["HECHO ARQ-1 → v1.0.0 (u)", "Pasada terminada sin encadenar: Despachador en pausa manual hasta 2026-12-22 12:00."],
      "pausa"),
@@ -186,6 +188,23 @@ def test_datos_reales_dan_las_cifras_de_jira():
     assert len(reales) == 131 + 2 + 20
     for agrupacion, periodos in (("semana", [43, 88]), ("mes", [131])):
         assert [p["total_entregas"] for p in agregar(reales, agrupacion=agrupacion)] == periodos
+
+
+def test_jira_colgado_no_se_reintenta_en_cada_peticion(tmp_path, monkeypatch):
+    reloj, llamadas = [0.0], []
+
+    def colgado(*_):
+        llamadas.append(1)
+        reloj[0] += 60  # el timeout de _buscar_jira
+        raise OSError("timeout")
+
+    monkeypatch.setattr(oficina, "_buscar_jira", colgado)
+    monkeypatch.setattr(oficina, "_entorno_jira", dict)
+    monkeypatch.setattr(oficina.time, "monotonic", lambda: reloj[0])
+    for ahora in (1000.0, 1061.0, 1100.0):
+        with pytest.raises(oficina.EntregasSinDatos):
+            oficina.tickets_entregas(tmp_path / "c.json", ahora)
+    assert len(llamadas) == 1
 
 
 def test_estado_por_categoria_y_no_por_idioma():
