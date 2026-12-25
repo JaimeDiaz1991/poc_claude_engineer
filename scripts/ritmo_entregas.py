@@ -22,7 +22,11 @@ ETIQUETA_SUSTITUIDO = "sustituido"
 SIN_DATO = "sin dato"
 CAUSAS = ("cuota", "temporizador", "sin_tickets", "pausa")
 TOPE_PARADA = 60  # minutos: el intervalo máximo del despachador; más silencio (Mac dormido) no se atribuye
+MISMA_PASADA = 300  # segundos: menos que el intervalo de launchd (10 min)
+ACTIVIDAD = ("Motor", "Modo Nitro", "Proyectos atendidos", "Lanzando ", "Siguiente ticket:", "Sin Claude disponible")
 MAX_DIAS = 800
+# Unidad de cada motor (docs/checklist-revision.md); opencode es local y no tiene coste.
+UNIDADES = {"claude": "eq_usd", "codex": "usd"}
 
 
 def fecha_madrid(texto) -> Optional[dt.datetime]:
@@ -83,38 +87,53 @@ def datos_del_log(eventos: list[dict]) -> tuple[dict, dict]:
         msg = e["msg"]
         if m := re.match(r"PR abierto ([A-Z][A-Z0-9]*-\d+) ", msg):
             pr[m.group(1)] = fecha_madrid(e["ts"])
-        elif m := (re.match(r"BLOQUEADO ([A-Z][A-Z0-9]*-\d+)\b", msg)
+        elif m := (re.match(r"(?:BLOQUEADO|APARTADO) ([A-Z][A-Z0-9]*-\d+)\b", msg)
                    or re.match(r"([A-Z][A-Z0-9]*-\d+): 👤 Revisión humana necesaria", msg)):
             humanas[m.group(1)] = humanas.get(m.group(1), 0) + 1
     return pr, humanas
 
 
 def _causa(msg: str) -> Optional[str]:
+    """Causa de la espera que abre esta línea del log; None si no abre ninguna."""
     if msg.startswith("Pasada terminada sin encadenar:"):
-        resto = msg.split(":", 1)[1].strip()
-        return _causa(resto) or "temporizador"
-    if msg.startswith("Despachador en pausa manual"):
+        return _causa(msg.split(":", 1)[1].strip()) or "temporizador"
+    if msg.startswith(("Despachador en pausa manual", "Hay una sesión interactiva")):
         return "pausa"
-    if msg.startswith("En pausa por límite de uso") or "pero espero:" in msg:
+    if msg.startswith(("En pausa por límite de uso", "LÍMITE DE USO", "Topes diarios de tickets")):
         return "cuota"
+    if "pero espero: " in msg:
+        motivo = msg.split("pero espero: ", 1)[1]
+        if motivo.startswith("descanso entre tickets"):  # también tras un fallo: se espera por tiempo
+            return "temporizador"
+        return "sin_tickets" if motivo.startswith("no hay tickets") else "cuota"
     if msg.startswith(("No hay tickets pendientes", "Nada que despachar", "No hay tickets motor-opencode aptos")):
         return "sin_tickets"
+    # Fin de un ticket: hasta la próxima línea de actividad se espera a la siguiente pasada.
+    if msg.startswith(("HECHO ", "BLOQUEADO ", "APARTADO ", "Fuera de franja")):
+        return "temporizador"
     return None
 
 
 def paradas(eventos: list[dict]) -> list[tuple[dt.datetime, str, float]]:
     """(instante, causa, minutos): cada aviso de parada dura hasta el siguiente aviso o arranque."""
-    marcas = []
+    marcas: list = []
     for e in eventos:
-        causa = _causa(e["msg"])
-        if causa or e["msg"].startswith(("Motor", "Modo Nitro", "Proyectos atendidos", "Lanzando ")):
-            marcas.append((fecha_madrid(e["ts"]), causa))
+        causa, ts = _causa(e["msg"]), fecha_madrid(e["ts"])
+        if e["msg"].startswith("No hay tickets motor-opencode aptos") and marcas and marcas[-1][1] \
+                and (ts - marcas[-1][0]).total_seconds() < MISMA_PASADA:
+            continue  # sin cuota se prueba con opencode: que no haya tickets para él no es la causa
+        if causa or e["msg"].startswith(ACTIVIDAD):
+            marcas.append((ts, causa))
     salida = []
     for (ts, causa), (siguiente, _) in zip(marcas, marcas[1:]):
         minutos = (siguiente - ts).total_seconds() / 60
         if causa and minutos > 0:
             salida.append((ts, causa, min(minutos, TOPE_PARADA)))
     return salida
+
+
+def _importes(gasto: dict, entre: int = 1) -> dict:
+    return {u: round(v / entre, 4) for u, v in gasto.items()}
 
 
 def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hitos_propios: list[dict],
@@ -126,7 +145,7 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         clave = inicio_periodo(dia, agrupacion)
         p = periodos.setdefault(clave, {
             "desde": dia, "entregas": {x: {"producto": 0, "factoria": 0} for x in proyectos},
-            "total_entregas": 0, "tickets": [], "hitos": [], "coste": 0.0, "abiertos": 0.0,
+            "total_entregas": 0, "tickets": [], "hitos": [], **{g: dict.fromkeys(UNIDADES.values(), 0.0) for g in ("coste", "abiertos", "supuesto")},
             "ciclo": [], "espera": [], "humanas": [], "paradas": dict.fromkeys(CAUSAS, 0.0)})
         p["hasta"] = dia
         dia += dt.timedelta(days=1)
@@ -176,9 +195,15 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         p, coste = periodo(fecha_madrid(r.get("inicio"))), r.get("coste")
         if p is None or not isinstance(coste, (int, float)) or isinstance(coste, bool):
             continue
-        p["coste"] += coste
+        unidad = UNIDADES.get(r.get("motor") or "claude")  # las filas antiguas, sin motor, son de Claude
+        if unidad is None:
+            continue
+        if r.get("coste_verificado") is False:  # el motor no dio el coste y se anotó el tope
+            p["supuesto"][unidad] += coste
+            continue
+        p["coste"][unidad] += coste
         if r.get("clave") and r["clave"] not in hechos:
-            p["abiertos"] += coste
+            p["abiertos"][unidad] += coste
     for h in hitos_propios:
         momento = fecha_madrid(h["fecha"])
         if p := periodo(momento):
@@ -197,9 +222,10 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         salida.append({
             "desde": p["desde"].isoformat(), "hasta": p["hasta"].isoformat(),
             "entregas": p["entregas"], "total_entregas": n, "tickets": p["tickets"], "hitos": p["hitos"],
-            "coste_total": round(p["coste"], 4) if con_gasto else SIN_DATO,
-            "coste_por_entrega": round(p["coste"] / n, 4) if n and con_gasto else SIN_DATO,
-            "gasto_en_abiertos": round(p["abiertos"], 4) if con_gasto else SIN_DATO,
+            "coste_total": _importes(p["coste"]) if con_gasto else SIN_DATO,
+            "coste_por_entrega": _importes(p["coste"], n) if n and con_gasto else SIN_DATO,
+            "gasto_en_abiertos": _importes(p["abiertos"]) if con_gasto else SIN_DATO,
+            "coste_supuesto": _importes(p["supuesto"]) if con_gasto else SIN_DATO,
             "ciclo_minutos": _resumen_tiempos(p["ciclo"]), "espera_pr_minutos": _resumen_tiempos(p["espera"]),
             # La media es solo sobre entregas con constancia; las demás no son un cero.
             "intervenciones_por_entrega": round(sum(humanas_p) / len(humanas_p), 2) if humanas_p else SIN_DATO,

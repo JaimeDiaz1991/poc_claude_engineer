@@ -62,14 +62,20 @@ def test_reabierto_una_vez_con_el_ultimo_cierre_y_abierto_no_cuenta():
 def test_hitos_costes_tiempos_e_intervenciones():
     (p,) = agregar(
         [issue("ARQ-1", "2026-12-22T12:00:00.000+0100"), issue("ARQ-9", "2026-12-22T12:00:00.000+0100", tipo="Epic")],
-        registros=[{"clave": "ARQ-1", "inicio": "2026-12-22T10:00:00", "coste": 1.0},
+        registros=[{"clave": "ARQ-1", "inicio": "2026-12-22T10:00:00", "coste": 1.0, "motor": "claude"},
+                   {"clave": "ARQ-1", "inicio": "2026-12-22T10:10:00", "coste": 2.0, "motor": "codex"},
+                   {"clave": "ARQ-1", "inicio": "2026-12-22T10:20:00", "coste": 5.0, "motor": "opencode"},
+                   {"clave": "ARQ-1", "inicio": "2026-12-22T10:30:00", "coste": 3.0, "motor": "codex",
+                    "coste_verificado": False},
                    {"clave": "ARQ-2", "inicio": "2026-12-22T10:00:00", "coste": 0.5}],
         eventos=[evento("2026-12-22T11:00:00", "PR abierto ARQ-1 → https://example/1"),
                  evento("2026-12-22T11:05:00", "ARQ-1: 👤 Revisión humana necesaria: x")],
         propios=[{"fecha": "2026-12-23", "texto": "Hito"}], desde=D(2026, 12, 21), agrupacion="mes")
     assert p["total_entregas"] == 1
     assert [h["tipo"] for h in p["hitos"]] == ["epica", "propio"]
-    assert (p["coste_total"], p["coste_por_entrega"], p["gasto_en_abiertos"]) == (1.5, 1.5, 0.5)
+    assert p["coste_total"] == p["coste_por_entrega"] == {"eq_usd": 1.5, "usd": 2.0}
+    assert p["gasto_en_abiertos"] == {"eq_usd": 0.5, "usd": 0.0}
+    assert p["coste_supuesto"] == {"eq_usd": 0.0, "usd": 3.0}
     assert p["ciclo_minutos"] == {"mediana": 120.0, "p90": 120.0, "n": 1}
     assert p["espera_pr_minutos"]["mediana"] == 60.0
     assert p["intervenciones_por_entrega"] == 1 and p["intervenciones_sin_dato"] == 0
@@ -86,10 +92,45 @@ def test_minutos_parados_por_causa():
     eventos = [evento("2026-12-22T10:00:00", "En pausa por límite de uso hasta 2026-12-22 11:00."),
                evento("2026-12-22T10:10:00", "Despachador en pausa manual hasta 2026-12-22 12:00."),
                evento("2026-12-22T10:20:00", "Nada que despachar: 12 abiertos (filtros del despachador)"),
-               evento("2026-12-22T10:30:00", "Pasada terminada sin encadenar: nada"),
+               evento("2026-12-22T10:30:00", "HECHO ARQ-1 → v1.0.0 (https://example/1)"),
                evento("2026-12-22T15:00:00", "Motor: claude (logs/motor)")]
     (p,) = agregar([], eventos=eventos, desde=D(2026, 12, 22), hasta=D(2026, 12, 22), agrupacion="dia")
     assert p["minutos_parados"] == {"cuota": 10, "pausa": 10, "sin_tickets": 10, "temporizador": 60}
+
+
+@pytest.mark.parametrize("mensajes, causa", [
+    (["En pausa por límite de uso hasta 2026-12-22 14:00.",
+      "No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S)."], "cuota"),
+    (["Hay 3 tickets, pero espero: presupuesto de semana (9.00 + 1.00 > 9.50 $eq)."], "cuota"),
+    (["LÍMITE DE USO (sesion) con ARQ-1: pausa hasta 2026-12-22 14:00. x"], "cuota"),
+    (["Topes diarios de tickets alcanzados."], "cuota"),
+    (["Hay 3 tickets, pero espero: descanso entre tickets (tras fallo); se libera a las 10:15."], "temporizador"),
+    (["Hay 3 tickets, pero espero: no hay tickets con talla."], "sin_tickets"),
+    (["BLOQUEADO ARQ-1: falló"], "temporizador"),
+    (["Fuera de franja: no arranco nada."], "temporizador"),
+    (["HECHO ARQ-1 → v1.0.0 (u)", "Pasada terminada sin encadenar: Despachador en pausa manual hasta 2026-12-22 12:00."],
+     "pausa"),
+    (["HECHO ARQ-1 → v1.0.0 (u)", "Nada que despachar: 12 abiertos (filtros del despachador)"], "sin_tickets"),
+    (["Hay una sesión interactiva de Claude abierta: no arranco nada."], "pausa"),
+])
+def test_causa_con_los_mensajes_del_despachador(mensajes, causa):
+    eventos = [evento(f"2026-12-22T10:00:0{i}", m) for i, m in enumerate(mensajes)]
+    eventos.append(evento("2026-12-22T10:10:00", "Motor: claude (logs/motor)"))
+    (p,) = agregar([], eventos=eventos, desde=D(2026, 12, 22), hasta=D(2026, 12, 22), agrupacion="dia")
+    assert {c: m for c, m in p["minutos_parados"].items() if m} == {causa: 10}
+
+
+def test_encadenar_otro_ticket_corta_la_espera():
+    eventos = [evento("2026-12-22T10:00:00", "HECHO ARQ-1 → v1.0.0 (u)"),
+               evento("2026-12-22T10:01:00", "Siguiente ticket: ARQ-2 [Tarea, s] x"),
+               evento("2026-12-22T10:40:00", "Motor: claude (logs/motor)")]
+    assert [(c, m) for _, c, m in r.paradas(eventos)] == [("temporizador", 1.0)]
+
+
+def test_apartado_cuenta_como_intervencion():
+    (p,) = agregar([issue("ARQ-1", "2026-12-22T12:00:00.000+0100")], desde=D(2026, 12, 21),
+                   eventos=[evento("2026-12-22T10:00:00", "APARTADO ARQ-1 (manual): x")])
+    assert p["intervenciones_por_entrega"] == 1
 
 
 def test_percentil_y_consulta_invalida():
@@ -106,7 +147,7 @@ def test_cache_incremental(tmp_path, monkeypatch):
     def buscar(jql, env, limite, campos):
         llamadas.append(jql)
         if not respuestas:
-            raise OSError("sin red")
+            raise RuntimeError("sin login")
         return respuestas.pop(0)
 
     monkeypatch.setattr(oficina, "_buscar_jira", buscar)
@@ -118,6 +159,8 @@ def test_cache_incremental(tmp_path, monkeypatch):
     assert "statusCategory = Done" in llamadas[0] and 'updated >= "-35m"' in llamadas[1]
     tickets, viejo = oficina.tickets_entregas(ruta, 3000.0)
     assert viejo and len(tickets) == 1
+    n = len(llamadas)
+    assert oficina.tickets_entregas(ruta, 3030.0)[1] and len(llamadas) == n  # no insiste enseguida
     with pytest.raises(oficina.EntregasSinDatos):  # sin caché no se inventan ceros
         oficina.tickets_entregas(tmp_path / "otra.json", 3000.0)
 

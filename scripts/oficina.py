@@ -1025,6 +1025,8 @@ def calendario_mes(mes: str) -> dict:
 ENTREGAS_TTL = 600  # segundos entre consultas a Jira
 ENTREGAS_MARGEN = 15  # minutos de solape en la consulta incremental
 MAX_ENTREGAS = 20_000
+ENTREGAS_REINTENTO = 60  # segundos sin volver a llamar a Jira tras un fallo
+_fallo_entregas: dict[Path, float] = {}
 _cerrojo_entregas = threading.Lock()
 
 
@@ -1046,6 +1048,11 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
             tickets, visto, completa = {}, 0.0, False
         if completa and 0 <= ahora - visto < ENTREGAS_TTL:
             return list(tickets.values()), False
+        fallo = _fallo_entregas.get(ruta)
+        if fallo is not None and 0 <= ahora - fallo < ENTREGAS_REINTENTO:
+            if not completa:
+                raise EntregasSinDatos
+            return list(tickets.values()), True
         jql = f"project in ({', '.join(PROYECTOS)})"
         if completa:
             jql += f' AND updated >= "-{int((ahora - visto) // 60) + ENTREGAS_MARGEN}m"'
@@ -1054,7 +1061,8 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
         try:
             datos = _buscar_jira(jql + " ORDER BY updated DESC", _entorno_jira(), MAX_ENTREGAS,
                                  ritmo_entregas.CAMPOS_JIRA)
-        except (subprocess.SubprocessError, ValueError, OSError) as e:
+        except (subprocess.SubprocessError, ValueError, OSError, RuntimeError) as e:  # RuntimeError: sin login
+            _fallo_entregas[ruta] = ahora
             if not completa:
                 raise EntregasSinDatos from e
             return list(tickets.values()), True
