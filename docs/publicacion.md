@@ -37,3 +37,12 @@ Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despac
 - Si la etiqueta ya existe no hace nada; los PR cerrados sin fusionar no etiquetan.
 - No despliega ni toca producción (eso lo hace `ci.yml`). No se aplica a repos con `publicar.yml` o `publicacion: actions`.
 - Si falla, el ticket sigue «En revisión» y se reintenta. Después se pone la fixVersion en Jira y se cierra.
+
+## El PR de versión: revisión y esperas (ARQ-347)
+
+- **Sin revisión de Claude.** Si un PR solo modifica `VERSION` (mismo modo, de un `X.Y.Z` a otro mayor y nada más), `revision-claude` termina en verde sin llamar a Claude y lo explica en el resumen del run. `tests` sigue siendo obligatorio. Lo decide `scripts/pr_solo_version.py` (ver [seguridad](seguridad.md)).
+- **Un solo PR por merge.** Si la fusión no sale, el PR queda abierto sin auto-merge y la siguiente pasada lo reutiliza. Si el número ya está ocupado, se recalcula en ese mismo PR, sin `--force`.
+- **Sin cuota de Claude.** La pasada anota la espera y relanza la revisión pasados 30 min y sin pausa por límite de uso vigente. No cuenta como fallo.
+- **Otros fallos.** A los 3 por merge no se reintenta más y se avisa en el ticket. Para reintentar, resuelve la causa y borra `logs/versiones/CLAVE-N-<sha>.json`.
+
+Mientras tanto el ticket queda «En revisión», sin `bloqueado`. Cuando la versión sale, lo cierra la conciliación, que no espera al run de `publicar.yml`: si la publicación falla, se ve en Actions y se relanza a mano. Los proyectos sin `publicar.yml` no usan PR de versión.

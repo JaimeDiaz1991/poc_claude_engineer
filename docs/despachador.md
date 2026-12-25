@@ -159,6 +159,7 @@ En cada pasada, justo después de la conciliación (también en pausa por límit
 | Check en rojo (`tests`, `a11y`, CodeQL, `validacion-aceptacion`…) que no falla también en `main` | Vuelve al programador en la misma rama con el extracto del log, como datos y sin secretos (ARQ-337) |
 | Cambios pedidos por el revisor sobre el commit actual | Igual, con sus hallazgos |
 | `revision-claude` en rojo sin veredicto | Se relanza una vez por commit; si no se puede o vuelve a fallar, `bloqueado`. No gasta intento |
+| Lo mismo en un PR de versión | No bloquea ni cierra el PR: espera la cuota o reintenta hasta 3 veces ([publicación](publicacion.md#el-pr-de-versión-revisión-y-esperas-arq-347)) |
 | Choca en otros ficheros | Vuelve al programador en la misma rama |
 
 **Rojo también en `main`.** No lo arregla el diff: si sigue así 3 pasadas y no hay otra cosa que hacer, se bloquea el ticket con check, causa y enlace (hay que arreglar `main`).
