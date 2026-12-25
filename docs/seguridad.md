@@ -51,3 +51,12 @@ El token que publique el status necesita permiso `statuses: write`.
 ### Gasto de revisión
 
 El paso de gasto de `revision-claude.yml` usa el código del commit base y publica métricas sin el texto de Claude. Para replicarlas en Jira necesita `JIRA_LOGIN` y `JIRA_API_TOKEN` disponibles para ese workflow. Los secretos exclusivos del environment del despachador no están disponibles en la revisión. Si faltan, se conserva el [artefacto de gasto](ritmo-y-presupuesto.md#recogida-diaria-de-actions-arq-248).
+
+## Fusionar desde la Oficina (ARQ-339)
+
+`POST /fusionar` da permiso para fusionar, así que lleva más controles que el resto de botones (el uso está en [Oficina en el Mac](oficina-mac.md#aprobar-y-fusionar-un-pr-en-espera-arq-339)):
+
+- **Confirmación fuera de la página**: la cabecera `X-Oficina` frena a otras webs, no a un proceso del propio Mac, y los agentes corren en él. Por eso confirma una persona en un diálogo nativo (`osascript`) que cancela por defecto. Los textos del PR van como argumentos, en una línea y sin caracteres de control.
+- **Nada que elegir desde fuera**: solo acepta clave, número y commit, y solo los compara: lo que llega a `gh` y al diálogo sale de GitHub. El PR debe estar abierto, ir contra `main` desde una rama del ticket en el propio repo, llevar `revision-humana`, no tener conflicto ni cambios pedidos y tener en verde los checks de `config/proyecto.json` más los de la ruleset.
+- **Commit fijado**: `gh pr merge <url> --squash --match-head-commit <sha>`. Nunca usa `--admin`, `--auto` ni `--force`; si la ruleset lo impide, no se fusiona.
+- **Límite conocido**: protege la Oficina, no la cuenta. Un proceso con las credenciales de `gh` del Mac podría fusionar sin pasar por aquí.
