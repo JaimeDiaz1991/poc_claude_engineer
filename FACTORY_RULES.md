@@ -46,15 +46,15 @@ El despachador clasifica cada PR antes de fusionar (`scripts/riesgo.py`) y lo et
 | Medio | Más de 150 líneas, binarios, talla distinta de XS/S o sin aprobación explícita del revisor | Solo autónomo con autonomía 3 y validación de aceptación superada |
 | Bajo | El resto | Autónomo con autonomía 2 o 3 |
 
-### Permiso de fusión automática (`fusion_automatica`, ARQ-321)
-Autorizado por una persona el 25/12/2026. Apagado por defecto; encendido solo en ARQ. Con él, y autonomía 2 o 3, el despachador fusiona también un PR de riesgo medio o alto si **no** toca nada reservado y se cumple todo: checks requeridos en verde (incluido `tests`), revisor interno APROBADO, `revision-claude` aprobada y validación de aceptación «ok». Si falta algo, el diff pasa de 600 líneas o no se puede leer, espera a una persona. En esos proyectos esta sección manda sobre «Nunca se fusiona solo».
-
-**Reservado** (siempre una persona, sea cual sea el riesgo): `.github/`, `.claude/`, `.codex/`, `.opencode/`; reglas, misión, `config/`, `CLAUDE.md` y `AGENTS.md`; secretos y permisos; la propia puerta (`riesgo.py` y sus tests, `validador.py`, `config_proyecto.py`, configuración de tests y publicación); dinero (gasto, tarifas, topes); publicación en redes; dependencias; migraciones y borrado de datos (incluido quitar líneas o ficheros en `data/`, `datos/`, CSV, JSONL y bases de datos); y `rutas_riesgo_alto` del proyecto. La lista exacta está en `scripts/riesgo.py`.
-
 - Los E2E forman parte del check requerido `tests`, que la fusión exige siempre. `notas/` no cuenta.
 - `proyectos[].rutas_riesgo_alto` en `config/proyecto.json` añade patrones; no puede quitar los fijos.
 - Si espera a una persona: etiqueta `revision-humana`, PR abierto, ticket en «En revisión» con aviso. Se fusiona (o cierra) y se cierra el ticket a mano; puede haber que resolver el conflicto de `VERSION`.
 - Con esto la autonomía deja de ser declarativa para la fusión: con nivel 0 o 1 nunca se fusiona solo.
+
+### Permiso de fusión automática (`fusion_automatica`, ARQ-321)
+Autorizado por una persona el 25/12/2026. Apagado por defecto; encendido solo en ARQ. Con él, y autonomía 2 o 3, el despachador fusiona también un PR de riesgo medio o alto si **no** toca nada reservado y se cumple todo: checks requeridos en verde (incluido `tests`), revisor interno APROBADO, `revision-claude` aprobada y validación de aceptación «ok». Si falta algo, el diff pasa de 600 líneas o no se puede leer, espera a una persona. En esos proyectos esta sección manda sobre «Nunca se fusiona solo».
+
+**Reservado** (siempre una persona, sea cual sea el riesgo): `.github/`, `.claude/`, `.codex/`, `.opencode/`; reglas, misión, `config/`, `CLAUDE.md` y `AGENTS.md`; secretos y permisos; la propia puerta (`riesgo.py` y sus tests, `validador.py`, `config_proyecto.py`, configuración de tests y publicación); dinero (gasto, tarifas, topes); publicación en redes; dependencias; migraciones y borrado de datos (incluido quitar líneas o ficheros en `data/`, `datos/`, CSV, JSONL y bases de datos); y `rutas_riesgo_alto` del proyecto. La lista exacta está en `scripts/riesgo.py`.
 
 ## Lecciones de la factoría
 

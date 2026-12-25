@@ -139,3 +139,19 @@ def test_la_via_opencode_pasa_por_la_puerta(tmp_path, permiso, ruta, espera):
         else:
             llamar()
     assert fusion.called is not espera
+
+
+@pytest.mark.parametrize("sin_revisor,espera", [(True, True), (False, False)])
+def test_una_correccion_no_vista_por_el_revisor_interno_espera_a_una_persona(tmp_path, sin_revisor, espera):
+    t = {"clave": "ARQ-1", "talla": mock.Mock(), "veredicto": "APROBADO", "validacion": "ok",
+         "sin_revisor_interno": sin_revisor}
+    t["talla"].nombre = "S"
+    proyecto = d.Proyecto("ARQ", tmp_path, "", autonomia=2, fusion_automatica=True)
+    with mock.patch.dict(d.TODOS_LOS_PROYECTOS, {"ARQ": proyecto}), mock.patch.object(d, "jira"), \
+            mock.patch.object(d, "sh", return_value="1\t0\tscripts/otro.py\0"):
+        if espera:
+            with pytest.raises(d.ErrorRevisionHumana):
+                d.puerta_de_riesgo(t, tmp_path, "rama", "url")
+        else:
+            d.puerta_de_riesgo(t, tmp_path, "rama", "url")
+    assert t["fusion_con_permiso"] is not espera
