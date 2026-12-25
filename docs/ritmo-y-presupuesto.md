@@ -94,6 +94,10 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 - `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `ARQ-30`, donde comentar las alertas; sin ella solo log).
 - Solo vale en local: la ejecución en Actions no conserva `logs/`.
 
+El informe muestra también los intentos por ticket de la ventana (ARQ-259; en texto, HTML y `--json`, clave `intentos`), sin contar correcciones, refinado, validación ni retrospectiva.
+
+**Revisión del tope de talla M (ARQ-259, datos locales a 24-12-2026)**: de 37 ejecuciones M con éxito, la mediana costó 1,06 $eq y la más cara 1,65 $eq; solo una fallida llegó al tope de 1,8 $eq. Ninguna de las 3 marcadas como límite de uso llegó a 1,8 $eq (máximo 0,94 $eq). No hay indicios de que el tope corte trabajo útil de forma habitual, así que no se cambia.
+
 ## Modelo, esfuerzo y contexto por talla (ARQ-27)
 
 `config/despachador.json`, clave `tallas` (`xs`, `s`, `m`, `l`): `turnos`, `contexto` (`max_skills`, `max_tokens`) y `roles` (`principal`, `planificador`, `programador`, `revisor`) con `modelo` (sonnet o haiku, nunca Opus) y `esfuerzo`. `null` deja el comportamiento de siempre. No afecta a opencode.

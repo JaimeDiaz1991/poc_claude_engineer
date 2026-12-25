@@ -82,6 +82,8 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 
 Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Un ticket ya procesado no se repite en la misma pasada (la búsqueda de Jira tarda en ver `bloqueado`), salvo tras refinar su spec. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log). Con `DESPACHADOR_MOTOR=opencode` no se miran presupuesto, cuota real ni pausa por límite de uso de Claude, pero el corte por fallos sí corta (ARQ-181).
 
+**Tope de intentos por ticket (ARQ-259)**: con 2 fallos seguidos en el mismo ticket, el despachador le pone `bloqueado`, comenta un resumen (fecha, causa y coste de cada intento) y no lanza otro. Se cuenta desde `logs/consumo.jsonl`: un éxito reinicia la cuenta; los fallos de red (tienen su propio tope) y el límite de uso ni suman ni reinician, y las correcciones, el refinado, la validación y la retrospectiva no son intentos. Quitar la etiqueta es la intervención humana: la cuenta empieza de cero. Si Jira no acepta la etiqueta, tampoco se lanza. Vale para Claude y opencode. Los tickets que ya acumulaban 2 fallos antes de este cambio se bloquean una vez al volver a cogerlos. En el despachador de la nube, donde `logs/` no persiste, no actúa.
+
 | Perfil | Día | 5 h | Semana | Reinicio |
 |---|---|---|---|---|
 | `pro` | 6 | 4 | 35 | viernes 9 |
