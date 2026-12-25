@@ -140,7 +140,7 @@ class TestCodexAppServer(unittest.TestCase):
 
     def test_lee_del_app_server(self):
         proc = _Proc([{"id": 1, "result": {}},
-                      {"id": 2, "result": {"rateLimits": {"secondary": {"usedPercent": 30}}}}])
+                      {"id": 2, "result": {"rateLimits": {"primary": {"usedPercent": 30, "windowDurationMins": 10080}}}}])
         self.assertEqual(cuadre.leer_codex_app_server(lambda: proc), 30.0)
         self.assertTrue(proc.killed)
 

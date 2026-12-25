@@ -102,7 +102,7 @@ def test_humo_de_repo_vacio_a_ticket_publicado(tmp_path, monkeypatch, modo):
             return "https://github.com/humo/repo/pull/1"
         return sh_real(*args, **kwargs)
 
-    def fusionar(url_pr, cwd, sha, rama, *, checks_requeridos=None):  # el CI del PR: los tests sobre la rama, y fusión en origin
+    def fusionar(url_pr, cwd, sha, rama, *, checks_requeridos=None, version_libre=None, avisar_preview=None):  # el CI del PR: los tests sobre la rama, y fusión en origin
         assert checks_requeridos == proyectos["HUM"].checks
         despachador.ejecutar_tests(cwd)
         git(cwd, "push", "origin", f"{sha}:refs/heads/main")

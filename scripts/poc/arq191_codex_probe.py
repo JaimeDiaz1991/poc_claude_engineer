@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,14 @@ from typing import Any, Callable
 try:  # Funciona como script y como módulo importado desde la raíz del repo.
     from .arq191_codex_guard import (
         AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
-        cerrar_grupo, codex_command, start_local_app_server,
+        cerrar_grupo, codex_command, ignorar_aviso_desconocido, start_local_app_server,
+        AJUSTES_AHORRO, FUNCIONES_APAGADAS, WEB_SEARCH_POR_DEFECTO,
     )
 except ImportError:  # pragma: no cover - ruta del CLI directo
     from arq191_codex_guard import (
         AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError, KNOWN_NON_ACCOUNTING_EVENTS,
-        cerrar_grupo, codex_command, start_local_app_server,
+        cerrar_grupo, codex_command, ignorar_aviso_desconocido, start_local_app_server,
+        AJUSTES_AHORRO, FUNCIONES_APAGADAS, WEB_SEARCH_POR_DEFECTO,
     )
 
 RESPONSE_TIMEOUT_SECONDS = 10.0
@@ -27,15 +30,21 @@ GUARDED_TURN_TIMEOUT_SECONDS = 1800.0
 DEFAULT_REPO_CWD = Path(__file__).resolve().parents[2]
 
 
+# El canario de interrupción no contabiliza gasto: precios a cero, nunca los de un modelo concreto
+SIN_PRECIOS = dict.fromkeys(("input", "cached", "cache_write", "output"), Decimal(0))
+
+
 class AppServerProbe:
     def __init__(self, process: Any):
         if process.stdin is None or process.stdout is None or process.stderr is None:
             raise GuardError("app-server stdio pipes unavailable")
         self.process = process
+        self.avisos: list[str] = []
         self.next_id = 1
         self.notifications: list[dict[str, Any]] = []
         self._stdout_buffer = bytearray()
         self.effective_context_window: int | None = None
+        self.model: str | None = None
 
     def _stdout_closed_error(self, phase: str) -> GuardError:
         details = []
@@ -123,7 +132,23 @@ class AppServerProbe:
             msg["params"] = params
         self._send(msg)
 
-    def connect_and_start_thread(self, cwd: str, *, sandbox_policy: dict[str, Any] | None = None) -> str:
+    def _comprobar_perfil(self, config: dict[str, Any], web_search: str) -> None:
+        """ARQ-308: sin las claves de seguridad no hay turno; sin las de ahorro, aviso."""
+        features, agents = config.get("features"), config.get("agents")
+        efectivos = {f"features.{nombre}": (features.get(nombre) if isinstance(features, dict) else None, False)
+                     for nombre in FUNCIONES_APAGADAS}
+        efectivos["agents.enabled"] = (agents.get("enabled") if isinstance(agents, dict) else None, False)
+        efectivos["web_search"] = (config.get("web_search"), web_search)
+        sin_aplicar = [f"{clave}={actual!r} (se pedía {pedido!r})"
+                       for clave, (actual, pedido) in efectivos.items()
+                       if type(actual) is not type(pedido) or actual != pedido]
+        if sin_aplicar:
+            raise GuardError("Codex no aplicó el perfil de seguridad: " + "; ".join(sin_aplicar))
+        self.avisos = [f"Codex no aplicó {clave}={pedido} (efectivo: {config.get(clave)!r}); se sigue sin ese ahorro"
+                       for clave, pedido in AJUSTES_AHORRO.items() if config.get(clave) != pedido]
+
+    def connect_and_start_thread(self, cwd: str, *, sandbox_policy: dict[str, Any] | None = None,
+                                 web_search: str = WEB_SEARCH_POR_DEFECTO) -> str:
         # This is deliberately the entire protocol scope: no turn/start method.
         self.request("initialize", {"clientInfo": {
             "name": "arq191_guardrail_probe", "title": "ARQ-191 guardrail probe",
@@ -141,6 +166,7 @@ class AppServerProbe:
                 f"expected {CONTEXT_WINDOW}"
             )
         self.effective_context_window = effective_context
+        self._comprobar_perfil(config, web_search)
         params: dict[str, Any] = {"cwd": cwd}
         if sandbox_policy is not None:
             roots = sandbox_policy.get("writableRoots")
@@ -163,12 +189,13 @@ class AppServerProbe:
                 raise GuardError(f"Codex did not apply the requested workspace-write sandbox: {effective!r}")
             if result.get("runtimeWorkspaceRoots") != [cwd]:
                 raise GuardError("Codex did not apply the requested runtime workspace root")
+        self.model = result.get("model")  # el modelo real del hilo, no el de la configuración
         return thread["id"]
 
     def interrupt_canary(self, thread_id: str, turn_id: str) -> None:
         """Cancela un turno ya identificado sin esperar al primer dato de consumo."""
         deadline = time.monotonic() + RESPONSE_TIMEOUT_SECONDS
-        protocol = AppServerProtocol(BudgetGuard(), thread_id, turn_id)
+        protocol = AppServerProtocol(BudgetGuard(SIN_PRECIOS), thread_id, turn_id)
         protocol.next_id = self.next_id
         request = protocol.interrupt()
         self.next_id = protocol.next_id
@@ -234,6 +261,7 @@ class AppServerProbe:
         last_output_item_id: str | None = None
         last_completed_output: str | None = None
         final_output: str | None = None
+        avisos_desconocidos: set[str] = set()
 
         def bind_turn(candidate: Any) -> None:
             nonlocal turn_id, protocol
@@ -264,13 +292,19 @@ class AppServerProbe:
                 if "id" in message:
                     raise GuardError("unexpected app-server request during turn")
                 method = message["method"]
+                if not isinstance(method, str):
+                    raise GuardError("notification method is malformed")
+                # ARQ-306: un aviso nuevo no identifica el turno ni cuenta gasto
+                if ignorar_aviso_desconocido(message, thread_id, turn_id, avisos_desconocidos):
+                    continue
                 params = message.get("params")
                 if not isinstance(params, dict):
                     raise GuardError("notification parameters missing")
                 # App-server can flush initialization notifications after thread/start
                 # returns. They carry no turn usage and must not hide a later budget event.
                 if method in {"remoteControl/status/changed", "skills/changed",
-                              "account/updated", "account/rateLimits/updated"}:
+                              "account/updated", "account/rateLimits/updated",
+                              "configWarning"}:
                     continue
                 if method == "warning":
                     if (params.get("threadId") not in (None, thread_id)

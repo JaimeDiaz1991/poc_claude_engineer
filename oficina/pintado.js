@@ -10,9 +10,9 @@ function pintar(){
    if(marca===null)marca=m;if(m===marca)bocadillo="Despertando…";else despertando=false}
   poner($("bubble"),bocadillo)}
  const nb=$("nitro");atr(nb,"aria-pressed",ds.nitro?"true":"false");texto(nb,ds.nitro?"🚀 Nitro activo"+(ds.nitro_restante===null?" · sin caducidad":ds.nitro_restante?" · "+Math.floor(ds.nitro_restante/60)+" min":""):"🚀 Nitro");
- const mb=$("motor"),mo=ds.motor||"claude",codex=ds.codex||{};atr(mb,"aria-pressed",mo!=="claude"&&mo!=="invalido"?"true":"false");texto(mb,"Motor: "+(NOMBRE_MOTOR[mo]||mo));
+ const mo=ds.motor||"claude",codex=ds.codex||{};pintarMotor(ds);pintarChips(ds);
  const am=$("avisomotor"),motorErr=mo==="invalido"||(mo==="opencode"&&!ds.ollama)||(mo==="codex"&&!codex.disponible);oculto(am,!motorErr);
- if(!am.hidden)texto(am,mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Pulsa «Motor» para volver a Claude.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.");
+ if(!am.hidden)texto(am,mo==="invalido"?"logs/motor tiene un valor no válido: el despachador no arrancará. Elige Claude en Control para volver.":mo==="codex"?"Codex no disponible: "+(codex.detalle||"preflight fallido")+". No se cogerán tickets hasta que el diagnóstico sea correcto.":"Motor opencode elegido, pero Ollama no responde: el despachador no cogerá tickets hasta que arranque.");
  pintarProyectos(ds.proyectos);pintarEnfoque(ds.enfoque);pintarFranjas(ds.franjas,ds.ritmo);
  const m=[...(S.consumo||"").matchAll(/(hoy|5 h|semana) ([\d.]+)\/([\d.]+)/g)];
  poner($("cuota"),bloqueCuota(S.cuota,S.limite));

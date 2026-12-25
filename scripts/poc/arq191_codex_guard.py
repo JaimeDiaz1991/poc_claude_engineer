@@ -4,26 +4,31 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 from typing import Any, Iterable, Mapping
 
+log = logging.getLogger(__name__)
+
+# ARQ-306: único sitio con el rango de versiones de la CLI probadas (ambos extremos incluidos)
+VERSIONES_PROBADAS = ((0, 177, 4), (0, 179, 0))
+VERSION_DESCONOCIDA = "desconocida"
+_versiones_avisadas: set[str] = set()
+
 CAP = Decimal("0.30")
 # ARQ-288: con 20k tokens Codex compactaba sin parar y agotaba el turno sin tocar un fichero
 CONTEXT_WINDOW = 128_000
+# Tope y precios de referencia (GPT-6 Luna): el despachador presupuesta en esta escala y el adaptador la
+# convierte a dólares del modelo real con `tope_usd / CAP` (config/tarifas.json, ARQ-303)
 RESPONSE_RESERVE = Decimal(CONTEXT_WINDOW) * Decimal("0.50") / 1_000_000  # toda la ventana a precio de salida
 IN_FLIGHT_RESERVE = RESPONSE_RESERVE * 2
 STOP_AT = CAP - IN_FLIGHT_RESERVE
-PRICES = {
-    "input": Decimal("0.10") / 1_000_000,
-    "cached": Decimal("0.01") / 1_000_000,
-    "cache_write": Decimal("0.25") / 1_000_000,
-    "output": Decimal("0.50") / 1_000_000,
-}
 COUNTERS = ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens",
             "outputTokens", "reasoningOutputTokens", "totalTokens")
 REQUIRED_COUNTERS = set(COUNTERS) - {"cacheWriteInputTokens"}
@@ -41,8 +46,33 @@ KNOWN_NON_ACCOUNTING_EVENTS = {
     "thread/settings/updated",
     "warning",
     "account/updated", "account/rateLimits/updated",
+    "thread/compacted",  # ARQ-308: aviso de la compactación automática; no trae consumo
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
+    "remoteControl/status/changed", "skills/changed", "thread/started",
 }
+ACCOUNTING_EVENTS = {"thread/tokenUsage/updated", "turn/completed", "turn/failed", "error"}
+
+
+def leer_version_cli(env: Mapping[str, str] | None = None) -> str:
+    """`codex --version`: no abre hilo ni turno, así que no gasta cuota."""
+    try:
+        salida = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10,
+                                stdin=subprocess.DEVNULL, env=None if env is None else dict(env))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return VERSION_DESCONOCIDA
+    version = re.search(r"\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", salida.stdout or "")
+    return version.group(0) if salida.returncode == 0 and version else VERSION_DESCONOCIDA
+
+
+def avisar_version_no_probada(version: str) -> None:
+    """Avisa una vez por proceso y versión; nunca detiene la ejecución."""
+    minima, maxima = VERSIONES_PROBADAS
+    numeros = re.match(r"(\d+)\.(\d+)\.(\d+)$", version)
+    if (numeros and minima <= tuple(map(int, numeros.groups())) <= maxima) or version in _versiones_avisadas:
+        return
+    _versiones_avisadas.add(version)
+    log.warning("Codex CLI %s fuera del rango probado (%s a %s); se continúa", version,
+                ".".join(map(str, minima)), ".".join(map(str, maxima)))
 
 
 class GuardError(RuntimeError):
@@ -75,6 +105,28 @@ def error_de_turno(error: Any) -> GuardError:
     return GuardError("app-server reported turn error" + (f": {mensaje}" if mensaje else ""))
 
 
+def ignorar_aviso_desconocido(message: Mapping[str, Any], thread_id: str, turn_id: str | None,
+                              vistos: set[str]) -> bool:
+    """True si es una notificación nueva que se puede saltar; anota su nombre una vez.
+
+    Las peticiones del servidor (con `id`) nunca se saltan, ni los avisos de otro hilo o turno.
+    """
+    method = message.get("method")
+    if "id" in message or not isinstance(method, str) or method in KNOWN_NON_ACCOUNTING_EVENTS | ACCOUNTING_EVENTS:
+        return False
+    params = message.get("params")
+    if isinstance(params, dict):
+        for clave, anidado, propio in (("threadId", "thread", thread_id), ("turnId", "turn", turn_id)):
+            objeto = params.get(anidado)
+            ajenos = (params.get(clave), objeto.get("id") if isinstance(objeto, dict) else None)
+            if propio is not None and any(valor not in (None, propio) for valor in ajenos):
+                raise GuardError(f"unknown app-server event for unknown thread or turn: {method[:200]}")
+    if method not in vistos:
+        vistos.add(method)
+        log.warning("aviso desconocido del app-server, se ignora: %r", method[:200])
+    return True
+
+
 @dataclass(frozen=True)
 class Usage:
     input: int
@@ -89,9 +141,12 @@ class Usage:
         if not isinstance(raw, dict):
             raise GuardError("usage missing or not an object")
         missing = REQUIRED_COUNTERS - raw.keys()
-        extra = raw.keys() - set(COUNTERS)
-        if missing or extra:
-            raise GuardError(f"unknown/incomplete usage counters: missing={sorted(missing)}, extra={sorted(extra)}")
+        if missing:
+            raise GuardError(f"incomplete usage counters: missing={sorted(missing)}")
+        # Un contador nuevo se tolera si es un entero válido y los conocidos siguen cuadrando
+        for key in raw.keys() - set(COUNTERS):
+            if type(raw[key]) is not int or raw[key] < 0:
+                raise GuardError(f"invalid counter {key}")
         values = []
         for key in COUNTERS:
             v = raw.get(key, 0) if key == "cacheWriteInputTokens" else raw[key]
@@ -105,20 +160,23 @@ class Usage:
             raise GuardError("totalTokens does not match input + output")
         return u
 
-    def cost(self) -> Decimal:
+    def cost(self, precios: Mapping[str, Decimal]) -> Decimal:
+        """Coste en USD con los precios por millón del modelo del turno."""
         uncached = self.input - self.cached - self.cache_write
-        return (Decimal(uncached) * PRICES["input"] +
-                Decimal(self.cached) * PRICES["cached"] +
-                Decimal(self.cache_write) * PRICES["cache_write"] +
-                Decimal(self.output) * PRICES["output"])
+        return (Decimal(uncached) * precios["input"] +
+                Decimal(self.cached) * precios["cached"] +
+                Decimal(self.cache_write) * precios["cache_write"] +
+                Decimal(self.output) * precios["output"]) / 1_000_000
 
 
 class BudgetGuard:
-    def __init__(self, cap: Decimal = CAP):
-        if cap <= IN_FLIGHT_RESERVE:
+    def __init__(self, precios: Mapping[str, Decimal], cap: Decimal = CAP):
+        reserva = 2 * Decimal(CONTEXT_WINDOW) * precios["output"] / 1_000_000
+        if cap <= reserva:
             raise GuardError("budget cannot cover response reserve")
+        self.precios = dict(precios)
         self.cap = cap
-        self.stop_at = cap - IN_FLIGHT_RESERVE
+        self.stop_at = cap - reserva
         self.latest: Usage | None = None
         self.cost = Decimal(0)
         self.interrupt_sent = False
@@ -132,7 +190,7 @@ class BudgetGuard:
                 raise GuardError("cumulative usage decreased")
             if usage.input < self.latest.input or usage.output < self.latest.output:
                 raise GuardError("cumulative usage regressed")
-        new_cost = usage.cost()
+        new_cost = usage.cost(self.precios)
         if new_cost < self.cost:
             raise GuardError("computed cost decreased")
         self.cost = new_cost
@@ -144,10 +202,35 @@ class BudgetGuard:
         return self.interrupt_sent
 
 
-def codex_command(ajustes: Iterable[str] = ()) -> list[str]:
+# ARQ-308: perfil mínimo de la factoría (claves comprobadas con config/read en codex-cli 0.179.0).
+# SEGURIDAD: van por argumentos (una clave desconocida impide arrancar) y se comprueban antes del turno.
+FUNCIONES_APAGADAS = (
+    "multi_agent",     # subagentes: abren otros hilos y el guardián solo contabiliza el principal
+    "multi_agent_v2",  # la implementación nueva de subagentes; `multi_agent` está obsoleta
+    "goals",           # objetivos con continuación automática: turnos que nadie ha pedido
+)
+AJUSTES_SEGUROS = {
+    "agents.enabled": False,  # quita la herramienta de subagentes aunque el modelo pida su propia versión
+}
+WEB_SEARCH_POR_DEFECTO = "disabled"  # la búsqueda sale al exterior aunque el sandbox no tenga red
+WEB_SEARCH_CON_ETIQUETA = "cached"   # etiqueta `web`: índice en caché, nunca páginas en vivo
+# AHORRO: van en el config.toml del CODEX_HOME temporal (una clave desconocida se ignora) y, si faltan, se avisa.
+AJUSTES_AHORRO = {
+    # Cada salida se reenvía en todos los pasos siguientes; 6k tokens dejan ver el principio y el final de un test
+    "tool_output_token_limit": 6_000,
+    # Acota lo que se reenvía en cada paso sin compactar sin parar, como pasaba con 20k (ARQ-288)
+    "model_auto_compact_token_limit": 80_000,
+}
+
+
+def codex_command(ajustes: Iterable[str] = (), web_search: str = WEB_SEARCH_POR_DEFECTO) -> list[str]:
     """Only starts the local protocol process; callers decide when to start it."""
+    if web_search not in (WEB_SEARCH_POR_DEFECTO, WEB_SEARCH_CON_ETIQUETA):
+        raise GuardError(f"modo de web_search no admitido: {web_search!r}")
+    seguros = {**AJUSTES_SEGUROS, "web_search": web_search}
     return ["codex", "app-server", "--listen", "stdio://",
-            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes]
+            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes,
+            *[parte for clave, valor in seguros.items() for parte in ("-c", f"{clave}={json.dumps(valor)}")]]
 
 
 # ARQ-288: conectores, plugins y servidores MCP corren FUERA del sandbox (Jira, GitHub, escritorio, node)
@@ -159,7 +242,7 @@ AJUSTES_HEREDADOS = ("model", "model_reasoning_effort")
 
 
 def aislamiento_de_herramientas() -> list[str]:
-    return [parte for funcion in FUNCIONES_VETADAS for parte in ("--disable", funcion)]
+    return [parte for funcion in (*FUNCIONES_VETADAS, *FUNCIONES_APAGADAS) for parte in ("--disable", funcion)]
 
 
 def ajustes_del_usuario(origen: Path) -> list[str]:
@@ -182,6 +265,8 @@ def preparar_codex_home(destino: Path, origen: Path) -> Path:
     """CODEX_HOME limpio con solo la sesión iniciada. Las reglas `allow` personales (git push, gh, cp…) hacen
     que Codex ejecute esos comandos FUERA del sandbox, así que la factoría no las hereda (ARQ-288)."""
     destino.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (destino / "config.toml").write_text(
+        "".join(f"{clave} = {valor}\n" for clave, valor in AJUSTES_AHORRO.items()), encoding="utf-8")
     credencial = origen / "auth.json"
     if credencial.exists():
         (destino / "auth.json").symlink_to(credencial)  # enlace: si se renueva la sesión, se renueva la del usuario
@@ -195,6 +280,7 @@ class AppServerProtocol:
         self.next_id = 1
         self._interrupt_requested = False
         self.interrupted = False
+        self.avisos_desconocidos: set[str] = set()
 
     def interrupt(self) -> dict[str, Any]:
         if self._interrupt_requested or not all(
@@ -211,6 +297,8 @@ class AppServerProtocol:
         if not isinstance(message, dict) or not isinstance(message.get("method"), str):
             raise GuardError("unknown or malformed app-server event")
         method = message["method"]
+        if "id" in message:
+            raise GuardError(f"unexpected app-server request: {method}")
         if method == "thread/tokenUsage/updated":
             params = message.get("params")
             if not isinstance(params, dict) or params.get("threadId") != self.thread_id:
@@ -254,9 +342,9 @@ class AppServerProtocol:
                 raise GuardError("interrupt not confirmed")
             self.interrupted = status == "interrupted"
             return None
-        if method in KNOWN_NON_ACCOUNTING_EVENTS:
-            return None
-        raise GuardError(f"unknown app-server event: {method}")
+        if method not in KNOWN_NON_ACCOUNTING_EVENTS:
+            ignorar_aviso_desconocido(message, self.thread_id, self.turn_id, self.avisos_desconocidos)
+        return None
 
 def read_events(lines: Iterable[str], protocol: AppServerProtocol):
     """Parser de trazas finitas. Para procesos vivos usar AppServerProbe.interrupt_canary."""
@@ -272,7 +360,8 @@ def read_events(lines: Iterable[str], protocol: AppServerProtocol):
         raise GuardError("stream ended before interruption was confirmed")
 
 
-def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
+def start_local_app_server(env: Mapping[str, str] | None = None,
+                           web_search: str = WEB_SEARCH_POR_DEFECTO) -> subprocess.Popen[str]:
     """Start only the protocol server; it does not create a model turn."""
     entorno = dict(os.environ if env is None else env)
     origen = Path(entorno.get("CODEX_HOME") or Path.home() / ".codex")
@@ -282,7 +371,7 @@ def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.P
         entorno["CODEX_HOME"] = str(preparar_codex_home(casa / "home", origen))
         # stderr a fichero: una tubería que nadie lee se llena y congela el turno
         errores = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
-        proceso = subprocess.Popen(codex_command(ajustes), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proceso = subprocess.Popen(codex_command(ajustes, web_search), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=errores, text=True, bufsize=1, env=entorno, start_new_session=True)
     except BaseException:
         shutil.rmtree(casa, ignore_errors=True)
