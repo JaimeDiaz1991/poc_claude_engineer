@@ -175,6 +175,21 @@ El despachador añade al libro una marca sin coste con origen y fase `cierre` po
 - Perdido y retrabajo se expresan sobre EUR del motor. El Pareto acumula sobre todos los tickets o causas antes de cortar en 10 y 5. El gasto se reparte entre los departamentos distintos del catálogo de la Oficina, o se asigna a «sin departamento» si ninguno coincide, y los roles en proporción a su coste nativo.
 - Caché mide lecturas sobre entrada registrada. Estimados cuenta eventos con tope supuesto. El residuo procede del cuadre de Claude. El guion indica dato ausente. Con menos de cinco tickets distintos por fila (cinco PR distintas en motor y talla) solo se muestran cifras descriptivas, sin conclusión.
 
+## Tickets trabajados en sesión interactiva
+
+`scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira.
+
+```bash
+python3 scripts/costes_sesion.py --ticket ARQ-1             # escribe; se puede repetir sin duplicar
+python3 scripts/costes_sesion.py --ticket ARQ-1 --simular   # lee Jira, no escribe
+python3 scripts/costes_sesion.py --recuperar                # tickets cerrados con campos vacíos (simula; --aplicar escribe)
+```
+
+- Cada turno se asigna al ticket que estaba «En curso» o «En revisión»; si había varios, a partes iguales. Lo que no cae en ningún ticket queda sin asignar.
+- El total de cada sesión cerrada es el que registra Claude Code; las sesiones sin cerrar se estiman con una tabla de precios. Todo se guarda con estado `estimado`.
+- Se excluyen las sesiones `claude -p` y las ventanas de ejecución del despachador, que ya tienen su coste exacto.
+- El presupuesto solo se fija si el ticket tiene etiqueta de talla.
+- Solo se leen fechas, modelos y contadores, nunca el contenido de los mensajes.
 ### Enrutado por coste por PR (ARQ-253)
 
 Apagado por defecto. Se activa en `config/despachador.json`:

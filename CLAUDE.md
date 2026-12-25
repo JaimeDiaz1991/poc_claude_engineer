@@ -65,6 +65,7 @@ Cuando el usuario te pide trabajar un ticket a mano, tú (la sesión principal) 
 7. Si el revisor dice CAMBIOS NECESARIOS, vuelve al paso 5 con sus hallazgos (máximo 2 vueltas).
 8. Comenta en el ticket el plan, el veredicto del revisor y el resultado de los tests.
 9. Resume al usuario qué hizo cada agente. Si aprueba, haz commit (mensajes que empiecen por `CLAVE-N: `), sube la rama y mueve el ticket a `Listo`, comentando el enlace al commit o PR y, si se publicó, la URL.
+   Después de mover a `Listo`, ejecuta `python3 scripts/costes_sesion.py --ticket CLAVE-N --aplicar` para rellenar coste, cuota y tokens (estimados; repetirlo no duplica). El presupuesto solo se rellena si el ticket tiene etiqueta de talla: ponla antes.
 
 ## Guía de la factoría
 
