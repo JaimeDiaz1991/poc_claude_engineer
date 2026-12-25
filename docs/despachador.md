@@ -75,7 +75,7 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
-| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq. Tras reiniciarse la sesión sin dato vigente, la ventana de 5 h solo cuenta el gasto posterior a ese último reinicio (hasta 5 h después; `cuota.json` lo conserva en `ultimo_reinicio_sesion_ts`); sin reinicio conocido, ventana móvil de 5 h | 15 % y 40 % |
 | Cuota real de Codex | Con motor Codex, lectura en vivo (`account/rateLimits/read`): ventana >= 100 - su reserva; con Nitro, solo al 100 %. Se suma a los demás frenos |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos»; con opencode o Codex, también con Nitro | 60 min |
