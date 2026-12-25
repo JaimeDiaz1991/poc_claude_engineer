@@ -10,7 +10,7 @@ import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 SCHEMA_VERSION = 2
 GIT_EXECUTABLE = shutil.which("git") or "/usr/bin/git"
@@ -105,9 +105,9 @@ def _leer_artefacto(path: Path | None, carpeta: Path) -> str | None:
     if not ruta.is_relative_to(carpeta.resolve()):
         raise ErrorRegistro("los artefactos del checkpoint deben quedar dentro de su ejecución en logs")
     texto = ruta.read_text(encoding="utf-8")
-    if len(texto) > 200_000:
+    if len(texto) > MAX_TRASPASO:
         raise ErrorRegistro("el artefacto del checkpoint excede el tamaño permitido")
-    if re.search(r"(?i)(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*\S+|bearer\s+\S+", texto):
+    if _CREDENCIAL.search(texto):
         raise ErrorRegistro("el artefacto del checkpoint no puede contener credenciales")
     return texto
 
@@ -127,6 +127,53 @@ def _atomico(path: Path, datos: Any) -> None:
             os.unlink(nombre)
         except FileNotFoundError:
             pass
+
+
+CONTRATO_TRASPASOS = 1
+MAX_TRASPASO = 200_000
+DESCRIPCION_CONTRATO = ("Contrato de traspaso: el plan no puede estar vacío; la última línea de los hallazgos es solo "
+                        "el veredicto (`APROBADO`, `CAMBIOS NECESARIOS` o `BLOQUEADO`), sin otro veredicto antes.")
+_CREDENCIAL = re.compile(r"(?i)(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*\S+|bearer\s+\S+")
+
+
+def veredicto_revisor(texto: str) -> Optional[str]:
+    """La última línea debe contener el único veredicto, sin señales contradictorias."""
+    estados = {"OK": "APROBADO", "APROBADO": "APROBADO", "BLOQUEADO": "BLOQUEADO",
+               "CAMBIOS": "CAMBIOS NECESARIOS", "CAMBIOS NECESARIOS": "CAMBIOS NECESARIOS"}
+    lineas = [linea.strip().strip("*`").strip().upper() for linea in texto.splitlines() if linea.strip()]
+    if lineas and re.match(r"[-*\s]*SKILLS USADAS\b", lineas[-1]):  # los modelos locales la ponen tras el veredicto
+        lineas.pop()
+    if not lineas:
+        return None
+    ultima = re.sub(r"^(?:\[OK\]\s*)?\W*VEREDICTO(?:\s+FINAL)?\W*:\W*", "", lineas[-1]).rstrip("*`. ")
+    if ultima not in estados:
+        return None
+    final = estados[ultima]
+    previo = "\n".join(lineas[:-1]).translate(str.maketrans("", "", "*_\x60\"'"))
+    declaracion = (r"(?m)^[\s>#•+{-]*(?:\d+[.)]\s*)?(?:(?:VEREDICTO|ESTADO|RESULTADO)\s*:\s*)?"
+                   r"(?:OK|APROBADO|CAMBIOS(?: NECESARIOS)?|BLOQUEADO|RECHAZADO)(?:$|\s*[:.!;,—–-])")
+    if re.search(declaracion, previo):
+        return None
+    if final == "APROBADO" and re.search(
+            r"\[GRAVE\]|\b(?:NO\s+APROBADO|CAMBIOS\s+NECESARIOS)\b"
+            r"|\b(?:VEREDICTO|ESTADO|RESULTADO)\s*:\s*(?:CAMBIOS|BLOQUEADO|RECHAZADO)\b", previo):
+        return None
+    return final
+
+
+def validar_traspaso(tipo: str, texto: Any) -> None:
+    """Contrato común de `plan` y `hallazgos` para Claude y OpenCode (ARQ-189)."""
+    if tipo not in ("plan", "hallazgos"):
+        raise ErrorRegistro(f"tipo de traspaso desconocido: {tipo}")
+    if not isinstance(texto, str) or not texto.strip():
+        raise ErrorRegistro(f"contrato de {tipo}: el contenido está vacío")
+    if len(texto) > MAX_TRASPASO:
+        raise ErrorRegistro(f"contrato de {tipo}: excede el tamaño permitido")
+    if _CREDENCIAL.search(texto):
+        raise ErrorRegistro(f"contrato de {tipo}: no puede contener credenciales")
+    if tipo == "hallazgos" and veredicto_revisor(texto) is None:
+        raise ErrorRegistro("contrato de hallazgos: la última línea debe ser el único veredicto "
+                            "(APROBADO, CAMBIOS NECESARIOS o BLOQUEADO)")
 
 
 class AlmacenEjecuciones:
@@ -156,7 +203,7 @@ class AlmacenEjecuciones:
 
     def guardar(self, registro: dict, phase: str, *, plan: str | None = None,
                 findings: str | None = None, evidencia: dict | None = None,
-                exigir_git: bool = False) -> dict:
+                exigir_git: bool = False, validar: bool = False) -> dict:
         if phase not in FASES:
             raise ErrorRegistro(f"fase desconocida: {phase}")
         nuevo = {"git_revision": None, "git_snapshot_error": None,
@@ -166,6 +213,17 @@ class AlmacenEjecuciones:
         fase_anterior = registro.get("phase", "iniciada")
         if phase != fase_anterior and phase not in TRANSICIONES.get(fase_anterior, set()):
             raise ErrorRegistro(f"transición de fase inválida: {registro.get('phase')} → {phase}")
+        if validar:
+            for tipo, texto in (("plan", plan), ("hallazgos", findings)):
+                if texto is not None:
+                    validar_traspaso(tipo, texto)
+            if phase == "completada" and veredicto_revisor(
+                    (findings if findings is not None else nuevo.get("findings")) or "") != "APROBADO":
+                # Los registros anteriores al contrato se completan como antes
+                if registro.get("contrato"):
+                    raise ErrorRegistro("contrato de hallazgos: solo se completa con veredicto APROBADO")
+            if fase_anterior == "iniciada":
+                nuevo["contrato"] = CONTRATO_TRASPASOS
         if plan is not None:
             nuevo["plan"] = plan
         if findings is not None:
@@ -223,6 +281,12 @@ class AlmacenEjecuciones:
             registro = {**registro, "schema_version": SCHEMA_VERSION, "git_revision": None,
                         "git_snapshot_error": "registro previo sin evidencia Git", "changes": [],
                         "tests": [], "pending": []}
+        if registro.get("contrato"):
+            if registro["phase"] != "iniciada":
+                validar_traspaso("plan", registro.get("plan"))
+            # Antes de la revisión, `findings` puede traer comentarios externos del PR
+            if registro["phase"] in ("revisada", "completada"):
+                validar_traspaso("hallazgos", registro.get("findings"))
         return registro
 
     def purgar_completadas(self, dias: int = 30, ahora: datetime | None = None) -> int:
@@ -259,7 +323,8 @@ def checkpoint(estado_path: Path, phase: str, plan_path: Path | None = None,
         evidence = _leer_artefacto(Path(evidence_path) if evidence_path else None, carpeta)
         evidencia = json.loads(evidence) if evidence is not None else None
         actualizado = almacen.guardar(estado, phase, plan=plan, findings=findings,
-                                      evidencia=evidencia, exigir_git=evidencia is not None)
+                                      evidencia=evidencia, exigir_git=evidencia is not None,
+                                      validar=True)
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ErrorRegistro(f"no se pudo confirmar {phase} en {estado_path}: {e}") from e
     return actualizado
