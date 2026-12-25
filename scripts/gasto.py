@@ -25,7 +25,7 @@ FUENTES_ROL = ("medido", "reparto_estimado")  # ARQ-252: fuente del coste de cad
 CLAVES_TOKENS = ("entrada", "salida", "cache_lectura", "cache_creacion", "razonamiento")
 # ARQ-315: escritura en caché por duración; solo aparecen en el evento si la CLI las informa
 CLAVES_CACHE_TTL = {"cache_creacion_5m": "ephemeral_5m_input_tokens", "cache_creacion_1h": "ephemeral_1h_input_tokens"}
-CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "ticket", "departamentos",
+CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "esfuerzo", "proyecto", "ticket", "departamentos",
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
           "resultado", "causa", "roles", "estimacion_micro")
 logger = logging.getLogger("gasto")
@@ -411,7 +411,7 @@ def importar_historico(ruta_consumo, raiz) -> int:
             "id_clave": f"importado|{r['clave']}|{r['inicio']}|{fase}",
             "id": hashlib.sha256(f"importado|{r['clave']}|{r['inicio']}|{fase}".encode()).hexdigest()[:20],
             "ts": r["inicio"], "origen": "importado", "motor_pagador": motor, "motor_ticket": motor,
-            "modelo": r.get("modelo"), "ticket": r["clave"], "proyecto": r["clave"].split("-")[0],
+            "modelo": r.get("modelo"), "esfuerzo": r.get("esfuerzo"), "ticket": r["clave"], "proyecto": r["clave"].split("-")[0],
             "talla": r.get("talla"), "fase": fase, "vuelta": r.get("vuelta") or 0,
             "coste_nativo_micro": a_micro(r.get("coste")),
             "unidad": "eq_usd" if motor == "claude" else "usd",

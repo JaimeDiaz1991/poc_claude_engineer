@@ -114,6 +114,20 @@ El informe muestra también los intentos por ticket de la ventana (ARQ-259; en t
 
 `verification-loop`, `tdd-workflow` y `code-reviewer` no están vendorizadas (ARQ-15): sus pautas ya van en los agentes. `python3 scripts/despachador.py --consumo` compara coste y rondas del revisor con y sin cada skill (las declaradas por el agente); con suficientes tickets, se quitan de la tabla las que no compensen. No es un experimento controlado: tickets distintos, tómese como indicio. Medición y límites de la CLI en `docs/innovacion/ARQ-27-medicion.md`.
 
+## Modelo y esfuerzo por fase (ARQ-316)
+
+`config/despachador.json`, clave `fases`: `modelo` y `esfuerzo` de Claude para `refinado`, `validacion`, `correccion` y `retrospectiva`. Admite lo mismo que las tallas (Sonnet o Haiku, nunca Opus; `low` a `max`). Todo `null` por defecto: los comandos no cambian.
+
+```json
+"fases": {"validacion": {"modelo": null, "esfuerzo": "low"}}
+```
+
+- **Corrección y refinado**: el valor de la fase pisa al de `tallas.<talla>.roles.principal`, clave a clave; lo que sea `null` sigue saliendo de la talla. Solo afecta al agente principal, no a los subagentes que tengan modelo propio.
+- **Validación y retrospectiva**: sin valor usan `sonnet` y el esfuerzo por defecto de la CLI.
+- **Libro de gasto**: cada llamada anota `modelo` y `esfuerzo` (vacío si no se envió `--effort`).
+- **Codex y opencode** no usan esta sección.
+- **Cómo medirlo**: cambiar una sola fase y lanzar `python3 scripts/evaluar_factoria.py --fase validacion` (con las opciones habituales). Los tickets dorados se ejecutan con el modelo y esfuerzo de esa fase, no con su prompt: comparan valores, no reproducen la fase. Lo que la fase deje en `null` cae en `sonnet` sin esfuerzo, no en el ajuste de la talla del dorado. `--fase` exige `--real`.
+
 ## Duración de la caché de prompts (ARQ-315)
 
 `config/despachador.json` permite elegir cuánto dura la caché del agente principal de Claude: `null` (por defecto, no se toca nada), `"5m"` o `"1h"`. Cualquier otro valor se rechaza al cargar la configuración.

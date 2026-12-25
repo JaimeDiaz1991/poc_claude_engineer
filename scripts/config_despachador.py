@@ -34,9 +34,10 @@ CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tar
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
           "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
           "enrutado_coste", "freno_gasto_perdido", "topes_fases",
-          "cache_ttl", "cache_ttl_fases")
+          "cache_ttl", "cache_ttl_fases", "fases")
 CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
 FASES_CACHE_TTL = ("validacion", "correccion", "retrospectiva")
+FASES_CLAUDE = ("refinado", "validacion", "correccion", "retrospectiva")  # ARQ-316
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -104,6 +105,7 @@ class Config:
     enrutado_coste: dict = field(default_factory=lambda: {"activo": False, "min_muestras": 5})
     cache_ttl: Optional[str] = None      # ARQ-315
     cache_ttl_fases: dict = field(default_factory=dict)
+    fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -234,6 +236,16 @@ def _cache_ttl(valor, donde: str) -> Optional[str]:
     return valor
 
 
+def _modelo_esfuerzo(valor, donde: str) -> dict:
+    """Modelo y esfuerzo de Claude, solo lo que tiene valor (mismas reglas para rol y fase)."""
+    r = {k: v for k, v in _objeto(valor, donde, CLAVES_ROL).items() if v is not None}
+    if "modelo" in r and (not isinstance(r["modelo"], str) or not MODELOS.fullmatch(r["modelo"])):
+        raise ErrorConfig(f"{donde}.modelo: {r['modelo']!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
+    if "esfuerzo" in r and r["esfuerzo"] not in ESFUERZOS:
+        raise ErrorConfig(f"{donde}.esfuerzo: {r['esfuerzo']!r} no admitido ({', '.join(ESFUERZOS)})")
+    return r
+
+
 def _tallas(valor, donde: str) -> dict:
     """Valida la tabla por talla y rol y devuelve solo lo que tiene valor (null = como hoy)."""
     salida = {}
@@ -251,12 +263,7 @@ def _tallas(valor, donde: str) -> dict:
             ajuste["contexto"] = contexto
         roles = {}
         for rol, r in _objeto(datos.get("roles", {}), f"{aqui}.roles", ROLES).items():
-            donde_rol = f"{aqui}.roles.{rol}"
-            r = {k: v for k, v in _objeto(r, donde_rol, CLAVES_ROL).items() if v is not None}
-            if "modelo" in r and (not isinstance(r["modelo"], str) or not MODELOS.fullmatch(r["modelo"])):
-                raise ErrorConfig(f"{donde_rol}.modelo: {r['modelo']!r} no admitido (sonnet, haiku o claude-sonnet-*/claude-haiku-*)")
-            if "esfuerzo" in r and r["esfuerzo"] not in ESFUERZOS:
-                raise ErrorConfig(f"{donde_rol}.esfuerzo: {r['esfuerzo']!r} no admitido ({', '.join(ESFUERZOS)})")
+            r = _modelo_esfuerzo(r, f"{aqui}.roles.{rol}")
             if r:
                 roles[rol] = r
         if roles:
@@ -429,6 +436,10 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         fase: _cache_ttl(v, f"{ruta}: cache_ttl_fases.{fase}")
         for fase, v in _objeto(datos.get("cache_ttl_fases", {}), f"{ruta}: cache_ttl_fases", FASES_CACHE_TTL).items()}
 
+    fases = {
+        fase: _modelo_esfuerzo(v, f"{ruta}: fases.{fase}")
+        for fase, v in _objeto(datos.get("fases", {}), f"{ruta}: fases", FASES_CLAUDE).items()}
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -448,4 +459,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
-                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, **reservas_codex)
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, fases={k: v for k, v in fases.items() if v}, **reservas_codex)

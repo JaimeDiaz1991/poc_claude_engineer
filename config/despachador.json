@@ -10,6 +10,12 @@
   "modelo": "sonnet",
   "cache_ttl": null,
   "cache_ttl_fases": {"validacion": null, "correccion": null, "retrospectiva": null},
+  "fases": {
+    "refinado": {"modelo": null, "esfuerzo": null},
+    "validacion": {"modelo": null, "esfuerzo": null},
+    "correccion": {"modelo": null, "esfuerzo": null},
+    "retrospectiva": {"modelo": null, "esfuerzo": null}
+  },
   "nitro_horas": null,
   "tope_diario": {"total": 12, "por_proyecto": {}},
   "pesos_proyectos": {"ARQ": 1, "BOLO": 1},
