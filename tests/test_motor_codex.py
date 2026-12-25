@@ -3,6 +3,7 @@
 import json
 import io
 from collections import deque
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,10 @@ from motor_codex import (
     validar_y_guardar_salida,
 )
 from poc.arq191_codex_probe import AppServerProbe
+
+
+PRECIOS = {"input": Decimal("0.10"), "cached": Decimal("0.01"), "cache_write": Decimal("0.125"),
+           "output": Decimal("0.50")}
 
 
 def usage(*, output=0, input_=100):
@@ -52,6 +57,7 @@ class FakeStdin:
             network_access = self.process.mode == "unsafe-sandbox"
             self.process.stdout.push({"jsonrpc": "2.0", "id": request_id,
                                       "result": {"thread": {"id": "thread-1"},
+                                                 "model": self.process.model,
                                                  "runtimeWorkspaceRoots": roots,
                                                  "sandbox": {"type": "workspaceWrite",
                                                              "writableRoots": [],
@@ -171,6 +177,7 @@ class FakeStdin:
 class FakeProcess:
     def __init__(self, mode="completed"):
         self.mode = mode
+        self.model = "gpt-6-luna"
         self.stdout = FakeStdout()
         self.stdin = FakeStdin(self)
         self.stderr = object()
@@ -644,13 +651,13 @@ def test_salida_de_validacion_exige_escenarios(tmp_path):
         "message": "try again at 2:55 AM.", "codexErrorInfo": "usageLimitExceeded"}}}},
 ])
 def test_limite_de_uso_de_codex_se_reconoce(evento):
-    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(), "t", "u")
+    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(PRECIOS), "t", "u")
     with pytest.raises(guard_codex.UsageLimitError, match="2:55 AM"):
         protocolo.consume(evento)
 
 
 def test_otro_error_de_turno_conserva_el_motivo():
-    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(), "t", "u")
+    protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(PRECIOS), "t", "u")
     with pytest.raises(guard_codex.GuardError, match="modelo caído") as e:
         protocolo.consume({"method": "error", "params": {"error": {"message": "modelo caído"}}})
     assert not isinstance(e.value, guard_codex.UsageLimitError)

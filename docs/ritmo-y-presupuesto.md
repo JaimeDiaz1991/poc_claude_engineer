@@ -154,3 +154,27 @@ El despachador añade al libro una marca sin coste con origen y fase `cierre` po
 - EUR y cuota por PR dividen el gasto completo de ese motor y talla para las PR fusionadas con actividad en la semana entre el número de esas PR. Claude usa capacidad configurada y Codex el USD por punto observado en el cuadre. El error porcentual compara el coste nativo de llamadas con fusión frente a la suma de las estimaciones del despachador por PR, en la escala de presupuesto de cada motor. Si una cadena cruza semanas, el cálculo por PR incluye la cadena completa.
 - Perdido y retrabajo se expresan sobre EUR del motor. El Pareto acumula sobre todos los tickets o causas antes de cortar en 10 y 5. El gasto se reparte entre los departamentos distintos del catálogo de la Oficina, o se asigna a «sin departamento» si ninguno coincide, y los roles en proporción a su coste nativo.
 - Caché mide lecturas sobre entrada registrada. Estimados cuenta eventos con tope supuesto. El residuo procede del cuadre de Claude. El guion indica dato ausente. Con menos de cinco tickets distintos por fila (cinco PR distintas en motor y talla) solo se muestran cifras descriptivas, sin conclusión.
+
+### Enrutado por coste por PR (ARQ-253)
+
+Apagado por defecto. Se activa en `config/despachador.json`:
+
+```json
+"enrutado_coste": {"activo": true, "min_muestras": 5}
+```
+
+Con él activo, antes del preflight el despachador compara, para la talla del ticket, los motores que permite la pasada (una pasada `claude` puede ir con `codex` u `opencode`; una `codex`, con `opencode`; una `opencode` no cambia):
+
+- **EUR por PR fusionado**: todas las llamadas cerradas del [libro de gasto](#libro-de-gasto-por-motor-arq-247-fase-1) de ese motor y talla (incluido lo perdido), entre los PR fusionados. Todo el coste de un PR, incluida su revisión en CI, se carga al motor que lo entregó; una revisión sin entregador conocido no cuenta. Con algún importe desconocido o sin PR, no hay dato.
+- **Éxito a la primera**: de `logs/consumo.jsonl`, por motor y talla.
+- Un motor solo compite con al menos `min_muestras` PR fusionados y `min_muestras` tickets con éxito a la primera anotado. Gana el más barato cuyo éxito no esté más de 10 puntos por debajo del mejor. Si el motor actual no tiene muestras, no se cambia nada.
+- Se respetan el contrato de cada motor (tallas y prioridades excluidas), las condiciones de `motor-opencode`, el preflight de presupuesto y un motor ya fijado en el ticket. Cada cambio queda en el log con sus cifras.
+
+**Guardarraíl**: compara los últimos 7 días (desde la activación) con los 7 anteriores a ese corte (la primera semana, la semana anterior a la activación), con todos los motores juntos. Si baja el éxito a la primera o sube la tasa de rollback, con al menos `min_muestras` datos en cada ventana, el enrutado se desactiva, se anota en el log y se comenta en `ticket_tracker` (si el comentario falla, se reintenta). El estado está en `logs/enrutado_coste.json`; la configuración no se reescribe. Para reactivarlo, revisa la causa y borra ese fichero. Si está corrupto, no se enruta.
+
+Limitaciones conocidas:
+
+- Un límite de uso del motor desviado pausa la pasada igual que uno del motor original, y el aviso de `anotar_limite` no indica qué motor lo alcanzó; míralo en el log del cambio de motor.
+- Apagar y volver a encender `activo` conserva la fecha `activado` anterior. Para empezar con una base nueva, borra `logs/enrutado_coste.json`.
+
+El rollback se anota como `rollback` en `consumo.jsonl` tras la prueba de humo de producción (sin dato si es inconclusa o no la hay).
