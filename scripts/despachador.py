@@ -131,6 +131,7 @@ import senales  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter  # noqa: E402
 import revision_opencode  # noqa: E402
+import enrutado_coste  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -2450,6 +2451,7 @@ def _detalle_ticket(elegido: dict, registros) -> dict:
         "tipo": f["issuetype"]["name"], "comentarios": comentarios or "(sin comentarios)",
         "talla": talla_calibrada(TALLAS["talla-xs"] if refinar else talla, registros),
         "etiquetas": etiquetas,
+        "prioridad": elegido.get("prioridad") or (f.get("priority") or {}).get("name"),
     }
 
 
@@ -4886,6 +4888,8 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
     estado, detalle = senales.tras_despliegue(
         t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
         api=api, comentar=comentar, proyectos=list(TODOS_LOS_PROYECTOS))
+    if estado in ("fallo", "ok"):  # «inconcluso» no dice si hubo rollback
+        t["rollback"] = estado == "fallo"
     if estado == "fallo":
         raise ErrorPublicacion(detalle)
     if estado == "inconcluso":
@@ -5177,6 +5181,8 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
         campos = {"resultado": resultado, "verde_primera": verde}
         if t.get("e2e_sin_ejecutar"):
             campos["e2e_sin_ejecutar"] = True
+        if "rollback" in t:
+            campos["rollback"] = t["rollback"]
         if resultado == "fallo":
             campos["causa_fallo"] = causa or "otro"
         if entregado:
@@ -5685,12 +5691,82 @@ def _traza_iniciar(t: dict, repetir: bool = False) -> Optional[dict]:
     return None
 
 
+def _vigilar_enrutado(config, registros: list, ahora: dt.datetime, minimo: int) -> bool:
+    """Guardarraíl del enrutado por coste. Devuelve si se puede seguir enrutando."""
+    ruta = LOGS / "enrutado_coste.json"
+    nuevo = not ruta.exists()
+    estado = enrutado_coste.leer_estado(ruta, ahora)
+    if not estado["desactivado"]:
+        motivo, antes, despues = enrutado_coste.guardarrail(
+            registros, ahora, dt.datetime.fromisoformat(estado["activado"]), minimo)
+        if motivo:
+            estado.update(desactivado=ahora.isoformat(timespec="seconds"), motivo=motivo,
+                          antes=antes, despues=despues)
+            enrutado_coste.guardar_estado(ruta, estado)
+            log(f"Enrutado por coste DESACTIVADO por el guardarraíl: {motivo}")
+        elif nuevo:
+            enrutado_coste.guardar_estado(ruta, estado)
+    if not estado["desactivado"]:
+        return True
+    if config.ticket_tracker and not estado.get("avisado"):
+        try:
+            comentar(config.ticket_tracker,
+                     f"Enrutado por coste desactivado ({estado['desactivado']}): {estado['motivo']}.\n"
+                     f"Para reactivarlo, revisa la causa y borra {ruta.name} en la carpeta de logs.")
+            estado["avisado"] = True
+            enrutado_coste.guardar_estado(ruta, estado)
+        except Exception as e:  # queda avisado=false y se reintenta en el siguiente ticket
+            log(f"No pude avisar en {config.ticket_tracker} de la desactivación del enrutado: {e}")
+    return False
+
+
+def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None) -> None:
+    """ARQ-253: fija t["motor"] si otro motor permitido entrega PR más baratos sin perder calidad.
+    Apagado, sin muestras o ante cualquier fallo no toca nada."""
+    ajuste = getattr(config, "enrutado_coste", None)
+    if not isinstance(ajuste, dict) or not ajuste.get("activo") or t.get("motor") or t.get("refinar"):
+        return
+    try:
+        ahora = ahora or dt.datetime.now()
+        minimo = ajuste["min_muestras"]
+        registros = leer_consumo(CONSUMO)
+        if not _vigilar_enrutado(config, registros, ahora, minimo):
+            return
+        actual, talla = motor_de(os.environ), t["talla"]
+        stats = enrutado_coste.estadisticas(gasto.leer_libro(LOGS / "gasto"), registros, talla.nombre)
+        if not enrutado_coste.comparable(stats.get(actual), minimo):
+            return
+        candidatos = []
+        for m in enrutado_coste.PERMITIDOS[actual]:
+            if m == actual or not enrutado_coste.comparable(stats.get(m), minimo):
+                continue
+            if not elegibles_para_motor([t], m):
+                continue
+            if m == "opencode" and not apto_opencode(t.get("etiquetas"), t.get("descripcion")):
+                continue
+            try:
+                preflight_ticket_motor(m, talla=talla.nombre, presupuesto_usd=talla.tope)
+            except Exception as e:
+                log(f"Enrutado por coste: {m} no pasa el preflight para {t['clave']}: {e}")
+                continue
+            candidatos.append(m)
+        elegido = enrutado_coste.elegir(stats, actual, candidatos, minimo)
+        if elegido != actual:
+            t["motor"] = elegido
+            log(f"Enrutado por coste: {t['clave']} (talla {talla.nombre}) va con {elegido} en vez de {actual}: "
+                f"{stats[elegido]['eur_por_pr']:.2f} frente a {stats[actual]['eur_por_pr']:.2f} EUR por PR; "
+                f"éxito a la primera {stats[elegido]['exito_primera']} % y {stats[actual]['exito_primera']} %.")
+    except Exception as e:
+        log(f"Enrutado por coste no aplicado a {t.get('clave')} (se sigue como siempre): {e}")
+
+
 def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[dict]) -> tuple[int, bool]:
     """Un ticket de principio a fin. Devuelve (código de salida, ¿se puede encadenar otro?)."""
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = ruta_resultado(t["clave"])
     ruta, rama = None, ""
     t["modelo"], t["ajustes"] = config.modelo, config.tallas
+    aplicar_enrutado_coste(t, config)
     motor = t.get("motor") or motor_de(os.environ)
     try:
         preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope)

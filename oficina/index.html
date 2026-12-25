@@ -26,13 +26,11 @@
  <a href="#board">Tablero</a><a href="#saco">Saco</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#meter">Consumo</a><a href="/factoria">Factoría</a>
 </nav>
 <div class="acciones">
-<button id="reiniciar" type="button" title="Relanza el servidor de la oficina y recarga la página">↻ Reiniciar</button>
-<button id="despertar" type="button" title="Lanza ya una pasada del despachador sin esperar a la próxima (launchctl kickstart, sin interrumpir una pasada en curso)">⏰ Despertar ya</button>
-<button id="pausar" type="button" title="Pausa el despachador 3 horas (despachador.py --pausar 3)">⏸ Pausar 3 h</button>
-<button id="reanudar" type="button" title="Quita la pausa manual del despachador (despachador.py --reanudar)">▶ Reanudar</button>
-<button id="nitro" type="button" aria-pressed="false" title="Ignora el presupuesto de ritmo del despachador">🚀 Nitro</button>
-<button id="motor" type="button" aria-pressed="false" title="Cambia entre los motores disponibles desde la próxima pasada. Codex aparece solo si su diagnóstico es correcto.">Motor: Claude</button>
+<button id="pausar" type="button" title="El despachador no coge tickets nuevos durante 3 horas">⏸ Pausar 3 h</button>
+<button id="reanudar" type="button" hidden title="Quita la pausa manual del despachador">▶ Reanudar</button>
+<button id="abrir-control" type="button" aria-haspopup="dialog" aria-controls="control">⚙ Control</button>
 </div>
+<ul id="chips" aria-label="Fuera de lo normal"></ul>
 <main>
 <section id="portada" aria-labelledby="ticket">
 <div id="saludo"></div>
@@ -48,25 +46,6 @@
 <h2 id="h-salud">Salud del despachador</h2>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
 <div id="avisomotor" hidden role="status" aria-live="polite" style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--agente);border-radius:8px;font-size:13px"></div>
-<fieldset id="proyectos" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px">
-<legend>Proyectos que atiende el despachador</legend>
-<span id="proyectos-casillas"></span>
-<span id="proyectos-aviso" role="status">El cambio se aplica en el siguiente ciclo.</span>
-</fieldset>
-<fieldset id="enfoque" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px">
-<legend>Enfoque por departamento (etiquetas de Jira)</legend>
-<span id="enfoque-casillas"></span>
-<span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
-</fieldset>
-<fieldset id="franjas" style="clear:both;margin:6px 0;padding:6px 12px;border:1px solid var(--linea);border-radius:8px;font-size:13px">
-<legend>Ritmo del despachador</legend>
-<label>Buscar trabajo cada <select id="ritmo-intervalo"></select></label>
-<label>Descanso entre tickets <select id="ritmo-descanso"></select></label>
-<div id="franjas-titulo">Franjas permitidas (hora de Madrid; sin franjas = a cualquier hora)</div>
-<div id="franjas-filas" role="group" aria-labelledby="franjas-titulo"></div>
-<button id="franja-mas" type="button">Añadir franja</button> <button id="ritmo-previa" type="button">Ver vista previa</button> <button id="franja-guardar" type="button" disabled>Guardar</button>
-<div id="franjas-aviso" role="status">Pide la vista previa antes de guardar.</div>
-</fieldset>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--motor);border-radius:8px;font-size:13px"></div>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <header>
@@ -106,6 +85,50 @@
   <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
 </main>
+<dialog id="control" closedby="any" aria-labelledby="h-control">
+<div class="tapa"><h2 id="h-control">Control</h2><form method="dialog"><button id="cerrar-control" autofocus>Cerrar</button></form></div>
+<p id="control-estado" role="status"></p>
+<section aria-labelledby="h-marcha">
+<h3 id="h-marcha">Funcionamiento</h3>
+<button id="despertar" type="button">⏰ Despertar ya</button>
+<p class="nota">Mira la cola ahora, sin esperar a la próxima pasada. No interrumpe una en curso.</p>
+<p class="nota">Pausar y reanudar están en la cabecera: pausado no coge tickets nuevos, desde ya y hasta 3 horas; el que está en curso termina.</p>
+<button id="nitro" type="button" aria-pressed="false">🚀 Nitro</button>
+<p class="nota">Ignora el presupuesto y el tope de tickets: gasta la cuota más deprisa. Se aplica en la próxima pasada.</p>
+<button id="reiniciar" type="button">↻ Reiniciar</button>
+<p class="nota">Relanza el servidor de la Oficina y recarga la página, al momento. El ticket en curso no se toca.</p>
+</section>
+<fieldset id="motor">
+<legend>Motor</legend>
+<label><input type="radio" name="motor" value="claude"> Claude <span class="nota">El de siempre, en la nube; gasta su cuota.</span></label>
+<label><input type="radio" name="motor" value="codex" disabled> Codex <span class="nota" id="codex-nota">Alternativa en la nube, con su propia cuota.</span></label>
+<label><input type="radio" name="motor" value="opencode"> opencode (local) <span class="nota">En este Mac, sin gastar cuota; necesita Ollama.</span></label>
+<button id="motor-cambiar" type="button">Cambiar motor</button>
+<p class="nota">Elige y pulsa «Cambiar motor»; se aplica desde la próxima pasada.</p>
+</fieldset>
+<fieldset id="proyectos">
+<legend>Proyectos que atiende el despachador</legend>
+<p class="nota">El despachador solo coge tickets de los marcados. El ticket en curso termina igualmente.</p>
+<span id="proyectos-casillas"></span>
+<span id="proyectos-aviso" role="status">El cambio se aplica en el siguiente ciclo.</span>
+</fieldset>
+<fieldset id="enfoque">
+<legend>Enfoque por departamento (etiquetas de Jira)</legend>
+<p class="nota">Limita a Claude a los departamentos marcados. Lo urgente y arregla-main pasan siempre.</p>
+<span id="enfoque-casillas"></span>
+<span id="enfoque-aviso" role="status">Sin marcar = todos. El cambio se aplica en el siguiente ciclo.</span>
+</fieldset>
+<fieldset id="franjas">
+<legend>Ritmo y horario</legend>
+<p class="nota">Cada cuánto busca trabajo y en qué horas puede empezarlo. Se aplica al guardar, tras la vista previa.</p>
+<label>Buscar trabajo cada <select id="ritmo-intervalo"></select></label>
+<label>Descanso entre tickets <select id="ritmo-descanso"></select></label>
+<div id="franjas-titulo">Franjas permitidas (hora de Madrid; sin franjas = a cualquier hora)</div>
+<div id="franjas-filas" role="group" aria-labelledby="franjas-titulo"></div>
+<button id="franja-mas" type="button">Añadir franja</button> <button id="ritmo-previa" type="button">Ver vista previa</button> <button id="franja-guardar" type="button" disabled>Guardar</button>
+<div id="franjas-aviso" role="status">Pide la vista previa antes de guardar.</div>
+</fieldset>
+</dialog>
 <div id="aviso" hidden><span id="aviso-texto" aria-hidden="true"></span><button type="button" id="deshacer">Deshacer</button></div>
 <script src="/datos.js"></script>
 <script src="/dom.js"></script>
