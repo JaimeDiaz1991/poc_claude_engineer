@@ -7,9 +7,22 @@ import time
 
 import pytest
 
-from scripts.poc.arq191_codex_guard import BudgetGuard, CodexConnectionError, GuardError
+from scripts.poc.arq191_codex_guard import (
+    AJUSTES_AHORRO, FUNCIONES_APAGADAS, WEB_SEARCH_POR_DEFECTO,
+    BudgetGuard, CodexConnectionError, GuardError,
+)
 from scripts.poc.arq191_codex_probe import AppServerProbe, run_probe
 from scripts.poc import arq191_codex_probe as probe_module
+
+
+# Configuración efectiva de un app-server que aplicó el perfil de la factoría (ARQ-308).
+CONFIG_VALIDA = {
+    "model_context_window": 128_000,
+    "features": {nombre: False for nombre in FUNCIONES_APAGADAS},
+    "agents": {"enabled": False},
+    "web_search": WEB_SEARCH_POR_DEFECTO,
+    **AJUSTES_AHORRO,
+}
 
 
 class FakeStdout:
@@ -50,7 +63,7 @@ class FakeStdin:
                                      "result": {"thread": {"id": "thread-test"}}})
         elif req["method"] == "config/read":
             self.process.stdout.add({"jsonrpc": "2.0", "id": req["id"],
-                                     "result": {"config": {"model_context_window": 128_000},
+                                     "result": {"config": CONFIG_VALIDA,
                                                 "origins": {}}})
         else:
             raise AssertionError(f"unexpected RPC method: {req['method']}")
@@ -155,7 +168,7 @@ def test_probe_rejects_missing_thread_id():
                     self.stdout.add({"jsonrpc": "2.0", "id": req["id"], "result": {}})
                 elif req["method"] == "config/read":
                     self.stdout.add({"jsonrpc": "2.0", "id": req["id"],
-                                     "result": {"config": {"model_context_window": 128_000},
+                                     "result": {"config": CONFIG_VALIDA,
                                                 "origins": {}}})
                 elif req["method"] == "thread/start":
                     self.stdout.add({"jsonrpc": "2.0", "id": req["id"], "result": {"thread": {}}})

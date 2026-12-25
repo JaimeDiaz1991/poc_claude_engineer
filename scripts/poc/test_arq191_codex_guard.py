@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from scripts.poc.arq191_codex_guard import (
-    AppServerProtocol, BudgetGuard, CONTEXT_WINDOW, GuardError,
+    AppServerProtocol, BudgetGuard, AJUSTES_AHORRO, CONTEXT_WINDOW, GuardError,
     STOP_AT, Usage, ajustes_del_usuario, cerrar_grupo, codex_command, preparar_codex_home,
     start_local_app_server,
 )
@@ -130,7 +130,10 @@ def test_factory_codex_home_only_has_the_login(tmp_path):
     (origen / "config.toml").write_text("", encoding="utf-8")
     (origen / "auth.json").write_text("{}", encoding="utf-8")
     casa = preparar_codex_home(tmp_path / "casa", origen)
-    assert [p.name for p in casa.iterdir()] == ["auth.json"]
+    assert sorted(p.name for p in casa.iterdir()) == ["auth.json", "config.toml"]
+    # El config.toml es el de la factoría (claves de ahorro), no el personal.
+    assert (casa / "config.toml").read_text(encoding="utf-8").splitlines() == [
+        f"{clave} = {valor}" for clave, valor in AJUSTES_AHORRO.items()]
     assert (casa / "auth.json").resolve() == (origen / "auth.json").resolve()
 
 

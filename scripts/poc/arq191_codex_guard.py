@@ -37,6 +37,7 @@ KNOWN_NON_ACCOUNTING_EVENTS = {
     "thread/settings/updated",
     "warning",
     "account/updated", "account/rateLimits/updated",
+    "thread/compacted",  # ARQ-308: aviso de la compactación automática; no trae consumo
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
 }
 
@@ -143,10 +144,35 @@ class BudgetGuard:
         return self.interrupt_sent
 
 
-def codex_command(ajustes: Iterable[str] = ()) -> list[str]:
+# ARQ-308: perfil mínimo de la factoría (claves comprobadas con config/read en codex-cli 0.179.0).
+# SEGURIDAD: van por argumentos (una clave desconocida impide arrancar) y se comprueban antes del turno.
+FUNCIONES_APAGADAS = (
+    "multi_agent",     # subagentes: abren otros hilos y el guardián solo contabiliza el principal
+    "multi_agent_v2",  # la implementación nueva de subagentes; `multi_agent` está obsoleta
+    "goals",           # objetivos con continuación automática: turnos que nadie ha pedido
+)
+AJUSTES_SEGUROS = {
+    "agents.enabled": False,  # quita la herramienta de subagentes aunque el modelo pida su propia versión
+}
+WEB_SEARCH_POR_DEFECTO = "disabled"  # la búsqueda sale al exterior aunque el sandbox no tenga red
+WEB_SEARCH_CON_ETIQUETA = "cached"   # etiqueta `web`: índice en caché, nunca páginas en vivo
+# AHORRO: van en el config.toml del CODEX_HOME temporal (una clave desconocida se ignora) y, si faltan, se avisa.
+AJUSTES_AHORRO = {
+    # Cada salida se reenvía en todos los pasos siguientes; 6k tokens dejan ver el principio y el final de un test
+    "tool_output_token_limit": 6_000,
+    # Acota lo que se reenvía en cada paso sin compactar sin parar, como pasaba con 20k (ARQ-288)
+    "model_auto_compact_token_limit": 80_000,
+}
+
+
+def codex_command(ajustes: Iterable[str] = (), web_search: str = WEB_SEARCH_POR_DEFECTO) -> list[str]:
     """Only starts the local protocol process; callers decide when to start it."""
+    if web_search not in (WEB_SEARCH_POR_DEFECTO, WEB_SEARCH_CON_ETIQUETA):
+        raise GuardError(f"modo de web_search no admitido: {web_search!r}")
+    seguros = {**AJUSTES_SEGUROS, "web_search": web_search}
     return ["codex", "app-server", "--listen", "stdio://",
-            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes]
+            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes,
+            *[parte for clave, valor in seguros.items() for parte in ("-c", f"{clave}={json.dumps(valor)}")]]
 
 
 # ARQ-288: conectores, plugins y servidores MCP corren FUERA del sandbox (Jira, GitHub, escritorio, node)
@@ -158,7 +184,7 @@ AJUSTES_HEREDADOS = ("model", "model_reasoning_effort")
 
 
 def aislamiento_de_herramientas() -> list[str]:
-    return [parte for funcion in FUNCIONES_VETADAS for parte in ("--disable", funcion)]
+    return [parte for funcion in (*FUNCIONES_VETADAS, *FUNCIONES_APAGADAS) for parte in ("--disable", funcion)]
 
 
 def ajustes_del_usuario(origen: Path) -> list[str]:
@@ -181,6 +207,8 @@ def preparar_codex_home(destino: Path, origen: Path) -> Path:
     """CODEX_HOME limpio con solo la sesión iniciada. Las reglas `allow` personales (git push, gh, cp…) hacen
     que Codex ejecute esos comandos FUERA del sandbox, así que la factoría no las hereda (ARQ-288)."""
     destino.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (destino / "config.toml").write_text(
+        "".join(f"{clave} = {valor}\n" for clave, valor in AJUSTES_AHORRO.items()), encoding="utf-8")
     credencial = origen / "auth.json"
     if credencial.exists():
         (destino / "auth.json").symlink_to(credencial)  # enlace: si se renueva la sesión, se renueva la del usuario
@@ -271,7 +299,8 @@ def read_events(lines: Iterable[str], protocol: AppServerProtocol):
         raise GuardError("stream ended before interruption was confirmed")
 
 
-def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
+def start_local_app_server(env: Mapping[str, str] | None = None,
+                           web_search: str = WEB_SEARCH_POR_DEFECTO) -> subprocess.Popen[str]:
     """Start only the protocol server; it does not create a model turn."""
     entorno = dict(os.environ if env is None else env)
     origen = Path(entorno.get("CODEX_HOME") or Path.home() / ".codex")
@@ -281,7 +310,7 @@ def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.P
         entorno["CODEX_HOME"] = str(preparar_codex_home(casa / "home", origen))
         # stderr a fichero: una tubería que nadie lee se llena y congela el turno
         errores = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
-        proceso = subprocess.Popen(codex_command(ajustes), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proceso = subprocess.Popen(codex_command(ajustes, web_search), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=errores, text=True, bufsize=1, env=entorno, start_new_session=True)
     except BaseException:
         shutil.rmtree(casa, ignore_errors=True)
