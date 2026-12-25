@@ -1291,7 +1291,7 @@ class TestFiltroProyectos(unittest.TestCase):
         self.assertIn("issuetype != Epic", jql)
         self.assertNotIn("BOLO", jql)
         # ARQ-223: lo manual o aplazado nunca se despacha, sin tener que marcarlo «bloqueado».
-        self.assertIn("labels NOT IN (bloqueado, manual, aplazado)", jql)
+        self.assertIn("labels NOT IN (bloqueado, manual, aplazado, atasco)", jql)
 
     def test_siguiente_ticket_descarta_epica_con_etiqueta_de_talla(self):
         epic = {"key": "ARQ-42", "fields": {

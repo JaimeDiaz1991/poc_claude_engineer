@@ -33,7 +33,7 @@ Se usa `jira` (jira-cli), ya configurado con `CLAVE` como proyecto por defecto.
 ## Modo autónomo (despachador)
 
 Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
-ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin las etiquetas `bloqueado`, `manual` ni `aplazado` (estas dos marcan trabajo de una persona o en pausa y la oficina no las cuenta como aviso),
+ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin las etiquetas `bloqueado`, `manual` ni `aplazado` (estas dos marcan trabajo de una persona o en pausa y la oficina no las cuenta como aviso) ni `atasco` (la pone y quita el vigía a los tickets en un ciclo de bloqueos),
 sin enlaces «is blocked by» a tickets sin terminar y que no sea una épica aunque tenga etiqueta de talla, de cualquiera
 de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
