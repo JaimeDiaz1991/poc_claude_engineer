@@ -219,11 +219,14 @@ class AlmacenEjecuciones:
                     validar_traspaso(tipo, texto)
             if phase == "completada" and veredicto_revisor(
                     (findings if findings is not None else nuevo.get("findings")) or "") != "APROBADO":
-                # Los registros anteriores al contrato se completan como antes
+                # Los registros anteriores al contrato se completan como antes (salvo CAMBIOS NECESARIOS, abajo)
                 if registro.get("contrato"):
                     raise ErrorRegistro("contrato de hallazgos: solo se completa con veredicto APROBADO")
             if fase_anterior == "iniciada":
                 nuevo["contrato"] = CONTRATO_TRASPASOS
+        if phase == "completada" and veredicto_revisor(
+                (findings if findings is not None else nuevo.get("findings")) or "") == "CAMBIOS NECESARIOS":
+            raise ErrorRegistro("no se puede completar: los hallazgos dicen CAMBIOS NECESARIOS")
         if plan is not None:
             nuevo["plan"] = plan
         if findings is not None:

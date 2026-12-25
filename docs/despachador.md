@@ -147,6 +147,9 @@ GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y des
 - Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero.
 - Si ese worktree existe fuera de la raíz actual de worktrees (p. ej. tras cambiar de carpeta de trabajo), se guarda su trabajo, incluido el que está sin commit (no los archivos ignorados), en la rama local `rescate/<rama>-wip-<sha>` de su repositorio, se retira el worktree, se archiva el registro y el ticket empieza de cero. Si la copia o la retirada fallan, se bloquea y no se borra nada. Si está dentro de la raíz actual pero en otra ruta, se sigue bloqueando.
 - Antes de borrar una rama local con commits sin fusionar, se guarda en `rescate/<rama>-<sha>`.
+- El comentario de bloqueo en Jira nombra las ramas `rescate/...` creadas. Si no se puede crear, el error explica cómo guardar los commits a mano.
+- Si el ticket no acaba bien y hay cambios de ficheros versionados sin commit, `limpiar()` conserva el worktree aunque el registro esté en «completada»; el siguiente intento los copia a `rescate/<rama>-wip-<sha>` antes de retirarlo.
+- El checkpoint «completada» se rechaza si los hallazgos guardados dicen CAMBIOS NECESARIOS.
 - Si el resultado es `ok` pero el registro no está en «completada», el bloqueo indica las fases que faltan y si la rama tiene commits (causa: checkpoints sin confirmar).
 - Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
 - Prueba manual pendiente: un ticket XS con motor claude debe llegar a «completada» (caso de referencia: ARQ-221, PR #153).
