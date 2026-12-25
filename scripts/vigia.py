@@ -8,7 +8,8 @@ inexistentes y bloqueos por tickets ya finalizados.
 
 ARQ-131: marca además las cabezas de cadena que el despachador nunca cogerá (y cuántos tickets
 retienen) y el motivo del atasco global. Para ello cada nodo admite, opcionalmente,
-"etiquetas": [str] y "tipo": str. Todavía no está cableado al despachador.
+"etiquetas": [str] y "tipo": str.
+ARQ-132: convierte la respuesta de Jira en el grafo y decide las acciones; las ejecuta el despachador.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ ETIQUETA_XL = "talla-xl"
 PREFIJO_PROPUESTA = "talla-propuesta-"
 ETIQUETA_BLOQUEO = "bloqueado"
 ETIQUETAS_EN_ESPERA = ("manual", "aplazado")
+ETIQUETA_ATASCO = "atasco"
 
 
 def _bloqueadores(grafo: dict, clave: str) -> list[str]:
@@ -211,4 +213,57 @@ def diagnosticar(grafo: dict, proyectos_despacho=None) -> dict:
         **analizar(grafo),
         "cabezas": detectar_cabezas(grafo, proyectos_despacho),
         "atasco": motivo_atasco(grafo, proyectos_despacho),
+    }
+
+
+def grafo_desde_issues(issues: list[dict]) -> tuple[dict, dict]:
+    """(grafo, {(ticket, bloqueador): [id de enlace]}) a partir de la búsqueda de Jira."""
+    def estado(campos: dict) -> str:
+        e = campos.get("status") or {}
+        return "done" if (e.get("statusCategory") or {}).get("key") == "done" else e.get("name") or ""
+
+    grafo: dict = {}
+    ids: dict = {}
+    externos: dict = {}
+    for issue in issues:
+        clave, campos = issue["key"], issue["fields"]
+        bloqueado_por: list[str] = []
+        for enlace in campos.get("issuelinks") or ():
+            otro = enlace.get("inwardIssue")
+            if (enlace.get("type") or {}).get("name") != "Blocks" or not otro:
+                continue
+            if otro["key"] not in bloqueado_por:
+                bloqueado_por.append(otro["key"])
+            ids.setdefault((clave, otro["key"]), []).append(enlace.get("id"))
+            externos[otro["key"]] = estado(otro.get("fields") or {})
+        grafo[clave] = {"estado": estado(campos), "tipo": (campos.get("issuetype") or {}).get("name") or "",
+                        "etiquetas": list(campos.get("labels") or []), "bloqueado_por": bloqueado_por}
+    for clave, est in externos.items():
+        grafo.setdefault(clave, {"estado": est, "tipo": "", "etiquetas": [], "bloqueado_por": []})
+    return grafo, ids
+
+
+def _despachado(clave: str, proyectos_despacho) -> bool:
+    return proyectos_despacho is None or clave.rsplit("-", 1)[0] in proyectos_despacho
+
+
+def abiertos(grafo: dict, proyectos_despacho=None) -> list[str]:
+    return sorted(k for k, t in grafo.items() if not _hecho(t) and _despachado(k, proyectos_despacho))
+
+
+def plan_acciones(grafo: dict, ids_enlace: dict, proyectos_despacho=None) -> dict:
+    """Qué hacer, actuando solo sobre tickets de proyectos despachados."""
+    propios = lambda clave: _despachado(clave, proyectos_despacho)
+    pares = [(k, k) for k in detectar_autoenlaces(grafo)] + detectar_bloqueos_finalizada(grafo)
+    en_ciclo = {k for ciclo in detectar_ciclos(grafo) for k in ciclo}
+    etiquetados = {k for k, t in grafo.items() if ETIQUETA_ATASCO in (t.get("etiquetas") or ())}
+    # Lo pendiente de otros proyectos sigue frenando, pero no cuenta como «por hacer» para el atasco
+    propio = {k: t if propios(k) or _hecho(t) else {**t, "estado": "en curso"} for k, t in grafo.items()}
+    return {
+        "borrar": [(k, b, i) for k, b in pares if propios(k) for i in ids_enlace.get((k, b), [])],
+        "poner": sorted(k for k in en_ciclo - etiquetados if propios(k)),
+        "quitar": sorted(k for k in etiquetados - en_ciclo if propios(k)),
+        "cabezas": [c for c in detectar_cabezas(grafo, proyectos_despacho)
+                    if c["retiene"] >= 1 and propios(c["clave"])],
+        "atasco": motivo_atasco(propio, proyectos_despacho),
     }
