@@ -28,7 +28,7 @@ def _pr(clave="ARQ-1", numero=12, **cambios):
             "state": "OPEN", "isDraft": False, "headRefName": f"{clave}-algo", "headRefOid": SHA,
             "baseRefName": "main", "isCrossRepository": False, "mergeable": "MERGEABLE", "reviewDecision": "",
             "labels": [{"name": "revision-humana"}, {"name": "riesgo-alto"}], "reviews": [],
-            "additions": 10, "deletions": 2, "changedFiles": 3,
+            "additions": 10, "deletions": 2, "changedFiles": 3, "mergeStateStatus": "CLEAN",
             "statusCheckRollup": [_check("tests"), _check("revision-claude")], **cambios}
 
 
@@ -69,6 +69,10 @@ def libro(tmp_path):
     return tmp_path / "logs" / "acciones-humanas.jsonl"
 
 
+def _lineas(libro):
+    return [json.loads(x) for x in libro.read_text(encoding="utf-8").splitlines()]
+
+
 def _fusionar(mac, libro, clave="ARQ-1", numero=12, commit=SHA):
     return ao.fusionar(clave, numero, commit, libro, PROYECTOS, mac)
 
@@ -81,7 +85,8 @@ def test_fusiona_con_el_commit_visto_y_sin_saltarse_nada(libro, clave):
     assert mac.de("gh", "pr", "merge") == [("gh", "pr", "merge", "https://github.com/yo/repo/pull/12",
                                             "--squash", "--match-head-commit", SHA)]
     assert {cwd for o, cwd in mac.ordenes if o[0] == "gh"} == {Path("/repos") / clave.split("-")[0]}
-    linea = json.loads(libro.read_text(encoding="utf-8"))
+    assert [x["resultado"] for x in _lineas(libro)] == ["iniciado", "fusionado"]
+    linea = _lineas(libro)[-1]
     assert linea.pop("fecha")
     assert linea == {"accion": "fusionar", "clave": clave, "pr": 12, "commit": SHA, "resultado": "fusionado"}
 
@@ -95,6 +100,7 @@ CASOS = {
     "sin etiqueta": ({"labels": []}, "revision-humana"),
     "borrador": ({"isDraft": True}, "borrador"),
     "conflicto": ({"mergeable": "CONFLICTING"}, "conflicto"),
+    "bloqueado por otra regla": ({"mergeStateStatus": "BLOCKED"}, "reglas de main"),
     "calculando": ({"mergeable": "UNKNOWN"}, "calculando"),
     "check rojo": ({"statusCheckRollup": [_check("tests", "FAILURE"), _check("revision-claude")]}, "rojo: tests"),
     "check en marcha": ({"statusCheckRollup": [_check("tests", "", "IN_PROGRESS"), _check("revision-claude")]},
@@ -113,7 +119,7 @@ def test_si_no_esta_listo_responde_409_sin_preguntar_ni_fusionar(libro, cambios,
     estado, res = _fusionar(mac, libro)
     assert estado == 409 and motivo in res["error"]
     assert not mac.de("osascript") and not mac.de("gh", "pr", "merge")
-    assert motivo in json.loads(libro.read_text(encoding="utf-8"))["resultado"]
+    assert motivo in _lineas(libro)[-1]["resultado"]
 
 
 @pytest.mark.parametrize("dialogo", [(1, "", "User canceled. (-128)"), (0, "caducado", ""), (0, "", ""),
@@ -136,6 +142,20 @@ def test_se_vuelve_a_comprobar_tras_confirmar(libro):
     assert estado == 409 and "tests" in res["error"] and not mac.de("gh", "pr", "merge")
 
 
+def test_si_sube_el_riesgo_mientras_confirma_no_fusiona(libro):
+    mac = Mac(_pr(labels=[{"name": "revision-humana"}, {"name": "riesgo-medio"}]))
+    mac.al_confirmar = lambda: mac.pr.update(labels=[{"name": "revision-humana"}, {"name": "riesgo-alto"}])
+    estado, res = _fusionar(mac, libro)
+    assert estado == 409 and "riesgo" in res["error"] and not mac.de("gh", "pr", "merge")
+
+
+def test_fusion_sin_respuesta_no_se_da_por_rechazada(libro):
+    mac = Mac()
+    mac.fusion = (124, "", "timeout")
+    estado, res = _fusionar(mac, libro)
+    assert estado == 502 and "a tiempo" in res["error"]
+
+
 def test_el_titulo_va_como_argumento_y_en_una_linea(libro):
     malo = 'ARQ-1: "comillas" & (do shell script "x")\nRiesgo: bajo\u202e'
     mac = Mac(_pr(title=malo))
@@ -156,7 +176,7 @@ def test_segundo_clic_no_repite_la_accion(libro):
     assert _fusionar(mac, libro)[0] == 200
     assert segundo[0][0] == 409 and "en curso" in segundo[0][1]["error"]
     assert len(mac.de("osascript")) == len(mac.de("gh", "pr", "merge")) == 1
-    assert len(libro.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(_lineas(libro)) == 4 and "ARQ-1, PR 12" in segundo[0][1]["error"]
     assert _fusionar(mac, libro)[0] == 200  # el cerrojo se suelta
 
 
@@ -188,13 +208,15 @@ def test_sin_registro_no_se_actua(tmp_path):
 def test_error_inesperado_queda_registrado_y_suelta_el_cerrojo(libro):
     mac = Mac(dialogo=RuntimeError("raro"))
     assert _fusionar(mac, libro)[0] == 500
-    assert json.loads(libro.read_text(encoding="utf-8"))["resultado"] == "error"
+    assert _lineas(libro)[-1]["resultado"] == "error"
     assert not ao._accion.locked()
 
 
 def test_reglas_ilegibles_no_dan_por_bueno_el_pr(libro):
     mac = Mac()
     mac.reglas = (1, "", "gh: Bad Gateway (HTTP 502)")
+    assert _fusionar(mac, libro)[0] == 502 and not mac.de("osascript")
+    mac.reglas = (1, "", "gh: API rate limit exceeded (HTTP 403)")  # no es «sin ruleset»
     assert _fusionar(mac, libro)[0] == 502 and not mac.de("osascript")
     mac.reglas = (1, "", "gh: Upgrade to GitHub Pro (HTTP 403)")  # sin ruleset: los checks de la configuración
     assert _fusionar(mac, libro)[0] == 200
@@ -267,6 +289,15 @@ def test_post_devuelve_lo_que_dice_la_accion(servidor, monkeypatch):
     monkeypatch.setattr(ao, "fusionar", lambda *a: (200, {"mensaje": "ok"}))
     oficina._prs_abiertas.update(t=time.time(), claves={"ARQ-1"})
     assert _post(servidor, BUENO)[0] == 200 and oficina._prs_abiertas["claves"] is None
+
+
+def test_no_se_reinicia_con_una_accion_en_curso(servidor, monkeypatch):
+    monkeypatch.setattr(oficina, "reiniciar", lambda: pytest.fail("no debe reiniciarse"))
+    with ao._accion:
+        c = http.client.HTTPConnection("127.0.0.1", servidor, timeout=5)
+        monkeypatch.setattr(ao, "_en_curso", "ARQ-1, PR 12")
+        c.request("POST", "/reiniciar", headers={"X-Oficina": "1"})
+        assert c.getresponse().status == 409
 
 
 def test_la_bandeja_lleva_la_situacion_de_cada_pr(monkeypatch):

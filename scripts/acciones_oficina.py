@@ -17,7 +17,7 @@ from typing import Callable, Optional
 import despachador as motor
 from riesgo import ETIQUETA_HUMANO
 
-CAMPOS = ("number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,labels,mergeable,"
+CAMPOS = ("number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,labels,mergeable,mergeStateStatus,"
           "reviewDecision,reviews,additions,deletions,changedFiles,statusCheckRollup")
 CADUCIDAD = 60          # segundos que vale lo consultado en GitHub
 ESPERA_DIALOGO = 60     # sin respuesta en este tiempo es que no
@@ -33,6 +33,7 @@ DIALOGO = f"""on run argv
 end run"""
 
 _accion = threading.Lock()     # una sola acción a la vez: el segundo clic no la repite ni abre otro diálogo
+_en_curso = ""
 _refresco = threading.Lock()
 _cache: dict = {"t": 0.0, "datos": {}}
 
@@ -58,8 +59,9 @@ def _gh(ejecutar: Callable, repo: Path, *args: str):
             return json.loads(salida)
     except (OSError, ValueError) as e:
         raise Rechazo("No se pudo consultar GitHub", 502) from e
-    # Sin ruleset (o sin permiso para verla) mandan los checks de config/proyecto.json, como en el despachador
-    if args[0] == "api" and re.search(r"HTTP 40[34]", error):
+    # Un repo sin rulesets (404, o 403 si su plan no las incluye) se rige por config/proyecto.json. Otro 403,
+    # como el del límite de uso, no dice qué checks se exigen: no se da por bueno.
+    if args[0] == "api" and ("HTTP 404" in error or re.search(r"Upgrade to GitHub .*HTTP 403", error, re.S)):
         return []
     raise Rechazo("No se pudo consultar GitHub", 502)
 
@@ -111,6 +113,8 @@ def evaluar(pr: dict, clave: str, requeridos) -> tuple[str, str]:
         return "comprobando", f"Comprobando: falta {nombres}"
     if pr.get("mergeable") != "MERGEABLE":
         return "comprobando", "Comprobando: GitHub está calculando si hay conflictos"
+    if pr.get("mergeStateStatus") in ("BLOCKED", "BEHIND"):  # otra regla de main: no ofrecer lo que GitHub rechazará
+        return "bloqueado", "GitHub no permite fusionarlo todavía por las reglas de main"
     return "listo", "Listo para fusionar"
 
 
@@ -196,7 +200,10 @@ def _fusionar(proyecto, clave: str, numero: int, commit: str, ejecutar: Callable
                "Si no has pulsado tú el botón de la Oficina, cancela.")
     if not confirmar("Oficina de agentes", mensaje, ejecutar):
         raise Rechazo("Sin confirmar en el Mac: no se ha fusionado")
-    _exigir_listo(consultar(proyecto, clave, numero, ejecutar), commit)  # pudo cambiar con el diálogo abierto
+    ahora = consultar(proyecto, clave, numero, ejecutar)  # pudo cambiar con el diálogo abierto
+    _exigir_listo(ahora, commit)
+    if ahora["riesgo"] != pr["riesgo"]:
+        raise Rechazo("El riesgo del PR ha cambiado mientras confirmabas: revísalo y vuelve a intentarlo")
     codigo, _, _ = ejecutar("gh", "pr", "merge", pr["url"], "--squash", "--match-head-commit", commit,
                             cwd=proyecto.repo, timeout=60)
     if codigo != 0:
@@ -205,37 +212,52 @@ def _fusionar(proyecto, clave: str, numero: int, commit: str, ejecutar: Callable
             fin = _gh(ejecutar, proyecto.repo, "pr", "view", str(numero), "--json", "state").get("state")
         except Rechazo as e:
             raise Rechazo("No se sabe si se ha fusionado: comprueba el PR en GitHub", 502) from e
+        if fin != "MERGED" and codigo == 124:
+            raise Rechazo("GitHub no contestó a tiempo: comprueba allí si se ha fusionado", 502)
         if fin != "MERGED":
             raise Rechazo("GitHub no aceptó la fusión: ábrelo allí para ver el motivo", 502)
 
 
+def ocupada() -> str:
+    """El PR de la acción en curso («ARQ-1, PR 12») o «» si no hay ninguna."""
+    return _en_curso if _accion.locked() else ""
+
+
 def fusionar(clave: str, numero: int, commit: str, registro: Path, proyectos: Optional[dict] = None,
              ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
-    """Aprobar es fusionar. Devuelve (código HTTP, respuesta) y deja una línea por intento en `registro`."""
+    """Aprobar es fusionar. Devuelve (código HTTP, respuesta) y anota en `registro` el inicio y el resultado."""
+    global _en_curso
     proyecto = (motor.TODOS_LOS_PROYECTOS if proyectos is None else proyectos)[clave.rsplit("-", 1)[0]]
-    estado, mensaje, resultado = 500, "Falló la fusión: comprueba el PR en GitHub", "error"
-    try:
+
+    def anotar(resultado: str) -> None:
         registro.parent.mkdir(parents=True, exist_ok=True)
-        libro = registro.open("a", encoding="utf-8")  # antes de actuar: sin registro no se fusiona
-    except OSError:
-        return 500, {"error": "No se puede escribir el registro de acciones; no se ha fusionado"}
-    with libro:
-        try:
-            if not _accion.acquire(blocking=False):
-                raise Rechazo("Ya hay una acción en curso: contesta a la ventana abierta en el Mac")
-            try:
-                _fusionar(proyecto, clave, numero, commit, ejecutar or motor.sh_resultado)
-            finally:
-                _accion.release()
-            estado, resultado = 200, "fusionado"
-            mensaje = f"PR {numero} fusionado. {clave} se cerrará en la próxima pasada del despachador"
-            _cache.update(t=0.0, datos={k: v for k, v in _cache["datos"].items() if k != clave})
-        except Rechazo as e:
-            estado, mensaje, resultado = e.estado, str(e), f"no fusionado: {e}"
-        except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
-            pass
-        finally:
+        with registro.open("a", encoding="utf-8") as libro:
             libro.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                                     "accion": "fusionar", "clave": clave, "pr": numero, "commit": commit,
                                     "resultado": resultado}, ensure_ascii=False) + "\n")
+
+    try:
+        anotar("iniciado")  # antes de actuar: sin registro no se fusiona, y un corte también deja rastro
+    except OSError:
+        return 500, {"error": "No se puede escribir el registro de acciones; no se ha fusionado"}
+    estado, mensaje, resultado = 500, "Algo falló: comprueba el PR en GitHub", "error"
+    try:
+        if not _accion.acquire(blocking=False):
+            raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): contesta a su ventana en el Mac")
+        try:
+            _en_curso = f"{clave}, PR {numero}"
+            _fusionar(proyecto, clave, numero, commit, ejecutar or motor.sh_resultado)
+        finally:
+            _accion.release()
+        estado, resultado = 200, "fusionado"
+        mensaje = f"PR {numero} fusionado. {clave} se cerrará en la próxima pasada del despachador"
+        _cache.update(t=0.0, datos={k: v for k, v in _cache["datos"].items() if k != clave})
+    except Rechazo as e:
+        estado, mensaje, resultado = e.estado, str(e), f"no fusionado: {e}"
+    except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
+        pass
+    try:
+        anotar(resultado)
+    except OSError:
+        mensaje += ". No se pudo anotar el resultado en el registro"
     return estado, {"mensaje": mensaje} if estado == 200 else {"error": mensaje}

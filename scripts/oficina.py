@@ -1715,6 +1715,9 @@ class Manejador(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(cuerpo)
             return
+        if acciones_oficina.ocupada():  # reiniciar ahora dejaría una fusión a medias
+            self.send_error(409)
+            return
         self.send_response(202)
         self.send_header("Content-Length", "0")
         self.end_headers()

@@ -37,7 +37,7 @@ const ICONO_PR={listo:"✅",conflicto:"⚔",rojo:"❌",cambios:"↩",comprobando
 const textoPR=p=>p?`<span aria-hidden="true">${ICONO_PR[p.situacion]||"❔"}</span> ${esc(p.texto)}`:"Consultando GitHub…";
 function filaPR(x,esperas){
  const p=x.pr,riesgo=p?.riesgo||x.riesgo,k=esc(x.clave);
- return `<li data-key="${k}" class="pr">${abrir(x.clave)} ${esc(x.resumen)}<br><span class="mut">Riesgo ${esc(riesgo||"sin dato")}${p?.numero?` · +${esc(p.mas)} −${esc(p.menos)} líneas en ${esc(p.ficheros)} ficheros · <a href="${esc(p.url)}/files" target="_blank" rel="noopener">Ver los cambios del PR ${esc(p.numero)}</a>`:""}</span>
+ return `<li data-key="${k}" class="pr">${abrir(x.clave)} ${esc(x.resumen)}<br><span class="mut">Riesgo ${esc(riesgo||"sin dato")}${p?.numero?` · +${esc(p.mas)} −${esc(p.menos)} líneas en ${esc(p.ficheros)} ficheros · commit ${esc(p.commit.slice(0,7))} · <a href="${esc(p.url)}/files" target="_blank" rel="noopener">Ver los cambios del PR ${esc(p.numero)}</a>`:""}</span>
   <br><span id="pr-${k}">${textoPR(p)}</span>${p?.numero?` <button type="button" class="fusionar" data-fusionar="${k}" data-numero="${esc(p.numero)}" data-commit="${esc(p.commit)}" aria-describedby="pr-${k}"${p.situacion==="listo"?"":" disabled"}>Aprobar y fusionar ${k}</button>`:""}${dependencia(x.clave,esperas)}</li>`;
 }
 function bandeja(a,esperando){
@@ -81,4 +81,7 @@ $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data
  accion(b,async()=>{
   let r=null,d={};try{r=await enviar("/fusionar",{clave:fusionar,numero:Number(numero),commit});d=await r.json()}catch(e){}
   avisar(d.mensaje||d.error||(r?"No se pudo fusionar ("+r.status+")":"No llego al servidor de la oficina: comprueba el PR en GitHub"));
-  huella="";cargar();return !!(r&&r.ok)})});
+  const conFoco=document.activeElement===b;huella="";await cargar();
+  // el botón se apaga o desaparece si el PR ya no está listo: el foco no se pierde
+  if(conFoco&&(b.disabled||!b.isConnected))($("grupo-humanos")||$("prevision-atencion")).focus({preventScroll:true});
+  return !!(r&&r.ok)})});

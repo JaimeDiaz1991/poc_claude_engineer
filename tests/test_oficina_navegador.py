@@ -335,8 +335,10 @@ def test_aprobar_y_fusionar_un_pr_en_espera(tmp_path, monkeypatch, oficina_en_ma
         intro()  # el segundo clic no repite el envío
         assert [json.loads(e) for e in navegador.js("enviados")] == [
             {"clave": "BOLO-1", "numero": 1, "commit": "a" * 40}]
+        fijo["atencion"]["humanos"][0] = pr(1, "conflicto", "En conflicto con main")
         navegador.js("responder(409, {error: 'El PR tiene un commit nuevo'})")
         navegador.espera("document.getElementById('estado').textContent === 'El PR tiene un commit nuevo'")
+        navegador.espera("document.activeElement.id === 'grupo-humanos'")  # el botón se apagó: el foco no se pierde
         navegador.js("document.querySelector('[data-abrir=\"BOLO-2\"]').click()")
         assert "Check en rojo: tests" in navegador.js("document.getElementById('dt-cuerpo').textContent")
         assert not navegador.errores
