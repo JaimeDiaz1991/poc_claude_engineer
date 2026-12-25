@@ -1,0 +1,201 @@
+"""ARQ-336: poner al día los PR abiertos, con git temporal y gh simulado."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import atender_pr  # noqa: E402
+import despachador as d  # noqa: E402
+
+
+def git(ruta, *args):
+    return subprocess.run(["git", *args], cwd=ruta, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def escribir(ruta, ficheros, mensaje):
+    for nombre, texto in ficheros.items():
+        (ruta / nombre).write_text(texto)
+    git(ruta, "add", "-A")
+    git(ruta, "commit", "-m", mensaje)
+
+
+class Mundo:
+    def __init__(self, tmp_path, monkeypatch):
+        self.origin, self.repo, self.raiz = tmp_path / "origin.git", tmp_path / "repo", tmp_path / "wt"
+        self.raiz.mkdir()
+        git(tmp_path, "init", "--bare", "-b", "main", str(self.origin))
+        git(tmp_path, "clone", str(self.origin), str(self.repo))
+        git(self.repo, "config", "user.email", "a@example.invalid")
+        git(self.repo, "config", "user.name", "a")
+        git(self.repo, "checkout", "-b", "main")
+        escribir(self.repo, {"VERSION": "1.0.0\n", "app.txt": "base\n"}, "base")
+        git(self.repo, "push", "origin", "main")
+        self.prs, self.checks, self.en_main = [], {}, "success"
+        self.gh, self.comentarios, self.correcciones, self.logs = [], [], [], []
+        self.real = d.sh_resultado
+        real_sh = d.sh
+
+        def sh(*args, **kw):
+            if args[0] == "gh":
+                self.gh.append(args)
+                return ""
+            return real_sh(*args, **kw)
+
+        monkeypatch.setattr(d, "sh", sh)
+        monkeypatch.setattr(d, "sh_resultado", self.ejecutar)
+        monkeypatch.setattr(d, "log", self.logs.append)
+        monkeypatch.setattr(d, "comentar", lambda k, t: self.comentarios.append((k, t)))
+        monkeypatch.setattr(d, "LOGS", tmp_path / "logs")
+        monkeypatch.setattr(d, "preparar_raiz_worktrees", lambda _p: self.raiz)
+        monkeypatch.setattr(d, "PROYECTOS", {"ARQ": d.Proyecto("ARQ", self.repo, "", autonomia=2)})
+
+    def ejecutar(self, *args, cwd=None, timeout=120):
+        if args[0] != "gh":
+            return self.real(*args, cwd=cwd, timeout=timeout)
+        self.gh.append(args)
+        if args[:3] == ("gh", "pr", "list"):
+            return 0, json.dumps(self.prs if "body" in args[-1] else []), ""
+        if args[:3] == ("gh", "pr", "checks"):
+            bucket = self.checks.get(args[3], "pass")
+            return 0, json.dumps([{"name": n, "bucket": bucket, "workflow": d.WORKFLOW_DE_CHECK.get(n, ""),
+                                   "startedAt": "2026-12-20T10:00:00Z"} for n in d.CHECKS_REQUERIDOS]), ""
+        if args[:2] == ("gh", "api"):
+            return 0, json.dumps({"check_runs": [{"name": n, "conclusion": self.en_main}
+                                                 for n in d.CHECKS_REQUERIDOS]}), ""
+        raise AssertionError(args)
+
+    def pr(self, numero, ficheros, mergeable="CONFLICTING", **extra):
+        rama = f"ARQ-{numero}-algo"
+        git(self.repo, "checkout", "-b", rama, "main")
+        escribir(self.repo, ficheros, f"ARQ-{numero}: cambio")
+        git(self.repo, "push", "origin", rama)
+        git(self.repo, "checkout", "main")
+        git(self.repo, "branch", "-D", rama)
+        datos = {"number": numero, "url": f"https://github.com/o/r/pull/{numero}", "title": f"ARQ-{numero}: x (v1.0.1)",
+                 "body": "🤖 Desarrollado por el despachador de agentes.", "headRefName": rama,
+                 "baseRefName": "main", "isCrossRepository": False, "mergeable": mergeable,
+                 "reviewDecision": "", "autoMergeRequest": None, **extra}
+        self.prs.append(datos)
+        return datos
+
+    def avanzar_main(self, ficheros):
+        escribir(self.repo, ficheros, "main avanza")
+        git(self.repo, "push", "origin", "main")
+
+    def punta(self, numero):
+        return git(self.origin, "rev-parse", f"ARQ-{numero}-algo")
+
+    def ver(self, numero, fichero):
+        return git(self.origin, "show", f"ARQ-{numero}-algo:{fichero}")
+
+    def atender(self, motivo="", resolver=True):
+        def corregir(t, ruta, hallazgos, vuelta, origen):
+            self.correcciones.append((vuelta, hallazgos))
+            if not resolver:
+                raise RuntimeError("tests rojos")
+            escribir(ruta, {"app.txt": "los dos\n"}, f"{t['clave']}: resuelve")
+
+        atender_pr.atender_prs(d, detalle=lambda k: {"clave": k, "tipo": "Tarea"},
+                               puede_modelo=lambda t: motivo, corregir=corregir)
+
+
+@pytest.fixture
+def m(tmp_path, monkeypatch):
+    return Mundo(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("decision", ["", "REVIEW_REQUIRED"])
+def test_solo_version_se_integra_y_sube_sin_modelo(m, decision):
+    m.pr(1, {"VERSION": "1.0.1\n", "a.txt": "a\n"}, reviewDecision=decision)
+    antes = m.punta(1)
+    m.avanzar_main({"VERSION": "1.1.0\n"})
+    m.atender()
+    assert m.ver(1, "VERSION") == "1.2.0"
+    assert m.correcciones == []
+    git(m.origin, "merge-base", "--is-ancestor", antes, m.punta(1))  # sin --force
+    git(m.origin, "merge-base", "--is-ancestor", "main", m.punta(1))
+    assert not any(a[:3] == ("gh", "pr", "merge") for a in m.gh)
+    assert any(a[:3] == ("gh", "pr", "edit") and "(v1.2.0)" in a[-1] for a in m.gh)
+    assert list(m.raiz.iterdir()) == []
+
+
+def test_un_pr_por_pasada_primero_el_mas_cercano_a_fusionarse(m):
+    m.pr(1, {"VERSION": "1.0.1\n"}, reviewDecision="CHANGES_REQUESTED")
+    m.pr(2, {"VERSION": "1.0.1\n", "b.txt": "b\n"})
+    antes = m.punta(1), m.punta(2)
+    m.avanzar_main({"VERSION": "1.1.0\n"})
+    m.atender()
+    assert m.punta(1) == antes[0] and m.punta(2) != antes[1]
+
+
+def test_rojo_arreglado_en_main_se_integra_una_sola_vez(m):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.checks[pr["url"]] = "fail"
+    m.avanzar_main({"arreglo.txt": "ok\n"})
+    m.atender()
+    primera = m.punta(1)
+    assert m.ver(1, "arreglo.txt") == "ok"
+    m.avanzar_main({"otro.txt": "x\n"})
+    m.atender()
+    assert m.punta(1) == primera and m.correcciones == []
+
+
+@pytest.mark.parametrize("bucket,en_main", [("pass", "success"), ("fail", "failure"), ("pending", "success")])
+def test_no_se_toca(m, bucket, en_main):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.checks[pr["url"]], m.en_main = bucket, en_main
+    antes = m.punta(1)
+    m.avanzar_main({"arreglo.txt": "ok\n"})
+    m.atender()
+    assert m.punta(1) == antes
+
+
+@pytest.mark.parametrize("extra", [{"body": "hecho a mano"}, {"isCrossRepository": True},
+                                   {"headRefName": "mi-rama"}, {"baseRefName": "otra"}])
+def test_no_toca_pr_ajenos(m, extra):
+    m.pr(1, {"VERSION": "1.0.1\n"})
+    antes = m.punta(1)
+    m.prs[0].update(extra)
+    m.avanzar_main({"VERSION": "1.1.0\n"})
+    m.atender()
+    assert m.punta(1) == antes
+
+
+def test_otro_conflicto_vuelve_al_programador(m):
+    m.pr(1, {"app.txt": "rama\n", "VERSION": "1.0.1\n"})
+    m.avanzar_main({"app.txt": "main\n", "VERSION": "1.1.0\n"})
+    m.atender()
+    assert [v for v, _ in m.correcciones] == [1] and "app.txt" in m.correcciones[0][1]
+    assert m.ver(1, "app.txt") == "los dos" and m.ver(1, "VERSION") == "1.2.0"
+
+
+def test_agotadas_dos_vueltas_el_ticket_dice_que_choca(m):
+    m.pr(1, {"app.txt": "rama\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"app.txt": "main\n"})
+    for _ in range(4):
+        m.atender(resolver=False)
+    assert [v for v, _ in m.correcciones] == [1, 2]
+    assert len(m.comentarios) == 1 and "app.txt" in m.comentarios[0][1]
+    assert m.punta(1) == antes
+
+
+def test_sin_presupuesto_no_lanza_ni_gasta_intento(m):
+    m.pr(1, {"app.txt": "rama\n"})
+    m.avanzar_main({"app.txt": "main\n"})
+    m.atender(motivo="presupuesto")
+    assert m.correcciones == []
+    m.atender()
+    assert [v for v, _ in m.correcciones] == [1]
+
+
+def test_con_automerge_sin_confirmar_no_sube(m, monkeypatch):
+    m.pr(1, {"VERSION": "1.0.1\n"}, autoMergeRequest={"enabledAt": "x"})
+    antes = m.punta(1)
+    m.avanzar_main({"VERSION": "1.1.0\n"})
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: None)
+    m.atender()
+    assert m.punta(1) == antes
