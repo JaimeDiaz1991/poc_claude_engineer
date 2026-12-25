@@ -478,3 +478,22 @@ def test_el_aviso_apaga_el_reintento_de_validacion_pendiente(m):
     atender_pr._avisar_agotado(d, {}, pr, "sin tope de gasto")
     previo = atender_pr.validador.leer_reintento(d.LOGS, "ARQ-1")
     assert not previo["pendiente"] and not previo["turno"]
+
+
+@pytest.mark.parametrize("log", [
+    "DATABASE_URL=postgres://admin:S3cretPass@localhost:5432/db",
+    "redis://:S3cretPass@cache:6379",
+    "git clone https://S3cretPass@github.com/a/b",
+    "postgres://admin:S3cr@S3cretPass@db/x",
+    "-----BEGIN PRIVATE KEY-----\nS3cretPass+/abc\n-----END PRIVATE KEY-----",
+    "job\tpaso -----BEGIN RSA PRIVATE KEY-----\njob\tpaso S3cretPass",
+    "S3cretPass+/abc\n-----END OPENSSH PRIVATE KEY-----",
+    "PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nS3cretPass\\n-----END PRIVATE KEY-----",
+])
+def test_extracto_oculta_credenciales_en_url_y_claves_pem(log):
+    assert "S3cretPass" not in atender_pr.senales.quitar_secretos(log)
+
+
+def test_quitar_secretos_conserva_las_urls_sin_credenciales():
+    texto = "fallo en https://github.com/a/b/actions/runs/1"
+    assert atender_pr.senales.quitar_secretos(texto) == texto

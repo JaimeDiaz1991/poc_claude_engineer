@@ -31,7 +31,13 @@ CONSULTA = """query($cuenta: string!, $desde: Time!, $hasta: Time!) {
     workersInvocationsAdaptive(limit: 1000, filter: {datetime_geq: $desde, datetime_leq: $hasta}) {
       dimensions { scriptName status } sum { errors } } } } }"""
 
+_FIN_CLAVE = r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 _SECRETOS = (
+    # claves PEM enteras (antes que el resto, que romperían la cabecera); vale también si el log la corta
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:" + _FIN_CLAVE + r"|\Z)", re.S), "***"),
+    (re.compile(r"\A.*" + _FIN_CLAVE, re.S), "***"),
+    # credenciales dentro de una URL: esquema://usuario:clave@host
+    (re.compile(r"""(://)(?:[^\s/:@"']*:[^\s"'<>]*|[^\s/"'<>]+)@"""), r"\1***@"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"), r"\1 ***"),
     (re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)[\w-]*)([\"']?\s*[=:]\s*)[^\s,;&]+"),
      r"\1\2***"),
