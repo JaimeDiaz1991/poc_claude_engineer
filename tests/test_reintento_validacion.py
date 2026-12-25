@@ -129,6 +129,29 @@ def test_el_programador_sigue_en_la_rama_con_los_escenarios(entorno, tmp_path, m
     assert validador.leer_reintento(tmp_path, CLAVE) is None
 
 
+def test_con_publicar_yml_el_reintento_no_toca_version(entorno, tmp_path, monkeypatch):
+    _fallar(tmp_path)
+    (tmp_path / "VERSION").write_text("1.1.0\n")
+    flujos = tmp_path / ".github" / "workflows"
+    flujos.mkdir(parents=True)
+    (flujos / "publicar.yml").write_text("name: Publicar\n")
+    monkeypatch.setattr(d, "pr_sigue_abierto", lambda *a, **k: True)
+    previo = d.reintento_de(CLAVE)
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN"})
+    monkeypatch.setattr(d, "automerge_parado", lambda _e: True)
+    for nombre in ("corregir_con_programador", "integrar_main", "verificar_con_correccion", "esperar_cabeza",
+                   "anotar_estado", "validar_contra_preview"):
+        monkeypatch.setattr(d, nombre, lambda *a, **k: None)
+    monkeypatch.setattr(d, "version_en", lambda *a: "1.1.0")
+    monkeypatch.setattr(d, "validar", lambda *a: ("ok", []))
+    monkeypatch.setattr(d, "fusionar_y_publicar", lambda t, ruta, rama, url, v: ("version" in t, v))
+
+    resultado = d.reintentar_validacion({"clave": CLAVE, "tipo": "Tarea"}, tmp_path, "rama", previo)
+
+    assert resultado == (False, "1.1.0")
+    assert (tmp_path / "VERSION").read_text() == "1.1.0\n"
+
+
 def test_con_el_pr_cerrado_se_descarta_el_estado(entorno, tmp_path, monkeypatch):
     _fallar(tmp_path)
     monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: (0, '{"state": "CLOSED"}', ""))

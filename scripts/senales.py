@@ -31,9 +31,15 @@ CONSULTA = """query($cuenta: string!, $desde: Time!, $hasta: Time!) {
     workersInvocationsAdaptive(limit: 1000, filter: {datetime_geq: $desde, datetime_leq: $hasta}) {
       dimensions { scriptName status } sum { errors } } } } }"""
 
+_FIN_CLAVE = r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 _SECRETOS = (
+    # claves PEM enteras (antes que el resto, que romperían la cabecera); vale también si el log la corta
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:" + _FIN_CLAVE + r"|\Z)", re.S), "***"),
+    (re.compile(r"\A.*" + _FIN_CLAVE, re.S), "***"),
+    # credenciales dentro de una URL: esquema://usuario:clave@host
+    (re.compile(r"""(://)(?:[^\s/:@"']*:[^\s"'<>]*|[^\s/"'<>]+)@"""), r"\1***@"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"), r"\1 ***"),
-    (re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|authorization|cookie)([\"']?\s*[=:]\s*)[^\s,;&]+"),
+    (re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie)[\w-]*)([\"']?\s*[=:]\s*)[^\s,;&]+"),
      r"\1\2***"),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "***"),
     (re.compile(r"\b(?:sk-|gh[pousr]_|github_pat_|ATATT|AKIA|xox[a-z]-|eyJ)[A-Za-z0-9_.=-]{8,}"), "***"),
@@ -47,10 +53,15 @@ def log(msg: str) -> None:
 
 def sanear(texto) -> str:
     """Quita tokens y correos y acota la longitud."""
+    return quitar_secretos(texto)[:MAX_TEXTO]
+
+
+def quitar_secretos(texto) -> str:
+    """Quita tokens y correos sin recortar."""
     texto = str(texto)
     for patron, cambio in _SECRETOS:
         texto = patron.sub(cambio, texto)
-    return texto[:MAX_TEXTO]
+    return texto
 
 
 def firma(proyecto: str, origen: str, mensaje: str) -> str:

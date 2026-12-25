@@ -132,6 +132,7 @@ import revisar_claude  # noqa: E402
 import senales  # noqa: E402
 import vigia  # noqa: E402
 import estado_ticket  # noqa: E402
+import resolutor  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
@@ -1696,6 +1697,87 @@ def exigir_version_propia(ruta: Path, version: str, sha_merge: str) -> None:
                            "el número: sube VERSION en un PR nuevo, publica y cierra el ticket a mano.")
 
 
+# --- Versión tras la fusión (ARQ-322, ADR-322) ----------------------------------------------
+def version_al_fusionar(clave: str, ruta: Path) -> bool:
+    """Con publicar.yml la rama del ticket no toca VERSION: se asigna después de fusionar."""
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-")[0])
+    modo = proyecto.publicacion if proyecto else "auto"
+    return modo == "actions" or (modo != "deploy-ci" and publica_en_actions(ruta))
+
+
+def _version_asignada(cwd: Path, sha_merge: str) -> Optional[tuple[str, str]]:
+    """(versión, commit) del PR de versión de `sha_merge` que ya esté en origin/main y suba VERSION."""
+    commits = sh("git", "log", "--first-parent", "--format=%H", "--fixed-strings",
+                 f"--grep=versión de {sha_merge[:12]}", f"{sha_merge}..origin/main", cwd=cwd).split()
+    for commit in commits:
+        version = version_en(cwd, commit)
+        if version and version != version_en(cwd, f"{commit}^"):
+            return version, commit
+    return None
+
+
+def asignar_version(t: dict, repo: Path, sha_merge: str) -> tuple[str, str]:
+    """Sube VERSION con un PR propio (main no admite push directo) que solo toca ese fichero, y devuelve
+    (versión, commit en main). Idempotente: si `sha_merge` ya tiene versión, devuelve esa."""
+    clave = t["clave"]
+    rama = f"version/{clave}-{sha_merge[:12]}"
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-")[0])
+    checks = proyecto.checks if proyecto else CHECKS_REQUERIDOS
+    for _ in range(VUELTAS_VERSION + 1):
+        git_fetch("main", repo)
+        hecha = _version_asignada(repo, sha_merge)
+        if hecha:
+            return hecha
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "version"
+            sh("git", "worktree", "add", "--detach", str(wt), "origin/main", cwd=repo)
+            try:
+                base = version_en(wt, "origin/main")
+                if not base:
+                    raise RuntimeError("no pude leer VERSION de origin/main")
+                nueva = subir_version(base, t.get("tipo", ""))
+                while True:
+                    tag = commit_del_tag(wt, nueva)
+                    if tag is None:
+                        raise RuntimeError(f"no pude comprobar si el tag v{nueva} está libre")
+                    if not tag:
+                        break
+                    nueva = subir_version(nueva, t.get("tipo", ""))
+                titulo = f"{clave}: versión de {sha_merge[:12]}: {nueva}"
+                (wt / "VERSION").write_text(nueva + "\n")
+                sh("git", "commit", "-am", titulo, cwd=wt)
+                # resto de un intento interrumpido (borrar la rama cierra su PR); sin --force
+                sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+                sh("git", "push", "origin", f"HEAD:refs/heads/{rama}", cwd=wt, timeout=300)
+                url = sh("gh", "pr", "create", "--base", "main", "--head", rama, "--title", titulo,
+                         "--body", f"Ticket: {JIRA}/browse/{clave}\n\nAsigna la versión v{nueva} a la fusión "
+                         f"{sha_merge}. Solo cambia VERSION.", cwd=wt)
+                log(f"PR de versión de {clave} (v{nueva}) → {url}")
+                try:
+                    fusionar_con_puerta(url, wt, sh("git", "rev-parse", "HEAD", cwd=wt), rama,
+                                        checks_requeridos=checks,
+                                        version_libre=lambda: comprobar_version_libre(wt, nueva))
+                except ErrorVersionOcupada as e:
+                    estado = desactivar_automerge(url, wt)
+                    if not estado or (estado.get("state") != "MERGED" and not automerge_parado(estado)):
+                        raise
+                    log(f"{e}: repito el PR de versión de {clave}.")
+                sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+            finally:
+                sh("git", "worktree", "remove", "--force", str(wt), cwd=repo, check=False)
+    git_fetch("main", repo)
+    hecha = _version_asignada(repo, sha_merge)
+    if hecha:
+        return hecha
+    raise RuntimeError(f"no conseguí una versión propia para {sha_merge[:12]}: sube VERSION en un PR a mano")
+
+
+def merge_sin_version(cwd: Path, sha_merge: str) -> bool:
+    """¿El merge dejó VERSION como estaba? False en los PR del sistema anterior, que la traen subida."""
+    version = version_en(cwd, sha_merge)
+    return bool(version) and version == version_en(cwd, f"{sha_merge}^")
+
+
 # --- Puerta de CI ---------------------------------------------------------------------------
 class ErrorEnEspera(RuntimeError):
     """ARQ-312: el agente declara que el ticket no es cosa del motor: lo aparta con «manual» (lo hace una
@@ -2104,7 +2186,12 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
             raise ErrorRevisionRechaza(f"{e}\nEl revisor tiene una petición de cambios vigente y no se ha pronunciado "
                                        f"sobre el último commit. PR: {url_pr}") from e
-        _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar, mirar_revision=not isinstance(e, ErrorCI))
+        if isinstance(e, ErrorCI):  # ARQ-337: PR y rama siguen; atender_pr devuelve al programador
+            codigo, _, error = ejecutar("gh", "pr", "merge", url_pr, "--disable-auto", cwd=cwd)
+            if codigo != 0:
+                log(f"No pude desactivar el auto-merge de {url_pr}: {error[-300:]}")
+        else:
+            _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar)
         raise
 
 
@@ -3283,7 +3370,7 @@ def _release_si_falta(version: str, sha: str, cwd: Path, ejecutar: Callable) -> 
 
 
 def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fetch=None, mover=None,
-                         etiquetar=None, comentar_fn=None, cerrar=None) -> list[str]:
+                         etiquetar=None, comentar_fn=None, cerrar=None, asignar=None) -> list[str]:
     """ARQ-261: un ticket «En revisión» cuyo PR se fusionó a mano pasa a «Finalizada» (con autonomía 1,
     además se etiqueta y publica la release); si se cerró sin fusionar, vuelve a «Por hacer» bloqueado.
     También cierra un ticket «bloqueado» devuelto a «Por hacer» si su PR se fusionó después.
@@ -3291,13 +3378,14 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
         "jql": f'project IN ({", ".join(PROYECTOS)}) AND (status = "In Review" OR '
                f'(status = "To Do" AND labels = "{ETIQUETA_BLOQUEO}"))',
-        "fields": "summary,labels,status", "expand": "changelog", "maxResults": "100"})["issues"])
+        "fields": "summary,labels,status,issuetype", "expand": "changelog", "maxResults": "100"})["issues"])
     ejecutar = ejecutar or sh_resultado
     fetch = fetch or git_fetch
     mover = mover or (lambda k, estado: jira("issue", "move", k, estado))
     etiquetar = etiquetar or (lambda k: jira("issue", "edit", k, "--label", ETIQUETA_BLOQUEO, "--no-input"))
     comentar_fn = comentar_fn or comentar
     cerrar = cerrar or cerrar_en_jira
+    asignar = asignar or asignar_version
     hechos: list[str] = []
     try:
         issues = buscar()
@@ -3347,13 +3435,20 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                 if not re.fullmatch(r"\d+\.\d+\.\d+", version):
                     log(f"{k}: VERSION «{version}» no es X.Y.Z; no se toca.")
                     continue
-                t = {"clave": k, "resumen": issue["fields"]["summary"]}
-                fusionados.append((_version_semver(version), pr["number"], t, p, version, sha, pr["url"]))
+                t = {"clave": k, "resumen": issue["fields"]["summary"],
+                     "tipo": (issue["fields"].get("issuetype") or {}).get("name", "")}
+                # ARQ-322: un PR sin VERSION fusionado a mano aún no tiene número
+                pendiente = version_al_fusionar(k, p.repo) and version == _salida(
+                    ejecutar, p.repo, "git", "show", f"{sha}^:VERSION").strip()
+                orden = (1, ()) if pendiente else (0, _version_semver(version))
+                fusionados.append((orden, pr["number"], t, p, None if pendiente else version, sha, pr["url"]))
         except Exception as e:
             log(f"Conciliación: {k} sin completar (se reintentará): {e}")
     # En orden de versión, para que las notas de cada release partan de la anterior.
     for _, _, t, p, version, sha, url in sorted(fusionados, key=lambda f: f[:2]):
         try:
+            if version is None:
+                version, _sha = asignar(t, p.repo, sha)
             if p.autonomia == 1 and p.publicacion != "actions" and not publica_en_actions(p.repo):
                 _release_si_falta(version, sha, p.repo, ejecutar)
             cerrar(t, version, url)
@@ -3387,11 +3482,13 @@ def _fecha_reclamo_legado(comentarios: list[dict], cuenta: str, fecha_cambio: dt
 
 def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, comentarios=None,
                       pr_de=None, mover=None, etiquetar=None, comentar_fn=None, vigente=None,
-                      historial=None, cuenta: Optional[str] = None) -> list[str]:
+                      historial=None, cuenta: Optional[str] = None,
+                      espera: Optional[dt.timedelta] = None, fase: str = "bloqueado") -> list[str]:
     """Recolector (ARQ-162): se llama con el cerrojo ya tomado (ningún otro despachador vivo). Un ticket
     «En curso» reclamado hace más de 3 h y sin PR abierto vuelve a «Por hacer» con «bloqueado»; con PR
     abierto solo se comenta y se etiqueta. Nunca lanza: cada ticket va aparte."""
     ahora_utc = ahora_utc or dt.datetime.now(dt.timezone.utc)
+    espera = dt.timedelta(hours=HORAS_HUERFANO) if espera is None else espera
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
         "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Progress" AND assignee = currentUser() AND labels NOT IN ({ETIQUETA_BLOQUEO})',
         "fields": "summary", "maxResults": "50"})["issues"])
@@ -3418,21 +3515,21 @@ def recoger_huerfanos(ahora_utc: Optional[dt.datetime] = None, *, buscar=None, c
         try:
             cambio = historial(k, cuenta)
             fecha = _fecha_jira(cambio.get("created"))
-            if fecha is None or ahora_utc - fecha < dt.timedelta(hours=HORAS_HUERFANO):
+            if fecha is None or ahora_utc - fecha < espera:
                 continue
             if (cambio.get("historyMetadata") or {}).get("type") == _TIPO_RECLAMO:
                 if not _id_en_historial(cambio):
                     continue
             else:
                 legado = _fecha_reclamo_legado(comentarios(k), cuenta, fecha)
-                if legado is None or ahora_utc - legado < dt.timedelta(hours=HORAS_HUERFANO):
+                if legado is None or ahora_utc - legado < espera:
                     continue
             hora = ahora_utc.astimezone().strftime("%H:%M")
             pr = pr_de(k)
             if not vigente(k, cuenta, cambio):
                 continue
             huerfano = {"clave": k, "url_pr": pr or None, "vueltas": estado_ticket.vuelta_previa(LOGS, k)}
-            anotar_estado(huerfano, "bloqueado", "ejecución interrumpida", motivo="ejecución interrumpida")
+            anotar_estado(huerfano, fase, "ejecución interrumpida", motivo="ejecución interrumpida")
             if pr:
                 etiquetar(k)
                 comentar_fn(k, f"Recuperado: la ejecución anterior se interrumpió ({hora}). Hay un PR abierto "
@@ -4897,12 +4994,16 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
         raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
-    actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
-    (ruta / "VERSION").write_text(nueva + "\n")
-    sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+    nueva = (ruta / "VERSION").read_text().strip()
+    al_fusionar = version_al_fusionar(t["clave"], ruta)  # ARQ-322: la rama no toca VERSION
+    if not al_fusionar:
+        nueva = subir_version(version_de_partida(ruta, nueva, rama), t["tipo"])
+        (ruta / "VERSION").write_text(nueva + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+        t["version"] = nueva
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
-    t["version"], t["revision_local"] = nueva, (datos["veredicto"], str(datos.get("resumen", "")))
+    etiqueta = "" if al_fusionar else f" (v{nueva})"
+    t["revision_local"] = (datos["veredicto"], str(datos.get("resumen", "")))
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta).strip()
     cuerpo = (f"Ticket: {JIRA}/browse/{t['clave']}\n\n{datos.get('resumen', '')}\n\n"
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
@@ -4910,7 +5011,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
               "requeridos y el check `revision-claude`.\n\n"
               "🤖 Desarrollado por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
-                "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+                "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)
     t["url_pr"] = url_pr
     anotar_estado(t, "pr", "PR abierto")
     comentario = revision_opencode.cuerpo_comentario(datos["veredicto"], sha, str(datos.get("resumen", "")))
@@ -4955,6 +5056,7 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
     t["pr_fusionado"] = True
     try:
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
+        version = t.get("version", version)
         cerrar_en_jira(t, version, url_pr)
     except ErrorPublicacion:
         raise
@@ -5545,9 +5647,10 @@ def anotar_fallo_validacion(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     try:
         previo = validador.leer_reintento(LOGS, t["clave"])
         hechos = previo.get("reintentos", 0) if previo and previo.get("url_pr") == url_pr else 0
+        otros = atender_pr.intentos_de(sys.modules[__name__], url_pr)  # ARQ-337: cuenta compartida
         validador.guardar_reintento(LOGS, t["clave"], {
             "url_pr": url_pr, "rama": rama, "fallidos": fallidos, "reintentos": hechos,
-            "veredicto": t.get("veredicto", ""), "pendiente": hechos < MAX_REINTENTOS_VALIDACION, "turno": False})
+            "veredicto": t.get("veredicto", ""), "pendiente": hechos + otros < MAX_REINTENTOS_VALIDACION, "turno": False})
     except OSError as e:
         log(f"No pude guardar el reintento de validación de {t['clave']}: {e}")
     try:
@@ -5576,7 +5679,7 @@ def liberar_fallos_validacion(*, leer_issue: Optional[Callable] = None,
     for clave in validador.claves_con_reintento(LOGS):
         try:
             datos = validador.leer_reintento(LOGS, clave)
-            if not datos or not datos.get("pendiente") or clave.split("-")[0] not in PROYECTOS:
+            if not datos or not datos.get("pendiente") or not reintento_vivo(datos) or clave.split("-")[0] not in PROYECTOS:
                 continue
             campos = leer_issue(clave)
             etiquetas = set(campos.get("labels") or [])
@@ -5596,7 +5699,8 @@ def liberar_fallos_validacion(*, leer_issue: Optional[Callable] = None,
 
 def reintento_vivo(datos: Optional[dict]) -> bool:
     return bool(datos and (datos.get("turno") or datos.get("pendiente"))
-                and datos.get("reintentos", 0) < MAX_REINTENTOS_VALIDACION)
+                and datos.get("reintentos", 0) + atender_pr.intentos_de(sys.modules[__name__], datos.get("url_pr", ""))
+                < MAX_REINTENTOS_VALIDACION)  # ARQ-337: cuenta compartida
 
 
 def reintento_de(clave: str) -> Optional[dict]:
@@ -5606,6 +5710,27 @@ def reintento_de(clave: str) -> Optional[dict]:
         return datos
     validador.borrar_reintento(LOGS, clave)
     return None
+
+
+def continuar_pr_si_hay(t: dict, rama: str, ruta: Path) -> None:
+    """ARQ-337: con un PR abierto del despachador no se lanza ErrorRamaPrevia: se arregla lo que falle y el
+    ticket queda «En revisión». Sin PR propio (o si no se puede mirar) se mantiene el bloqueo."""
+    try:
+        exigir_sin_rama_previa(rama, ruta)
+    except ErrorRamaPrevia:
+        proyecto = proyecto_de(t["clave"])
+        try:
+            pr = atender_pr.pr_del_ticket(sys.modules[__name__], proyecto, t["clave"])
+        except Exception as e:  # noqa: BLE001
+            log(f"{t['clave']}: no pude mirar el PR abierto: {e}")
+            pr = None
+        if not pr or pr["headRefName"] != rama:
+            raise
+        texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
+        t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
+        atender_pr.continuar(sys.modules[__name__], proyecto, pr, t, ruta)
+        t["pr_abierto"] = (pr["url"], rama)
+        raise ErrorRevisionHumana(f"Continúo el PR abierto {pr['url']}: se fusiona a mano cuando esté en verde.")
 
 
 def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa: bool) -> None:
@@ -5667,16 +5792,20 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     if not previo.get("corregido"):  # ya subida antes de un límite de uso: solo falta validar
         corregir_con_programador(t, ruta, validador.texto_fallidos(previo.get("fallidos") or []), vuelta,
                                  "validación", verificar_fn=lambda _r: None)
+    # ARQ-322: un PR del sistema anterior lleva su VERSION; hay que mirarlo antes de integrar main
+    lleva_version = not version_al_fusionar(t["clave"], ruta) or bool(
+        sh("git", "diff", "--name-only", "origin/main...HEAD", "--", "VERSION", cwd=ruta).strip())
     integrar_main(ruta)
     base = version_en(ruta, "origin/main")
-    if base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
+    if lleva_version and base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
         nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
         (ruta / "VERSION").write_text(nueva + "\n")
         sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     verificar_con_correccion(t, ruta)
     sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
     validador.guardar_reintento(LOGS, t["clave"], {**estado, "corregido": True})
-    t["version"] = (ruta / "VERSION").read_text().strip()
+    if lleva_version:
+        t["version"] = (ruta / "VERSION").read_text().strip()
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
     esperar_cabeza(url_pr, ruta, sha)
     anotar_estado(t, "verificacion", "validando los criterios de aceptación")
@@ -5684,7 +5813,9 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     t["validacion"] = validar(t, ruta, sha)[0]
     validar_contra_preview(t, ruta, url_pr, sha)
     publicar_validacion(t, ruta, rama, url_pr, sha)
-    resultado = fusionar_y_publicar(t, ruta, rama, url_pr, t["version"])
+    # sin t["version"] (ARQ-322) no hay número que comprobar antes de fusionar
+    resultado = fusionar_y_publicar(t, ruta, rama, url_pr,
+                                    t.get("version") or (ruta / "VERSION").read_text().strip())
     validador.borrar_reintento(LOGS, t["clave"])
     return resultado
 
@@ -5745,12 +5876,15 @@ def esperar_humano(t: dict, aviso: str) -> None:
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
-    actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
-    (ruta / "VERSION").write_text(nueva + "\n")
-    sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+    nueva = (ruta / "VERSION").read_text().strip()
+    al_fusionar = version_al_fusionar(t["clave"], ruta)  # ARQ-322: la rama no toca VERSION
+    if not al_fusionar:
+        nueva = subir_version(version_de_partida(ruta, nueva, rama), t["tipo"])
+        (ruta / "VERSION").write_text(nueva + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
+        t["version"] = nueva
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
-    t["version"] = nueva
+    etiqueta = "" if al_fusionar else f" (v{nueva})"
 
     # Extracto saneado de la descripción, como dato delimitado: el revisor externo no ve Jira
     pide = texto_de_tercero_para_pr(texto_de_descripcion(t.get("descripcion")), MAX_TICKET_PR) or "(sin descripción)"
@@ -5762,7 +5896,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
                  if "validacion" in t else "") +
               "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
-                "--title", f"{t['clave']}: {t['resumen']} (v{nueva})", "--body", cuerpo, cwd=ruta)
+                "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)
     log(f"PR abierto {t['clave']} → {url_pr}")  # ARQ-73: la oficina deduce la fase de esta línea
     t["url_pr"] = url_pr
     anotar_estado(t, "pr", "PR abierto")
@@ -5790,8 +5924,8 @@ def fusionar_y_publicar(t: dict, ruta: Path, rama: str, url_pr: str, nueva: str)
     except ErrorPublicacion:
         raise
     except Exception as e:
-        raise ErrorPublicacion(f"v{nueva} ya está en main, pero falló su publicación: {e}") from e
-    return nueva, url_pr
+        raise ErrorPublicacion(f"v{t.get('version', nueva)} ya está en main, pero falló su publicación: {e}") from e
+    return t.get("version", nueva), url_pr
 
 
 def avisador_preview(clave: str, url_pr: str, cwd: Path) -> Optional[Callable]:
@@ -5956,6 +6090,9 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
             puerta_de_riesgo(t, ruta, rama, url_pr)
         except ErrorRevisionHumana:
             raise
+        except ErrorCI:
+            t["pr_abierto"] = (url_pr, rama)  # ARQ-337: el PR sigue abierto
+            raise
         except ErrorRevisionRechaza:
             t["pr_abierto"] = (url_pr, rama)  # petición de cambios vigente sin veredicto: el PR sigue abierto
             raise
@@ -5973,6 +6110,12 @@ def _publicar_lo_fusionado(t: dict, ruta: Path, rama: str, nueva: str, url_pr: s
     if not sha_merge:
         sha_merge = sh("git", "rev-parse", "origin/main", cwd=ruta)
         log(f"gh no dio el SHA del merge: uso origin/main ({sha_merge[:12]})")
+    if version_al_fusionar(t["clave"], ruta) and merge_sin_version(ruta, sha_merge):
+        anotar_estado(t, "publicacion", "asignando la versión")
+        nueva, sha_merge = asignar_version(t, ruta, sha_merge)
+        t["version"] = nueva
+        git_fetch("main", ruta)
+        sh("git", "checkout", "--detach", "origin/main", cwd=ruta)
     exigir_version_propia(ruta, nueva, sha_merge)
     proyecto = TODOS_LOS_PROYECTOS.get(t["clave"].split("-")[0])
     modo = proyecto.publicacion if proyecto else "auto"  # ARQ-55
@@ -6143,9 +6286,8 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
                             f"al programador sobre la rama {rama} (reintento {reintento['reintentos'] + 1} de "
                             f"{MAX_REINTENTOS_VALIDACION}). Para impedirlo, añade la etiqueta «manual».\n\n"
                             if reintento and reintento.get("pendiente") else
-                            f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Resuélvelo a mano o "
-                            "ciérralo (y borra la rama remota) ANTES de quitar la etiqueta; si no, el reintento "
-                            "chocará con ellos.\n\n")
+                            f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Los checks en rojo y los cambios pedidos "
+                            "se retoman solos; al quitar la etiqueta se continúa ese mismo PR.\n\n")
             texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500 + len(t.get('detalle_validacion', ''))]}\n\n{aviso_pr}"
                      f"{aviso_rescate(t)}"
                      f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
@@ -6698,6 +6840,193 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     return rc
 
 
+# --- ARQ-319: resolutor sin IA (la decisión está en scripts/resolutor.py) ---
+
+def _historial_resolutor() -> list[dict]:
+    lineas = []
+    try:
+        texto = (LOGS / "resolutor.jsonl").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return lineas  # cualquier otro error se propaga: sin historial no hay tope
+    for linea in texto.splitlines():
+        try:
+            dato = json.loads(linea)
+        except ValueError:
+            continue
+        if isinstance(dato, dict) and dato.get("ticket"):
+            lineas.append(dato)
+    return lineas
+
+
+def _anotar_resolutor(a: "resolutor.Accion", resultado: str) -> None:
+    LOGS.mkdir(parents=True, exist_ok=True)
+    with (LOGS / "resolutor.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                            "ticket": a.ticket, "causa": a.causa, "receta": a.receta, "intento": a.intento,
+                            "resultado": resultado, "evento": a.evento, "huella": a.huella},
+                           ensure_ascii=False) + "\n")
+
+
+def _ramas_locales(clave: str, repo: Path, *prefijos: str) -> list[str]:
+    patrones = [f"refs/heads/{p}{clave}-*" for p in ("", *prefijos)]
+    return sh("git", "for-each-ref", "--format=%(refname:short)", *patrones, cwd=repo).split()
+
+
+def _diff_del_ticket(clave: str) -> Optional[list[str]]:
+    repo = proyecto_de(clave).repo
+    ramas = _ramas_locales(clave, repo, "rescate/")
+    ficheros = {f for rama in ramas
+                for f in sh("git", "diff", "--name-only", f"origin/main...{rama}", cwd=repo).splitlines()}
+    return sorted(ficheros) or None
+
+
+def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> dict:
+    clave, campos = issue["key"], issue["fields"]
+    categoria = ((campos.get("status") or {}).get("statusCategory") or {}).get("key")
+    t = {"clave": clave, "etiquetas": campos.get("labels") or [],
+         "estado": {"new": "por_hacer", "indeterminate": "en_curso"}.get(categoria)}
+    if set(t["etiquetas"]) & resolutor.ETIQUETAS_INTOCABLES:
+        return t
+    if t["estado"] == "en_curso" and ETIQUETA_BLOQUEO not in t["etiquetas"]:
+        t["mio"] = (campos.get("assignee") or {}).get("accountId") == cuenta
+        t["estado_local"] = (LOGS / f"{clave}.estado.json").exists()
+        if t["mio"] and t["estado_local"] and arranque:
+            t["reclamo"] = _fecha_jira(_ultimo_reclamo_del_historial(clave, cuenta).get("created"))
+            if t["reclamo"] and t["reclamo"] < arranque:
+                t["pr"] = pr_abierto_de(clave)
+    elif t["estado"] == "por_hacer":
+        comentarios = api("GET", f"/rest/api/3/issue/{clave}/comment",
+                          params={"maxResults": "100", "orderBy": "-created"})["comments"]
+        for c in comentarios:  # del más nuevo al más antiguo
+            texto = texto_de_descripcion(c.get("body")).strip()
+            # Solo vale el ⛔ propio más reciente: cualquier otro comentario posterior puede ser
+            # de otro bloqueo o de una persona, y ante la duda no se toca.
+            if (c.get("author") or {}).get("accountId") != cuenta:
+                break
+            if texto.startswith(("🔁 Retrospectiva", MARCA_VIGIA)):
+                continue
+            if texto.startswith("⛔"):
+                fecha = _fecha_jira(c.get("created"))
+                t["fecha"] = fecha.isoformat() if fecha else ""
+                cabecera, _, resto = texto.partition("\n")
+                if "intentos fallidos seguidos" in cabecera:
+                    resto = texto
+                t["motivo"] = resto.split("Para reintentarlo")[0].strip()
+            break
+        if resolutor.tests_con_tiempo_agotado(t.get("motivo", "")):
+            t["diff"] = _diff_del_ticket(clave)
+        if resolutor.clasificar(t):
+            t["pr"] = pr_abierto_de(clave)
+            t["reintento"] = reintento_vivo(validador.leer_reintento(LOGS, clave))
+    return t
+
+
+def _recoger_tras_reinicio(clave: str) -> str:
+    repo = proyecto_de(clave).repo
+    for rama in _ramas_locales(clave, repo):
+        if not rescatar_rama(rama, repo):
+            raise error_rescate_imposible(rama, repo)
+    hechos = recoger_huerfanos(
+        buscar=lambda: [{"key": clave}], espera=dt.timedelta(0), fase="en_cola", etiquetar=lambda k: None,
+        comentar_fn=lambda k, _: comentar(k, "Resolutor: el Mac se reinició con este ticket en curso. Vuelve a "
+                                             "la cola; los commits se conservan (ramas rescate/)."))
+    return "ok" if clave in hechos else "no recuperado"
+
+
+def _etiqueta_causa(causa: str) -> str:
+    etiqueta = slug(causa)
+    if len(re.sub(r"[^a-z0-9]+", "-", causa.lower()).strip("-")) > len(etiqueta):  # truncada
+        etiqueta += "-" + hashlib.sha1(causa.encode()).hexdigest()[:6]
+    return f"causa-{etiqueta}"
+
+
+def _causas_abiertas(historial: list[dict]) -> frozenset:
+    """Causas ya escaladas cuyo arregla-motor sigue sin cerrar."""
+    escaladas = {h["causa"] for h in historial if h.get("receta") == "escalar" and h.get("causa")}
+    if not escaladas:
+        return frozenset()
+    abiertos = api("GET", "/rest/api/3/search/jql", params={
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND labels = "arregla-motor" AND statusCategory != Done',
+        "fields": "labels", "maxResults": "100"})["issues"]
+    etiquetas = {e for i in abiertos for e in (i["fields"].get("labels") or [])}
+    return frozenset(c for c in escaladas if _etiqueta_causa(c) in etiquetas)
+
+
+def _ticket_motor(causa: str, afectados: list[str]) -> bool:
+    """Crea o actualiza el único arregla-motor abierto de la causa. False si ya estaba al día."""
+    etiqueta = _etiqueta_causa(causa)
+    abiertos = api("GET", "/rest/api/3/search/jql", params={
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND labels = "arregla-motor" AND labels = "{etiqueta}" '
+               "AND statusCategory != Done", "fields": "description,comment", "maxResults": "1"})["issues"]
+    if abiertos:
+        campos = abiertos[0]["fields"]
+        visto = texto_de_descripcion(campos.get("description")) + "".join(
+            texto_de_descripcion(c.get("body")) for c in (campos.get("comment") or {}).get("comments", []))
+        nuevos = [k for k in afectados if not re.search(rf"\b{re.escape(k)}\b", visto)]
+        if not nuevos:
+            return False
+        comentar(abiertos[0]["key"], f"Resolutor: más tickets afectados por «{causa}»: {', '.join(nuevos)}")
+        return True
+    jira("issue", "create", "--no-input", "-tTask", "-p", CONFIG_PROYECTO.proyectos[0].clave,
+         "-s", f"Arreglar el motor: {causa}",
+         "-b", f"El resolutor vio la causa «{causa}» en 3 tickets o más en 24 h y dejó de reintentarlos.\n"
+               f"Afectados: {', '.join(afectados)}",
+         "-larregla-motor", f"-l{etiqueta}", "-lmanual")
+    return True
+
+
+def resolver_atascos(simular: bool = False) -> list:
+    """Al principio de cada pasada. Nunca lanza; con simular no escribe nada."""
+    try:
+        ahora = dt.datetime.now(dt.timezone.utc)
+        historial = _historial_resolutor()
+        arranque = resolutor.parsear_arranque(sh_resultado("sysctl", "-n", "kern.boottime")[1])
+        issues = api("GET", "/rest/api/3/search/jql", params={
+            "jql": f'project IN ({", ".join(PROYECTOS)}) AND (labels = "{ETIQUETA_BLOQUEO}" AND statusCategory '
+                   '!= Done OR status = "In Progress" AND assignee = currentUser())',
+            "fields": "status,labels,assignee", "maxResults": "100"})["issues"]
+        cuenta = api("GET", "/rest/api/3/myself")["accountId"] if issues else None
+        tickets = []
+        for issue in issues:
+            try:
+                tickets.append(_datos_atasco(issue, cuenta, arranque))
+            except Exception as e:  # noqa: BLE001
+                log(f"Resolutor: no pude revisar {issue.get('key')}: {e}")
+        acciones = resolutor.planificar(tickets, historial, ahora, arranque, _causas_abiertas(historial))
+    except Exception as e:  # noqa: BLE001
+        log(f"Resolutor: no pude analizar los atascos: {e}")
+        return []
+    motor: dict[str, object] = {}  # causa → resultado de crear o actualizar su ticket
+    for a in acciones:
+        if simular:
+            log(f"Resolutor (simulado): {a.ticket} · {a.causa or 'sin causa'} · {a.receta}")
+            continue
+        try:
+            resultado = a.resultado
+            if a.receta == "devolver":
+                jira("issue", "edit", a.ticket, "--label", f"-{ETIQUETA_BLOQUEO}", "--no-input")
+                resultado = "ok"
+            elif a.receta == "huerfano":
+                resultado = _recoger_tras_reinicio(a.ticket)
+            elif a.receta == "escalar":
+                if any(h.get("huella") == a.huella and h.get("resultado") == "ok" for h in historial):
+                    continue
+                if a.causa not in motor:
+                    motor[a.causa] = _ticket_motor(a.causa, resolutor.afectados_de(a.causa, historial, acciones,
+                                                                                   ahora))
+                resultado = "ok"
+            log(f"Resolutor: {a.ticket} · {a.causa or 'sin causa'} · {a.receta} · {resultado}")
+        except Exception as e:  # noqa: BLE001 - un ticket no corta los demás
+            resultado = f"error: {str(e)[:200]}"
+            log(f"Resolutor: falló {a.receta} en {a.ticket}: {e}")
+        try:
+            _anotar_resolutor(a, resultado)
+        except OSError as e:
+            log(f"Resolutor: no puedo escribir el registro, paro: {e}")
+            break
+    return acciones
+
+
 def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
@@ -6788,6 +7117,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         log(f"En pausa por límite de uso hasta {pausa:%Y-%m-%d %H:%M}.")
 
     cargar_token()
+    resolver_atascos(simular="--simular" in sys.argv)
     if "--simular" not in sys.argv:
         recoger_huerfanos()
         conciliar_revisiones()
@@ -7168,7 +7498,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             elif hecho:
                 ruta, rama, datos = hecho
                 t["rama"], t["plan"] = rama, datos["plan"]
-                exigir_sin_rama_previa(rama, ruta)
+                continuar_pr_si_hay(t, rama, ruta)
                 log(f"{t['clave']}: reanudo con el worktree y el resultado del agente ya hechos "
                     f"(etapa {previa['etapa']}); no se relanza el agente")
             else:
@@ -7176,7 +7506,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 ruta, rama = preparar_worktree(t)
                 t["preparando"] = False
                 t["rama"] = rama
-                exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
+                continuar_pr_si_hay(t, rama, ruta)  # PR abierto: se continúa; rama suelta: se bloquea con aviso
                 if previa:  # no hay trabajo que reutilizar: la traza no puede seguir en una etapa ya perdida
                     _apuntar_gasto(t, origen="cierre", fase="cierre", resultado="fallo", causa="caída")
                     _traza_iniciar(t, repetir=True)

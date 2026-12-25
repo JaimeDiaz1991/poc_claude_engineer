@@ -1,0 +1,37 @@
+# Puerta de CI contra secretos y datos personales (ARQ-47); la usa scripts/escaneo_secretos.py.
+# Secretos: las reglas de serie de gitleaks. Datos personales: las dos reglas de abajo.
+# Un falso positivo se resuelve ampliando aquí la lista de excepciones (revisión humana);
+# los comentarios «gitleaks:allow» se ignoran.
+title = "agentes-lab"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "correo-personal"
+description = "Dirección de correo que no es de ejemplo ni de servicio"
+regex = '''(?i)\b[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}\b'''
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = [
+  '''(?i)@(?:[a-z0-9-]+\.)*example\.(?:com|org|net)$''',
+  '''(?i)\.(?:example|test|invalid|localhost)$''',
+  '''(?i)@users\.noreply\.github\.com$''',
+  '''(?i)^(?:noreply|no-reply)@''',
+  '''(?i)^git@(?:github|gitlab)\.com$''',
+  # Nombres de imagen con sufijo de densidad (2x, 3x)
+  '''(?i)@[0-9]+x\.(?:png|jpe?g|webp|avif|gif|svg)$''',
+]
+
+[[rules]]
+id = "ruta-local"
+description = "Ruta de la carpeta personal de un usuario"
+# El grupo deja como «secreto» solo el nombre: con la ruta entera, la excepción de serie
+# de gitleaks para rutas Unix descartaba todas las de /home/.
+regex = '''(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9._-]+)'''
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = [
+  # Cuentas genéricas de runners y contenedores, y nombres de relleno
+  '''(?i)(?:/|\\)(?:runner|runneradmin|shared|linuxbrew|usuario|user|username|tu-usuario|x|xxx|ejemplo|example|test)$''',
+]

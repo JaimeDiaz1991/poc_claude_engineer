@@ -286,3 +286,61 @@ def test_bandeja_agrupada_buscador_y_detalle(tmp_path, monkeypatch, oficina_en_m
         assert not navegador.errores
     finally:
         navegador.cerrar()
+
+
+def test_aprobar_y_fusionar_un_pr_en_espera(tmp_path, monkeypatch, oficina_en_marcha):
+    """ARQ-339: solo el PR listo se puede fusionar, con el teclado; el motivo va con texto y cabe en 320 px."""
+    url, _ = oficina_en_marcha
+    fijo = _estado("dormido")
+
+    def pr(n, situacion, texto):
+        return {"clave": f"BOLO-{n}", "resumen": "Título <b>del</b> ticket", "riesgo": "alto", "pr": {
+            "numero": n, "url": f"https://github.com/yo/repo/pull/{n}", "titulo": "t", "commit": "a" * 40,
+            "riesgo": "alto", "mas": 10, "menos": 2, "ficheros": 3, "situacion": situacion, "texto": texto}}
+    fijo["atencion"]["humanos"] = [pr(1, "listo", "Listo para fusionar"), pr(2, "rojo", "Check en rojo: tests"),
+                                   {"clave": "BOLO-3", "resumen": "x", "riesgo": None, "pr": None}]
+    fijo["atencion"]["total"] = 3
+    monkeypatch.setattr(oficina, "estado", lambda: json.loads(json.dumps(fijo)))
+    navegador = Navegador(tmp_path / "perfil")
+    try:
+        navegador.orden("Emulation.setDeviceMetricsOverride", width=320, height=900, deviceScaleFactor=1, mobile=False)
+        navegador.orden("Page.navigate", url=url)
+        navegador.espera("document.querySelectorAll('[data-fusionar]').length === 2")
+        assert navegador.js("[...document.querySelectorAll('[data-fusionar]')].map(b => b.disabled)") == [False, True]
+        assert navegador.js("[...document.querySelectorAll('[data-fusionar]')].map(b => "
+                            "document.getElementById(b.getAttribute('aria-describedby')).textContent.trim())"
+                            ) == ["✅ Listo para fusionar", "❌ Check en rojo: tests"]
+        assert "Consultando GitHub" in navegador.js("document.getElementById('atencion').textContent")
+        assert navegador.js("document.querySelector('#atencion .pr a').href").endswith("/pull/1/files")
+        assert navegador.js("document.getElementById('atencion').scrollWidth <= document.getElementById('atencion').clientWidth")
+        if carpeta := os.environ.get("OFICINA_CAPTURAS"):  # solo para mirar la página a mano
+            import base64
+            for nombre, ancho in (("estrecha", 320), ("ancha", 1200)):
+                navegador.orden("Emulation.setDeviceMetricsOverride", width=ancho, height=900, deviceScaleFactor=1, mobile=False)
+                navegador.js("document.getElementById('atencion').scrollIntoView()")
+                datos = navegador.orden("Page.captureScreenshot", format="png")["data"]
+                (Path(carpeta) / f"{nombre}.png").write_bytes(base64.b64decode(datos))
+
+        navegador.js("""window.enviados = []; window.responder = null; const real = window.fetch;
+            window.fetch = (u, o) => u !== '/fusionar' ? real(u, o) : (enviados.push(o.body),
+                new Promise(r => { responder = (estado, d) => r(new Response(JSON.stringify(d), {status: estado})) }));
+            document.querySelector('[data-fusionar="BOLO-1"]').focus()""")
+
+        def intro():
+            for tipo in ("keyDown", "keyUp"):
+                navegador.orden("Input.dispatchKeyEvent", type=tipo, key="Enter", code="Enter", text="\r",
+                                windowsVirtualKeyCode=13)
+        intro()
+        assert "Confirma en la ventana" in navegador.js("document.getElementById('estado').textContent")
+        intro()  # el segundo clic no repite el envío
+        assert [json.loads(e) for e in navegador.js("enviados")] == [
+            {"clave": "BOLO-1", "numero": 1, "commit": "a" * 40}]
+        fijo["atencion"]["humanos"][0] = pr(1, "conflicto", "En conflicto con main")
+        navegador.js("responder(409, {error: 'El PR tiene un commit nuevo'})")
+        navegador.espera("document.getElementById('estado').textContent === 'El PR tiene un commit nuevo'")
+        navegador.espera("document.activeElement.id === 'grupo-humanos'")  # el botón se apagó: el foco no se pierde
+        navegador.js("document.querySelector('[data-abrir=\"BOLO-2\"]').click()")
+        assert "Check en rojo: tests" in navegador.js("document.getElementById('dt-cuerpo').textContent")
+        assert not navegador.errores
+    finally:
+        navegador.cerrar()

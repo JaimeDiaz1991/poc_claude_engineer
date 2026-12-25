@@ -49,7 +49,7 @@ Cada documento tiene una sola responsabilidad. Si dos parecen decir lo mismo, ma
 | [Sistema visual de la Oficina](sistema-visual.md) | Tokens, componentes y reglas del panel, con su [maqueta navegable](diseno/oficina-maqueta.html) |
 | [Skills](skills.md) | Política y guardarraíles de skills de terceros |
 | [Plantilla de spec](plantilla-spec.md) | Cómo se escribe un ticket construible |
-| [RRSS](rrss.md) | Módulo opcional de redes sociales |
+| [RRSS](rrss.md) | Módulo opcional de redes sociales y plantilla del Worker `redaccion` |
 
 ## Decisiones y memoria
 
