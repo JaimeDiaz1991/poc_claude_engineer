@@ -1497,7 +1497,7 @@ def _leer_json(codigo: int, salida: str, error: str, que: str):
     return None
 
 
-CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest,reviewDecision,headRefOid,reviews"
+CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest,reviewDecision,headRefOid,reviews,mergeable,mergeStateStatus"
 
 
 def cambios_pedidos(datos: dict) -> Optional[dict]:
@@ -1558,6 +1558,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     - Una review CHANGES_REQUESTED sobre el commit actual lanza ErrorCambiosPedidos (ver cambios_pedidos).
     - Si el check requerido no aparece en ESPERA_APARICION_CHECKS, cierra y reabre el PR una vez por llamada
       (ARQ-124); si sigue sin aparecer, o el PR tiene conflictos: «el CI no arrancó».
+    - PR abierto en conflicto (mergeable=CONFLICTING o mergeStateStatus=DIRTY) en dos sondeos seguidos:
+      ErrorFusion «PR en conflicto con main» sin esperar más (ARQ-145).
     - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
     - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
       devuelve True (ha fusionado). Lo usa el despachador para fusionar él mismo cuando no hay
@@ -1569,6 +1571,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     reloj = reloj or time.monotonic
     inicio = reloj()
     fusionado_por_mi = False
+    conflictos = 0          # ARQ-145: sondeos seguidos en conflicto (GitHub calcula mergeable en diferido)
     relanzado = False       # ¿ya se relanzó revision-claude?
     recuperado = False      # ARQ-124: ¿ya se intentó recuperar el check ausente?
     sin_recuperar = ""      # motivo por el que no se pudo reabrir el PR
@@ -1576,6 +1579,9 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
+        en_conflicto = isinstance(datos, dict) and (datos.get("mergeable") == "CONFLICTING"
+                                                    or datos.get("mergeStateStatus") == "DIRTY")
+        conflictos = conflictos + 1 if en_conflicto else 0
         if isinstance(datos, dict):
             estado = estado_pr(datos)
             if estado == "fusionado":
@@ -1587,6 +1593,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 autor = (pedida.get("author") or {}).get("login", "")
                 raise ErrorCambiosPedidos(f"El revisor pidió cambios en {url_pr}", pedida.get("url", ""),
                                           pedida.get("body") or "", autor, datos.get("headRefOid", ""))
+            if conflictos >= 2:
+                raise ErrorFusion(f"PR en conflicto con main: {url_pr}")
 
         checks = _leer_json(*ejecutar("gh", "pr", "checks", url_pr, "--json",
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
@@ -1614,7 +1622,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 if resultado == "fallo":
                     raise ErrorFusion(f"la revisión externa falló sin revisar en {url_pr} → "
                                       f"{rev.get('link') or '(sin enlace)'}")
-            if resultado == "ok" and al_pasar_checks and not fusionado_por_mi:
+            if resultado == "ok" and al_pasar_checks and not fusionado_por_mi and not conflictos:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
             if ausentes and transcurrido - inicio_recuperacion > ESPERA_APARICION_CHECKS:
