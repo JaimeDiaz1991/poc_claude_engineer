@@ -231,3 +231,35 @@ def test_grafo_y_plan_desde_issues():
     assert plan["borrar"] == [("ARQ-1", "ARQ-1", "1"), ("ARQ-1", "OTRO-2", "2")]
     assert plan["cabezas"] == []  # OTRO-3 es de un proyecto sin despacho: no se comenta
     assert plan["atasco"]["codigo"] == "dependencias"
+
+
+def test_validar_enlace_rechaza_ciclos():
+    gr = g(A=("To Do", []), B=("To Do", ["A"]), C=("To Do", ["B"]))
+    assert vigia.validar_enlace("A", "C", gr) == ["A", "C", "B", "A"]
+    assert vigia.validar_enlace("A", "B", gr) == ["A", "B", "A"]
+    assert vigia.validar_enlace("A", "A", gr) == ["A", "A"]
+    assert vigia.validar_enlace("C", "A", gr) is None
+    assert vigia.validar_enlace("A", "Z", gr) is None
+
+
+def test_validar_enlace_con_ciclo_ajeno_termina():
+    gr = g(B=("To Do", ["C"]), C=("To Do", ["B"]))
+    assert vigia.validar_enlace("A", "B", gr) is None
+
+
+def test_dependencias_en_texto():
+    texto = ("Depende de ARQ-1, ARQ-2 y ARQ-3.\nBlocked by: BOLO-4\nParte de ARQ-9. "
+             "No depende de ARQ-5; ya no está bloqueado por ARQ-6. Requiere UTF-8 y depende de ARQ-1.")
+    assert vigia.dependencias_en_texto(texto) == ["ARQ-1", "ARQ-2", "ARQ-3", "BOLO-4", "UTF-8"]
+    assert vigia.dependencias_en_texto(None) == []
+
+
+def test_proponer_enlaces():
+    gr = g(**{"X-1": ("To Do", ["X-2"]), "X-2": ("To Do", []), "X-3": ("To Do", []),
+              "X-4": ("Done", []), "X-5": ("To Do", [])})
+    antes = {k: list(t["bloqueado_por"]) for k, t in gr.items()}
+    textos = {"X-1": "depende de X-2, X-3, X-4 y UTF-8", "X-2": "depende de X-1",
+              "X-3": "depende de X-5", "X-5": "depende de X-1", "X-4": "depende de X-5"}
+    assert vigia.proponer_enlaces(textos, gr) == [("X-1", "X-3"), ("X-3", "X-5")]
+    assert {k: t["bloqueado_por"] for k, t in gr.items()} == antes
+
