@@ -40,6 +40,8 @@ Todo en `config/despachador.json`. Solo impiden **arrancar**: un ticket ya en ma
 - `aceptar_talla_auto` (`false`): antes de buscar trabajo, el despachador estima la talla de los tickets pendientes sin ninguna etiqueta `talla-*` (heurística sin coste: longitud, puntos de lista y palabras clave; `scripts/estimar_talla.py`), les pone `talla-propuesta-x` y comenta el motivo. Confírmala cambiándola a `talla-x`. Con `true`, XS y S se aceptan solas (salvo tickets sin descripción). XL solo se propone, con la recomendación de partirlo. `--estimar` hace únicamente este paso.
 - `./scripts/despachador-control.sh pausar 3` / `reanudar`: pausa manual (admite decimales). `estado` muestra consumo, reserva, franja, pausas y sesión.
 
+Los tickets con la etiqueta `manual` (trabajo de una persona) o `aplazado` (en pausa) no se despachan nunca, aunque tengan talla y estén en «Tareas por hacer».
+
 La pausa manual y la detección de sesión son locales: el despachador en la nube solo aplica franjas y reserva.
 
 ### Coste por ticket (presupuesto y real)
@@ -85,7 +87,7 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 
 ## Informe de consumo y alertas
 
-`./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con proyección, topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
+`./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con un aviso del gasto acumulado respecto a la cuota semanal (gastado, presupuesto semanal en $eq y porcentaje), topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
 
 - `--json`, `--semana-pasada`, `--logs DIR`, `--html [RUTA]` (por defecto `logs/informe-semanal.html`: un solo fichero con CSS y SVG inline, sin JS ni URLs externas) y `--alertas`.
 - El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
