@@ -1718,60 +1718,175 @@ def _version_asignada(cwd: Path, sha_merge: str) -> Optional[tuple[str, str]]:
     return None
 
 
+# --- Espera del PR de versión (ARQ-347) -----------------------------------------------------
+TOPE_FALLOS_VERSION = 3                  # fallos que no son de cuota, por merge
+ESPERA_CUOTA_REVISION = 30 * 60          # s mínimos entre relanzamientos de la revisión sin cuota
+_LOG_SIN_CUOTA = re.compile(r"Claude error diagnostics: category=rate_limit_or_(?:quota|overload)\b")
+
+
+def _ruta_espera_version(clave: str, sha_merge: str) -> Path:
+    return LOGS / "versiones" / f"{clave}-{sha_merge[:12]}.json"
+
+
+def _leer_espera(ruta: Path) -> dict:
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+def _guardar_espera(ruta: Path, datos: dict) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(datos), encoding="utf-8")
+
+
+def _pr_de_version(repo: Path, rama: str) -> str:
+    """URL del PR abierto de `rama` ("" si no hay). Si no se puede saber, lanza: no se abre otro a ciegas."""
+    codigo, salida, error = sh_resultado("gh", "pr", "list", "--state", "open", "--head", rama,
+                                         "--json", "url,isCrossRepository", cwd=repo)
+    if codigo != 0:
+        raise RuntimeError(f"no pude saber si ya hay un PR de versión abierto: {error[-200:]}")
+    propios = [p for p in json.loads(salida or "[]") if not p.get("isCrossRepository")]
+    return propios[0]["url"] if propios else ""
+
+
+def _fallo_por_cuota(url: str, cwd: Path) -> bool:
+    """¿`revision-claude` está en rojo porque Claude no tenía cuota? Se lee el log del run."""
+    checks = _leer_json(*sh_resultado("gh", "pr", "checks", url, "--json", "name,bucket,link", cwd=cwd), "checks")
+    rojos = [c for c in checks if c.get("bucket") in ("fail", "cancel")] if isinstance(checks, list) else []
+    if [c.get("name") for c in rojos] != [CHECK_REVISION] or not id_de_run(rojos[0].get("link", "")):
+        return False  # con otro check en rojo no es (solo) falta de cuota: cuenta para el tope
+    codigo, salida, _ = sh_resultado("gh", "run", "view", id_de_run(rojos[0]["link"]), "--log", cwd=cwd)
+    return codigo == 0 and bool(_LOG_SIN_CUOTA.search(salida))
+
+
+def _sin_cuota_todavia(estado: dict) -> bool:
+    """¿Sigue sin tener sentido relanzar la revisión de un PR que esperaba cuota?"""
+    if not estado.get("sin_cuota"):
+        return False
+    pausa = leer_pausa(PAUSA)
+    if pausa and pausa.astimezone() > dt.datetime.now().astimezone():
+        return True
+    return time.time() - estado["sin_cuota"] < ESPERA_CUOTA_REVISION
+
+
+def _siguiente_libre(wt: Path, rama: str, tipo: str) -> str:
+    base = version_en(wt, "origin/main")
+    if not base:
+        raise RuntimeError("no pude leer VERSION de origin/main")
+    nueva = subir_version(base, tipo)
+    while True:
+        tag = commit_del_tag(wt, nueva)
+        if tag is None:
+            raise RuntimeError(f"no pude comprobar si el tag v{nueva} está libre")
+        if not tag:
+            return nueva
+        nueva = subir_version(nueva, tipo)
+
+
+def _abrir_pr_de_version(t: dict, wt: Path, rama: str, sha_merge: str) -> tuple[str, str]:
+    clave = t["clave"]
+    nueva = _siguiente_libre(wt, rama, t.get("tipo", ""))
+    titulo = f"{clave}: versión de {sha_merge[:12]}: {nueva}"
+    (wt / "VERSION").write_text(nueva + "\n")
+    sh("git", "commit", "-am", titulo, cwd=wt)
+    # resto de un intento sin PR abierto; sin --force
+    sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+    sh("git", "push", "origin", f"HEAD:refs/heads/{rama}", cwd=wt, timeout=300)
+    url = sh("gh", "pr", "create", "--base", "main", "--head", rama, "--title", titulo,
+             "--body", f"Ticket: {JIRA}/browse/{clave}\n\nAsigna la versión v{nueva} a la fusión "
+             f"{sha_merge}. Solo cambia VERSION.", cwd=wt)
+    log(f"PR de versión de {clave} (v{nueva}) → {url}")
+    return url, nueva
+
+
+def _reutilizar_pr_de_version(t: dict, wt: Path, rama: str, url: str, sha_merge: str) -> str:
+    """Versión del PR abierto; si ya está ocupada la recalcula en el mismo PR, sin --force."""
+    if sh("git", "diff", "--name-only", "origin/main...HEAD", cwd=wt).split() != ["VERSION"]:
+        raise RuntimeError(f"el PR de versión {url} cambia algo más que VERSION")
+    actual, principal = version_en(wt, "HEAD"), version_en(wt, "origin/main")
+    tag = commit_del_tag(wt, actual) if actual else None
+    if not actual or not principal or tag is None:
+        raise RuntimeError(f"no pude comprobar la versión del PR {url}")
+    if not tag and _version_semver(actual) > _version_semver(principal):
+        return actual
+    nueva = _siguiente_libre(wt, rama, t.get("tipo", ""))
+    titulo = f"{t['clave']}: versión de {sha_merge[:12]}: {nueva}"
+    sh("git", "merge", "--no-edit", "-X", "theirs", "origin/main", cwd=wt)
+    (wt / "VERSION").write_text(nueva + "\n")
+    sh("git", "commit", "-am", titulo, cwd=wt)
+    sh("git", "push", "origin", f"HEAD:refs/heads/{rama}", cwd=wt, timeout=300)
+    sh("gh", "pr", "edit", url, "--title", titulo, cwd=wt, check=False)
+    esperar_cabeza(url, wt, sh("git", "rev-parse", "HEAD", cwd=wt))
+    log(f"Versión ocupada: {url} pasa a v{nueva}.")
+    return nueva
+
+
 def asignar_version(t: dict, repo: Path, sha_merge: str) -> tuple[str, str]:
     """Sube VERSION con un PR propio (main no admite push directo) que solo toca ese fichero, y devuelve
-    (versión, commit en main). Idempotente: si `sha_merge` ya tiene versión, devuelve esa."""
+    (versión, commit en main). Idempotente: si `sha_merge` ya tiene versión, devuelve esa.
+
+    ARQ-347: hay como mucho un PR abierto por merge y se reutiliza. Sin cuota de Claude espera; cualquier
+    otro fallo cuenta hasta TOPE_FALLOS_VERSION. En ambos casos lanza ErrorVersionPendiente."""
     clave = t["clave"]
     rama = f"version/{clave}-{sha_merge[:12]}"
     proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-")[0])
     checks = proyecto.checks if proyecto else CHECKS_REQUERIDOS
+    ruta_estado = _ruta_espera_version(clave, sha_merge)
     for _ in range(VUELTAS_VERSION + 1):
         git_fetch("main", repo)
         hecha = _version_asignada(repo, sha_merge)
         if hecha:
+            ruta_estado.unlink(missing_ok=True)
             return hecha
+        estado = _leer_espera(ruta_estado)
+        url = ""
+        if estado.get("fallos", 0) >= TOPE_FALLOS_VERSION:
+            raise ErrorVersionPendiente(clave, sha_merge, estado, avisar=not estado.get("avisado"))
+        if _sin_cuota_todavia(estado):
+            raise ErrorVersionPendiente(clave, sha_merge, estado)
         with tempfile.TemporaryDirectory() as tmp:
             wt = Path(tmp) / "version"
-            sh("git", "worktree", "add", "--detach", str(wt), "origin/main", cwd=repo)
             try:
-                base = version_en(wt, "origin/main")
-                if not base:
-                    raise RuntimeError("no pude leer VERSION de origin/main")
-                nueva = subir_version(base, t.get("tipo", ""))
-                while True:
-                    tag = commit_del_tag(wt, nueva)
-                    if tag is None:
-                        raise RuntimeError(f"no pude comprobar si el tag v{nueva} está libre")
-                    if not tag:
-                        break
-                    nueva = subir_version(nueva, t.get("tipo", ""))
-                titulo = f"{clave}: versión de {sha_merge[:12]}: {nueva}"
-                (wt / "VERSION").write_text(nueva + "\n")
-                sh("git", "commit", "-am", titulo, cwd=wt)
-                # resto de un intento interrumpido (borrar la rama cierra su PR); sin --force
-                sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
-                sh("git", "push", "origin", f"HEAD:refs/heads/{rama}", cwd=wt, timeout=300)
-                url = sh("gh", "pr", "create", "--base", "main", "--head", rama, "--title", titulo,
-                         "--body", f"Ticket: {JIRA}/browse/{clave}\n\nAsigna la versión v{nueva} a la fusión "
-                         f"{sha_merge}. Solo cambia VERSION.", cwd=wt)
-                log(f"PR de versión de {clave} (v{nueva}) → {url}")
+                url = _pr_de_version(repo, rama)
+                if url:
+                    git_fetch(rama, repo)
+                sh("git", "worktree", "add", "--detach", str(wt), f"origin/{rama if url else 'main'}", cwd=repo)
+                if url:
+                    nueva = _reutilizar_pr_de_version(t, wt, rama, url, sha_merge)
+                else:
+                    url, nueva = _abrir_pr_de_version(t, wt, rama, sha_merge)
                 try:
                     fusionar_con_puerta(url, wt, sh("git", "rev-parse", "HEAD", cwd=wt), rama,
-                                        checks_requeridos=checks,
+                                        checks_requeridos=checks, conservar_pr=True,
                                         version_libre=lambda: comprobar_version_libre(wt, nueva))
                 except ErrorVersionOcupada as e:
-                    estado = desactivar_automerge(url, wt)
-                    if not estado or (estado.get("state") != "MERGED" and not automerge_parado(estado)):
+                    parado = desactivar_automerge(url, wt)
+                    if not parado or (parado.get("state") != "MERGED" and not automerge_parado(parado)):
                         raise
-                    log(f"{e}: repito el PR de versión de {clave}.")
+                    log(f"{e}: recalculo la versión en el mismo PR de {clave}.")
+                    continue
                 sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+            except Exception as e:
+                sin_cuota = bool(url) and _fallo_por_cuota(url, repo)
+                estado.update(url=url or estado.get("url", ""), motivo=str(e)[:500],
+                              sin_cuota=time.time() if sin_cuota else 0,
+                              fallos=estado.get("fallos", 0) + (0 if sin_cuota else 1))
+                _guardar_espera(ruta_estado, estado)
+                raise ErrorVersionPendiente(clave, sha_merge, estado,
+                                            avisar=estado["fallos"] >= TOPE_FALLOS_VERSION) from e
             finally:
                 sh("git", "worktree", "remove", "--force", str(wt), cwd=repo, check=False)
     git_fetch("main", repo)
     hecha = _version_asignada(repo, sha_merge)
     if hecha:
+        ruta_estado.unlink(missing_ok=True)
         return hecha
-    raise RuntimeError(f"no conseguí una versión propia para {sha_merge[:12]}: sube VERSION en un PR a mano")
+    estado = _leer_espera(ruta_estado)
+    estado.update(motivo="no conseguí una versión propia", sin_cuota=0, fallos=estado.get("fallos", 0) + 1)
+    _guardar_espera(ruta_estado, estado)
+    raise ErrorVersionPendiente(clave, sha_merge, estado, avisar=estado["fallos"] >= TOPE_FALLOS_VERSION)
 
 
 def merge_sin_version(cwd: Path, sha_merge: str) -> bool:
@@ -2103,7 +2218,7 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
                         avisar_preview: Optional[Callable] = None,
                         checks_requeridos=CHECKS_REQUERIDOS,
                         version_libre: Optional[Callable[[], bool]] = None,
-                        con_permiso: bool = False) -> str:
+                        con_permiso: bool = False, conservar_pr: bool = False) -> str:
     """Activa el auto-merge cuando la ruleset exige los checks configurados y espera al resto.
     Devuelve el SHA del merge.
 
@@ -2113,6 +2228,7 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
     - Con auto-merge, si los checks pasan pero el PR no tiene auto-merge activo, fusiona él mismo.
     - `con_permiso` (ARQ-321): nunca usa --auto, fusiona él mismo con los checks en verde (no omitidos) y,
       si algo falla, deja el PR abierto y lanza ErrorRevisionHumana.
+    - `conservar_pr` (ARQ-347, PR de versión): ante un fallo solo desactiva el auto-merge; PR y rama siguen.
     Ante cualquier fallo limpia (ver _limpiar_pr) y re-lanza, salvo que el PR ya esté fusionado o el
     revisor tenga una petición de cambios vigente (ARQ-149).
 
@@ -2201,6 +2317,9 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
         if con_permiso:
             raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\nPermiso de fusión automática "
                                       f"sin cumplir: {e}") from e
+        if conservar_pr:
+            ejecutar("gh", "pr", "merge", url_pr, "--disable-auto", cwd=cwd)
+            raise
         if (isinstance(datos, dict) and estado_pr(datos) == "abierto" and not isinstance(e, ErrorCI)
                 and datos.get("reviewDecision") == "CHANGES_REQUESTED"):
             # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
@@ -3430,7 +3549,10 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
             # Un PR cerrado antes de entrar en revisión (ticket reabierto o PR aún sin abrir) no decide.
             entrada = _entrada_en_revision(issue)
             if entrada:
-                prs = [x for x in prs if x["state"] == "OPEN" or _fecha_iso(x["closedAt"]) >= entrada]
+                # ARQ-347: con la versión pendiente, el ticket pudo entrar en revisión después de la fusión
+                prs = [x for x in prs if x["state"] == "OPEN" or _fecha_iso(x["closedAt"]) >= entrada
+                       or (x["state"] == "MERGED"
+                           and _ruta_espera_version(k, x["mergeCommit"]["oid"]).exists())]
             if not prs or any(x["state"] == "OPEN" for x in prs):
                 continue
             estado = (issue["fields"].get("status") or {}).get("name", "").casefold()
@@ -3474,6 +3596,14 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
             cerrar(t, version, url)
             log(f"{t['clave']}: PR fusionado; ticket finalizado en v{version}.")
             hechos.append(t["clave"])
+        except ErrorVersionPendiente as e:
+            log(f"Conciliación: {t['clave']}: {e}")
+            if e.avisar:
+                try:
+                    comentar_fn(t["clave"], str(e))
+                    e.confirmar_aviso()
+                except Exception as error:
+                    log(f"Conciliación: no pude avisar en {t['clave']}: {error}")
         except Exception as e:
             log(f"Conciliación: {t['clave']} sin completar (se reintentará): {e}")
     return hechos
@@ -5082,7 +5212,7 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
         version = t.get("version", version)
         cerrar_en_jira(t, version, url_pr)
-    except ErrorPublicacion:
+    except (ErrorPublicacion, ErrorVersionPendiente):
         raise
     except Exception as error:
         raise ErrorPublicacion(f"v{version} ya está en main, pero falló su publicación: {error}") from error
@@ -5182,6 +5312,11 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
                     bloquear(t, str(error), log_agente, devolver=False, mover=False)
                 except Exception as jira_error:
                     log(f"Además falló al bloquear {t['clave']} tras el merge: {jira_error}")
+                return 0
+            if isinstance(error, ErrorVersionPendiente):
+                esperar_humano(t, str(error))
+                if error.avisar:
+                    error.confirmar_aviso()
                 return 0
             # El PR conserva su rama para revisión; los checks y el revisor nunca se saltan.
             t["revision_humana"] = True
@@ -5898,6 +6033,26 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
                                   "Fusiona (o cierra) el PR: el despachador actualizará el ticket en su siguiente pasada.")
 
 
+class ErrorVersionPendiente(ErrorRevisionHumana):
+    """ARQ-347: el código está en main y la versión aún no. No bloquea: se reintenta en la conciliación.
+    `avisar` marca que se ha llegado al tope de fallos y todavía no se ha avisado a nadie."""
+
+    def __init__(self, clave: str, sha_merge: str, estado: dict, avisar: bool = False):
+        self.avisar, self.ruta = avisar, _ruta_espera_version(clave, sha_merge)
+        url, motivo = estado.get("url") or "(sin PR)", estado.get("motivo", "")
+        if estado.get("fallos", 0) >= TOPE_FALLOS_VERSION:
+            texto = (f"👤 La versión de {sha_merge[:12]} ha fallado {estado['fallos']} veces: no se reintenta más. "
+                     f"Fusiona el PR a mano o resuelve el fallo y borra {self.ruta.name} de logs/versiones.")
+        elif estado.get("sin_cuota"):
+            texto = f"⏳ La versión de {sha_merge[:12]} espera cuota de Claude; el PR sigue abierto."
+        else:
+            texto = f"⏳ La versión de {sha_merge[:12]} ha fallado; se reintentará sobre el mismo PR."
+        super().__init__(f"{texto}\nPR: {url}\n{motivo}")
+
+    def confirmar_aviso(self) -> None:
+        _guardar_espera(self.ruta, {**_leer_espera(self.ruta), "avisado": True})
+
+
 def esperar_humano(t: dict, aviso: str) -> None:
     """Deja el ticket en revisión con el aviso; el PR sigue abierto."""
     log(f"{t['clave']}: {aviso}")
@@ -5957,7 +6112,7 @@ def fusionar_y_publicar(t: dict, ruta: Path, rama: str, url_pr: str, nueva: str)
     # (no se cierra el PR ni se devuelve el ticket a «Tareas por hacer»)
     try:
         _publicar_lo_fusionado(t, ruta, rama, nueva, url_pr, sha_merge)
-    except ErrorPublicacion:
+    except (ErrorPublicacion, ErrorVersionPendiente):
         raise
     except Exception as e:
         raise ErrorPublicacion(f"v{t.get('version', nueva)} ya está en main, pero falló su publicación: {e}") from e
@@ -7587,6 +7742,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             _traza(t, "en_pr", pr_url=pr.group(), **_traza_datos_publicados(t, ruta))
         _marca("hecho", "PR a la espera de revisión humana", t["clave"])
         esperar_humano(t, str(e))
+        if isinstance(e, ErrorVersionPendiente) and e.avisar:
+            e.confirmar_aviso()
     except ErrorLimiteUso as e:
         final = "limite"
         _marca("pausa", f"Límite de uso con {t['clave']}", t["clave"])

@@ -26,6 +26,10 @@ Para probarlo en local: `GITLEAKS_BIN=/ruta/gitleaks python3 -m pytest -q tests/
 
 Pendiente: replicar la puerta en BOLO (otro repo).
 
+### PR que solo sube VERSION (ARQ-347)
+
+Es la única excepción a la revisión de Claude. `revision-claude.yml` ejecuta `scripts/pr_solo_version.py` desde el commit base (y solo en PR contra la rama por defecto), antes de traer el código del PR. Decide por contenido, leído por la API: un único fichero, `VERSION` en la raíz, modificado sin cambiar de modo, de un `X.Y.Z` a otro mayor y sin nada más; además compara los árboles del ancestro común y de la cabeza. Título, rama, autor y etiquetas no cuentan. Cualquier duda o error deja la revisión como siempre. La ruleset no cambia.
+
 ### Fallback de revisión local OpenCode (ARQ-184)
 
 Solo se usa ante el 429 temprano de cuota de Claude. El workflow ejecuta el verificador descargado del commit base y consulta comentarios por API; nunca ejecuta código del PR. Exige que el login del autor sea el propietario del repositorio, que la marca incluya la cabeza actual y que haya un único veredicto `APROBADO`. Un comentario ausente, ajeno, obsoleto o con `CAMBIOS NECESARIOS` mantiene `revision-claude` en rojo. El despachador añade la marca al PR y la auto-fusión sigue supeditada a los checks requeridos.

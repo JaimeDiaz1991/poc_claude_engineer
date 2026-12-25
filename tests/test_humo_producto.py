@@ -102,13 +102,22 @@ def test_humo_de_repo_vacio_a_ticket_publicado(tmp_path, monkeypatch, modo):
             return "https://github.com/humo/repo/pull/1"
         return sh_real(*args, **kwargs)
 
-    def fusionar(url_pr, cwd, sha, rama, *, checks_requeridos=None, version_libre=None, avisar_preview=None):  # el CI del PR: los tests sobre la rama, y fusión en origin
+    def fusionar(url_pr, cwd, sha, rama, *, checks_requeridos=None, version_libre=None, avisar_preview=None,
+                 conservar_pr=False):  # el CI del PR: los tests sobre la rama, y fusión en origin
         assert checks_requeridos == proyectos["HUM"].checks
         despachador.ejecutar_tests(cwd)
         git(cwd, "push", "origin", f"{sha}:refs/heads/main")
         return sha
 
+    resultado_real = despachador.sh_resultado
+
+    def sh_resultado(*args, **kwargs):
+        if args[:3] == ("gh", "pr", "list") and "--head" in args:  # ARQ-347: aún no hay PR de versión
+            return 0, "[]", ""
+        return resultado_real(*args, **kwargs)
+
     monkeypatch.setattr(despachador, "sh", sh)
+    monkeypatch.setattr(despachador, "sh_resultado", sh_resultado)
     monkeypatch.setattr(despachador, "fusionar_con_puerta", fusionar)
 
     ticket = {"clave": "HUM-1", "tipo": "Tarea", "resumen": "Saludo", "descripcion": "Un saludo",
