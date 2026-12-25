@@ -1528,6 +1528,34 @@ def version_en(cwd: Path, rev: str) -> Optional[str]:
     return texto if re.fullmatch(r"\d+\.\d+\.\d+", texto) else ""
 
 
+def version_de_partida(cwd: Path, principal: str, rama: str) -> str:
+    """ARQ-233: la más alta entre `principal` (la de main) y la VERSION de los PR abiertos contra main,
+    sin contar el de `rama` ni los de forks. Si no se pueden leer, `principal` y aviso en el log."""
+    mayor = principal
+    try:
+        codigo, salida, error = sh_resultado("gh", "pr", "list", "--state", "open", "--base", "main",
+                                             "--limit", "100", "--json", "url,headRefName,headRefOid,isCrossRepository",
+                                             cwd=cwd)
+        if codigo != 0:
+            raise RuntimeError(f"gh pr list falló: {error[-200:]}")
+        for pr in json.loads(salida or "[]"):
+            if pr.get("headRefName") == rama or pr.get("isCrossRepository"):
+                continue  # un fork ajeno no puede fijar nuestra numeración
+            codigo, texto, error = sh_resultado(
+                "gh", "api", f"repos/{{owner}}/{{repo}}/contents/VERSION?ref={pr['headRefOid']}",
+                "-H", "Accept: application/vnd.github.raw", cwd=cwd)
+            if codigo != 0:
+                log(f"Aviso: no pude leer VERSION del PR {pr.get('url', '?')}: {error[-200:]}")
+                continue
+            version = _version_semver(texto)
+            if version and version > (_version_semver(mayor) or version):
+                mayor = ".".join(map(str, version))
+    except Exception as e:
+        log(f"Aviso: no pude leer los PR abiertos; calculo la versión desde la de main (v{principal}): {e}")
+        return principal
+    return mayor
+
+
 def comprobar_version_libre(ruta: Path, version: str) -> bool:
     """Lanza ErrorVersionOcupada si main ya llegó a `version` o existe su tag. False si no se pudo
     comprobar (el despachador no fusiona él mismo en ese sondeo)."""
@@ -1564,7 +1592,7 @@ def recalcular_version(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     base = version_en(ruta, "origin/main")
     if not base:
         raise RuntimeError("no pude leer VERSION de origin/main")
-    nueva = subir_version(base, t["tipo"])
+    nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
     while True:
         tag = commit_del_tag(ruta, nueva)
         if tag is None:
@@ -4791,7 +4819,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(actual, t["tipo"])
+    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
@@ -5356,6 +5384,7 @@ def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable
 
 
 INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
+WORKFLOW_PREVIEW = ".github/workflows/preview.yml"
 
 
 def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
@@ -5368,6 +5397,11 @@ def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
     try:
         url = config_proyecto.url_preview(proyecto_de(t["clave"]), int(url_pr.rstrip("/").rsplit("/", 1)[-1]))
         if not url:
+            return
+        codigo, salida, _ = sh_resultado("git", "ls-tree", "--name-only", sha, "--", WORKFLOW_PREVIEW, cwd=ruta)
+        if codigo == 0 and not salida.strip():  # ARQ-235: sin workflow el check no llega nunca
+            log(f"No espero la preview de {url_pr}: el commit no tiene {WORKFLOW_PREVIEW}; "
+                "se mantiene la validación sin ella")
             return
         for _ in range(INTENTOS_PREVIEW):
             checks = _leer_json(*sh_resultado("gh", "pr", "checks", url_pr, "--json", "name,bucket", cwd=ruta),
@@ -5524,8 +5558,9 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     integrar_main(ruta)
     base = version_en(ruta, "origin/main")
     if base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
-        (ruta / "VERSION").write_text(subir_version(base, t["tipo"]) + "\n")
-        sh("git", "commit", "-am", f"{t['clave']}: versión {subir_version(base, t['tipo'])}", cwd=ruta)
+        nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
+        (ruta / "VERSION").write_text(nueva + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     verificar_con_correccion(t, ruta)
     sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
     validador.guardar_reintento(LOGS, t["clave"], {**estado, "corregido": True})
@@ -5599,7 +5634,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     actual = (ruta / "VERSION").read_text().strip()
-    nueva = subir_version(actual, t["tipo"])
+    nueva = subir_version(version_de_partida(ruta, actual, rama), t["tipo"])
     (ruta / "VERSION").write_text(nueva + "\n")
     sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
     sh("git", "push", "-u", "origin", rama, cwd=ruta, timeout=300)
