@@ -14,7 +14,7 @@ def gh(ruta, *args):
 
 def recoger(raiz=gasto.RAIZ_REPO / "logs" / "gasto"):
     try:
-        vistos = {e.get("id") for e in gasto.leer_libro(raiz) if isinstance(e, dict)}
+        vistos = {e.get("id") for e in gasto.leer_libro(raiz, bruto=True) if isinstance(e, dict)}
         paginas = json.loads(gh("artifacts?per_page=100", "--paginate", "--slurp"))
         for pagina in paginas:
             for a in pagina["artifacts"]:

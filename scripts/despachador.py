@@ -948,6 +948,7 @@ def leer_consumo(ruta: Path) -> list[dict]:
 
 
 def anotar_consumo(ruta: Path, registro: dict) -> None:
+    gasto.exigir_aislamiento(ruta)
     with open(ruta, "a") as f:
         f.write(json.dumps(registro, ensure_ascii=False) + "\n")
 
@@ -974,6 +975,7 @@ def _apuntar_gasto(t: dict, construir=None, **campos) -> None:
 
 def actualizar_consumo(ruta: Path, clave: str, inicio: str, campos: dict) -> None:
     """Completa el registro de una ejecución; las demás líneas quedan como estaban."""
+    gasto.exigir_aislamiento(ruta)
     lineas = ruta.read_text().splitlines(keepends=True)
     for i, linea in enumerate(lineas):
         try:

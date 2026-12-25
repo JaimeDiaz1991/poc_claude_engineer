@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import sys
+import tempfile
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
@@ -26,6 +27,20 @@ CAMPOS = ("origen", "motor_pagador", "motor_ticket", "modelo", "proyecto", "tick
           "talla", "fase", "vuelta", "intento", "coste_nativo_micro", "unidad", "fuente", "minutos",
           "resultado", "causa", "roles", "estimacion_micro")
 logger = logging.getLogger("gasto")
+
+
+def _en_pruebas() -> bool:
+    """¿Este proceso es una batería de tests? (pytest, `-m unittest` o un fichero de tests/ lanzado a mano)."""
+    main = sys.modules.get("__main__")
+    fichero = getattr(main, "__file__", None)
+    return ("pytest" in sys.modules or getattr(main, "__package__", None) == "unittest"
+            or bool(fichero) and Path(fichero).resolve().parent == RAIZ_REPO / "tests")
+
+
+def exigir_aislamiento(ruta) -> None:
+    """ARQ-292: en pruebas solo se escribe gasto o consumo dentro de la carpeta temporal del sistema."""
+    if _en_pruebas() and not Path(ruta).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        raise PermissionError(f"los tests no escriben en el libro de gasto ni en el consumo reales: {ruta}")
 
 
 def departamentos_de(etiquetas) -> list[str]:
@@ -320,6 +335,7 @@ def apuntar(evento: dict, *, raiz=None) -> Optional[dict]:
         e = normalizar(evento, cargar_tarifas())
         ts = e.pop("_ts")
         ruta = _ruta_libro(Path(raiz), ts)
+        exigir_aislamiento(ruta)
         ruta.parent.mkdir(parents=True, exist_ok=True)
         if e["id"] in _ids_existentes(ruta):
             return e  # idempotente: ya estaba
@@ -332,7 +348,8 @@ def apuntar(evento: dict, *, raiz=None) -> Optional[dict]:
         return None
 
 
-def leer_libro(raiz) -> list:
+def leer_libro(raiz, bruto: bool = False) -> list:
+    """Eventos vigentes: sin los corregidos (`corrige`) ni las anulaciones. `bruto=True` devuelve todo."""
     eventos = []
     for ruta in sorted(Path(raiz).glob("*.jsonl")):
         for linea in ruta.read_text(encoding="utf-8").splitlines():
@@ -340,7 +357,11 @@ def leer_libro(raiz) -> list:
                 eventos.append(json.loads(linea))
             except json.JSONDecodeError:
                 continue
-    return eventos
+    if bruto:
+        return eventos
+    corregidos = {e["corrige"] for e in eventos if isinstance(e, dict) and e.get("corrige")}
+    return [e for e in eventos
+            if not isinstance(e, dict) or e.get("id") not in corregidos and e.get("origen") != "anulacion"]
 
 
 def _lineas_consumo(ruta_consumo) -> list:
@@ -387,6 +408,7 @@ def importar_historico(ruta_consumo, raiz) -> int:
             e = normalizar(evento, cargar_tarifas())
             ts = e.pop("_ts")
             ruta = _ruta_libro(Path(raiz), ts)
+            exigir_aislamiento(ruta)
             ruta.parent.mkdir(parents=True, exist_ok=True)
             if e["id"] in _ids_existentes(ruta):
                 continue

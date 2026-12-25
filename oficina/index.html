@@ -78,6 +78,11 @@
 <details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-nav"><button type="button" id="cal-prev" aria-label="Mes anterior">‹</button> <span id="cal-mes" aria-live="polite"></span> <button type="button" id="cal-next" aria-label="Mes siguiente">›</button></div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
 <details id="sacos" class="panel"><summary>Sacos de dinero: coste por ticket</summary><div id="sacos-cuerpo"></div></details>
 <section tabindex="-1" id="cola" class="panel" aria-labelledby="h-cola"></section>
+<div id="filtros" role="search" aria-label="Filtrar el tablero">
+ <label>Buscar <input type="search" id="buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
+ <label>Proyecto <select id="f-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
+ <label>Talla <select id="f-talla" data-todos="Todas"><option value="">Todas</option></select></label>
+</div>
 <div id="board" tabindex="-1" role="region" aria-label="Tablero"></div>
 <div id="info">
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Últimos eventos del despachador</h2><div id="log" tabindex="0" role="region" aria-label="Últimos eventos del despachador"></div></div>
@@ -130,6 +135,10 @@
 </fieldset>
 </dialog>
 <div id="aviso" hidden><span id="aviso-texto" aria-hidden="true"></span><button type="button" id="deshacer">Deshacer</button></div>
+<dialog id="detalle-ticket" closedby="any" aria-labelledby="h-detalle">
+<div class="tapa"><h2 id="h-detalle">Ticket</h2><form method="dialog"><button autofocus>Cerrar</button></form></div>
+<div id="dt-cuerpo"></div>
+</dialog>
 <script src="/datos.js"></script>
 <script src="/dom.js"></script>
 <script src="/ritmo.js"></script>
@@ -139,6 +148,8 @@
 <script src="/saco.js"></script>
 <script src="/linea.js"></script>
 <script src="/portada.js"></script>
+<script src="/tablero.js"></script>
+<script src="/detalle.js"></script>
 <script src="/pintado.js"></script>
 <script src="/acciones.js"></script>
 <script src="/arranque.js"></script>
