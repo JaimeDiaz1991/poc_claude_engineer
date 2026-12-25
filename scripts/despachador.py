@@ -384,6 +384,7 @@ class Presupuesto:
     reserva_5h: Optional[float] = None      # tope por la reserva, solo si recorta el presupuesto
     reserva_semana: Optional[float] = None
     inicio_5h: Optional[dt.datetime] = None      # ARQ-142: inicio real del bloque de 5 h (de /usage)
+    suelo_5h: Optional[dt.datetime] = None      # ARQ-236: último reinicio de sesión; recorta la ventana móvil
     inicio_semana: Optional[dt.datetime] = None  # ARQ-142: inicio real de la semana (de /usage)
     hoy_desde: Optional[dt.datetime] = None      # ARQ-143: «Reiniciar hoy»: el contador de hoy cuenta desde aquí
     sin_tope_dia: bool = False                   # ARQ-143: «Ignorar tope diario»
@@ -426,6 +427,30 @@ def ventanas_reales(cuota: Optional[dict], ahora: dt.datetime) -> dict:
     return res
 
 
+def ultimo_reinicio_sesion(cuota: Optional[dict], ahora: dt.datetime) -> dict:
+    """ARQ-236: sin bloque de 5 h vigente, lo gastado antes del último reinicio de sesión real no cuenta.
+
+    Solo vale un reinicio dado por Claude Code, ya pasado hace menos de 5 h; si no, {}.
+    """
+    if not isinstance(cuota, dict):
+        return {}
+    campos = ["ultimo_reinicio_sesion_ts"]
+    if cuota.get("origen") == "claude-code":
+        campos.append("reinicio_sesion_ts")
+    pasados = []
+    for campo in campos:
+        ts = cuota.get(campo)
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            continue
+        try:
+            fin = dt.datetime.fromtimestamp(ts)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if fin <= ahora < fin + dt.timedelta(hours=5):
+            pasados.append(fin)
+    return {"suelo_5h": max(pasados)} if pasados else {}
+
+
 def cuota_fresca(cuota: Optional[dict], ahora: dt.datetime) -> dict:
     """ARQ-165: % real de sesión y semana, solo si viene de Claude Code y se anotó hace <20 min."""
     if not isinstance(cuota, dict) or cuota.get("origen") != "claude-code":
@@ -454,6 +479,7 @@ def con_ventanas_reales(p: "Presupuesto", ahora: dt.datetime, ruta: Optional[Pat
     except (OSError, ValueError):
         limite = None
     ventanas = {**ventanas_de_limite(limite, ahora), **ventanas_reales(cuota, ahora), **cuota_fresca(cuota, ahora)}  # /usage manda
+    ventanas.update(ultimo_reinicio_sesion(cuota, ahora))  # solo cuenta sin bloque vigente (inicio_5h)
     return replace(p, **ventanas) if ventanas else p
 
 
@@ -547,7 +573,7 @@ def ventanas_desde(ahora: dt.datetime, p: "Presupuesto") -> dict:
     medianoche = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
     return {"semana": sem,
             "dia": max(medianoche, sem, p.hoy_desde or medianoche),
-            "5h": p.inicio_5h or ahora - dt.timedelta(hours=5),
+            "5h": p.inicio_5h or max(ahora - dt.timedelta(hours=5), p.suelo_5h or dt.datetime.min),
             "medianoche": medianoche}
 
 

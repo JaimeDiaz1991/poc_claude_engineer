@@ -1499,10 +1499,24 @@ def guardar_cuota(datos: dict, ruta: Optional[Path] = None, ahora: Optional[dt.d
                 cuota[f"reinicio_{clave}_ts"] = int(ts)  # ARQ-142: fecha exacta del reinicio (epoch)
     if not cuota:
         raise ValueError
+    # ARQ-236: el último reinicio de sesión sobrevive a las reescrituras sin dato de sesión
+    ultimo = cuota.get("reinicio_sesion_ts") if origen == "claude-code" else None
+    if ultimo is None:
+        ultimo = _reinicio_sesion_guardado(ruta)
+    if ultimo is not None:
+        cuota["ultimo_reinicio_sesion_ts"] = ultimo
     cuota.update(anotado=(ahora or dt.datetime.now()).isoformat(timespec="seconds"), origen=origen)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(json.dumps(cuota, ensure_ascii=False))
     return cuota
+
+
+def _reinicio_sesion_guardado(ruta: Path) -> Optional[int]:
+    """El reinicio de sesión de Claude Code que ya constaba en el fichero, o None."""
+    previo = leer_cuota(ruta) or {}
+    ts = previo.get("reinicio_sesion_ts") if previo.get("origen") == "claude-code" else None
+    ts = ts or previo.get("ultimo_reinicio_sesion_ts")
+    return ts if isinstance(ts, int) and not isinstance(ts, bool) and ts > 0 else None
 
 
 def leer_cuota(ruta: Optional[Path] = None) -> Optional[dict]:
