@@ -24,7 +24,7 @@ PERMISO = {"fusion_automatica": True}
     "scripts/config_despachador.py", "scripts/rrss.py", "redaccion/w.js", "a/instagram.js", "package.json",
     "package-lock.json", "requirements-dev.txt", "pyproject.toml", "uv.lock", "yarn.lock", "pnpm-lock.yaml",
     "poetry.lock", "Pipfile", "db/migrations/1.py", "db/x.sql", "web/storage.js", "web/almacen.js",
-    "scripts/despachador.py", "scripts/revision_opencode.py", "scripts/revisar_claude.py", "a/borrar_datos.py", "a/purga.py", "a/delete_users.py"])
+    "scripts/despachador.py", "scripts/revision_opencode.py", "scripts/revisar_claude.py", "scripts/acciones_oficina.py", "a/borrar_datos.py", "a/purga.py", "a/delete_users.py"])
 def test_ruta_reservada(ruta):
     nivel, motivos = riesgo.clasificar([(ruta, 1)], "S", "ok", "APROBADO", PERMISO)
     assert nivel == "reservado" and motivos[0].startswith("reservado (")
