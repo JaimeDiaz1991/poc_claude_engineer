@@ -70,10 +70,20 @@ def motor(logs: Path) -> str:
     return elegido.lower() or "claude"
 
 
+def motores_auto(ruta: Path = Path(__file__).resolve().parent.parent / "config" / "despachador.json") -> list:
+    try:
+        return json.loads(ruta.read_text()).get("motores_auto", ["claude", "opencode"])
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def en_pausa(logs: Path, ahora: dt.datetime) -> bool:
     if horarios.pausa_manual(logs / "pausa-manual", ahora.astimezone()):
         return True
-    if motor(logs) == "opencode":  # sin límites de Claude, como en el despachador (ARQ-181)
+    elegido = motor(logs)
+    if elegido == "opencode":  # sin límites de Claude, como en el despachador (ARQ-181)
+        return False
+    if elegido == "auto" and set(motores_auto()) - {"claude"}:  # ARQ-291: puede seguir otro motor
         return False
     try:
         limite = _fecha((logs / "pausa-hasta").read_text())

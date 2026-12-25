@@ -137,8 +137,11 @@
 <label><input type="radio" name="motor" value="claude"> Claude <span class="nota">El de siempre, en la nube; gasta su cuota.</span></label>
 <label><input type="radio" name="motor" value="codex" disabled> Codex <span class="nota" id="codex-nota">Alternativa en la nube, con su propia cuota.</span></label>
 <label><input type="radio" name="motor" value="opencode"> opencode (local) <span class="nota">En este Mac, sin gastar cuota; necesita Ollama.</span></label>
+<label><input type="radio" name="motor" value="auto"> Auto <span class="nota" id="auto-nota">En cada ticket, el primer motor disponible.</span></label>
 <button id="motor-cambiar" type="button">Cambiar motor</button>
 <p class="nota">Elige y pulsa «Cambiar motor»; se aplica desde la próxima pasada.</p>
+<button id="vetoclaude" type="button" aria-pressed="false">Vetar Claude</button>
+<p class="nota">Mientras esté puesto, el despachador no usa Claude en ninguna fase. Solo una persona lo quita.</p>
 </fieldset>
 <fieldset id="proyectos">
 <legend>Proyectos que atiende el despachador</legend>
