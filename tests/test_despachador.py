@@ -583,8 +583,8 @@ class TestPublicar(BasePublicar, unittest.TestCase):
         ej = EjecutorFalso(["OPEN"], [checks_json(check("fail"), codigo=1)], respuestas={
             ("gh", "pr", "close"): error_worktree,
             ("gh", "pr", "merge", URL_PR, "--disable-auto"): (1, "", "no auto-merge"),
-        })
-        with self.assertRaises(d.ErrorCI):  # se conserva la excepción original
+        }, merge_auto=(1, "", "HTTP 401"))
+        with self.assertRaises(RuntimeError):  # se conserva la excepción original
             self.publicar(ej)
         cierre = self.cierres()[0]
         self.assertNotIn("--delete-branch", cierre)
@@ -607,13 +607,12 @@ class TestPublicar(BasePublicar, unittest.TestCase):
         self.assertTrue(all("--auto" in m or "--disable-auto" in m for m in self.merges()))
         self.assertTrue(any(a[:3] == ("gh", "pr", "close") for a in self.orden))
 
-    def test_error_ci_cierra_el_pr_y_no_fusiona_sin_auto(self):
+    def test_error_ci_conserva_el_pr_y_no_fusiona_sin_auto(self):  # ARQ-337
         ej = EjecutorFalso(["OPEN"], [checks_json(check("fail"), codigo=1)])
         with self.assertRaises(d.ErrorCI):
             self.publicar(ej)
-        self.assertEqual(len(self.cierres()), 1)
-        self.assertNotIn("--delete-branch", self.cierres()[0])
-        self.assertEqual(len(self.borrados_remotos()), 1)
+        self.assertFalse(self.cierres())
+        self.assertFalse(self.borrados_remotos())
         self.assertTrue(any("--disable-auto" in m for m in self.merges()))
         self.assertTrue(all("--auto" in m or "--disable-auto" in m for m in self.merges()))
         # Ni tag ni release ni despliegue
@@ -636,12 +635,12 @@ class TestPublicar(BasePublicar, unittest.TestCase):
                 self.assertFalse(self.cierres())
                 self.assertFalse(d.debe_devolver(ctx.exception))
 
-    def test_ci_rojo_limpia_y_bloquea_el_ticket_con_el_enlace(self):  # ARQ-188 (E3)
+    def test_ci_rojo_conserva_el_pr_y_bloquea_el_ticket_con_el_enlace(self):  # ARQ-188 (E3)
         ej = EjecutorFalso(["OPEN"], [checks_json(check("fail"), codigo=1)])
         with self.assertRaises(d.ErrorCI) as ctx:
             self.publicar(ej)
-        self.assertEqual(len(self.cierres()), 1)
-        self.assertEqual(len(self.borrados_remotos()), 1)
+        self.assertFalse(self.cierres())
+        self.assertFalse(self.borrados_remotos())
 
         llamadas, comentarios = [], []
         with mock.patch.object(d, "jira", lambda *a, **k: llamadas.append(a)), \

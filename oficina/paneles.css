@@ -80,3 +80,5 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #detalle-ticket{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(420px,100vw);box-sizing:border-box;padding:var(--e4);border:0;border-left:1px solid var(--borde);background:var(--tarjeta);color:var(--tinta);overflow:auto;overflow-wrap:anywhere}
 #detalle-ticket::backdrop{background:var(--velo)}#detalle-ticket .tapa{display:flex;justify-content:space-between;align-items:center}#detalle-ticket dl{display:grid;grid-template-columns:auto 1fr;gap:var(--e1) var(--e3)}#detalle-ticket dd{margin:0}
 #detalle-ticket :focus-visible,#atencion button:focus-visible,#filtros :focus-visible{outline:3px solid var(--agente);outline-offset:1px}
+/* ARQ-339: aprobar y fusionar */
+#atencion .pr{margin-bottom:var(--e2)}#atencion button.fusionar{min-height:32px;padding:4px 12px;font-weight:700;max-width:100%}#atencion button.fusionar:disabled{opacity:.55;cursor:not-allowed}
