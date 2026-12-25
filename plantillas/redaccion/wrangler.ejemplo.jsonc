@@ -1,0 +1,21 @@
+// Ejemplo para el producto: cópialo como wrangler.jsonc junto a la carpeta del motor y pon ahí tu id de D1.
+// El token de servicio NO va aquí: se guarda con `wrangler secret put TOKEN_SERVICIO`.
+{
+  "name": "redaccion",
+  "main": "motor/src/index.js",
+  "compatibility_date": "2026-11-29",
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    // `aprobacion`: una persona aprueba cada pieza. Solo una persona lo cambia a `veto` (FACTORY_RULES.md).
+    "MODO": "aprobacion"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "redaccion",
+      "database_id": "<ID_DE_TU_BASE_D1>",
+      "migrations_dir": "motor/migrations"
+    }
+  ]
+}

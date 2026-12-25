@@ -24,3 +24,112 @@ python3 -m pytest -q -p no:cacheprovider tests/test_rrss.py
 ```
 
 Las pruebas usan dos marcas ficticias, verifican aislamiento de fuentes, desactivación, aprobación, presupuesto, idempotencia y preservación de borradores. No realizan llamadas de red ni publicaciones.
+
+## Worker «redaccion»: el estado de cada pieza (ARQ-326)
+
+`plantillas/redaccion/` es la base del motor de redes: un Worker de Cloudflare con una base D1 que guarda cada pieza, por qué estado va y quién la movió. Es una plantilla: la factoría no la despliega ni la carga en ningún ticket, e `init-proyecto.py` no la copia. **Todavía no publica nada**; los topes, el publicador, el juez y Telegram llegan en ARQ-328 a ARQ-334.
+
+`rrss.py` prepara el borrador de una pieza; el Worker lleva su vida posterior. No se llaman entre sí, y la clave de idempotencia de cada uno es distinta.
+
+### Estados
+
+```mermaid
+stateDiagram-v2
+    [*] --> detectada
+    detectada --> verificada
+    verificada --> redactada
+    redactada --> renderizada
+    renderizada --> revisada
+    revisada --> pendiente_aprobacion
+    pendiente_aprobacion --> aprobada
+    pendiente_aprobacion --> programada: solo en modo veto
+    aprobada --> programada
+    aprobada --> publicada
+    programada --> publicada
+    publicada --> medida
+```
+
+| Salida o vuelta | Desde |
+|---|---|
+| `descartada` | De `detectada` a `revisada` |
+| `rechazada` | De `renderizada` a `programada` |
+| `caducada`, `fallida` | Cualquiera anterior a `publicada` |
+| `retirada` | `publicada` y `medida` |
+| Volver a `redactada` | De `renderizada` a `programada` |
+
+Lo que no aparece aquí da error 409. La tabla que manda está en `src/estados.js`.
+
+- Las salidas son finales. Las salidas y las vueltas atrás exigen `motivo`.
+- Volver a `redactada` sube `version` y borra `media_r2`: hay que renderizar, revisar y aprobar otra vez.
+- Después de `renderizada` el contenido no se puede cambiar: lo que se aprueba es lo que se publica.
+- Una pieza con `caduca_en` pasado no avanza; solo puede salir por un estado lateral.
+- El modo es la variable `MODO`: `aprobacion` (por defecto, y ante cualquier valor desconocido) o `veto`. Quién puede cambiarlo está en [FACTORY_RULES.md](../FACTORY_RULES.md).
+
+### Contrato de la pieza
+
+| Campo | Qué es | Se fija en |
+|---|---|---|
+| `id` | Identificador estable: minúsculas, números, `.`, `_` y `-`, hasta 64 | Alta |
+| `tipo` | `noticia` o `evergreen`. Una noticia necesita `hecho_id` y una fuente para verificarse | Alta |
+| `pilar` | Pilar editorial del producto | Alta, `verificada`, `redactada` |
+| `hecho_id` | Referencia al hecho del producto | Alta, `verificada` |
+| `fuentes` | Hasta 20 URL HTTPS | Alta, `verificada`, `redactada` |
+| `caduca_en` | Fecha ISO 8601 con zona; se guarda en UTC | Alta, `verificada`, `redactada` |
+| `caption` | Texto de la publicación | `redactada` |
+| `media_r2` | Clave del vídeo o la imagen en R2 | `renderizada` |
+| `post_id` | Identificador que devuelve el canal | `publicada` |
+| `coste` | USD, suma de los pasos con coste conocido; `null` si no se sabe ninguno | Alta y cualquier transición |
+| `estado`, `version` | Los lleva el motor | |
+
+Cada alta y cada transición escriben una fila en `eventos`, en la misma transacción: `pieza_id`, `estado_anterior`, `estado_nuevo`, `actor`, `motivo`, `hash_contenido`, `coste` del paso y `ts`. La base impide modificar o borrar eventos.
+
+### API
+
+Todas las rutas, también `/salud`, exigen `Authorization: Bearer <TOKEN_SERVICIO>`. El token es un secreto de al menos 32 caracteres; si falta, el Worker lo rechaza todo.
+
+| Ruta | Qué hace |
+|---|---|
+| `POST /piezas` | Alta en `detectada`: `id`, `tipo`, `pilar`, `actor` y, opcionales, `hecho_id`, `fuentes`, `caduca_en`, `coste`. Repetir un `id` da 409 `ya_existe` |
+| `POST /piezas/:id/transiciones` | `estado`, `version` (la que has visto) y `actor`; opcionales `motivo`, `coste` y `cambios` con los campos de la tabla anterior. Para `publicada`, además `canal` y `post_id` |
+| `GET /piezas?estado=…` | Piezas de un estado por orden de `id`; `limite` (1 a 100, por defecto 50) y `despues_de` para la página siguiente |
+| `GET /piezas/:id` | La pieza y sus eventos |
+| `GET /salud` | Comprueba la base y devuelve el modo y cuántas piezas hay por estado |
+
+Los errores son `{"error": "<código>", "mensaje": "…"}`. `actor` lo declara quien llama: el token identifica al servicio, no a la persona, así que hoy el Worker no puede probar que una aprobación sea humana. No des el token a nada que no deba poder aprobar.
+
+### Publicar sin duplicar
+
+La clave es `pieza_id+canal+version`. El publicador, que vivirá dentro del Worker, sigue siempre este orden:
+
+1. Llama a `reservarPublicacion()`, que guarda la clave. Solo con `nueva: true` puede llamar al canal.
+2. Publica.
+3. Pasa la pieza a `publicada` con `canal` y `post_id`. Sin reserva previa da 409 `sin_reserva`.
+
+Si el resultado es incierto (un timeout), la reserva se queda en `reservada` y la pieza no se puede editar, rechazar ni caducar: hay que mirar en el canal si salió y confirmarla o pasarla a `fallida`. Cada pieza va por un solo canal; para otro canal se da de alta otra pieza.
+
+### Instalarlo en un producto
+
+El producto fija una versión publicada de la factoría y trae la carpeta con git. El motor queda en `redaccion/motor/`, que no se edita a mano; la configuración del producto, en `redaccion/wrangler.jsonc`.
+
+```sh
+VERSION_MOTOR=vX.Y.Z   # una release de la factoría que incluya plantillas/redaccion
+tmp="$(mktemp -d)"
+git clone --quiet --depth 1 --branch "$VERSION_MOTOR" https://github.com/JaimeDiaz1991/poc_claude_engineer "$tmp"
+rm -rf redaccion/motor && mkdir -p redaccion/motor
+git -C "$tmp" archive HEAD:plantillas/redaccion | tar -x -C redaccion/motor
+echo "$VERSION_MOTOR $(git -C "$tmp" rev-parse HEAD)" > redaccion/motor/VERSION_MOTOR
+```
+
+- **Primera vez**: copia `redaccion/motor/wrangler.ejemplo.jsonc` como `redaccion/wrangler.jsonc` y pon tu `database_id`.
+- **Actualizar**: repite las órdenes con otra versión y revisa el diff en un PR. Las migraciones nuevas se añaden; las aplicadas no se editan.
+- **Comprobar que nadie lo ha tocado**: repite las órdenes con la versión que dice `VERSION_MOTOR`; `git status --short redaccion/motor` no debe mostrar nada.
+- **Desplegar** es decisión del producto y de una persona: crear la base D1, `wrangler d1 migrations apply redaccion --remote`, `wrangler secret put TOKEN_SERVICIO` y `wrangler deploy`, desde `redaccion/`.
+
+### Verificación del Worker
+
+```sh
+python3 -m pytest -q tests/test_redaccion.py      # lo que ejecuta el CI
+cd plantillas/redaccion && npm test               # solo los tests de JS
+```
+
+No hay dependencias que instalar: los tests aplican las migraciones a una base SQLite en memoria (Node 22.13 o posterior) y no usan la red.
