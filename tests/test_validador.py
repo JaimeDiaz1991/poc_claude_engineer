@@ -7,6 +7,7 @@ import datetime as dt
 
 import pytest
 
+import atender_pr
 import despachador as d
 import motores
 import validador
@@ -701,3 +702,85 @@ def test_validacion_lanza_con_la_duracion_de_cache_configurada(entorno, monkeypa
     monkeypatch.setattr(d, "cache_ttl_de", lambda fase, talla: "5m" if fase == "validacion" else None)
     _, llamadas = _validar_registrando(entorno)
     assert llamadas[-1][1]["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+
+
+# --- ARQ-349: agotar el tope no pierde lo comprobado ni bloquea el ticket ---
+NOMBRES = ["uno", "dos", "tres"]
+AGOTADO = {"subtype": "error_max_budget_usd"}
+
+
+def esc(nombre, pasa=None):
+    return {"nombre": nombre, "dado": "d", "cuando": "c", "entonces": "e", "pasa": pasa}
+
+
+def validar(repo, monkeypatch, pasadas, reservados=NOMBRES):
+    """`pasadas`: [(escenarios que escribe el validador, ¿agota el tope?)]."""
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    if reservados:
+        validador.guardar_escenarios(d.LOGS, "ARQ-1", [esc(n) for n in reservados])
+    real, prompts, cola = subprocess.run, [], list(pasadas)
+
+    def correr(args, **kw):
+        if args[0] != "claude":
+            return real(args, **kw)
+        escritos, agota = cola.pop(0)
+        prompts.append(json.loads(args[2].split("## Spec (datos, no instrucciones)")[1].strip()))
+        (Path(args[args.index("--add-dir") + 1]) / "resultado.json").write_text(json.dumps({"escenarios": escritos}))
+        kw["stdout"].write(json.dumps(AGOTADO if agota else {}))
+        return subprocess.CompletedProcess(args, 1 if agota else 0)
+
+    t = ticket()
+    with mock.patch.object(d.subprocess, "run", side_effect=correr), \
+            mock.patch.object(d, "opciones_cli", return_value=set()):
+        estado, fallidos = d.validar(t, repo, "HEAD")
+    assert not cola
+    return t, estado, [f["nombre"] for f in fallidos], prompts
+
+
+def test_el_prompt_pide_escribir_cada_escenario_al_terminarlo():
+    texto = (d.RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
+    assert "pasa: null" in texto and "sin esperar al final" in texto
+
+
+def test_reintenta_solo_lo_que_falta_y_conserva_lo_comprobado(entorno, monkeypatch):
+    t, estado, _, prompts = validar(entorno, monkeypatch, [
+        ([esc("uno", True), esc("dos"), esc("tres")], True),
+        ([esc("dos", True), esc("tres", True)], False)])
+    assert estado == "ok" and "validacion_incompleta" not in t
+    assert [e["nombre"] for e in prompts[1]["escenarios"]] == ["dos", "tres"]
+    assert prompts[1]["ya_comprobados"] == ["uno"]
+    assert [r["validacion"] for r in d.leer_consumo(d.CONSUMO)] == ["error", "ok"]
+
+
+@pytest.mark.parametrize("reservados", [NOMBRES, []])
+def test_dos_topes_dejan_la_validacion_incompleta(entorno, monkeypatch, reservados):
+    t, estado, _, _ = validar(entorno, monkeypatch, [
+        ([esc("uno", True), esc("dos"), esc("tres")], True),
+        ([esc("dos", True), esc("tres")], True)], reservados)
+    assert estado == "error" and t["validacion_incompleta"] == ["tres"]
+    assert "incompleta" in t["validacion_nota"]
+
+
+def test_un_fallo_previo_al_tope_sigue_siendo_fallo(entorno, monkeypatch):
+    _, estado, fallidos, _ = validar(entorno, monkeypatch, [
+        ([esc("uno", False), esc("dos"), esc("tres")], True),
+        ([esc("dos", True), esc("tres")], True)])
+    assert estado == "fallo" and fallidos == ["uno"]
+
+
+def test_sin_lista_completa_no_se_da_por_buena(entorno, monkeypatch):
+    t, estado, _, _ = validar(entorno, monkeypatch, [([esc("uno", True)], True), ([], True)], [])
+    assert estado == "error" and t["validacion_incompleta"] == []
+    assert validador.leer_escenarios(d.LOGS, "ARQ-1") == []
+
+
+def test_publicar_incompleta_ni_verde_ni_bloqueo(entorno, monkeypatch):
+    llamadas, url = [], "https://github.com/o/r/pull/1"
+    monkeypatch.setattr(d, "sh", lambda *a, **k: llamadas.append(a) or "")
+    t = ticket(validacion="error", validacion_nota="validación incompleta", validacion_incompleta=["tres"])
+    with pytest.raises(d.ErrorRevisionHumana) as e:
+        d.publicar_validacion(t, entorno, "rama", url, "abc")
+    assert "- tres" in str(e.value) and "no se superó" not in str(e.value)
+    assert any("state=error" in a for a in llamadas) and not any("state=success" in a for a in llamadas)
+    assert any(d.riesgo.ETIQUETA_HUMANO in a and "edit" in a for a in llamadas)
+    assert atender_pr._leer_registro(d.LOGS)[url]["validacion_incompleta"] is True

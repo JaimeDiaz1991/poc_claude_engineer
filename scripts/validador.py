@@ -93,6 +93,17 @@ def interpretar(texto: str, esperados=()) -> tuple[str, list[dict], list[dict]]:
     return ("fallo" if fallidos else "ok"), fallidos, _acotar_escenarios(lista)
 
 
+def leer_parcial(texto: str) -> Optional[tuple[list[dict], list[dict]]]:
+    """ARQ-349: (comprobados, pendientes) de un fichero quizá a medias; None si no es el JSON de escenarios."""
+    try:
+        lista = [e for e in json.loads(texto)["escenarios"] if isinstance(e, dict) and e.get("nombre")]
+    except (ValueError, KeyError, TypeError):
+        return None
+    lista = [{**e, "nombre": str(e["nombre"])[:MAX_CAMPO]} for e in lista]
+    return ([e for e in lista if isinstance(e.get("pasa"), bool)],
+            [e for e in lista if not isinstance(e.get("pasa"), bool)])
+
+
 def texto_fallidos(fallidos: list[dict]) -> str:
     """Lo único que llega al programador: los escenarios que no pasan."""
     return "\n\n".join(
