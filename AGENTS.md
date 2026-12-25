@@ -37,8 +37,8 @@ ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por h
 sin enlaces «is blocked by» a tickets sin terminar y que no sea una épica aunque tenga etiqueta de talla, de cualquiera
 de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
 reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
-verifica tests → sube `VERSION` (Bug: parche; resto: menor) → PR que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
-`.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
+verifica tests → PR (sin tocar `VERSION` si el repo tiene `publicar.yml`) que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
+PR de versión (Bug: parche; resto: menor; ARQ-322) → `.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
 versión publicada en Jira como fixVersion → «Finalizada». En los repos sin `publicar.yml`, el despachador etiqueta, crea la release y ejecuta `scripts/publicar.sh`.
 Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
 Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.

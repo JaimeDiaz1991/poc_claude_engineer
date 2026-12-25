@@ -133,7 +133,7 @@ def test_con_publicar_yml_no_crea_release(proyectos):
     flujo = proyectos / ".github" / "workflows"
     flujo.mkdir(parents=True)
     (flujo / "publicar.yml").write_text("")
-    m = Mundo([pr()], {"s1": "1.2.0"})
+    m = Mundo([pr()], {"s1": "1.2.0", "s1^": "1.1.0"})
     m.conciliar()
     assert m.releases == [] and m.acciones[0][0] == "cerrar"
 

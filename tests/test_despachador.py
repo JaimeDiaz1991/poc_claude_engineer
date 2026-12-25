@@ -703,6 +703,12 @@ class TestPublicarConActions(BasePublicar, unittest.TestCase):
         flujos = self.ruta / ".github" / "workflows"
         flujos.mkdir(parents=True)
         (flujos / "publicar.yml").write_text("name: Publicar\n")
+        # ARQ-322: la versión se asigna tras la fusión (con git real en test_version_tras_fusion.py)
+        for nombre, conducta in (("merge_sin_version", lambda ruta, sha: True),
+                                 ("asignar_version", lambda t, ruta, sha: ("1.2.0", sha))):
+            parche = mock.patch.object(d, nombre, side_effect=conducta)
+            parche.start()
+            self.addCleanup(parche.stop)
 
     def ejecutor(self, conclusion="success", release=(0, "{}", ""), sha=SHA_MERGE):
         return EjecutorFalso(["OPEN", "MERGED"], [checks_json(check("pass"))], respuestas={

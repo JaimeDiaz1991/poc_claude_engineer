@@ -98,7 +98,7 @@ La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta. TambiÃ
 
 ```mermaid
 flowchart TD
-    A[Commits en la rama ARQ-N] --> B[Sube VERSION<br/>Bug: parche, resto: menor]
+    A[Commits en la rama ARQ-N] --> B[Sube VERSION (con publicar.yml, tras fusionar)<br/>Bug: parche, resto: menor]
     B --> C[Push + PR]
     C --> R{Riesgo y autonomÃ­a}
     R -->|puede fusionarse solo| D{Check tests<br/>ruleset de main}
