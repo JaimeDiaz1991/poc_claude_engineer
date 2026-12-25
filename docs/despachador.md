@@ -244,12 +244,23 @@ Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira
 
 ## Vigía de atascos (ARQ-130 y ARQ-131)
 
-`scripts/vigia.py` es un módulo puro (sin red ni IA) sobre el grafo de bloqueos. Todavía **no está cableado** al despachador: nada lo ejecuta en producción.
+`scripts/vigia.py` es un módulo puro (sin red ni IA) sobre el grafo de bloqueos. El despachador lo ejecuta al inicio de cada pasada (ARQ-132, ver `adr/ADR-132-vigia-en-despachador.md`).
 
 - `analizar`: auto-enlaces, ciclos, enlaces rotos y bloqueos por tickets finalizados.
 - `detectar_cabezas`: tickets sin dependencias pendientes que el despachador nunca cogerá (proyecto sin despacho, épica, `bloqueado`, `manual`, `aplazado`, `talla-xl`, talla propuesta o sin talla), con cuántos tickets retiene cada uno.
 - `motivo_atasco`: `vacio`, `dependencias`, `esperan_talla`, `solo_manuales`, `varios` o `None` si hay algo cogible.
 - `diagnosticar`: reúne todo lo anterior.
+
+En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos y actuando solo en los despachados:
+
+- Retira los auto-enlaces y los bloqueos por tickets finalizados (una línea de log por enlace). No toca nada más.
+- Pone la etiqueta `atasco` a los tickets de un ciclo y la quita a los que ya no lo están, también si se puso a mano. Un ticket con `atasco` no se busca ni se reclama.
+- Comenta una sola vez cada cabeza de cuello de botella que retiene tickets (marca `[vigia-atasco]`).
+- Escribe una línea `Vigía: …` en el log si hay ciclos, cabezas o arreglos.
+- Si no hay nada cogible durante más de 2 pasadas seguidas, avisa en el Mac (`notificar`), una vez por episodio (no cuenta si solo quedan tickets `manual` o `aplazado`). El estado queda en `logs/vigia.json`.
+- Sin candidatos, el log solo dice `No hay tickets pendientes.` si no queda ningún ticket abierto; si no, `Nada que despachar: N abiertos (…)`.
+
+`scripts/despachador.py --atascos` muestra el diagnóstico sin escribir nada. `--simular` tampoco escribe.
 
 ## Estado por ticket (ARQ-156)
 

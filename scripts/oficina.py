@@ -192,6 +192,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
             res.update(modo="durmiendo", motivo=f"{pausa.group(1) or 'límite de uso'} hasta {pausa.group(2)}")
         elif msg.startswith("No hay tickets pendientes"):
             res.update(modo="ocioso", motivo="No hay tickets pendientes")
+        elif msg.startswith("Nada que despachar"):
+            res.update(modo="ocioso", motivo=msg)
         elif msg.startswith("Ya hay un despachador"):
             res.update(modo="ocupado", motivo="Otra instancia está trabajando")
         elif msg.startswith("BLOQUEADO "):

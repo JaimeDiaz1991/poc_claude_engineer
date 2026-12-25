@@ -213,3 +213,21 @@ class TestAtascoAutoenlace(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_grafo_y_plan_desde_issues():
+    def enlace(ident, clave, categoria="new", tipo="Blocks"):
+        return {"id": ident, "type": {"name": tipo}, "inwardIssue": {
+            "key": clave, "fields": {"status": {"name": "X", "statusCategory": {"key": categoria}}}}}
+
+    issues = [{"key": "ARQ-1", "fields": {"status": {"name": "Tareas por hacer"}, "issuelinks": [
+        enlace("1", "ARQ-1"), enlace("2", "OTRO-2", "done"), enlace("3", "OTRO-3"),
+        enlace("4", "ARQ-7", tipo="Relates")]}}]
+    grafo, ids = vigia.grafo_desde_issues(issues)
+    assert grafo["ARQ-1"]["bloqueado_por"] == ["ARQ-1", "OTRO-2", "OTRO-3"]
+    assert grafo["OTRO-2"]["estado"] == "done"
+    assert "ARQ-7" not in grafo
+    plan = vigia.plan_acciones(grafo, ids, {"ARQ"})
+    assert plan["borrar"] == [("ARQ-1", "ARQ-1", "1"), ("ARQ-1", "OTRO-2", "2")]
+    assert plan["cabezas"] == []  # OTRO-3 es de un proyecto sin despacho: no se comenta
+    assert plan["atasco"]["codigo"] == "dependencias"
