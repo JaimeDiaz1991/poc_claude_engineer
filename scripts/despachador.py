@@ -1192,6 +1192,18 @@ def flags_de_ajuste(ajuste: dict, agentes: Optional[dict]) -> list[str]:
     return flags
 
 
+def ajuste_fase(fase: str) -> dict:
+    """ARQ-316: modelo y esfuerzo de Claude configurados para la fase (vacío = como siempre)."""
+    return cargar_config().fases.get(fase, {})
+
+
+def claude_de_fase(fase: str) -> tuple[str, Optional[str], list[str]]:
+    """(modelo, esfuerzo aplicado, flags extra) de una fase que no depende de la talla."""
+    ajuste = ajuste_fase(fase)
+    flags = flags_de_ajuste({"roles": {"principal": ajuste}}, None)
+    return ajuste.get("modelo") or MODELO_AGENTE, ajuste.get("esfuerzo") if flags else None, flags
+
+
 def agentes_ajustados(ruta: Path, ajuste: dict) -> dict:
     """JSON para --agents desde las definiciones confiables de la factoría, no del producto."""
     agentes = {}
@@ -4166,7 +4178,10 @@ def _ejecutar_claude_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[str
     prompt, tope, log_agente, resultado = (contexto["prompt"], contexto["tope"],
                                            contexto["log_agente"], contexto["resultado"])
     ajuste = ajuste_de(t, talla)
-    principal = ajuste.get("roles", {}).get("principal", {})
+    # ARQ-316: el valor de la fase (refinado, corrección) pisa al de la talla solo donde lo tiene
+    principal = {**ajuste.get("roles", {}).get("principal", {}), **ajuste_fase(contexto.get("fase", "completa"))}
+    if principal:
+        ajuste = {**ajuste, "roles": {**ajuste.get("roles", {}), "principal": principal}}
     modelo = principal.get("modelo") or t.get("modelo", MODELO_AGENTE)
     extra = flags_de_ajuste(ajuste, t.get("agentes_ajustados"))
     dirs_extra = ["--add-dir", t["carpeta_ejecucion"]] if t.get("carpeta_ejecucion") else []
@@ -4356,6 +4371,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope_real)
         roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
         return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
+                "esfuerzo": registro.get("esfuerzo"),
                 "fase": fase, "vuelta": vuelta, "intento": 1, "tokens": tokens_gasto,
                 "coste_nativo_micro": coste_gasto, "unidad": unidad_gasto,
                 "fuente": fuente_gasto, "minutos": registro["minutos"], "resultado": res_gasto,
@@ -5336,7 +5352,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                        unidad=unidad, fuente=fuente, resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
-    temporales, salida_json, medida = [], {}, {}
+    temporales, salida_json, medida, de_claude = [], {}, {}, {}
     estado, fallidos, motivo = "error", [], ""
     try:
         if not con_opencode:
@@ -5373,13 +5389,15 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         else:
             # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
             aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
+            modelo, esfuerzo, extra = claude_de_fase("validacion")
+            de_claude = {"modelo": modelo, "esfuerzo": esfuerzo}
             log(f"Validando {t['clave']} [tope {tope:.2f} $eq] (log: {log_agente})")
             with open(log_agente, "w") as salida:
                 r = subprocess.run(
                     ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-                     "--model", MODELO_AGENTE, "--max-budget-usd", f"{tope:.2f}", "--add-dir", str(temporales[1]),
+                     "--model", modelo, "--max-budget-usd", f"{tope:.2f}", "--add-dir", str(temporales[1]),
                      "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, f"Read(/{ruta}/**)", f"Read(/{LOGS}/**)",
-                     "--output-format", "json", "--strict-mcp-config", *aislar],
+                     "--output-format", "json", "--strict-mcp-config", *aislar, *extra],
                     cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
                     env=entorno_claude(os.environ, "validacion", getattr(t.get("talla"), "nombre", None)))
             salida_json = leer_salida_claude(log_agente)
@@ -5408,11 +5426,11 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     if con_codex and "version_cli" in salida_json:
         registro["version_cli"] = salida_json["version_cli"]
     de_codex = {k: medida[k] for k in ("modelo", "factor_tope") if medida.get(k)}
-    anotar_consumo(CONSUMO, {**registro, **de_codex, "validacion": estado, "limite": limite,
+    anotar_consumo(CONSUMO, {**registro, **de_codex, **de_claude, "validacion": estado, "limite": limite,
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
-        "modelo": medida.get("modelo"),
+        "modelo": de_claude.get("modelo") or medida.get("modelo"), "esfuerzo": de_claude.get("esfuerzo"),
         "tokens": gasto.tokens_de_claude(salida_json) if motor == "claude" else medida.get("tokens"),
         "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
         "unidad": unidad,
@@ -6480,28 +6498,31 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
         return
     try:
         clave = t["clave"]
+        de_claude = {}
         try:
             diff = sh("git", "diff", "origin/main", cwd=ruta) if ruta is not None else ""
             log_texto = str(leer_salida_claude(log_agente).get("result") or "")
+            modelo, esfuerzo, extra = claude_de_fase("retrospectiva")
+            de_claude = {"modelo": modelo, "esfuerzo": esfuerzo}
             with tempfile.TemporaryDirectory() as vacio:  # sin herramientas ni contexto del repo
                 r = subprocess.run(
-                    ["claude", "-p", retrospectiva.prompt(t, motivo, log_texto, diff), "--model", MODELO_AGENTE,
+                    ["claude", "-p", retrospectiva.prompt(t, motivo, log_texto, diff), "--model", modelo,
                      "--max-budget-usd", f"{tope_calibrado('retrospectiva', retrospectiva.TOPE):.2f}", "--permission-prompts", "none",
                      "--disallowedTools", *retrospectiva.SIN_HERRAMIENTAS, "--output-format", "json",
-                     "--strict-mcp-config"],
+                     "--strict-mcp-config", *extra],
                     cwd=vacio, capture_output=True, text=True, timeout=600,
                     env=entorno_claude(os.environ, "retrospectiva", getattr(t.get("talla"), "nombre", None)))
             salida = json.loads(r.stdout)
             anotar_consumo(CONSUMO, {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": clave,
-                                     "fase": "retrospectiva", "talla": (t.get("talla") or TALLAS["talla-s"]).nombre,
+                                     "fase": "retrospectiva", "talla": (t.get("talla") or TALLAS["talla-s"]).nombre, **de_claude,
                                      "coste": round(float(salida.get("total_cost_usd") or 0), 4), "limite": False})
             _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
-                           talla=(t.get("talla") or TALLAS["talla-s"]).nombre,
+                           talla=(t.get("talla") or TALLAS["talla-s"]).nombre, **de_claude,
                            coste_nativo_micro=gasto.a_micro(salida.get("total_cost_usd")), unidad="eq_usd",
                            fuente="total_cost_usd", resultado="ok", tokens=gasto.tokens_de_claude(salida))
             analisis = retrospectiva.interpretar(str(salida.get("result") or ""))
         except Exception as e:
-            _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva",
+            _apuntar_gasto(t, origen="retrospectiva", motor_pagador="claude", fase="retrospectiva", **de_claude,
                            coste_nativo_micro=None, unidad="eq_usd", fuente="total_cost_usd",
                            resultado="error", causa=str(e)[:200])
             log(f"La retrospectiva de {clave} no se pudo generar: {e}")

@@ -97,7 +97,8 @@ def revision_ab(salida: dict, resultado: Path, brazo: str) -> tuple:
     return aprobado, vueltas
 
 
-def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.monotonic) -> Callable[..., dict]:
+def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.monotonic,
+                  fase: Optional[str] = None) -> Callable[..., dict]:
     """Ejecutor real en una rama y un worktree desechables por ejecución."""
     def run(d: dict, brazo: Optional[str] = None) -> dict:
         tope = TOPE_TALLA[d["talla"]]
@@ -108,6 +109,7 @@ def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.mo
         ruta = base / d["id"]
         t0 = reloj()
         coste, fuente, ok, uso = tope, "tope_supuesto", False, None
+        modelo, esfuerzo = motor.MODELO_AGENTE, None
         vueltas = None if brazo else 0
         resultado = base / "resultado.json"
         try:
@@ -120,8 +122,11 @@ def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.mo
                 if agentes.keys() != ROLES_AB[brazo]:
                     raise RuntimeError(f"No se cargaron todos los roles del brazo {brazo}")
                 opciones = ["--add-dir", str(base), "--agents", json.dumps(agentes)]
+            if fase:  # ARQ-316: probar con los tickets dorados el modelo y esfuerzo de una fase
+                modelo, esfuerzo, extra = motor.claude_de_fase(fase)
+                opciones += extra
             r = correr(["claude", "-p", prompt, "--output-format", "json", "--max-budget-usd", str(tope),
-                        "--model", motor.MODELO_AGENTE, "--permission-mode", motor.modo_permisos(os.environ),
+                        "--model", modelo, "--permission-mode", motor.modo_permisos(os.environ),
                         "--permission-prompts", "none", "--strict-mcp-config",
                         *opciones, "--disallowedTools", *motor.HERRAMIENTAS_PROHIBIDAS],
                        cwd=ruta, capture_output=True, text=True, timeout=1800, env=entorno)
@@ -154,7 +159,7 @@ def ejecutor_real(raiz: Path = AQUI.parent, correr=subprocess.run, reloj=time.mo
             try:
                 gasto.apuntar({
                     "id_clave": str(uuid.uuid4()), "origen": "evaluacion", "ticket": "sin-ticket",
-                    "motor_pagador": "claude", "modelo": motor.MODELO_AGENTE, "fase": d["id"],
+                    "motor_pagador": "claude", "modelo": modelo, "esfuerzo": esfuerzo, "fase": d["id"],
                     "talla": d["talla"], "coste_nativo_micro": gasto.a_micro(coste),
                     "unidad": "eq_usd", "fuente": fuente, "tokens": gasto.tokens_de_model_usage(uso),
                     "minutos": round((reloj() - t0) / 60, 2), "resultado": "ok" if ok else "fallo",
@@ -247,6 +252,8 @@ def main(argv: Optional[list] = None) -> int:
     e.add_argument("--max-coste", type=float, default=MAX_COSTE_DEFECTO)
     e.add_argument("--salida", required=True)
     e.add_argument("--etiqueta", default="")
+    e.add_argument("--fase", choices=motor.config_despachador.FASES_CLAUDE,
+                   help="Con --real: usa el modelo y esfuerzo de esa fase de config/despachador.json")
     e.add_argument("--ab", action="store_true")
     e.add_argument("--brazos", nargs=2, choices=tuple(ESQUEMAS_AB), default=("A", "B"))
     e.add_argument("--dorados", nargs="+", help="IDs mostrados por listar")
@@ -263,6 +270,8 @@ def main(argv: Optional[list] = None) -> int:
         print(f"coste máximo declarado: {coste_maximo(dorados)} $eq")
         return 0
     if a.cmd == "ejecutar":
+        if a.fase and not a.real:
+            e.error("--fase solo tiene efecto con --real")
         if a.ab:
             por_id = {d["id"]: d for d in dorados}
             ids = a.dorados or list(por_id)
@@ -277,7 +286,7 @@ def main(argv: Optional[list] = None) -> int:
                 e.error("El registro JSONL y el informe requieren rutas distintas")
             if a.real and round(coste_maximo(dorados) * len(a.brazos) * a.repeticiones, 4) > a.max_coste:
                 e.error("La suma de los topes por ejecución supera --max-coste")
-            ejecutor = ejecutor_real() if a.real else simulado_ab
+            ejecutor = ejecutor_real(fase=a.fase) if a.real else simulado_ab
             regs = []
             try:
                 with Path(a.salida).open("w", encoding="utf-8") as salida:
@@ -293,7 +302,7 @@ def main(argv: Optional[list] = None) -> int:
             else:
                 print(markdown, end="")
             return 0
-        regs = ejecutar(dorados, ejecutor_real() if a.real else simulado, a.max_coste, a.etiqueta)
+        regs = ejecutar(dorados, ejecutor_real(fase=a.fase) if a.real else simulado, a.max_coste, a.etiqueta)
         Path(a.salida).write_text("".join(json.dumps(r) + "\n" for r in regs), encoding="utf-8")
         return 0
     print(informe(metricas_factoria.leer_registros(Path(a.antes)), metricas_factoria.leer_registros(Path(a.despues))))
