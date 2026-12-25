@@ -101,7 +101,8 @@ class TestApuntar(Base):
         self.assertTrue(despues.startswith(antes))
         self.assertNotEqual(e1["id"], e2["id"])
         self.assertEqual(e2["corrige"], e1["id"])
-        self.assertEqual(len(gasto.leer_libro(self.raiz)), 2)
+        self.assertEqual(len(gasto.leer_libro(self.raiz, bruto=True)), 2)
+        self.assertEqual([e["id"] for e in gasto.leer_libro(self.raiz)], [e2["id"]])
 
     def test_fallo_de_escritura_no_lanza(self):
         fichero = Path(self.tmp.name) / "ocupado"
