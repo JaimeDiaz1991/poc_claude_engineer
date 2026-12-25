@@ -20,6 +20,7 @@ from typing import Callable, Optional
 FIRMA = "por el despachador de agentes."  # la llevan los dos cuerpos de PR del despachador
 ESTADO = "atender-pr.json"
 MAX_INTENTOS = 2
+PASADAS_ROJO_EN_MAIN = 3  # margen para que main se arregle antes de avisar
 CAMPOS = ("number,url,title,body,headRefName,baseRefName,isCrossRepository,mergeable,"
           "reviewDecision,autoMergeRequest,headRefOid")
 
@@ -205,6 +206,17 @@ def _avisar_agotado(d, estado: dict, pr: dict, causa: str) -> None:
         d.log(f"{pr['clave']}: no pude avisar en Jira: {e}")
 
 
+def _esperar_main(d, estado: dict, pr: dict, rojos: list[dict]) -> None:
+    """Rojo también en main: no lo arregla el diff. Si sigue así varias pasadas, final con aviso."""
+    if not rojos:
+        estado.get(pr["url"], {}).pop("en_main", None)
+        return
+    datos = estado.setdefault(pr["url"], {})
+    datos["en_main"] = datos.get("en_main", 0) + 1
+    if datos["en_main"] >= PASADAS_ROJO_EN_MAIN:
+        _avisar_agotado(d, estado, pr, _causa(pr, [], rojos, False) + "; también falla en main: hay que arreglar main")
+
+
 def _causa(pr: dict, chocan: list[str], rojos: list[dict], cambios: bool) -> str:
     partes = ["conflictos con main en " + ", ".join(chocan)] if chocan else []
     partes += [f"check {c['name']} en rojo ({c.get('link') or pr['url']})" for c in rojos]
@@ -289,7 +301,9 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
             sin_veredicto = cambios or not _review(d, proyecto, pr)
             return sin_veredicto and _relanzar_revision(d, proyecto, pr, revision, estado)
         if not (arreglados or rojos or review):
+            _esperar_main(d, estado, pr, [c for c in pr["fallidos"] if main.get(c["name"]) == "failure"])
             return False
+    estado.get(pr["url"], {}).pop("en_main", None)
     propia = ruta is None
     if propia:
         ruta = _abrir_worktree(d, proyecto, clave, pr["headRefName"])

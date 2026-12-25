@@ -415,3 +415,27 @@ def test_continuar_solo_reinicia_los_intentos_agotados(m, monkeypatch, agotado, 
     monkeypatch.setattr(atender_pr, "_atender", lambda *a: False)
     atender_pr.continuar(d, None, pr, {}, m.repo)
     assert atender_pr.intentos_de(d, "u") == quedan
+
+
+def test_rojo_tambien_en_main_avisa_una_vez_tras_varias_pasadas(m):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.checks[pr["url"]], m.en_main = "fail", "failure"
+    m.atender()
+    m.atender()
+    assert not m.comentarios
+    m.atender()
+    m.atender()
+    assert len(m.comentarios) == 1 and "también falla en main" in m.comentarios[0][1]
+    assert not m.correcciones
+
+
+def test_reintento_de_validacion_muere_con_los_intentos_del_pr_agotados(m, monkeypatch):
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    url = "https://github.com/o/r/pull/1"
+    datos = {"url_pr": url, "rama": "ARQ-1-x", "pendiente": True, "reintentos": 0}
+    assert d.reintento_vivo(datos)
+    atender_pr._guardar_estado(d, {url: {"intentos": 2}})
+    assert not d.reintento_vivo(datos)
+    d.validador.guardar_reintento(d.LOGS, "ARQ-1", datos)
+    assert d.liberar_fallos_validacion(leer_issue=lambda _k: pytest.fail("no debe consultar Jira")) == []
+    assert not m.jira

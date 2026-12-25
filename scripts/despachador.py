@@ -5679,7 +5679,7 @@ def liberar_fallos_validacion(*, leer_issue: Optional[Callable] = None,
     for clave in validador.claves_con_reintento(LOGS):
         try:
             datos = validador.leer_reintento(LOGS, clave)
-            if not datos or not datos.get("pendiente") or clave.split("-")[0] not in PROYECTOS:
+            if not datos or not datos.get("pendiente") or not reintento_vivo(datos) or clave.split("-")[0] not in PROYECTOS:
                 continue
             campos = leer_issue(clave)
             etiquetas = set(campos.get("labels") or [])
@@ -5699,7 +5699,8 @@ def liberar_fallos_validacion(*, leer_issue: Optional[Callable] = None,
 
 def reintento_vivo(datos: Optional[dict]) -> bool:
     return bool(datos and (datos.get("turno") or datos.get("pendiente"))
-                and datos.get("reintentos", 0) < MAX_REINTENTOS_VALIDACION)
+                and datos.get("reintentos", 0) + atender_pr.intentos_de(sys.modules[__name__], datos.get("url_pr", ""))
+                < MAX_REINTENTOS_VALIDACION)  # ARQ-337: cuenta compartida
 
 
 def reintento_de(clave: str) -> Optional[dict]:
