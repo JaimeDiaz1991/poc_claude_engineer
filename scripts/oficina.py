@@ -1028,8 +1028,12 @@ MAX_ENTREGAS = 20_000
 _cerrojo_entregas = threading.Lock()
 
 
+class EntregasSinDatos(Exception):
+    """Jira no responde y no hay caché: devolver ceros sería mentir."""
+
+
 def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None) -> tuple[list[dict], bool]:
-    """ARQ-324: (tickets en caché, desactualizado). La primera vez carga los finalizados; después solo
+    """ARQ-324: (tickets en caché, desactualizado); EntregasSinDatos si falla Jira y no hay caché. La primera vez carga los finalizados; después solo
     pide lo cambiado desde la última consulta buena, en cualquier estado (así salen los reabiertos)."""
     ruta = ruta or motor_cola.LOGS / "entregas-cache.json"
     ahora = time.time() if ahora is None else ahora
@@ -1050,8 +1054,10 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
         try:
             datos = _buscar_jira(jql + " ORDER BY updated DESC", _entorno_jira(), MAX_ENTREGAS,
                                  ritmo_entregas.CAMPOS_JIRA)
-        except (subprocess.SubprocessError, ValueError, OSError):
-            return list(tickets.values()) if completa else [], True
+        except (subprocess.SubprocessError, ValueError, OSError) as e:
+            if not completa:
+                raise EntregasSinDatos from e
+            return list(tickets.values()), True
         if not completa:
             tickets = {}
         for t in map(ritmo_entregas.ticket_de_jira, datos):
@@ -2025,8 +2031,11 @@ class Manejador(BaseHTTPRequestHandler):
         elif ruta == "/ritmo-entregas.json":
             try:
                 datos = entregas(urllib.parse.urlsplit(self.path).query)
-            except ValueError:
+            except (ValueError, OverflowError):  # fuera del calendario: 0001-01-01, 9999-12-31
                 self.send_error(400)
+                return
+            except EntregasSinDatos:
+                self.send_error(503)
                 return
             cuerpo, tipo = json.dumps(datos).encode(), "application/json"
         elif ruta == "/factoria":

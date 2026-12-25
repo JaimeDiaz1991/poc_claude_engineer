@@ -65,6 +65,7 @@ No es la cifra de «fusionados» de `metricas_factoria.py`, que incluye lo entre
 
 Sin datos se escribe «sin dato», nunca 0. Jira se consulta como mucho cada 10 minutos y solo por lo cambiado;
 la caché está en `logs/entregas-cache.json` (bórrala para recargar todo, por ejemplo tras borrar tickets).
-Si Jira falla, la respuesta lleva `desactualizado: true`.
+Si Jira falla, la respuesta lleva `desactualizado: true`; si además no hay caché, el código es 503.
 
-**Pendiente:** contrastar las cifras del 18 al 25/12/2026 con Jira y añadir como test esos datos anonimizados.
+Contrastado con Jira del 18 al 25/12/2026: 131 entregas (114 de ARQ y 17 de BOLO), 2 épicas y 20 sustituidos
+que no cuentan. Los datos, sin títulos, están en `tests/datos/entregas-jira-2026-12.json`.

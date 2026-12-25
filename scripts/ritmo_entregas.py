@@ -42,7 +42,8 @@ def ticket_de_jira(issue: dict) -> dict:
     f = issue.get("fields") or {}
     versiones = f.get("fixVersions") or []
     return {"clave": issue["key"], "titulo": f.get("summary") or "",
-            "hecho": (f.get("status") or {}).get("name") == "Finalizada",
+            # Por categoría: el nombre del estado cambia con el idioma de la cuenta («Done», «Finalizada»).
+            "hecho": ((f.get("status") or {}).get("statusCategory") or {}).get("key") == "done",
             "cerrado": f.get("statuscategorychangedate"),
             "etiquetas": f.get("labels") or [],
             "epica": (f.get("issuetype") or {}).get("name") in ("Epic", "Épica"),
@@ -96,7 +97,7 @@ def _causa(msg: str) -> Optional[str]:
         return "pausa"
     if msg.startswith("En pausa por límite de uso") or "pero espero:" in msg:
         return "cuota"
-    if msg.startswith(("No hay tickets pendientes", "No hay tickets motor-opencode aptos")):
+    if msg.startswith(("No hay tickets pendientes", "Nada que despachar", "No hay tickets motor-opencode aptos")):
         return "sin_tickets"
     return None
 
@@ -167,7 +168,7 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         n = humanas.get(clave) or (1 if "revision-humana" in t["etiquetas"] else None)
         if n:
             p["humanas"].append(n)
-        p["tickets"].append({"clave": clave, "titulo": t["titulo"], "version": t["version"],
+        p["tickets"].append({"clave": clave, "titulo": t["titulo"], "version": t["version"] or SIN_DATO,
                              "enlace": f"{sitio.rstrip('/')}/browse/{clave}", "clase": clase,
                              "fecha": cerrado.date().isoformat(), "intervenciones": n or SIN_DATO})
 
@@ -187,16 +188,18 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
             p["paradas"][causa] += minutos
 
     primer_evento = min((fecha_madrid(e["ts"]) for e in eventos), default=None)
+    primer_gasto = min((f for r in registros if (f := fecha_madrid(r.get("inicio")))), default=None)
     salida = []
     for p in periodos.values():
         n, humanas_p = p["total_entregas"], p["humanas"]
         con_log = primer_evento is not None and primer_evento.date() <= p["hasta"]
+        con_gasto = primer_gasto is not None and primer_gasto.date() <= p["hasta"]
         salida.append({
             "desde": p["desde"].isoformat(), "hasta": p["hasta"].isoformat(),
             "entregas": p["entregas"], "total_entregas": n, "tickets": p["tickets"], "hitos": p["hitos"],
-            "coste_total": round(p["coste"], 4),
-            "coste_por_entrega": round(p["coste"] / n, 4) if n else SIN_DATO,
-            "gasto_en_abiertos": round(p["abiertos"], 4),
+            "coste_total": round(p["coste"], 4) if con_gasto else SIN_DATO,
+            "coste_por_entrega": round(p["coste"] / n, 4) if n and con_gasto else SIN_DATO,
+            "gasto_en_abiertos": round(p["abiertos"], 4) if con_gasto else SIN_DATO,
             "ciclo_minutos": _resumen_tiempos(p["ciclo"]), "espera_pr_minutos": _resumen_tiempos(p["espera"]),
             # La media es solo sobre entregas con constancia; las demás no son un cero.
             "intervenciones_por_entrega": round(sum(humanas_p) / len(humanas_p), 2) if humanas_p else SIN_DATO,
