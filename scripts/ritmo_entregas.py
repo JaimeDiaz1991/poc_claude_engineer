@@ -136,6 +136,52 @@ def _importes(gasto: dict, entre: int = 1) -> dict:
     return {u: round(v / entre, 4) for u, v in gasto.items()}
 
 
+def trabajo(eventos: list[dict]) -> list[tuple[dt.datetime, float]]:
+    """(instante, minutos) de cada agente o validación: desde que se lanza hasta la siguiente línea del log."""
+    marcas = [(fecha_madrid(e["ts"]), e["msg"].startswith(("Lanzando ", "Validando "))) for e in eventos]
+    return [(ts, min((fin - ts).total_seconds() / 60, TOPE_PARADA))
+            for (ts, lanza), (fin, _) in zip(marcas, marcas[1:]) if lanza and fin > ts]
+
+
+def _es_entrega(t: dict, proyectos: list[str]) -> bool:
+    return bool(t["hecho"] and not t["epica"] and ETIQUETA_SUSTITUIDO not in t["etiquetas"]
+                and t["clave"].rsplit("-", 1)[0] in proyectos)
+
+
+def inicio_ultimos(hasta: dt.date, agrupacion: str) -> dt.date:
+    """Primer día de la vista: 14 días, 12 semanas o 12 meses hasta `hasta`."""
+    if agrupacion == "semana":
+        return inicio_periodo(hasta, agrupacion) - dt.timedelta(weeks=11)
+    if agrupacion == "mes":
+        return dt.date(hasta.year - (hasta.month < 12), hasta.month % 12 + 1, 1)
+    return hasta - dt.timedelta(days=13)
+
+
+def mismo_tramo(tickets: list[dict], ahora: dt.datetime, proyectos: list[str]) -> dict:
+    """Entregas de hoy, esta semana y este mes frente al mismo tramo del periodo anterior.
+
+    Se compara la hora de reloj de Madrid (así un cambio de hora no descuadra el tramo). Un tramo que acaba
+    antes de la primera entrega conocida es «sin dato», no un cero.
+    """
+    def pared(momento: dt.datetime) -> dt.datetime:
+        return momento.astimezone(ZONA).replace(tzinfo=None) if momento.tzinfo else momento
+
+    cierres = [pared(f) for t in {t["clave"]: t for t in tickets}.values()
+               if _es_entrega(t, proyectos) and (f := fecha_madrid(t["cerrado"]))]
+    primero = min(cierres, default=None)
+    ahora, salida = pared(ahora), {}
+    for agrupacion in AGRUPACIONES:
+        inicio = inicio_periodo(ahora.date(), agrupacion)
+        antes = inicio_periodo(inicio - dt.timedelta(days=1), agrupacion)
+        inicio, antes = (dt.datetime.combine(d, dt.time()) for d in (inicio, antes))
+        # Un 31 frente a un mes de 30 días: el tramo anterior se corta al acabar su mes.
+        tramos = {"actual": (inicio, ahora), "anterior": (antes, min(antes + (ahora - inicio), inicio - dt.timedelta.resolution))}
+        salida[agrupacion] = {
+            k: sum(a <= c <= b for c in cierres)
+            if primero is not None and primero <= b else SIN_DATO for k, (a, b) in tramos.items()}
+    return salida
+
+
 def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hitos_propios: list[dict],
             desde: dt.date, hasta: dt.date, agrupacion: str, proyectos: list[str], sitio: str) -> dict:
     validar_intervalo(desde, hasta, agrupacion)
@@ -146,7 +192,7 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         p = periodos.setdefault(clave, {
             "desde": dia, "entregas": {x: {"producto": 0, "factoria": 0} for x in proyectos},
             "total_entregas": 0, "tickets": [], "hitos": [], **{g: dict.fromkeys(UNIDADES.values(), 0.0) for g in ("coste", "abiertos", "supuesto")},
-            "ciclo": [], "espera": [], "humanas": [], "paradas": dict.fromkeys(CAUSAS, 0.0)})
+            "ciclo": [], "espera": [], "trabajo": 0.0, "humanas": [], "paradas": dict.fromkeys(CAUSAS, 0.0)})
         p["hasta"] = dia
         dia += dt.timedelta(days=1)
 
@@ -212,6 +258,12 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         if p := periodo(ts):
             p["paradas"][causa] += minutos
 
+    for ts, minutos in trabajo(eventos):
+        if p := periodo(ts):
+            p["trabajo"] += minutos
+
+    primer_cierre = min((f.date() for t in tickets
+                         if _es_entrega(t, proyectos) and (f := fecha_madrid(t["cerrado"]))), default=None)
     primer_evento = min((fecha_madrid(e["ts"]) for e in eventos), default=None)
     primer_gasto = min((f for r in registros if (f := fecha_madrid(r.get("inicio")))), default=None)
     salida = []
@@ -221,12 +273,15 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         con_gasto = primer_gasto is not None and primer_gasto.date() <= p["hasta"]
         salida.append({
             "desde": p["desde"].isoformat(), "hasta": p["hasta"].isoformat(),
-            "entregas": p["entregas"], "total_entregas": n, "tickets": p["tickets"], "hitos": p["hitos"],
+            "entregas": p["entregas"], "total_entregas": n,
+            "con_entregas": primer_cierre is not None and primer_cierre <= p["hasta"], "tickets": p["tickets"], "hitos": p["hitos"],
             "coste_total": _importes(p["coste"]) if con_gasto else SIN_DATO,
             "coste_por_entrega": _importes(p["coste"], n) if n and con_gasto else SIN_DATO,
             "gasto_en_abiertos": _importes(p["abiertos"]) if con_gasto else SIN_DATO,
             "coste_supuesto": _importes(p["supuesto"]) if con_gasto else SIN_DATO,
             "ciclo_minutos": _resumen_tiempos(p["ciclo"]), "espera_pr_minutos": _resumen_tiempos(p["espera"]),
+            "espera_pr_total_minutos": round(sum(p["espera"])) if p["espera"] else SIN_DATO,
+            "minutos_trabajo": round(p["trabajo"]) if con_log else SIN_DATO,
             # La media es solo sobre entregas con constancia; las demás no son un cero.
             "intervenciones_por_entrega": round(sum(humanas_p) / len(humanas_p), 2) if humanas_p else SIN_DATO,
             "intervenciones_sin_dato": n - len(humanas_p),

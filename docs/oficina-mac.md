@@ -104,6 +104,12 @@ En la portada, el gasto es solo la cuota de Claude: cuánto queda de la sesión 
 
 ![Vista de consumo de la Oficina, con datos de ejemplo](img/oficina-consumo.png)
 
+## Entregas (ARQ-325)
+
+La portada resume las entregas de hoy, de esta semana y de este mes, cada una frente al mismo tramo del periodo anterior (un martes a las 11:00 se compara con el martes anterior hasta las 11:00, en hora de reloj de Madrid). La vista `#entregas` agrupa por día (14), semana (12) o mes (12): entregas separadas en producto y factoría, coste por entrega y mediana del tiempo desde que un agente empieza el ticket hasta que se finaliza (con cuántos casos). Al elegir un periodo salen sus tickets (con enlace a Jira), sus hitos y «Dónde se fue el tiempo»: trabajo (agentes y validaciones según el log), cuota, espera de PR (suma por ticket, puede solaparse) y paradas. Lo que no se sabe, incluido lo anterior a la primera entrega, es «sin dato». Los datos salen de `GET /ritmo-entregas.json?agrupacion=dia|semana|mes&ultimos=1` (definiciones en `docs/evaluar-factoria.md`) y se vuelven a pedir cada minuto. El código está en `oficina/entregas.js`.
+
+![Vista de entregas de la Oficina, con datos reales del 18 al 25/12/2026](img/oficina-entregas.png)
+
 ## Actualización en pantalla (ARQ-275)
 
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo

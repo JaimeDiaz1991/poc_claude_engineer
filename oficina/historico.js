@@ -13,12 +13,12 @@ async function calendario(){try{const r=await fetch("/calendario.json?mes="+calM
  }catch(e){texto($("cal-grid"),"No se pudo cargar el calendario");texto($("g-evolucion"),"No se pudo cargar la evolución")}}
 function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.UTC(a,m-1+n,1));calMes=d.toISOString().slice(0,7);calendario()}
 $("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
-// Vista propia de consumo (#consumo): el resto de la portada se oculta mientras está abierta.
-function verVista(){const c=location.hash==="#consumo";
- document.querySelector("main").classList.toggle("ver-consumo",c);$("consumo").hidden=!c;
- const enlace=document.querySelector('nav a[href="#consumo"]');c?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current");
- if(c){calendario();$("h-consumo").focus({preventScroll:true});scrollTo(0,0)}
- else if(location.hash){const id=location.hash.slice(1);if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(id))$(id)?.scrollIntoView()}}
+// Vistas propias (#consumo, #entregas): el resto de la portada se oculta mientras una está abierta.
+function verVista(){const h=location.hash.slice(1),propia=["consumo","entregas"].includes(h);
+ for(const v of ["consumo","entregas"]){const abre=h===v;document.querySelector("main").classList.toggle("ver-"+v,abre);$(v).hidden=!abre;
+  const enlace=document.querySelector(`nav a[href="#${v}"]`);abre?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current")}
+ if(propia){h==="consumo"?calendario():pedirEntregas();$("h-"+h).focus({preventScroll:true});scrollTo(0,0)}
+ else if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(h))$(h)?.scrollIntoView()}
 addEventListener("hashchange",verVista);
 function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
  if(!x||!x.tickets||!x.tickets.length){poner(el,'<p class="mut">Sin datos de consumo.</p>');return}

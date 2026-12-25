@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/paneles.css">
 <link rel="stylesheet" href="/saco.css">
 <link rel="stylesheet" href="/portada.css">
+<link rel="stylesheet" href="/entregas.css">
 </head>
 <body>
 <div id="desconexion" role="alert" hidden style="padding:12px;border:2px solid #e97c31;border-radius:10px">
@@ -23,7 +24,7 @@
 <h1>Oficina de agentes</h1>
 <p id="frescura" role="status" tabindex="-1">Conectando…</p>
 <nav aria-label="Secciones de la Oficina">
- <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a>
+ <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a><a href="#entregas">Entregas</a>
 </nav>
 <div class="acciones">
 <button id="pausar" type="button" title="El despachador no coge tickets nuevos durante 3 horas">⏸ Pausar 3 h</button>
@@ -34,6 +35,7 @@
 <main>
 <section id="portada" aria-labelledby="ticket">
 <div id="saludo"></div>
+<p id="entregas-linea">Entregas: sin dato</p>
 <div id="banda">
 <div id="ficha"><div><p id="antes" class="mut"></p><h2 id="ticket">Conectando…</h2></div><dl id="ficha-datos"></dl></div>
 <div id="cerca"></div>
@@ -99,6 +101,23 @@
 <details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
 <section class="panel" aria-labelledby="h-metricas"><h3 id="h-metricas">Cómo trabaja la factoría</h3><dl id="metricas"></dl><p><a href="/factoria">Abrir el informe de la factoría</a></p></section>
 </section>
+<section id="entregas" aria-labelledby="h-entregas" hidden>
+<h2 id="h-entregas" tabindex="-1">Entregas</h2>
+<p class="mut">Una entrega es un ticket en «Finalizada», en hora de Madrid. Las épicas son hitos y lo sustituido no cuenta.</p>
+<div id="e-agrupacion" role="group" aria-label="Agrupar por">
+<button type="button" data-agrupacion="dia" aria-pressed="true">Día</button>
+<button type="button" data-agrupacion="semana" aria-pressed="false">Semana</button>
+<button type="button" data-agrupacion="mes" aria-pressed="false">Mes</button>
+</div>
+<p id="e-estado" role="status"></p>
+<div class="e-graficos">
+<section class="panel" aria-labelledby="h-e-barras"><h3 id="h-e-barras">Entregas por periodo</h3><p class="leyenda"><span class="producto"></span> Producto <span class="factoria"></span> Factoría (a la derecha)</p><div id="e-barras"></div></section>
+<section class="panel" aria-labelledby="h-e-coste"><h3 id="h-e-coste">Coste por entrega</h3><div id="e-coste"></div></section>
+<section class="panel" aria-labelledby="h-e-ciclo"><h3 id="h-e-ciclo">Tiempo hasta la entrega (mediana)</h3><div id="e-ciclo"></div></section>
+</div>
+<section class="panel" aria-labelledby="h-e-detalle"><h3 id="h-e-detalle">Periodo elegido</h3><div id="e-detalle"></div></section>
+<section class="panel" aria-labelledby="h-e-tiempo"><h3 id="h-e-tiempo">Dónde se fue el tiempo</h3><div id="e-tiempo"></div></section>
+</section>
 </main>
 <dialog id="control" closedby="any" aria-labelledby="h-control">
 <div class="tapa"><h2 id="h-control">Control</h2><form method="dialog"><button id="cerrar-control" autofocus>Cerrar</button></form></div>
@@ -159,6 +178,7 @@
 <script src="/saco.js"></script>
 <script src="/linea.js"></script>
 <script src="/portada.js"></script>
+<script src="/entregas.js"></script>
 <script src="/tablero.js"></script>
 <script src="/detalle.js"></script>
 <script src="/pintado.js"></script>
