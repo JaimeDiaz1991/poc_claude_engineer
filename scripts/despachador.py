@@ -5055,6 +5055,10 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         sh("gh", "pr", "comment", url_pr, "--body",
            revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen), cwd=ruta)
 
+    proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
+    if proyecto and proyecto.fusion_automatica:  # ARQ-321: lo reservado espera también por esta vía
+        t["veredicto"] = t["revision_local"][0]
+        puerta_de_riesgo(t, ruta, rama, url_pr)
     try:
         sha_merge = fusionar_con_version_propia(
             t, ruta, rama, url_pr, sha,
@@ -5824,12 +5828,14 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
         salida = sh("git", "diff", "--numstat", "--no-renames", "-z", "origin/main...HEAD", cwd=ruta)
         # VERSION la sube el propio despachador: no es un cambio del agente
         ficheros = [f for f in riesgo.parsear_numstat(salida) if f[0] != "VERSION"]
+        borrados = riesgo.parsear_borrados(salida)
     except Exception as e:
         log(f"No pude leer el diff de {t['clave']}: {e}")
-        ficheros = []
+        ficheros, borrados = [], None
     talla = t.get("talla")
     permiso = bool(proyecto and proyecto.fusion_automatica)
-    politica = {"rutas_altas": proyecto.rutas_riesgo_alto if proyecto else (), "fusion_automatica": permiso}
+    politica = {"rutas_altas": proyecto.rutas_riesgo_alto if proyecto else (), "fusion_automatica": permiso,
+                "borrados": borrados}
     nivel, motivos = riesgo.clasificar(ficheros, talla.nombre if talla else "", t.get("validacion"),
                                        t.get("veredicto", ""), politica)
     validado = t.get("validacion") == "ok" and not str(t.get("validacion_nota", "")).startswith("sin criterios")

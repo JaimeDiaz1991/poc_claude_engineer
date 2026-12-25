@@ -104,3 +104,38 @@ class TestPuertaConPermiso(td.BasePublicar, unittest.TestCase):
 
     def test_validacion_no_ok(self):
         self.comprobar_espera([td.check("pass"), self.revision("pass")], validacion="error")
+
+
+@pytest.mark.parametrize("numstat,nivel", [
+    ("0\t40\tdata/bands/supersubmarina.json\0", "reservado"),
+    ("3\t1\tdata/bands/supersubmarina.json\0", "reservado"),
+    ("-\t-\tdata/fotos.bin\0", "reservado"),
+    ("40\t0\tdata/bands/supersubmarina.json\0", "bajo")])
+def test_borrar_datos_esta_reservado(numstat, nivel):
+    politica = {**PERMISO, "borrados": riesgo.parsear_borrados(numstat)}
+    assert riesgo.clasificar(riesgo.parsear_numstat(numstat), "S", "ok", "APROBADO", politica)[0] == nivel
+
+
+def test_sin_saber_que_se_borra_los_datos_quedan_reservados():
+    assert riesgo.clasificar([("data/bands/supersubmarina.json", 40)], "S", "ok", "APROBADO",
+                             PERMISO)[0] == "reservado"
+
+
+@pytest.mark.parametrize("permiso,ruta,espera", [
+    (True, "scripts/riesgo.py", True), (True, "scripts/otro.py", True), (True, "a.py", False),
+    (False, "scripts/riesgo.py", False)])
+def test_la_via_opencode_pasa_por_la_puerta(tmp_path, permiso, ruta, espera):
+    t = {"clave": "ARQ-1", "talla": mock.Mock(), "revision_local": ("APROBADO", "")}
+    t["talla"].nombre = "S"
+    proyecto = d.Proyecto("ARQ", tmp_path, "", autonomia=2, fusion_automatica=permiso)
+    with mock.patch.dict(d.TODOS_LOS_PROYECTOS, {"ARQ": proyecto}), mock.patch.object(d, "jira"), \
+            mock.patch.object(d, "sh", return_value=f"1\t0\t{ruta}\0"), \
+            mock.patch.object(d, "fusionar_con_version_propia", return_value="abc") as fusion, \
+            mock.patch.object(d, "_publicar_lo_fusionado"), mock.patch.object(d, "cerrar_en_jira"):
+        llamar = lambda: d.publicar_pr_opencode(t, tmp_path, "rama", "1.0.0", "url", "sha")
+        if espera:
+            with pytest.raises(d.ErrorRevisionHumana):
+                llamar()
+        else:
+            llamar()
+    assert fusion.called is not espera

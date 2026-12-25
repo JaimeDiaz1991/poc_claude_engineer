@@ -37,6 +37,8 @@ RUTAS_RESERVADAS = {
     "migraciones o borrado de datos": RUTAS_ALTAS["datos de usuario o migraciones"]
                                       + ("*borra*", "*purga*", "*delete*"),
 }
+# Aquí el borrado no se ve en el nombre: quitar líneas o el fichero es borrar datos
+RUTAS_DATOS = ("data/*", "*/data/*", "datos/*", "*.csv", "*.jsonl", "*.db", "*.sqlite*")
 
 
 def _tocados(ficheros, patrones) -> list[str]:
@@ -55,10 +57,17 @@ def _aprobado(veredicto: str) -> bool:
 
 def reservados(ficheros, politica=None) -> list[str]:
     """Reglas reservadas que toca el diff. `rutas_riesgo_alto` del proyecto también reserva."""
-    extra = (politica or {}).get("rutas_altas", ())
-    return [f"reservado ({motivo}): {', '.join(t[:3])}"
-            for motivo, patrones in {**RUTAS_RESERVADAS, "rutas del proyecto": extra}.items()
-            if (t := _tocados(ficheros, patrones))]
+    politica = politica or {}
+    extra = politica.get("rutas_altas", ())
+    reglas = [f"reservado ({motivo}): {', '.join(t[:3])}"
+              for motivo, patrones in {**RUTAS_RESERVADAS, "rutas del proyecto": extra}.items()
+              if (t := _tocados(ficheros, patrones))]
+    datos = _tocados(ficheros, RUTAS_DATOS)
+    if (borrados := politica.get("borrados")) is not None:  # sin ese dato, cualquier cambio cuenta
+        datos = [r for r in datos if r in borrados]
+    if datos:
+        reglas.append(f"reservado (borrado de datos): {', '.join(datos[:3])}")
+    return reglas
 
 
 def impedimentos(ficheros, veredicto="", validado=False, politica=None) -> list[str]:
@@ -84,6 +93,12 @@ def parsear_numstat(salida: str) -> list[tuple[str, int]]:
             mas, menos, ruta = partes
             ficheros.append((ruta, int(mas) + int(menos) if mas.isdigit() and menos.isdigit() else -1))
     return ficheros
+
+
+def parsear_borrados(salida: str) -> set[str]:
+    """Rutas de la misma salida que quitan líneas; un binario («-») cuenta, no se puede saber."""
+    partes = (trozo.strip("\n").split("\t", 2) for trozo in salida.split("\0"))
+    return {p[2] for p in partes if len(p) == 3 and p[1] != "0"}
 
 
 def clasificar(ficheros, talla="", validacion=None, veredicto="", politica=None) -> tuple[str, list[str]]:

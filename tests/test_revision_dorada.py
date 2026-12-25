@@ -87,7 +87,7 @@ def test_registra_la_discrepancia_en_el_camino_opencode(tmp_path):
     with mock.patch.object(d, "LOGS", tmp_path), mock.patch.object(d, "log"), \
             mock.patch.object(d, "fusionar_con_puerta", side_effect=error), \
             mock.patch.object(d, "hallazgos_de_pr", side_effect=RuntimeError("sin gh")), \
-            pytest.raises(d.ErrorCambiosPedidos):
-        d.publicar_pr_opencode({"clave": "ARQ-9"}, tmp_path, "rama", "1.0.0", "url", "a" * 40)
+            mock.patch.object(d, "puerta_de_riesgo"), pytest.raises(d.ErrorCambiosPedidos):
+        d.publicar_pr_opencode({"clave": "ARQ-9", "revision_local": ("APROBADO", "")}, tmp_path, "rama", "1.0.0", "url", "a" * 40)
     registro = json.loads((tmp_path / "discrepancias-revision.jsonl").read_text(encoding="utf-8"))
     assert registro["clave"] == "ARQ-9" and "eq_usd" in registro["hallazgos"]
