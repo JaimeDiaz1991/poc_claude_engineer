@@ -39,6 +39,7 @@ Cada documento tiene una sola responsabilidad. Si dos parecen decir lo mismo, ma
 |---|---|
 | [Inventario](generado/inventario.md) | Agentes, motores, tallas, estados, skills y workflows (generado) |
 | [Despachador](despachador.md) | Modo autónomo, variables, runtime, nube y validación |
+| [Checklist común de revisión](checklist-revision.md) | Lo que comprueban el revisor interno y `revision-claude` |
 | [Contrato de proyecto](config-proyecto.md) | Todos los campos de `config/proyecto.json` |
 | [Ritmo y presupuesto](ritmo-y-presupuesto.md) | Tallas, frenos, fórmulas y libro de gasto |
 | [Traza por ticket](traza.md) | Etapas, esquema y reanudación |

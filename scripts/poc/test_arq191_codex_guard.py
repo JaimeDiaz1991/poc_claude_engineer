@@ -56,18 +56,19 @@ def test_limit_triggers_single_interrupt_with_headroom():
 
 
 @pytest.mark.parametrize("raw", [None, {}, usage(i=-1),
-    {**usage(i=1), "extra": 1}, {**usage(i=2, cached=3)}])
+    {**usage(i=1), "extra": 1, "totalTokens": 99}, {**usage(i=2, cached=3)}])
 def test_unknown_missing_or_invalid_usage_fails_closed(raw):
     with pytest.raises(GuardError):
         BudgetGuard(PRICES).update(raw)
 
 
-def test_unknown_event_and_unknown_thread_fail_closed():
+def test_unknown_notification_is_ignored_but_unknown_request_and_thread_fail_closed():
     p = AppServerProtocol(BudgetGuard(PRICES), "th-1", "tu-1")
     assert p.consume({"method": "turn/started", "params": {}}) is None
     assert p.consume({"method": "item/started", "params": {}}) is None
+    assert p.consume({"method": "future/event"}) is None
     with pytest.raises(GuardError):
-        p.consume({"method": "future/event"})
+        p.consume({"id": 9, "method": "future/request"})
     e = event(usage())
     e["params"]["threadId"] = "other"
     with pytest.raises(GuardError):

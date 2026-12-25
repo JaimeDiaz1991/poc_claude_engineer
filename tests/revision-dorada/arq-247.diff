@@ -1,0 +1,15 @@
+diff --git a/scripts/despachador.py b/scripts/despachador.py
+--- a/scripts/despachador.py
++++ b/scripts/despachador.py
+@@ -0,0 +1,11 @@
++def _coste_gasto(motor: str, coste_usd, tope) -> tuple:
++    """(unidad, fuente, coste_nativo_micro) del libro de gasto."""
++    unidad = "usd" if motor == "codex" else "eq_usd"
++    if coste_usd is None:
++        return unidad, "tope_supuesto", gasto.a_micro(tope)
++    return unidad, "tokens_x_precio" if motor == "codex" else "total_cost_usd", gasto.a_micro(coste_usd)
++
++
++def apuntar_validacion(motor: str, salida: dict) -> tuple:
++    coste = None if motor == "opencode" else salida.get("total_cost_usd")
++    return _coste_gasto(motor, coste, TOPE_VALIDACION)
