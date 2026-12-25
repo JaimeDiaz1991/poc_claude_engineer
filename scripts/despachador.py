@@ -837,7 +837,8 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
          nitro: bool = False, sin_cuota_claude: bool = False) -> tuple[bool, str]:
     """¿Se puede empezar un ticket de esta talla ahora sin pasarse de ningún presupuesto?
 
-    Con nitro=True (logs/nitro) se ignoran descanso, día, ventana de 5 h, semana y reserva.
+    Con nitro=True (logs/nitro) se ignoran descanso, día, ventana de 5 h, semana y reserva; con opencode
+    o Codex se mantiene el corte por fallos seguidos (ARQ-294).
     Con sin_cuota_claude=True (motor opencode, ARQ-181) se ignoran cuota real, presupuestos y el
     descanso normal, pero se mantienen el descanso tras fallo y el corte por fallos seguidos.
     """
@@ -846,6 +847,12 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
         if freno_c:
             return False, freno_c
     if nitro:
+        # ARQ-294: con opencode o Codex, Nitro no se salta el corte por fallos seguidos
+        if ((sin_cuota_claude or motor_de(os.environ) != "claude")
+                and fallos_seguidos(registros) >= FALLOS_PARA_CORTE):
+            motivo, hasta = espera_por_fallos(registros, p)
+            if ahora < hasta:
+                return False, f"{motivo}; se libera {texto_momento(hasta, ahora)}"
         return True, "nitro"
     if sin_cuota_claude:
         motivo, hasta = espera_por_fallos(registros, p)
@@ -2835,11 +2842,20 @@ def _publicar_reclamo(clave: str, marca: str, transicion: str) -> None:
     }, esperas=())
 
 
+class TicketNoDisponible(ReclamoNoConfirmado):
+    """ARQ-294: el ticket ya no es candidato; no se ha escrito nada en Jira."""
+
+
 def reclamar(t: dict) -> None:
     clave = t["clave"]
-    estado, _ = _estado_reclamo(clave)
+    # ARQ-294: lectura directa del ticket; la búsqueda tarda en reflejar etiquetas y estado
+    campos = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "status,assignee,labels"})["fields"]
+    estado = campos["status"]["name"].casefold()
     if estado not in _ESTADOS_RECLAMABLES:
-        raise ReclamoNoConfirmado(f"{clave} está en «{estado}» y ya no se puede reclamar")
+        raise TicketNoDisponible(f"{clave} está en «{estado}» y ya no se puede reclamar")
+    vetos = {ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA}.intersection(campos.get("labels") or [])
+    if vetos:
+        raise TicketNoDisponible(f"{clave} tiene la etiqueta «{', '.join(sorted(vetos))}»")
 
     cuenta = api("GET", "/rest/api/3/myself")["accountId"]
     if not cuenta:
@@ -2901,6 +2917,10 @@ def reclamar_seguro(t: dict) -> bool:
     try:
         reclamar(t)
         return True
+    except TicketNoDisponible as e:
+        t["no_disponible"] = True
+        log(f"No reclamo {t['clave']}: {e}")
+        return False
     except Exception as e:
         log(f"Falló el reclamo de {t['clave']}: {e}")
         return False
@@ -4589,23 +4609,31 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         log(diagnostico.detalle + ": no hay alternativa local.")
         return 0
     contrato_motores.preflight("opencode", diagnostico=diagnostico)
-    t = siguiente_ticket(registros, solo_opencode=True, exigir_spec=True)
-    if t is None:
-        log("No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S).")
-        return 0
-    if salida is not None:
-        salida["ticket"] = t["clave"]
-    t["motor"], t["modelo"] = "opencode", config.modelo
-    contrato_motores.preflight("opencode", talla=t["talla"].nombre,
-                               presupuesto_usd=t["talla"].tope, diagnostico=diagnostico)
-    log(f"Sin Claude disponible: intento {t['clave']} con opencode.")
-    log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
-    resultado = ruta_resultado(t["clave"])
-    ruta, rama, final, verificado = None, "", "fallo", False
-    if cortar_reintentos(t):
-        return 0
-    if not reclamar_seguro(t):
-        return 1
+    saltados: set[str] = set()
+    while True:  # ARQ-294: si el elegido ya no está disponible, se prueba el siguiente
+        t = siguiente_ticket(registros, solo_opencode=True, exigir_spec=True,
+                             excluidos=frozenset(saltados))
+        if t is None:
+            log("No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S).")
+            return 0
+        if salida is not None:
+            salida["ticket"] = t["clave"]
+        t["motor"], t["modelo"] = "opencode", config.modelo
+        contrato_motores.preflight("opencode", talla=t["talla"].nombre,
+                                   presupuesto_usd=t["talla"].tope, diagnostico=diagnostico)
+        log(f"Sin Claude disponible: intento {t['clave']} con opencode.")
+        log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
+        resultado = ruta_resultado(t["clave"])
+        ruta, rama, final, verificado = None, "", "fallo", False
+        if cortar_reintentos(t):
+            return 0
+        if reclamar_seguro(t):
+            break
+        if not t.get("no_disponible"):
+            return 1
+        saltados.add(t["clave"])
+        if salida is not None:
+            salida.pop("ticket", None)
     try:
         ruta, rama = preparar_worktree(t)
         t["rama"] = rama
@@ -6124,12 +6152,14 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         return 0
 
     inicio_pasada = dt.datetime.now()
-    hechos = 0
+    rc = hechos = 0
     procesados: set[str] = set()
     while True:
-        rc, seguir = procesar_ticket(t, config, registros)
-        hechos += 1
-        if not t.get("refinar"):  # tras refinar la spec, el mismo ticket sí puede encadenarse
+        codigo, seguir = procesar_ticket(t, config, registros)
+        if not t.get("no_disponible"):  # ARQ-294: un ticket saltado no cuenta ni cambia el código de salida
+            rc = codigo
+            hechos += 1
+        if not t.get("refinar") or codigo:  # tras refinar la spec, el mismo ticket sí puede encadenarse
             procesados.add(t["clave"])
         if not seguir:
             return rc
@@ -6393,6 +6423,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         _marca("bloqueado", "Demasiados intentos fallidos seguidos", t["clave"])
         return 0, True
     if not reclamar_seguro(t):
+        if t.get("no_disponible"):
+            return 0, True  # ARQ-294: se prueba el siguiente
         _marca("bloqueado", "No pude reclamar el ticket", t["clave"])
         return 1, False
     anotar_presupuesto(t)
