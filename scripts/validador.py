@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
+from typing import Optional
 
 CONTEXTO = "validacion-aceptacion"
 ESTADOS_GITHUB = {"ok": "success", "fallo": "failure", "error": "error"}
@@ -98,6 +99,44 @@ def texto_fallidos(fallidos: list[dict]) -> str:
         f"Escenario: {e.get('nombre')}\nDado {e.get('dado', '')}\nCuando {e.get('cuando', '')}\n"
         f"Entonces {e.get('entonces', '')}\nObservado: {str(e.get('detalle', ''))[:MAX_CAMPO]}"
         for e in fallidos)
+
+
+def resumen_fallidos(fallidos: list[dict], limite: int = 900) -> str:
+    """ARQ-311: lo que ven Jira y el PR: nombre del escenario y lo observado (no el escenario entero)."""
+    if not fallidos:
+        return ""
+    por_linea = max(80, limite // len(fallidos))
+    lineas = (f"- {e.get('nombre')}: observado: {' '.join(str(e.get('detalle') or 'sin detalle').split())}"
+              for e in fallidos[:MAX_ESCENARIOS])
+    return "\n".join(linea[:por_linea] for linea in lineas)
+
+
+# --- ARQ-311: reintentos tras un fallo de validación (estado local, no va al repo) -----------
+def ruta_reintento(logs: Path, clave: str) -> Path:
+    return Path(logs) / "reintentos-validacion" / f"{clave}.json"
+
+
+def leer_reintento(logs: Path, clave: str) -> Optional[dict]:
+    try:
+        datos = json.loads(ruta_reintento(logs, clave).read_text())
+    except (OSError, ValueError):
+        return None
+    validos = isinstance(datos, dict) and datos.get("url_pr") and datos.get("rama")
+    return datos if validos else None
+
+
+def guardar_reintento(logs: Path, clave: str, datos: dict) -> None:
+    ruta = ruta_reintento(logs, clave)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2))
+
+
+def borrar_reintento(logs: Path, clave: str) -> None:
+    ruta_reintento(logs, clave).unlink(missing_ok=True)
+
+
+def claves_con_reintento(logs: Path) -> list[str]:
+    return sorted(r.stem for r in (Path(logs) / "reintentos-validacion").glob("*.json"))
 
 
 def publicar_status(ejecutar, repo: str, sha: str, estado: str, descripcion: str) -> None:
