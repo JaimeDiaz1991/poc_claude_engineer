@@ -4541,9 +4541,18 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         sh("gh", "pr", "comment", url_pr, "--body",
            revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen), cwd=ruta)
 
-    sha_merge = fusionar_con_version_propia(
-        t, ruta, rama, url_pr, sha,
-        lambda actual, extra: fusionar_pr_opencode(url_pr, ruta, actual, rama, t=t, **extra), comentar_revision)
+    try:
+        sha_merge = fusionar_con_version_propia(
+            t, ruta, rama, url_pr, sha,
+            lambda actual, extra: fusionar_pr_opencode(url_pr, ruta, actual, rama, t=t, **extra), comentar_revision)
+    except ErrorCambiosPedidos as e:
+        try:
+            hallazgos = hallazgos_de_pr(e, url_pr, ruta)
+        except Exception:  # review sin texto o gh caído: la discrepancia cuenta igual
+            hallazgos = acotar(e.cuerpo)
+        # publicar_pr_abierto solo publica con APROBADO del revisor interno
+        registrar_discrepancia({"clave": t["clave"], "veredicto": "APROBADO"}, url_pr, e, hallazgos)
+        raise
     version = t.get("version", version)
     t["pr_fusionado"] = True
     try:
@@ -5232,6 +5241,52 @@ def avisador_preview(clave: str, url_pr: str, cwd: Path) -> Optional[Callable]:
     return avisar
 
 
+def registrar_discrepancia(t: dict, url_pr: str, e: ErrorCambiosPedidos, hallazgos: str) -> None:
+    """ARQ-257: revision-claude pide cambios sobre lo que el revisor interno aprobó. Queda en el log y en
+    logs/discrepancias-revision.jsonl (local, no va al repo). Nunca interrumpe la fusión."""
+    if t.get("veredicto") != "APROBADO":
+        return
+    try:
+        registro = {"fecha": dt.datetime.now().isoformat(timespec="seconds"), "clave": t.get("clave", ""),
+                    "pr": url_pr, "head": e.head, "review": e.url_review, "autor": e.autor,
+                    "interno": "APROBADO", "externo": "CAMBIOS NECESARIOS", "hallazgos": acotar(hallazgos)}
+        LOGS.mkdir(parents=True, exist_ok=True)
+        with (LOGS / "discrepancias-revision.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+        log(f"Discrepancia de revisión en {registro['clave']}: el revisor interno aprobó y se piden cambios "
+            f"en {url_pr} (ver discrepancias-revision.jsonl)")
+    except Exception as err:
+        log(f"No pude registrar la discrepancia de revisión de {url_pr}: {err}")
+
+
+def revisar_discrepancias() -> None:
+    """ARQ-257: los PR que esperan a una persona no pasan por fusionar_con_revision; en cada pasada se anota
+    la primera petición de cambios de los que el revisor interno aprobó. Nunca interrumpe la pasada."""
+    for p in TODOS_LOS_PROYECTOS.values():
+        try:
+            prs = _leer_json(*sh_resultado("gh", "pr", "list", "--state", "all", "--label", riesgo.ETIQUETA_HUMANO,
+                                           "--limit", "30", "--json", "url,title,body,reviews", cwd=p.repo),
+                             "los PR en revisión humana")
+            libro = LOGS / "discrepancias-revision.jsonl"
+            anotados = libro.read_text(encoding="utf-8") if libro.exists() else ""
+            for pr in prs or []:
+                pedidas = [r for r in pr.get("reviews") or [] if r.get("state") == "CHANGES_REQUESTED"]
+                if (not pedidas or f'"pr": {json.dumps(pr["url"])},' in anotados
+                        or not re.search(r"(?m)^Veredicto del revisor: APROBADO\r?$", pr.get("body") or "")):
+                    continue
+                r = pedidas[0]
+                e = ErrorCambiosPedidos("", r.get("url", ""), r.get("body") or "",
+                                        (r.get("author") or {}).get("login", ""), (r.get("commit") or {}).get("oid", ""))
+                try:
+                    hallazgos = hallazgos_de_pr(e, pr["url"], p.repo)
+                except RuntimeError:  # review sin texto: la discrepancia cuenta igual
+                    hallazgos = ""
+                registrar_discrepancia({"clave": pr.get("title", "").split(":")[0], "veredicto": "APROBADO"},
+                                       pr["url"], e, hallazgos)
+        except Exception as err:
+            log(f"No pude revisar las discrepancias de revisión en {p.repo}: {err}")
+
+
 def _anotar_espera_fusion(t: dict) -> None:
     """ARQ-156: un solo límite por intento de fusión, compartido por ci, revision y fusion."""
     t["_limite_fusion"] = dt.datetime.now().astimezone() + dt.timedelta(seconds=TIEMPO_MAX_FUSION)
@@ -5292,7 +5347,10 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                     f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas de corrección. "
                     f"Revisión: {enlace} — PR: {url_pr}\n\n{acotar(e.cuerpo, 1000)}") from e
             try:
-                sha = corregir_con_programador(t, ruta, hallazgos_de_pr(e, url_pr, ruta), vuelta + 1, "revisión")
+                hallazgos = hallazgos_de_pr(e, url_pr, ruta)
+                if vuelta == 0:  # solo el SHA original pasó por el revisor interno
+                    registrar_discrepancia(t, url_pr, e, hallazgos)
+                sha = corregir_con_programador(t, ruta, hallazgos, vuelta + 1, "revisión")
             except ErrorSinCambios as s:
                 try:  # el despachador no puede forzar otro veredicto: deja la justificación en el PR
                     sh("gh", "pr", "comment", url_pr, "--body",
@@ -5414,6 +5472,7 @@ def revisar_senales() -> None:
                                     ahora=dt.datetime.now(dt.timezone.utc))
     except Exception as e:
         log(f"No pude revisar las señales de producción: {senales.sanear(e)}")
+    revisar_discrepancias()
 
 
 def crear_tag_y_release(t: dict, ruta: Path, nueva: str, url_pr: str) -> None:
