@@ -764,8 +764,8 @@ def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if r.get("fase") in ("retrospectiva", "validacion"):
-            continue
+        if r.get("fase") in ("retrospectiva", "validacion") or r.get("resultado") == "espera":
+            continue  # ARQ-312: apartar un ticket ni suma ni reinicia la racha
         n = n + 1 if r.get("resultado") == "fallo" else 0
     return n
 
@@ -1592,6 +1592,21 @@ def exigir_version_propia(ruta: Path, version: str, sha_merge: str) -> None:
 
 
 # --- Puerta de CI ---------------------------------------------------------------------------
+class ErrorEnEspera(RuntimeError):
+    """ARQ-312: el agente declara que el ticket no es cosa del motor: lo aparta con «manual» (lo hace una
+    persona) o «aplazado» (faltan datos o evidencia), sin contarlo como bloqueo ni como fallo."""
+    def __init__(self, etiqueta: str, motivo: str):
+        super().__init__(motivo)
+        self.etiqueta = etiqueta
+
+
+def exigir_no_en_espera(datos: dict) -> None:
+    """ARQ-312: sin motivo no hay nada que explicar en el ticket y se trata como un fallo corriente."""
+    resultado, motivo = datos.get("resultado"), str(datos.get("motivo") or "").strip()
+    if resultado in ETIQUETAS_EN_ESPERA and motivo:
+        raise ErrorEnEspera(resultado, motivo)
+
+
 class ErrorFusion(RuntimeError):
     """El PR no llegó a fusionarse (CI que no arranca, timeout, PR cerrado...)."""
 
@@ -4164,7 +4179,7 @@ NORMA_CHECKPOINTS = (
     "- Cada checkpoint acredita una fase que acaba de ocurrir: confírmalo en su momento, en su propio comando. No "
     "confirmes fases en bloque ni a posteriori, ni escribas una revisión que no has hecho; los tests van antes de "
     "`revisada`. El commit, también en un comando aparte. Si no puedes completar el ticket, no confirmes más fases: haz "
-    "commit de lo útil y termina con resultado `bloqueado`.\n"
+    "commit de lo útil y termina con resultado `bloqueado` (o `manual`/`aplazado` si es el caso).\n"
 )
 
 
@@ -4278,6 +4293,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
     datos = json.loads(resultado.read_text())
+    exigir_no_en_espera(datos)
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
     if not isinstance(datos.get("plan"), str) or not datos["plan"].strip():
@@ -5674,6 +5690,28 @@ def debe_devolver(e: Exception) -> bool:
     return not isinstance(e, ErrorPublicacion)
 
 
+def apartar(t: dict, e: ErrorEnEspera, log_agente: Path, mover: bool = True) -> None:
+    """ARQ-312: etiqueta «manual» o «aplazado», devuelve a «Tareas por hacer» y comenta el motivo.
+    Si Jira no acepta la etiqueta se bloquea: sin ninguna volvería a despacharse."""
+    clave, etiqueta, motivo = t["clave"], e.etiqueta, str(e)
+    log(f"APARTADO {clave} ({etiqueta}): {motivo}")
+    try:
+        jira("issue", "edit", clave, "--label", etiqueta, "--no-input")  # primero: saca el ticket de la cola
+    except Exception as err:
+        bloquear(t, f"No pude poner «{etiqueta}» ({err}). {motivo}", log_agente, mover=mover)
+        return
+    anotar_estado(t, "bloqueado", f"apartado como {etiqueta}", motivo=motivo)
+    if mover:
+        try:
+            jira("issue", "move", clave, T_POR_HACER)
+        except Exception as err:
+            log(f"No pude devolver {clave} a «Tareas por hacer»: {err}")
+    cabecera = ("🙋 Este ticket necesita una persona" if etiqueta == "manual"
+                else "⏸️ Aplazado: faltan datos o evidencia")
+    comentar_info(clave, f"{cabecera}.\n\n{motivo[:1500]}\n\n{descripcion_log(log_agente, os.environ)}\n"
+                         f"Cuando esté resuelto, quita la etiqueta «{etiqueta}» para que el motor lo coja.")
+
+
 def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
              mover: bool = True) -> None:
     """Etiqueta el ticket como bloqueado y comenta el motivo. Con devolver=False (el código ya
@@ -6351,6 +6389,8 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         _ejecutar_motor(t, ruta, prompt_refinado(t, resultado), talla, talla.tope, log_agente, resultado,
                         fase="refinado")
         datos = json.loads(resultado.read_text())
+        if isinstance(datos, dict):
+            exigir_no_en_espera(datos)
         if not isinstance(datos, dict) or datos.get("resultado") != "ok":
             motivo = datos.get("motivo") if isinstance(datos, dict) else "formato no válido"
             raise RuntimeError(f"El refinado no dio una spec: {str(motivo)[:500]}")
@@ -6371,6 +6411,10 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         _marca("pausa", f"Límite de uso con {clave}", clave)
         soltar_por_limite(t, e, mover=False)
         return 0, False
+    except ErrorEnEspera as e:
+        final = "espera"
+        _marca("hecho", f"apartado como {e.etiqueta}", clave)
+        apartar(t, e, log_agente, mover=False)
     except Exception as e:
         fallo = f"Falló el refinado de la spec: {e}"
         _marca("bloqueado", str(e), clave)
@@ -6645,6 +6689,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         cerrar_turno_reintento(t["clave"], sin_contar=True)
         soltar_por_limite(t, e)
         return 0, False
+    except ErrorEnEspera as e:
+        final = "espera"
+        _marca("hecho", f"apartado como {e.etiqueta}", t["clave"])
+        apartar(t, e, log_agente)
     except Exception as e:
         fallo = str(e)
         causa = causa_de_fallo(e)
