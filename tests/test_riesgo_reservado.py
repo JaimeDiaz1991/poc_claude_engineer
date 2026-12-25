@@ -24,7 +24,7 @@ PERMISO = {"fusion_automatica": True}
     "scripts/config_despachador.py", "scripts/rrss.py", "redaccion/w.js", "a/instagram.js", "package.json",
     "package-lock.json", "requirements-dev.txt", "pyproject.toml", "uv.lock", "yarn.lock", "pnpm-lock.yaml",
     "poetry.lock", "Pipfile", "db/migrations/1.py", "db/x.sql", "web/storage.js", "web/almacen.js",
-    "a/borrar_datos.py", "a/purga.py", "a/delete_users.py"])
+    "scripts/despachador.py", "scripts/revision_opencode.py", "scripts/revisar_claude.py", "a/borrar_datos.py", "a/purga.py", "a/delete_users.py"])
 def test_ruta_reservada(ruta):
     nivel, motivos = riesgo.clasificar([(ruta, 1)], "S", "ok", "APROBADO", PERMISO)
     assert nivel == "reservado" and motivos[0].startswith("reservado (")
@@ -64,7 +64,7 @@ def test_config_apagado_por_defecto_y_solo_en_arq():
 
 class TestPuertaConPermiso(td.BasePublicar, unittest.TestCase):
     def lanzar(self, checks, validacion="ok", estados=("OPEN",)):
-        self.diff = "1\t0\tscripts/despachador.py\0"
+        self.diff = "1\t0\tscripts/otro.py\0"
         self.ticket["validacion"] = validacion
         ej = td.EjecutorFalso(list(estados), [td.checks_json(*checks)])
         proyecto = d.Proyecto("ARQ", self.ruta, "", autonomia=2, fusion_automatica=True)
