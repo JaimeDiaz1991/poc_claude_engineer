@@ -67,3 +67,16 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 .confeti{position:absolute;top:-10px;width:8px;height:8px;display:none}
 @keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
 @media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
+/* ARQ-278: bandeja, tablero compacto y detalle */
+#atencion.vacia{background:none;border:0;padding:0;box-shadow:none}#nada{margin:0}#atencion.vacia h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#atencion .grupo{border-top:1px solid var(--linea);padding:var(--e2) 0}#atencion .grupo h3{margin:0;font-size:var(--t2);overflow-wrap:anywhere}
+.siguiente{margin:var(--e1) 0;font-size:var(--t1);color:var(--suave)}
+#atencion button.abrir{font-weight:700;border-color:transparent;background:none;color:inherit;text-decoration:underline;padding:2px 4px}
+#filtros{display:flex;flex-wrap:wrap;gap:var(--e3);margin-bottom:var(--e2)}#filtros label{display:grid;gap:var(--e1);font-size:var(--t1);color:var(--suave)}
+#filtros input,#filtros select{font:inherit;font-size:var(--t2);min-height:32px;padding:0 var(--e2);border:1px solid var(--borde);border-radius:var(--r1);background:var(--tarjeta);color:var(--tinta)}#filtros input{width:280px;max-width:100%}
+#board .t{padding:0}#board .t button{display:flex;gap:var(--e1);align-items:center;width:100%;min-height:28px;padding:2px var(--e2);border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+#board .t .res{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#board .t b,#board .t i{white-space:nowrap}
+#board .crew svg{width:22px;height:auto}
+#detalle-ticket{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(420px,100vw);box-sizing:border-box;padding:var(--e4);border:0;border-left:1px solid var(--borde);background:var(--tarjeta);color:var(--tinta);overflow:auto;overflow-wrap:anywhere}
+#detalle-ticket::backdrop{background:var(--velo)}#detalle-ticket .tapa{display:flex;justify-content:space-between;align-items:center}#detalle-ticket dl{display:grid;grid-template-columns:auto 1fr;gap:var(--e1) var(--e3)}#detalle-ticket dd{margin:0}
+#detalle-ticket :focus-visible,#atencion button:focus-visible,#filtros :focus-visible{outline:3px solid var(--agente);outline-offset:1px}

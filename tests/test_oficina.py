@@ -693,7 +693,7 @@ def test_pagina_panel_atencion_cola_y_titulo():
     assert 'lista("humanos","PR a la espera de una persona"' in h
     inicio_xl = h.index('lista("grandes","XL por partir"')
     inicio_humanos = h.index('lista("humanos","PR a la espera de una persona"')
-    assert "+" in h[inicio_xl:inicio_humanos] and ";" not in h[inicio_xl:inicio_humanos]
+    assert "a.xl," in h[inicio_xl:inicio_humanos]
     assert "<summary" in h and "<ul" in h and "Nada pendiente" in h and "Confirmar " in h and "<button" in h
     assert "⚠ Oficina" in h and "document.title" in h and "/talla" in h
     for crudo in ("${x.motivo}", "${x.clave}", "${e.motivo}", "${S.freno}", "${S.cola.siguiente}"):
@@ -1372,9 +1372,34 @@ def test_la_portada_no_tiene_ajustes_fuera_del_panel():
     pagina = (Path(__file__).resolve().parent.parent / "oficina" / "index.html").read_text(encoding="utf-8")
     ini, fin = pagina.index('<dialog id="control"'), pagina.index("</dialog>")
     fuera = pagina[:ini] + pagina[fin:]
+    # ARQ-278: los filtros del tablero no son ajustes (no escriben nada)
+    fuera = fuera[:fuera.index('<div id="filtros"')] + fuera[fuera.index('<div id="board"'):]
     for control in ("<fieldset", "<input", "<select", 'id="nitro"', 'id="despertar"', 'id="reiniciar"'):
         assert control not in fuera
     for dentro in ('id="motor"', 'id="proyectos"', 'id="enfoque"', 'id="franjas"', 'id="nitro"'):
         assert dentro in pagina[ini:fin]
     for cabecera in ('id="pausar"', 'id="reanudar"', 'id="abrir-control"', 'id="chips"'):
         assert cabecera in fuera
+
+
+def test_detalle_ticket_con_y_sin_traza(tmp_path, monkeypatch):
+    """ARQ-278: fases, coste y enlaces con traza; sin ella, todo «sin dato» (None)."""
+    monkeypatch.setattr(oficina.motor_cola, "leer_config_jira", lambda env: "server: https://ejemplo.invalid/\n")
+    consumo = tmp_path / "consumo.jsonl"
+    consumo.write_text('{"clave": "A-1", "coste": 0.5, "inicio": "2026-01-01T10:00:00"}\n')
+    monkeypatch.setattr(oficina, "CONSUMO", consumo)
+    traza = {"ticket": "A-1", "etapa": "en_pr", "pr_url": "https://github.com/o/r/pull/1",
+             "historial": [{"etapa": "en_pr", "ts": "2026-01-01T10:00:00"}]}
+    monkeypatch.setattr(oficina, "_traza_segura", lambda c: traza if c == "A-1" else None)
+    d = oficina.detalle_ticket("A-1")
+    assert d["etapas"][0]["etapa"] == "en_pr" and d["coste"] == 0.5 and d["pr"] == traza["pr_url"]
+    assert d["jira"] == "https://ejemplo.invalid/browse/A-1"
+    vacio = oficina.detalle_ticket("A-2")
+    assert vacio["etapas"] is None and vacio["coste"] is None and vacio["pr"] is None
+
+
+def test_atencion_bloqueado_y_dependiente_dice_de_quien():
+    base = {"resumen": "r", "estado": "por_hacer", "etiquetas": [], "bloqueado": False}
+    ts = [dict(base, clave="A-1", bloqueado=True, etiquetas=["bloqueado"], bloqueantes=["A-2"]),
+          dict(base, clave="A-2")]
+    assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]

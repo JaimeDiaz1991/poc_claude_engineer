@@ -107,3 +107,9 @@ muestran pendiente, hecho o error; pausar, activar Nitro y cambiar de motor ofre
 Los ajustes están en el panel «Control» (ver `docs/despachador.md`); la portada muestra como chips lo que se
 aparta del estado normal (ARQ-277). Si fallan las
 consultas, se avisa con la hora del último dato.
+
+## Bandeja, tablero y detalle del ticket (ARQ-278)
+
+- «Necesita tu atención» agrupa los motivos repetidos y ordena los grupos por cuántos tickets desbloquean (los propios más los que dependen de ellos). Cada grupo dice la acción siguiente. Sin avisos se reduce a una línea.
+- El tablero muestra todos los tickets recibidos (las finalizadas, solo las últimas) y busca por clave o texto, proyecto y talla en el navegador, sin peticiones.
+- Al pulsar una clave se abre un panel lateral. Sus datos salen de `GET /ticket/CLAVE.json` (solo lectura): etapas de la traza, coste verificado de `logs/consumo.jsonl`, enlace a Jira y PR. Lo desconocido se muestra «sin dato». No escribe nada en Jira.
