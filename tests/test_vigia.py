@@ -156,24 +156,39 @@ class TestMotivoAtasco(unittest.TestCase):
 
 
 class TestCasoArq119(unittest.TestCase):
-    """Fixture RECONSTRUIDO desde la descripción: no hay datos reales de ARQ-119."""
+    """Enlaces REALES: líneas «Salto» del log del despachador del 2026-12-11 11:48:21 (cadenas de
+    ARQ-16/17/27 y BOLO-121). El log no trae etiquetas ni estados: que las cabezas estén en To Do
+    y sin talla es un SUPUESTO."""
+
+    ENLACES = {
+        "ARQ-16": "ARQ-15", "ARQ-17": "ARQ-16", "ARQ-19": "ARQ-17", "ARQ-27": "ARQ-17",
+        "ARQ-28": "ARQ-27",
+        "BOLO-124": "BOLO-121", "BOLO-125": "BOLO-124", "BOLO-126": "BOLO-124",
+        "BOLO-127": "BOLO-126", "BOLO-128": "BOLO-124",
+        "BOLO-130": "BOLO-125 BOLO-127 BOLO-128", "BOLO-132": "BOLO-130",
+        "BOLO-133": "BOLO-123 BOLO-132", "BOLO-134": "BOLO-133 BOLO-123",
+        "BOLO-137": "BOLO-130 BOLO-134", "BOLO-138": "BOLO-137", "BOLO-139": "BOLO-130",
+        "BOLO-140": "BOLO-134", "BOLO-141": "BOLO-134 BOLO-140", "BOLO-142": "BOLO-130 BOLO-134",
+    }
 
     def test_simulacion(self):
-        gr = {"ARQ-16": n(etiquetas=()), "ARQ-17": n(bloqueado_por=["ARQ-16"]),
-              "ARQ-27": n(bloqueado_por=["ARQ-17"]), "BOLO-121": n(etiquetas=())}
+        gr = {k: n(bloqueado_por=v.split()) for k, v in self.ENLACES.items()}
+        gr.update({k: n(etiquetas=()) for k in ("ARQ-15", "BOLO-121", "BOLO-123")})
         informe = vigia.diagnosticar(gr, {"ARQ", "BOLO"})
-        self.assertEqual(informe["cabezas"], [
-            {"clave": "ARQ-16", "motivo": "sin_talla", "retiene": 2, "retenidos": ["ARQ-17", "ARQ-27"]},
-            {"clave": "BOLO-121", "motivo": "sin_talla", "retiene": 0, "retenidos": []}])
+        self.assertEqual([(c["clave"], c["motivo"], c["retiene"]) for c in informe["cabezas"]], [
+            ("BOLO-121", "sin_talla", 15), ("BOLO-123", "sin_talla", 7), ("ARQ-15", "sin_talla", 5)])
+        self.assertEqual(informe["cabezas"][2]["retenidos"],
+                         ["ARQ-16", "ARQ-17", "ARQ-19", "ARQ-27", "ARQ-28"])
         self.assertEqual(informe["atasco"], {
-            "codigo": "esperan_talla", "desglose": {"sin_talla": 2, "dependencias": 2}})
-        self.assertEqual({k: informe[k] for k in vigia.analizar(gr)}, vigia.analizar(gr))
+            "codigo": "esperan_talla", "desglose": {"sin_talla": 3, "dependencias": 20}})
+        self.assertFalse(vigia.hay_problemas(vigia.analizar(gr)))
 
 
 class TestAtascoAutoenlace(unittest.TestCase):
     def test_autoenlace_con_talla_no_es_cogible(self):
         gr = {"ARQ-1": {"estado": "To Do", "bloqueado_por": ["ARQ-1"], "etiquetas": ["talla-s"]}}
         self.assertEqual(vigia.motivo_atasco(gr)["codigo"], "dependencias")
+
 
 if __name__ == "__main__":
     unittest.main()
