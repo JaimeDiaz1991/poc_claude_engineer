@@ -143,3 +143,80 @@ def test_la_correccion_de_codex_tambien_la_confirma_el_despachador(worktree, tic
         sha = d.corregir_con_programador(ticket, worktree, "falla x", 1, "tests", lanzar=motor,
                                          verificar_fn=lambda r: None)
     assert sha != antes and git(worktree, "status", "--porcelain") == ""
+
+
+def motor_con_turnos(turnos, coste=0.01, cambia=True):
+    """Doble de `_ejecutar_motor`: un resultado por turno y su fila de consumo."""
+    llamadas = []
+
+    def motor(t, ruta, prompt, talla, tope, log_agente, resultado, **kw):
+        llamadas.append({"prompt": prompt, "tope": tope, **kw})
+        if cambia:
+            (ruta / "a.txt").write_text(f"turno {len(llamadas)}", encoding="utf-8")
+        t.setdefault("inicio", "2026-01-01T00:00:00")
+        d.anotar_consumo(d.CONSUMO, {"clave": t["clave"], "inicio": t["inicio"], "coste": coste})
+        estado = turnos[len(llamadas) - 1]
+        resultado.write_text(json.dumps({"resultado": estado, "plan": "plan previo", "resumen": "r",
+                                         "veredicto": "APROBADO", "hallazgos": "", "skills": [],
+                                         "motivo": "error de sintaxis sin corregir"}), encoding="utf-8")
+        return {"total_cost_usd": coste}
+
+    return motor, llamadas
+
+
+def test_codex_continua_el_trabajo_a_medias_con_motivo_y_plan(worktree, ticket, tmp_path):
+    motor, llamadas = motor_con_turnos(["bloqueado", "ok"])
+    lanzar(ticket, worktree, tmp_path, motor)
+    assert len(llamadas) == 2 and llamadas[1]["continuacion"] == 1
+    assert "error de sintaxis sin corregir" in llamadas[1]["prompt"] and "plan previo" in llamadas[1]["prompt"]
+    assert llamadas[1]["tope"] == pytest.approx(llamadas[0]["tope"] - 0.01)
+    assert git(worktree, "show", "HEAD:a.txt") == "turno 2"
+
+
+def test_codex_como_mucho_dos_continuaciones(worktree, ticket, tmp_path):
+    motor, llamadas = motor_con_turnos(["bloqueado"] * 3)
+    with pytest.raises(RuntimeError, match="error de sintaxis"):
+        lanzar(ticket, worktree, tmp_path, motor)
+    assert len(llamadas) == 3
+
+
+@pytest.mark.parametrize("opciones", [{"cambia": False}, {"coste": 1.7}])
+def test_codex_bloquea_sin_cambios_o_sin_presupuesto(worktree, ticket, tmp_path, opciones):
+    motor, llamadas = motor_con_turnos(["bloqueado"], **opciones)
+    with pytest.raises(RuntimeError, match="no pudo completar"):
+        lanzar(ticket, worktree, tmp_path, motor)
+    assert len(llamadas) == 1
+
+
+def test_el_tope_suma_todos_los_turnos(worktree, ticket, tmp_path):
+    ticket["talla"] = d.replace(d.TALLAS["talla-s"], tope=0.30)
+    motor, llamadas = motor_con_turnos(["bloqueado", "bloqueado"], coste=0.06)
+    with pytest.raises(RuntimeError, match="no pudo completar"):
+        lanzar(ticket, worktree, tmp_path, motor)
+    assert len(llamadas) == 2  # quedan 0,18 $: menos que la reserva de un turno
+
+
+@pytest.mark.parametrize("otro", ["claude", "opencode"])
+def test_claude_y_opencode_no_continuan(worktree, ticket, tmp_path, otro):
+    ticket["motor"] = otro
+    motor, llamadas = motor_con_turnos(["bloqueado"])
+    with pytest.raises(RuntimeError, match="no pudo completar"):
+        lanzar(ticket, worktree, tmp_path, motor)
+    assert len(llamadas) == 1
+
+
+def test_la_continuacion_no_cuenta_como_intento_nuevo(worktree, ticket, tmp_path):
+    adaptador = mock.Mock()
+    adaptador.ejecutar.return_value = d.contrato_motores.ResultadoMotor(
+        1, "ok", 0.01, None, {}, metadatos={"returncode": 0})
+    ticket.update(inicio="2026-01-01T00:00:00", inicio_ticket="2026-01-01T00:00:00")
+    with mock.patch.multiple(d, LOGS=tmp_path, CONSUMO=tmp_path / "c.jsonl", alertas_presupuesto=mock.DEFAULT), \
+            mock.patch.dict(d.ADAPTADORES_EJECUCION, {"codex-app-server": adaptador}), \
+            mock.patch.object(d.contrato_motores, "preflight") as preflight:
+        preflight.return_value.adaptador, preflight.return_value.roles = "codex-app-server", ("programador",)
+        d._ejecutar_motor(ticket, worktree, "p", ticket["talla"], 0.25, tmp_path / "c1.log",
+                          tmp_path / "r.json", continuacion=1)
+        fila = d.leer_consumo(d.CONSUMO)[0]
+    assert (fila["fase"], fila["vuelta"], fila["origen"]) == ("correccion", 1, "continuacion")
+    assert ticket["inicio"] == "2026-01-01T00:00:00"
+    assert adaptador.ejecutar.call_args.kwargs["contexto"]["fase"] == "completa"
