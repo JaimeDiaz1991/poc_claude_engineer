@@ -654,7 +654,7 @@ def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
     restante = talla.tope - gastado_en_ticket(registros, t["clave"], desde)
     if restante <= MIN_TOPE_VUELTA:
         raise ErrorTopeSinLanzar(f"Tope de la talla {talla.nombre} agotado antes de corregir "
-                        f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
+                                 f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
     minimo = minimo_correccion()
     if restante < minimo:
         log(f"{t['clave']}: quedan {restante:.2f} $eq del tope {talla.nombre}, menos que el mínimo para corregir: "
@@ -4839,7 +4839,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     tope = tope_restante(t, talla, leer_consumo(CONSUMO))  # ErrorTope: no se lanza nada
     es_codex = (t.get("motor") or motor_de(os.environ)) == "codex"
     if es_codex and tope < MIN_TOPE_VUELTA_CODEX:
-        raise ErrorTopeSinLanzar(f"Tope agotado: quedan {tope:.2f} $ para {t['clave']}: Codex necesita {MIN_TOPE_VUELTA_CODEX:.2f} para corregir.")
+        raise ErrorTopeSinLanzar(f"Quedan {tope:.2f} $ para {t['clave']}: Codex necesita {MIN_TOPE_VUELTA_CODEX:.2f} para corregir.")
     t["vueltas"] = vuelta
     t["_motivo_correccion"] = f"{origen}: {hallazgos}"
     sha_antes = correr("git", "rev-parse", "HEAD", cwd=ruta)
@@ -6028,7 +6028,8 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
               + (f"Validación de aceptación: {t['validacion']} ({t.get('validacion_nota', '')})\n\n"
                  if "validacion" in t else "") +
               seccion_pendientes(t) +
-              "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
+              ("🤖 Desarrollado por el despachador de agentes." if t.get("tope_agotado") else
+                 "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes."))
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)
     log(f"PR abierto {t['clave']} → {url_pr}")  # ARQ-73: la oficina deduce la fase de esta línea

@@ -345,5 +345,6 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 Agotar el tope no tira el trabajo, y el motivo en Jira empieza por «Tope agotado», distinto de un fallo del código.
 
 - **Antes de corregir la validación** (tests en verde): no se lanza al programador; se abre el PR con los hallazgos pendientes escritos, el check de validación en rojo y `revision-humana`. No se fusiona: lo retoma la vía de PR abiertos o una persona.
+- **Reintento de un ticket con PR abierto** (tras quitar `bloqueado`): el tope se cuenta desde el reintento; el gasto anterior no descuenta.
 - **Sin PR** (p. ej. tests en rojo o corrección cortada a medias): se guarda la rama, el commit y los hallazgos en `logs/tope/CLAVE-N.json`. Al quitar `bloqueado`, el reintento sigue desde ese commit sin relanzar al agente, con el tope contado desde el reintento.
 - **Con PR abierto**: si lo pedía el revisor, los hallazgos quedan comentados en el PR; si solo había que ponerlo al día, el aviso dice gasto, tope y enlace, una sola vez.
