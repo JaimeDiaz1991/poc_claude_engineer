@@ -42,12 +42,21 @@ class Mundo:
         real_sh = d.sh
 
         def sh(*args, **kw):
+            if args[0] == "gh" and "/statuses/" in " ".join(args[:3]):
+                if self.falla_status == "publicar":
+                    raise RuntimeError("HTTP 502")
+                campos = dict(a.split("=", 1) for a in args[4::2])
+                sha = args[2].rsplit("/", 1)[1]
+                self.publicados.append((sha, campos["state"], campos["description"]))
+                self.status.setdefault(sha, []).insert(0, campos)
+                return ""
             if args[0] == "gh":
                 self.gh.append(args)
                 return ""
             return real_sh(*args, **kw)
 
         self.jira, self.rojo, self.review, self.log_check = [], "", False, "boom token=abc123"
+        self.status, self.publicados, self.falla_status = {}, [], ""
         monkeypatch.setattr(d, "sh", sh)
         monkeypatch.setattr(d, "jira", lambda *a: self.jira.append(a))
         monkeypatch.setattr(d, "sh_resultado", self.ejecutar)
@@ -83,6 +92,10 @@ class Mundo:
             bucket = self.checks.get(args[3], "pass")
             return 0, json.dumps([{"name": n, "bucket": bucket, "workflow": d.WORKFLOW_DE_CHECK.get(n, ""),
                                    "startedAt": "2026-12-20T10:00:00Z"} for n in d.CHECKS_REQUERIDOS]), ""
+        if args[:2] == ("gh", "api") and "/statuses?" in args[2]:
+            if self.falla_status == "leer":
+                return 1, '{"message": "Bad Gateway"}', "HTTP 502"
+            return 0, json.dumps(self.status.get(args[2].split("/commits/")[1].split("/")[0], [])), ""
         if args[:2] == ("gh", "api"):
             return 0, json.dumps({"check_runs": [{"name": n, "conclusion": self.en_main}
                                                  for n in d.CHECKS_REQUERIDOS]}), ""
@@ -639,3 +652,89 @@ def test_config_max_pr_abiertos(tmp_path):
     ruta.write_text('{"max_pr_abiertos": -1}')
     with pytest.raises(c.ErrorConfig):
         c.cargar(ruta, {})
+
+
+# --- ARQ-348: integrar main no puede convertir en verde una validación fallida ----------------
+def _status(estado, descripcion="1 escenario(s) fallan"):
+    return [{"context": "validacion-aceptacion", "state": estado, "description": descripcion}]
+
+
+def _solo_version(m):
+    pr = m.pr(1, {"VERSION": "1.0.1\n", "a.txt": "a\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"VERSION": "1.1.0\n"})
+    return pr, antes
+
+
+@pytest.mark.parametrize("estado", ["failure", "error"])
+def test_al_poner_al_dia_la_cabeza_nueva_conserva_el_rojo(m, estado):
+    _, antes = _solo_version(m)
+    m.status[antes] = _status(estado)
+    m.atender()
+    assert m.punta(1) != antes
+    assert m.publicados == [(m.punta(1), estado, "1 escenario(s) fallan")]
+    assert m.correcciones == []
+
+
+def test_el_verde_no_se_copia_y_queda_en_el_log(m):
+    _, antes = _solo_version(m)
+    m.status[antes] = _status("success", "todos los escenarios pasan")
+    m.atender()
+    assert m.punta(1) != antes and m.publicados == []
+    assert any("estaba en verde" in x and "no lo copio" in x for x in m.logs)
+
+
+def test_sin_status_no_se_publica_nada(m):
+    _solo_version(m)
+    m.atender()
+    assert m.publicados == []
+
+
+@pytest.mark.parametrize("posterior", [None, "success"])
+def test_recupera_el_rojo_perdido_salvo_validacion_posterior(m, posterior):
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    rojo = m.punta(1)
+    git(m.repo, "checkout", "-b", "tmp", "origin/ARQ-1-algo")
+    escribir(m.repo, {"b.txt": "b\n"}, "ARQ-1: versión")
+    medio = git(m.repo, "rev-parse", "HEAD")
+    git(m.repo, "push", "origin", "tmp:ARQ-1-algo")
+    git(m.repo, "checkout", "main")
+    m.avanzar_main({"c.txt": "c\n"})
+    git(m.repo, "checkout", "tmp")
+    git(m.repo, "merge", "--no-edit", "main")
+    git(m.repo, "push", "origin", "tmp:ARQ-1-algo")
+    git(m.repo, "checkout", "main")
+    m.status[rojo] = _status("failure")
+    if posterior:
+        m.status[medio] = _status(posterior)
+    m.atender()
+    m.atender()  # no se repite
+    esperado = [] if posterior else [(m.punta(1), "failure", "1 escenario(s) fallan")]
+    assert m.publicados == esperado
+
+
+@pytest.mark.parametrize("falla", ["leer", "publicar"])
+def test_error_de_status_se_anota_y_el_pr_no_esta_listo(m, falla):
+    pr, antes = _solo_version(m)
+    m.status[antes] = _status("failure")
+    m.falla_status = falla
+    m.atender()
+    assert any("no pude comprobar o publicar validacion-aceptacion" in x for x in m.logs)
+    pr["mergeable"], pr["headRefOid"] = "MERGEABLE", m.punta(1)
+    atender_pr.anotar_registro(d.LOGS, pr["url"], sha=pr["headRefOid"])
+    fila = atender_pr.estado_abiertos(d, None)["prs"][0]
+    assert fila["depende_de"] == "despachador" and "validacion-aceptacion" in fila["causa"]
+    atender_pr.fusionar_listos(d, detalle=lambda _k: pytest.fail("no está listo para fusionar"))
+    m.falla_status = ""
+    m.atender()  # al volver gh, se recupera
+    assert m.publicados == [(m.punta(1), "failure", "1 escenario(s) fallan")]
+
+
+def test_con_conflicto_de_codigo_sin_revalidar_tambien_conserva_el_rojo(m):
+    m.pr(1, {"app.txt": "pr\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"app.txt": "main\n"})
+    m.status[antes] = _status("failure")
+    m.atender()
+    assert len(m.correcciones) == 1
+    assert m.publicados == [(m.punta(1), "failure", "1 escenario(s) fallan")]
