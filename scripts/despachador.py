@@ -639,6 +639,10 @@ class ErrorTope(RuntimeError):
     """El tope de la talla (por ticket, no por vuelta) está agotado."""
 
 
+class ErrorTopeSinLanzar(ErrorTope):
+    """ARQ-343: agotado antes de lanzar al programador: el worktree está como quedó tras la verificación."""
+
+
 MIN_TOPE_VUELTA = 0.05  # $eq: con menos remanente no se lanza una vuelta
 MIN_TOPE_VUELTA_CODEX = 0.20  # su reserva en curso es 0,128 $: con menos se cortaría al empezar
 
@@ -649,7 +653,7 @@ def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
     desde = dt.datetime.fromisoformat(t.get("inicio_ticket") or t.get("inicio") or dt.datetime.min.isoformat())
     restante = talla.tope - gastado_en_ticket(registros, t["clave"], desde)
     if restante <= MIN_TOPE_VUELTA:
-        raise ErrorTope(f"Tope de la talla {talla.nombre} agotado antes de corregir "
+        raise ErrorTopeSinLanzar(f"Tope de la talla {talla.nombre} agotado antes de corregir "
                         f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
     minimo = minimo_correccion()
     if restante < minimo:
@@ -3792,6 +3796,14 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
             raise error_rescate_imposible(rama, p.repo)
         sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
         return ruta, rama
+    trabajo = leer_trabajo_tope(t["clave"], p.repo)  # ARQ-343
+    if trabajo:
+        rama = trabajo["rama"]
+        if not rescatar_rama(rama, p.repo, rescates):
+            raise error_rescate_imposible(rama, p.repo)
+        sh("git", "worktree", "add", "-B", rama, str(ruta), trabajo["sha"], cwd=p.repo)
+        t["continuar_tope"] = trabajo
+        return ruta, rama
     if not rescatar_rama(rama, p.repo, rescates):
         raise error_rescate_imposible(rama, p.repo)
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
@@ -4823,10 +4835,11 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     verificar_fn = verificar_fn or verificar
     correr = correr or sh
     talla = t.get("talla") or TALLAS["talla-m"]
+    t["_hallazgos_pendientes"] = hallazgos  # ARQ-343: si se agota el tope, el reintento sigue desde aquí
     tope = tope_restante(t, talla, leer_consumo(CONSUMO))  # ErrorTope: no se lanza nada
     es_codex = (t.get("motor") or motor_de(os.environ)) == "codex"
     if es_codex and tope < MIN_TOPE_VUELTA_CODEX:
-        raise ErrorTope(f"Quedan {tope:.2f} $ para {t['clave']}: Codex necesita {MIN_TOPE_VUELTA_CODEX:.2f} para corregir.")
+        raise ErrorTopeSinLanzar(f"Tope agotado: quedan {tope:.2f} $ para {t['clave']}: Codex necesita {MIN_TOPE_VUELTA_CODEX:.2f} para corregir.")
     t["vueltas"] = vuelta
     t["_motivo_correccion"] = f"{origen}: {hallazgos}"
     sha_antes = correr("git", "rev-parse", "HEAD", cwd=ruta)
@@ -4865,6 +4878,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
     anotar_estado(t, "verificacion", "verificando la corrección", motivo=t["_motivo_correccion"])
     verificar_fn(ruta)
+    t.pop("_hallazgos_pendientes", None)
     comentar_info(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
                          + (f"\n\nHallazgos rechazados:\n{texto_rechazos}" if texto_rechazos else ""))
     return sha
@@ -5589,6 +5603,10 @@ def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable
         except ErrorSinCambios as e:
             log(f"El programador no cambió nada tras la validación: {e}")
             return
+        except ErrorTopeSinLanzar as e:  # ARQ-343: los tests están en verde: se publica el PR sin fusionar
+            log(f"{t.get('clave', '?')}: {e}")
+            t["tope_agotado"] = (str(e), validador.texto_fallidos(fallidos))
+            return
 
 
 INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
@@ -5752,6 +5770,7 @@ def continuar_pr_si_hay(t: dict, rama: str, ruta: Path) -> None:
             raise
         texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
         t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
+        t.setdefault("inicio_ticket", dt.datetime.now().isoformat(timespec="seconds"))  # ARQ-343
         atender_pr.continuar(sys.modules[__name__], proyecto, pr, t, ruta)
         t["pr_abierto"] = (pr["url"], rama)
         raise ErrorRevisionHumana(f"Continúo el PR abierto {pr['url']}: se fusiona a mano cuando esté en verde.")
@@ -5909,6 +5928,84 @@ def esperar_humano(t: dict, aviso: str) -> None:
         log(f"El PR espera a una persona, pero Jira no se actualizó: {e}")
 
 
+def seccion_pendientes(t: dict) -> str:
+    if not t.get("tope_agotado"):
+        return ""
+    return ("## Hallazgos pendientes (tope agotado)\n"
+            f"{texto_de_tercero_para_pr(t['tope_agotado'][1], MAX_HALLAZGOS)}\n\n"
+            "Este PR no se fusiona solo.\n\n")
+
+
+def dejar_pr_por_tope(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
+    """ARQ-343: PR abierto sin fusionar, con la validación en rojo, para la vía de PR abiertos o una persona."""
+    t["pr_abierto"] = (url_pr, rama)
+    try:
+        sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+        validador.publicar_status(lambda *a: sh(*a, cwd=ruta), repo_de_url_pr(url_pr), sha,
+                                  t.get("validacion", "fallo"), t.get("validacion_nota", ""))
+    except Exception as e:  # noqa: BLE001
+        log(f"No pude publicar el check {validador.CONTEXTO}: {e}")
+    sh("gh", "label", "create", riesgo.ETIQUETA_HUMANO, "--force", cwd=ruta, check=False)
+    sh("gh", "pr", "edit", url_pr, "--add-label", riesgo.ETIQUETA_HUMANO, cwd=ruta, check=False)
+    raise ErrorRevisionHumana(f"👤 Tope agotado (no es un fallo del código): {url_pr}\n{t['tope_agotado'][0]}\n"
+                              "Quedan hallazgos pendientes, escritos en el PR. No se fusiona solo.")
+
+
+def ruta_trabajo_tope(clave: str) -> Path:
+    return LOGS / "tope" / f"{clave}.json"
+
+
+def guardar_trabajo_tope(t: dict, ruta: Path, rama: str) -> bool:
+    """ARQ-343: anota la rama con commits de un ticket sin tope y sin PR, para que el reintento la continúe."""
+    datos = t.get("_datos_agente")
+    if not datos or t.get("pr_abierto"):
+        return False
+    try:
+        if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta).strip() == "0":
+            return False
+        trabajo = {"rama": rama, "sha": sh("git", "rev-parse", "HEAD", cwd=ruta).strip(), "datos": datos,
+                   "hallazgos": t.get("_hallazgos_pendientes", "")}
+        destino = ruta_trabajo_tope(t["clave"])
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_text(json.dumps(trabajo, ensure_ascii=False), encoding="utf-8")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"{t['clave']}: no pude guardar el trabajo para el reintento: {e}")
+        return False
+
+
+def leer_trabajo_tope(clave: str, repo: Path) -> Optional[dict]:
+    """El trabajo guardado, solo si su commit sigue en el repo."""
+    try:
+        trabajo = json.loads(ruta_trabajo_tope(clave).read_text(encoding="utf-8"))
+        hay = sh("git", "rev-parse", "--verify", "--quiet", f"{trabajo['sha']}^{{commit}}", cwd=repo, check=False)
+        return trabajo if hay.strip() and trabajo["rama"].startswith(f"{clave}-") else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def borrar_trabajo_tope(clave: str) -> None:
+    ruta_trabajo_tope(clave).unlink(missing_ok=True)
+
+
+def continuar_trabajo_tope(t: dict, ruta: Path) -> dict:
+    """ARQ-343: sigue desde la rama guardada, sin relanzar al agente; el reintento cuenta el tope desde ahora."""
+    trabajo = t["continuar_tope"]
+    datos = trabajo["datos"]
+    t["plan"], t["veredicto"] = datos.get("plan", ""), str(datos.get("veredicto", ""))
+    t["inicio_ticket"] = dt.datetime.now().isoformat(timespec="seconds")
+    if trabajo.get("hallazgos"):
+        proyecto = proyecto_de(t["clave"])
+        texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
+        t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
+        try:
+            corregir_con_programador(t, ruta, trabajo["hallazgos"], 1, "tope", verificar_fn=lambda _r: None)
+            t["sin_revisor_interno"] = True
+        except ErrorSinCambios as e:
+            log(f"{t['clave']}: el programador no cambió nada al continuar: {e}")
+    return datos
+
+
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
@@ -5930,6 +6027,7 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
               f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
               + (f"Validación de aceptación: {t['validacion']} ({t.get('validacion_nota', '')})\n\n"
                  if "validacion" in t else "") +
+              seccion_pendientes(t) +
               "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes.")
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)
@@ -5937,6 +6035,8 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     t["url_pr"] = url_pr
     anotar_estado(t, "pr", "PR abierto")
     t["veredicto"] = str(datos.get("veredicto", ""))
+    if t.get("tope_agotado"):
+        dejar_pr_por_tope(t, ruta, rama, url_pr)
     if "validacion" in t:
         sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
         anotar_estado(t, "verificacion", "validando contra la preview")
@@ -6111,6 +6211,11 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
                     registrar_discrepancia(t, url_pr, e, hallazgos)
                 sha = corregir_con_programador(t, ruta, hallazgos, vuelta + 1, "revisión")
                 t["sin_revisor_interno"] = True
+            except ErrorTope as tope:  # ARQ-343: el PR ya existe; los hallazgos quedan escritos en él
+                sh("gh", "pr", "comment", url_pr, "--body",
+                   f"Tope agotado: {tope}\n\nHallazgos pendientes:\n\n"
+                   f"{texto_de_tercero_para_pr(hallazgos, MAX_HALLAZGOS)}", cwd=ruta, check=False)
+                raise
             except ErrorSinCambios as s:
                 try:  # el despachador no puede forzar otro veredicto: deja la justificación en el PR
                     sh("gh", "pr", "comment", url_pr, "--body",
@@ -7543,7 +7648,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 verificado = True
             elif hecho:
                 ruta, rama, datos = hecho
-                t["rama"], t["plan"] = rama, datos["plan"]
+                t["rama"], t["plan"], t["_datos_agente"] = rama, datos["plan"], datos
                 continuar_pr_si_hay(t, rama, ruta)
                 log(f"{t['clave']}: reanudo con el worktree y el resultado del agente ya hechos "
                     f"(etapa {previa['etapa']}); no se relanza el agente")
@@ -7558,9 +7663,14 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                     _traza_iniciar(t, repetir=True)
                 _traza(t, "planificado")
                 _traza(t, "construyendo")
-                anotar_estado(t, "agente", "agente trabajando", TIEMPO_MAX_AGENTE)
-                proponer_division(t)
-                datos = lanzar_agente(t, ruta, resultado, log_agente)
+                if t.get("continuar_tope"):
+                    t["_datos_agente"] = t["continuar_tope"]["datos"]
+                    datos = continuar_trabajo_tope(t, ruta)
+                else:
+                    anotar_estado(t, "agente", "agente trabajando", TIEMPO_MAX_AGENTE)
+                    proponer_division(t)
+                    datos = lanzar_agente(t, ruta, resultado, log_agente)
+                t["_datos_agente"] = datos
             if not reintento:
                 _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
                 anotar_estado(t, "verificacion", "verificando tests y commit")
@@ -7615,9 +7725,18 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         _marca("bloqueado", str(e), t["clave"])
         if not isinstance(e, ErrorValidacionRechaza):
             cerrar_turno_reintento(t["clave"], sin_contar=False)
-        bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
+        motivo = str(e)
+        if isinstance(e, ErrorTope):
+            motivo = f"Tope agotado (no es un fallo del código): {e}"
+            if ruta is not None and guardar_trabajo_tope(t, ruta, rama):
+                motivo += f"\n\nLos commits se conservan: el reintento continúa desde la rama {rama}."
+        else:
+            borrar_trabajo_tope(t["clave"])
+        bloquear(t, motivo, log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:
+        if final == "ok":
+            borrar_trabajo_tope(t["clave"])
         anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
         if final == "fallo":
