@@ -4,6 +4,9 @@
 set -euo pipefail
 ETIQUETA="dev.agentes-lab.despachador"
 DESTINO="$HOME/Library/LaunchAgents/$ETIQUETA.plist"
+# ARQ-318: segundo servicio, sin IA, que relanza el despachador si deja de latir
+GUARDIAN="dev.agentes-lab.guardian"
+DESTINO_GUARDIAN="$HOME/Library/LaunchAgents/$GUARDIAN.plist"
 cd "$(dirname "$0")/.."
 LOGS="${DESPACHADOR_LOGS:-$PWD/logs}"
 mkdir -p "$LOGS"
@@ -49,7 +52,11 @@ case "${1:-estado}" in
     echo "Python del runtime: $PYTHON_RUNTIME (necesita pytest: $PYTHON_RUNTIME -m pip install pytest)"
     launchctl bootout "gui/$(id -u)/$ETIQUETA" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$DESTINO"
-    echo "Despachador encendido: revisa Jira cada $INTERVALO minutos." ;;
+    echo "Despachador encendido: revisa Jira cada $INTERVALO minutos."
+    sed -e "s|__HOME__|$HOME|g" -e "s|__PYTHON__|$PYTHON_RUNTIME|g" scripts/guardian.plist > "$DESTINO_GUARDIAN"
+    launchctl bootout "gui/$(id -u)/$GUARDIAN" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$DESTINO_GUARDIAN"
+    echo "Guardián encendido: comprueba el latido cada 5 minutos." ;;
   intervalo)
     MINUTOS="${2:-}"
     if [[ ! "$MINUTOS" =~ '^[0-9]+$' ]] || (( 10#$MINUTOS < 1 )); then
@@ -68,11 +75,15 @@ case "${1:-estado}" in
       echo "Intervalo guardado: encender usará $MINUTOS minutos."
     fi ;;
   apagar)
+    # El guardián primero, para que no actúe mientras se apaga
+    launchctl bootout "gui/$(id -u)/$GUARDIAN" 2>/dev/null || true
+    rm -f "$DESTINO_GUARDIAN"
     launchctl bootout "gui/$(id -u)/$ETIQUETA" 2>/dev/null || true
     rm -f "$DESTINO"
-    echo "Despachador apagado." ;;
+    echo "Despachador y guardián apagados." ;;
   estado)
     if launchctl print "gui/$(id -u)/$ETIQUETA" >/dev/null 2>&1; then echo "Encendido"; else echo "Apagado"; fi
+    if launchctl print "gui/$(id -u)/$GUARDIAN" >/dev/null 2>&1; then echo "Guardián: encendido"; else echo "Guardián: apagado"; fi
     echo "Runtime: $(git -C "$RUNTIME" describe --tags 2>/dev/null || echo "sin runtime")"
     python3 scripts/despachador.py --estado ;;
   pausar)

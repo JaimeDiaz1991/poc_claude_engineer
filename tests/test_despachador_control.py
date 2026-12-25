@@ -57,6 +57,19 @@ class TestIntervaloControl(unittest.TestCase):
         self.assertIn("bootout", llamadas)
         self.assertIn("bootstrap", llamadas)
 
+    def test_encender_y_apagar_gestionan_el_guardian(self):
+        plist = self.home / "Library/LaunchAgents/dev.agentes-lab.guardian.plist"
+        r = self.run_control("encender")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("__", plist.read_text())
+        self.assertIn(f"bootstrap gui/{os.getuid()} {plist}", (self.base / "launchctl.log").read_text())
+        r = self.run_control("apagar")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(plist.exists())
+        llamadas = (self.base / "launchctl.log").read_text()
+        for etiqueta in ("despachador", "guardian"):
+            self.assertIn(f"bootout gui/{os.getuid()}/dev.agentes-lab.{etiqueta}", llamadas)
+
     def test_encender_respeta_intervalo_guardado(self):
         self.assertEqual(self.run_control("intervalo", "15").returncode, 0)
         r = self.run_control("encender")

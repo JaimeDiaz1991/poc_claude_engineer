@@ -112,6 +112,17 @@ El despachador de launchd no corre desde esta copia de trabajo, sino desde un wo
 - **El Python del runtime necesita `pytest`**: `$PY -m pip install pytest`. Sin él, la verificación falla y el runtime nunca se actualiza.
 - Volver atrás: `git -C ~/agentes-lab-runtime checkout --detach vX.Y.Z` y borrar ese tag de `logs/runtime-fallido` si estaba.
 
+### Guardián (ARQ-318)
+
+`dev.agentes-lab.guardian` (`scripts/guardian.plist` y `scripts/guardian.py`) es un segundo servicio de launchd, sin modelos ni tokens, que cada 5 minutos comprueba si el despachador sigue vivo. `despachador-control.sh encender` y `apagar` gestionan los dos, `estado` muestra ambos y `scripts/doctor.py` avisa si el guardián no está cargado.
+
+- **Cuándo actúa**: `logs/latido.json` lleva más de 2 intervalos de sondeo (`logs/intervalo`; 10 min por defecto) sin actualizarse. Lanza `launchctl kickstart` sin `-k`, que no mata una pasada en marcha.
+- **Cuándo no hace nada**: cerrojo `logs/despachador.lock` tomado, pausa manual, pausa por límite (no con el motor `opencode`, que no tiene límites de Claude) o servicio del despachador no cargado.
+- **Tope**: 3 relanzamientos por hora. Si el latido no vuelve, avisa una sola vez con una notificación de macOS (se rearma al recuperarse).
+- **Registro**: `logs/guardian.jsonl`, una línea por actuación con `hora`, `minutos_parados`, `accion` (`kickstart`, `kickstart_fallido` o `aviso`), `reposo` y `despertado`. `reposo: true` indica que el Mac despertó después del último latido; `false`, que no; `null`, que no se sabe (no se pudo leer `sysctl kern.waketime` o no hay latido legible). El estado interno está en `logs/guardian.json`.
+- **Instalación**: tras publicarse la versión hay que volver a lanzar `encender` en el Mac (ver «Runtime del despachador»); el actualizador de runtime trae el código, pero no carga el servicio.
+- **Límite**: con el Mac en reposo tampoco corre el guardián; actúa al despertar.
+
 ### Despachador en la nube
 
 `.github/workflows/despachador.yml` ejecuta el mismo `scripts/despachador.py` en GitHub Actions (cron cada 10 min, con los retrasos habituales de GitHub, y lanzamiento manual). Solo atiende `ARQ` (BOLO vive en el Mac). launchd sigue siendo una alternativa y su comportamiento no cambia: sin las variables de abajo, el script funciona como siempre.
