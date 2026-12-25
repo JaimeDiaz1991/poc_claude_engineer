@@ -24,15 +24,11 @@ _versiones_avisadas: set[str] = set()
 CAP = Decimal("0.30")
 # ARQ-288: con 20k tokens Codex compactaba sin parar y agotaba el turno sin tocar un fichero
 CONTEXT_WINDOW = 128_000
+# Tope y precios de referencia (GPT-6 Luna): el despachador presupuesta en esta escala y el adaptador la
+# convierte a dólares del modelo real con `tope_usd / CAP` (config/tarifas.json, ARQ-303)
 RESPONSE_RESERVE = Decimal(CONTEXT_WINDOW) * Decimal("0.50") / 1_000_000  # toda la ventana a precio de salida
 IN_FLIGHT_RESERVE = RESPONSE_RESERVE * 2
 STOP_AT = CAP - IN_FLIGHT_RESERVE
-PRICES = {
-    "input": Decimal("0.10") / 1_000_000,
-    "cached": Decimal("0.01") / 1_000_000,
-    "cache_write": Decimal("0.25") / 1_000_000,
-    "output": Decimal("0.50") / 1_000_000,
-}
 COUNTERS = ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens",
             "outputTokens", "reasoningOutputTokens", "totalTokens")
 REQUIRED_COUNTERS = set(COUNTERS) - {"cacheWriteInputTokens"}
@@ -50,6 +46,7 @@ KNOWN_NON_ACCOUNTING_EVENTS = {
     "thread/settings/updated",
     "warning",
     "account/updated", "account/rateLimits/updated",
+    "thread/compacted",  # ARQ-308: aviso de la compactación automática; no trae consumo
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
     "remoteControl/status/changed", "skills/changed", "thread/started",
 }
@@ -163,20 +160,23 @@ class Usage:
             raise GuardError("totalTokens does not match input + output")
         return u
 
-    def cost(self) -> Decimal:
+    def cost(self, precios: Mapping[str, Decimal]) -> Decimal:
+        """Coste en USD con los precios por millón del modelo del turno."""
         uncached = self.input - self.cached - self.cache_write
-        return (Decimal(uncached) * PRICES["input"] +
-                Decimal(self.cached) * PRICES["cached"] +
-                Decimal(self.cache_write) * PRICES["cache_write"] +
-                Decimal(self.output) * PRICES["output"])
+        return (Decimal(uncached) * precios["input"] +
+                Decimal(self.cached) * precios["cached"] +
+                Decimal(self.cache_write) * precios["cache_write"] +
+                Decimal(self.output) * precios["output"]) / 1_000_000
 
 
 class BudgetGuard:
-    def __init__(self, cap: Decimal = CAP):
-        if cap <= IN_FLIGHT_RESERVE:
+    def __init__(self, precios: Mapping[str, Decimal], cap: Decimal = CAP):
+        reserva = 2 * Decimal(CONTEXT_WINDOW) * precios["output"] / 1_000_000
+        if cap <= reserva:
             raise GuardError("budget cannot cover response reserve")
+        self.precios = dict(precios)
         self.cap = cap
-        self.stop_at = cap - IN_FLIGHT_RESERVE
+        self.stop_at = cap - reserva
         self.latest: Usage | None = None
         self.cost = Decimal(0)
         self.interrupt_sent = False
@@ -190,7 +190,7 @@ class BudgetGuard:
                 raise GuardError("cumulative usage decreased")
             if usage.input < self.latest.input or usage.output < self.latest.output:
                 raise GuardError("cumulative usage regressed")
-        new_cost = usage.cost()
+        new_cost = usage.cost(self.precios)
         if new_cost < self.cost:
             raise GuardError("computed cost decreased")
         self.cost = new_cost
@@ -202,10 +202,35 @@ class BudgetGuard:
         return self.interrupt_sent
 
 
-def codex_command(ajustes: Iterable[str] = ()) -> list[str]:
+# ARQ-308: perfil mínimo de la factoría (claves comprobadas con config/read en codex-cli 0.179.0).
+# SEGURIDAD: van por argumentos (una clave desconocida impide arrancar) y se comprueban antes del turno.
+FUNCIONES_APAGADAS = (
+    "multi_agent",     # subagentes: abren otros hilos y el guardián solo contabiliza el principal
+    "multi_agent_v2",  # la implementación nueva de subagentes; `multi_agent` está obsoleta
+    "goals",           # objetivos con continuación automática: turnos que nadie ha pedido
+)
+AJUSTES_SEGUROS = {
+    "agents.enabled": False,  # quita la herramienta de subagentes aunque el modelo pida su propia versión
+}
+WEB_SEARCH_POR_DEFECTO = "disabled"  # la búsqueda sale al exterior aunque el sandbox no tenga red
+WEB_SEARCH_CON_ETIQUETA = "cached"   # etiqueta `web`: índice en caché, nunca páginas en vivo
+# AHORRO: van en el config.toml del CODEX_HOME temporal (una clave desconocida se ignora) y, si faltan, se avisa.
+AJUSTES_AHORRO = {
+    # Cada salida se reenvía en todos los pasos siguientes; 6k tokens dejan ver el principio y el final de un test
+    "tool_output_token_limit": 6_000,
+    # Acota lo que se reenvía en cada paso sin compactar sin parar, como pasaba con 20k (ARQ-288)
+    "model_auto_compact_token_limit": 80_000,
+}
+
+
+def codex_command(ajustes: Iterable[str] = (), web_search: str = WEB_SEARCH_POR_DEFECTO) -> list[str]:
     """Only starts the local protocol process; callers decide when to start it."""
+    if web_search not in (WEB_SEARCH_POR_DEFECTO, WEB_SEARCH_CON_ETIQUETA):
+        raise GuardError(f"modo de web_search no admitido: {web_search!r}")
+    seguros = {**AJUSTES_SEGUROS, "web_search": web_search}
     return ["codex", "app-server", "--listen", "stdio://",
-            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes]
+            "-c", f"model_context_window={CONTEXT_WINDOW}", *aislamiento_de_herramientas(), *ajustes,
+            *[parte for clave, valor in seguros.items() for parte in ("-c", f"{clave}={json.dumps(valor)}")]]
 
 
 # ARQ-288: conectores, plugins y servidores MCP corren FUERA del sandbox (Jira, GitHub, escritorio, node)
@@ -217,7 +242,7 @@ AJUSTES_HEREDADOS = ("model", "model_reasoning_effort")
 
 
 def aislamiento_de_herramientas() -> list[str]:
-    return [parte for funcion in FUNCIONES_VETADAS for parte in ("--disable", funcion)]
+    return [parte for funcion in (*FUNCIONES_VETADAS, *FUNCIONES_APAGADAS) for parte in ("--disable", funcion)]
 
 
 def ajustes_del_usuario(origen: Path) -> list[str]:
@@ -240,6 +265,8 @@ def preparar_codex_home(destino: Path, origen: Path) -> Path:
     """CODEX_HOME limpio con solo la sesión iniciada. Las reglas `allow` personales (git push, gh, cp…) hacen
     que Codex ejecute esos comandos FUERA del sandbox, así que la factoría no las hereda (ARQ-288)."""
     destino.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (destino / "config.toml").write_text(
+        "".join(f"{clave} = {valor}\n" for clave, valor in AJUSTES_AHORRO.items()), encoding="utf-8")
     credencial = origen / "auth.json"
     if credencial.exists():
         (destino / "auth.json").symlink_to(credencial)  # enlace: si se renueva la sesión, se renueva la del usuario
@@ -333,7 +360,8 @@ def read_events(lines: Iterable[str], protocol: AppServerProtocol):
         raise GuardError("stream ended before interruption was confirmed")
 
 
-def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
+def start_local_app_server(env: Mapping[str, str] | None = None,
+                           web_search: str = WEB_SEARCH_POR_DEFECTO) -> subprocess.Popen[str]:
     """Start only the protocol server; it does not create a model turn."""
     entorno = dict(os.environ if env is None else env)
     origen = Path(entorno.get("CODEX_HOME") or Path.home() / ".codex")
@@ -343,7 +371,7 @@ def start_local_app_server(env: Mapping[str, str] | None = None) -> subprocess.P
         entorno["CODEX_HOME"] = str(preparar_codex_home(casa / "home", origen))
         # stderr a fichero: una tubería que nadie lee se llena y congela el turno
         errores = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
-        proceso = subprocess.Popen(codex_command(ajustes), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proceso = subprocess.Popen(codex_command(ajustes, web_search), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=errores, text=True, bufsize=1, env=entorno, start_new_session=True)
     except BaseException:
         shutil.rmtree(casa, ignore_errors=True)

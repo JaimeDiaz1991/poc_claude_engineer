@@ -10,7 +10,7 @@ import pytest
 import despachador as d
 import motor_codex
 from poc import arq191_codex_guard as guard
-from tests.test_motor_codex import FakeProcess, usage
+from tests.test_motor_codex import PRECIOS, FakeProcess, usage
 
 NUEVO = {"method": "item/novedad/delta", "params": {"threadId": "thread-1", "turnId": "turn-1"}}
 
@@ -66,7 +66,7 @@ def test_peticiones_y_avisos_ajenos_fallan_cerrado(tmp_path, mensaje):
 
 
 def test_protocolo_tolera_avisos_pero_no_peticiones():
-    protocolo = guard.AppServerProtocol(guard.BudgetGuard(), "t", "u")
+    protocolo = guard.AppServerProtocol(guard.BudgetGuard(PRECIOS), "t", "u")
     trazas = [json.dumps({"method": "item/novedad"})]
     assert list(guard.read_events(trazas, protocolo)) == []
     with pytest.raises(guard.GuardError, match="request"):

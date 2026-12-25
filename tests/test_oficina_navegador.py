@@ -159,6 +159,36 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         assert escena["posts"][-1] == ("/ritmo/previa", "1")
         assert not navegador.errores
 
+        # ARQ-277: panel modal, Escape lo cierra y devuelve el foco; Nitro se ve y se quita desde la portada
+        assert not navegador.js("document.getElementById('control').open")
+        navegador.js("document.getElementById('abrir-control').focus(); document.activeElement.click()")
+        assert navegador.js("document.getElementById('control').open")
+        assert navegador.js("document.getElementById('control').contains(document.activeElement)")
+        for tipo in ("keyDown", "keyUp"):
+            navegador.orden("Input.dispatchKeyEvent", type=tipo, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        navegador.espera("!document.getElementById('control').open")
+        assert navegador.js("document.activeElement.id") == "abrir-control"
+        navegador.js("pintarChips({nitro: true, nitro_restante: 600, pausa_hasta: '18:00'})")
+        assert navegador.js("document.querySelector('.chip-nitro').textContent").startswith("Nitro, quedan 10 min")
+        assert navegador.js("document.getElementById('pausar').hidden && !document.getElementById('reanudar').hidden")
+        navegador.js("document.querySelector('[data-chip=nitro]').click()")
+        navegador.espera("document.getElementById('estado').textContent === 'Modo Nitro desactivado'")
+        assert escena["posts"][-1] == ("/nitro", "1")
+
+        # elegir un motor no envía nada; si el cambio falla, los radios vuelven a lo real
+        navegador.js("""const real = window.fetch;
+            window.fetch = (u, o) => u === '/motor' ? Promise.reject(new Error('caído')) : real(u, o);
+            window.confirm = () => true; document.querySelector('#motor input[value=opencode]').click()""")
+        assert navegador.js("document.getElementById('motor').dataset.estado || ''") == ""
+        navegador.js("document.getElementById('motor-cambiar').click()")
+        navegador.espera("document.getElementById('motor').dataset.estado === 'error'")
+        navegador.espera("document.querySelector('#motor input[value=claude]').checked")
+
+        # al quitar el chip que tiene el foco, el foco no se pierde
+        navegador.js("pintarChips({nitro: true, nitro_restante: 600}); document.querySelector('[data-chip=nitro]').focus()")
+        navegador.js("pintarChips({})")
+        assert navegador.js("document.activeElement.id") == "abrir-control"
+
         escena["caida"] = True
         navegador.js("cargar()")
         navegador.espera("!document.getElementById('desconexion').hidden")

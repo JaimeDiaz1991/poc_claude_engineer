@@ -16,9 +16,13 @@ El cuerpo del PR que abre el despachador incluye «Lo que pide el ticket»: un *
 
 Login de Jira: el despachador **no lleva el correo en el código** (el repo es público). Lo toma de la variable de entorno `JIRA_LOGIN` o, si no está, de la línea `login:` del config de jira-cli (`~/.config/.jira/.config.yml`, o `$JIRA_CONFIG_FILE`), así que en el Mac funciona sin tocar nada. El token sigue saliendo de `JIRA_API_TOKEN` o del llavero. Requiere `gh` >= 2.40 (`gh pr checks --json` con el campo `bucket`, y `gh run list --commit`).
 
+### Panel «Control» (oficina)
+
+En la portada solo quedan la acción principal (pausar o reanudar, según el estado) y «⚙ Control», un panel lateral con despertar, Nitro, horario, motor, proyectos, enfoque y reinicio; se cierra con Escape. Lo que se aparta del estado normal (pausa, Nitro con el tiempo restante, otro motor, proyectos o enfoque limitados, sin tope diario, horario) aparece como chip en la portada con la forma de quitarlo.
+
 ### Despertar ya (oficina)
 
-El botón «⏰ Despertar ya» lanza una pasada inmediata del despachador (`launchctl kickstart gui/<uid>/dev.agentes-lab.despachador`, sin `-k`). Si ya hay una pasada en curso (cerrojo `logs/despachador.lock` tomado) no hace nada; si el servicio está apagado avisa de cómo encenderlo (`./scripts/despachador-control.sh encender`); si hay pausa manual, por límite o fuera de franja, la pasada terminará sin coger ticket y lo dice.
+El botón «⏰ Despertar ya» del panel «Control» lanza una pasada inmediata del despachador (`launchctl kickstart gui/<uid>/dev.agentes-lab.despachador`, sin `-k`). Si ya hay una pasada en curso (cerrojo `logs/despachador.lock` tomado) no hace nada; si el servicio está apagado avisa de cómo encenderlo (`./scripts/despachador-control.sh encender`); si hay pausa manual, por límite o fuera de franja, la pasada terminará sin coger ticket y lo dice.
 
 ## Ritmo desde la Oficina (ARQ-197)
 
@@ -29,7 +33,7 @@ El panel «Ritmo del despachador» permite elegir el intervalo de sondeo (5, 10,
 
 ### Modo Nitro (oficina)
 
-Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
+Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» del panel «Control» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
 
 - **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota, el descanso entre tickets y el tope diario de tickets total y por proyecto.
 - **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos, las dependencias, la puerta de riesgo y el CI.
@@ -37,7 +41,7 @@ Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el 
 
 ### Motor: Claude, opencode o Codex (oficina, ARQ-182 y ARQ-218)
 
-El botón «Motor» de la oficina elige entre Claude (por defecto), opencode con Ollama local (ver «Motor alternativo» más abajo) y Codex. Escribe `opencode` en `logs/motor` o borra el fichero para volver a Claude; a mano: `echo opencode > logs/motor` y `rm logs/motor`.
+El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa «Cambiar motor») elige entre Claude (por defecto), opencode con Ollama local (ver «Motor alternativo» más abajo) y Codex. Escribe `opencode` en `logs/motor` o borra el fichero para volver a Claude; a mano: `echo opencode > logs/motor` y `rm logs/motor`.
 
 - **Precedencia**: `DESPACHADOR_MOTOR` (si no está vacía) > `logs/motor` > `claude`. El despachador lo resuelve una vez al principio de cada pasada, así que el cambio vale desde la siguiente; `--estado` muestra el motor efectivo.
 - **Valor no válido** en `logs/motor`: la pasada no arranca y queda «Motor no válido: …» en el log (y error en el latido). La oficina avisa; el botón vuelve a Claude.
@@ -48,7 +52,7 @@ El botón «Motor» de la oficina elige entre Claude (por defecto), opencode con
 - **Contrato común (ARQ-215)**: `scripts/motores.py` define contratos, roles, tallas y políticas de coste. El despachador y la Oficina permiten Claude, OpenCode y Codex (ARQ-218). El preflight comprueba el motor antes de reclamar un ticket. El coste no medible queda desconocido y el registro cuenta el tope completo de esa ejecución.
 - **Roles, prompts y checkpoints (ARQ-212)**: los roles canónicos están en el contrato de la factoría; los prompts y definiciones de agentes se leen desde el runtime de la factoría, no desde el checkout de producto. Los checkpoints viven en `logs/ejecuciones/` y conservan ticket, rama, fase, plan, hallazgos, revisión Git, archivos cambiados, estado de pruebas y pendientes. La evidencia admite solo nombres/estados breves, no salidas ni credenciales; si falta, el estado indica `not_run` y pendientes explícitos, y marca cualquier fallo al leer Git.
 - **RRSS opcional (ARQ-213)**: el módulo aislado `scripts/rrss.py` solo se invoca desde una integración explícita; el ciclo normal del despachador no lo importa. Genera borradores locales, exige aprobación y presupuesto antes de llamar a un adaptador de publicación. Contrato y migración compatible en [docs/rrss.md](rrss.md).
-- **Adaptador Codex (ARQ-216/219)**: está registrado para uso explícito con `DESPACHADOR_MOTOR=codex`; no es el predeterminado. La Oficina lo ofrece con su diagnóstico (ARQ-218). El preflight confirma CLI/app-server antes de reclamar. Cada turno limita escritura al worktree, desactiva red y omite tokens de Jira/GitHub/Cloudflare/AWS del entorno del hijo; la salida JSON y checkpoints se normalizan en el despachador. `APROBADO` exige al menos un test declarado como `passed` y cruza cada comando declarado como pasado con un `item/completed` de tipo `commandExecution` del mismo turno: comando compatible, estado `completed`, salida que confirme ejecución y código de salida 0. Para comparar, se desenvuelven solo wrappers exactos `/bin/zsh -lc <comando>` y `/bin/bash -lc <comando>`; se admiten comandos simples de pytest, unittest, npm test o node --test, sin operadores, metacaracteres ni opciones de consulta. Pytest debe informar al menos un `passed`; unittest, `Ran N tests` con N positivo y `OK`; Node/npm, `tests >= 1`, `pass >= 1` y `fail = 0`. El prompt de Codex pide el reporter Node predeterminado para conservar esos contadores. El canario de `codex-cli 0.179.0` confirmó contadores e interrupción a `$0.00206330` API-eq. Falta completar el ticket sintético hasta PR/checks con coste observado bajo `0.30 $eq`. Desde ARQ-288, Codex no hace commit ni ejecuta la suite completa (su sandbox no escribe en Git ni abre sockets): el despachador confirma los cambios, ejecuta la suite fuera y le devuelve los fallos. La ventana es de 128.000 tokens, los temporales van en `.tmp-codex/` dentro del worktree y se arranca sin conectores ni plugins y con un `CODEX_HOME` temporal que solo contiene la sesión iniciada (y hereda modelo y esfuerzo): las reglas `allow` y los servidores MCP personales correrían fuera del sandbox. Si el repo trae una carpeta `.codex/`, no se lanza. Si se rechaza su respuesta, queda en el log del agente. [Protocolo app-server](https://learn.chatgpt.com/docs/app-server).
+- **Adaptador Codex (ARQ-216/219)**: está registrado para uso explícito con `DESPACHADOR_MOTOR=codex`; no es el predeterminado. La Oficina lo ofrece con su diagnóstico (ARQ-218). El preflight confirma CLI/app-server antes de reclamar. Cada turno limita escritura al worktree, desactiva red y omite tokens de Jira/GitHub/Cloudflare/AWS del entorno del hijo; la salida JSON y checkpoints se normalizan en el despachador. `APROBADO` exige al menos un test declarado como `passed` y cruza cada comando declarado como pasado con un `item/completed` de tipo `commandExecution` del mismo turno: comando compatible, estado `completed`, salida que confirme ejecución y código de salida 0. Para comparar, se desenvuelven solo wrappers exactos `/bin/zsh -lc <comando>` y `/bin/bash -lc <comando>`; se admiten comandos simples de pytest, unittest, npm test o node --test, sin operadores, metacaracteres ni opciones de consulta. Pytest debe informar al menos un `passed`; unittest, `Ran N tests` con N positivo y `OK`; Node/npm, `tests >= 1`, `pass >= 1` y `fail = 0`. El prompt de Codex pide el reporter Node predeterminado para conservar esos contadores. El canario de `codex-cli 0.179.0` confirmó contadores e interrupción a `$0.00206330` API-eq. Falta completar el ticket sintético hasta PR/checks con coste observado bajo `0.30 $eq`. Desde ARQ-288, Codex no hace commit ni ejecuta la suite completa (su sandbox no escribe en Git ni abre sockets): el despachador confirma los cambios, ejecuta la suite fuera y le devuelve los fallos. La ventana es de 128.000 tokens, los temporales van en `.tmp-codex/` dentro del worktree y se arranca sin conectores ni plugins y con un `CODEX_HOME` temporal que solo contiene la sesión iniciada (y hereda modelo y esfuerzo): las reglas `allow` y los servidores MCP personales correrían fuera del sandbox. Si el repo trae una carpeta `.codex/`, no se lanza. Desde ARQ-308 arranca además sin subagentes, objetivos automáticos ni búsqueda web ([perfil mínimo](seguridad.md#perfil-mínimo-de-codex-arq-308)). Si se rechaza su respuesta, queda en el log del agente. [Protocolo app-server](https://learn.chatgpt.com/docs/app-server).
 - **Reconexión de Codex y reclamos de Jira (ARQ-299)**. El adaptador espera los avisos reintentables del turno activo dentro del mismo plazo y presupuesto. Los fallos finales de transporte siguen la política de reintentos de la cola. Si Jira corta la conexión durante el reclamo, el despachador compara el estado, el responsable y el último cambio de titularidad antes de repetir la transición. Usa el identificador de reclamo del historial de Jira para confirmar una transición ya aplicada y para recuperar reclamos huérfanos.
 
 ### Configuración y perfil de plan
@@ -63,6 +67,7 @@ El botón «Motor» de la oficina elige entre Claude (por defecto), opencode con
 | `descanso_minutos` | Entre el inicio de dos tickets (ARQ-165: sin descanso fijo) | 0 |
 | `descanso_tras_fallo_minutos` | Espera tras un ticket fallido | 15 |
 | `reserva_sesion_pct` | % de la sesión de 5 h que se deja libre según la cuota real | 15 |
+| `reserva_codex_sesion_pct` / `reserva_codex_semana_pct` | % de las ventanas de 5 h y semanal de Codex que se deja libre (solo motor Codex; ver `ritmo-y-presupuesto.md`) | 15 / 40 |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
 
@@ -71,12 +76,15 @@ El botón «Motor» de la oficina elige entre Claude (por defecto), opencode con
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
 | Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq | 15 % y 40 % |
+| Cuota real de Codex | Con motor Codex, lectura en vivo (`account/rateLimits/read`): ventana >= 100 - su reserva; con Nitro, solo al 100 %. Se suma a los demás frenos |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos» | 60 min |
 | Día | Tope diario dinámico = (semana - gastado en la semana) / días hasta el reinicio (mínimo 1). Con `presupuestos.dia` explícito se respeta ese valor | dinámico |
 | 5 h y semana | Presupuestos en $eq (y su reserva); solo frenan si no hay cuota real fresca que los sustituya | ver perfil |
 
 Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras lleve menos de 45 min, haya hecho menos de 5 y quepa en el presupuesto. Un límite de uso o un fallo al reclamar cortan. Un ticket ya procesado no se repite en la misma pasada (la búsqueda de Jira tarda en ver `bloqueado`), salvo tras refinar su spec. Antes de encadenar se reevalúan pausa manual, pausa por límite, franja y sesión interactiva (si alguna frena, la pasada termina con una línea en el log). Con `DESPACHADOR_MOTOR=opencode` no se miran presupuesto, cuota real ni pausa por límite de uso de Claude, pero el corte por fallos sí corta (ARQ-181).
+
+**Tope de intentos por ticket (ARQ-259)**: con 2 fallos seguidos en el mismo ticket, el despachador le pone `bloqueado`, comenta un resumen (fecha, causa y coste de cada intento) y no lanza otro. Se cuenta desde `logs/consumo.jsonl`: un éxito reinicia la cuenta; los fallos de red (tienen su propio tope) y el límite de uso ni suman ni reinician, y las correcciones, el refinado, la validación y la retrospectiva no son intentos. Quitar la etiqueta es la intervención humana: la cuenta empieza de cero. Si Jira no acepta la etiqueta, tampoco se lanza. Vale para Claude y opencode. Los tickets que ya acumulaban 2 fallos antes de este cambio se bloquean una vez al volver a cogerlos. En el despachador de la nube, donde `logs/` no persiste, no actúa.
 
 | Perfil | Día | 5 h | Semana | Reinicio |
 |---|---|---|---|---|
@@ -112,6 +120,8 @@ Cómo funciona: el job `buscar` (solo Python) ejecuta `--simular` y publica `hay
 
 **Arranque sin modelo**. OpenCode sale a veces con `provider.no-route` («Model unavailable») porque empieza antes de cargar el proveedor de Ollama. Si aún no había hecho nada, el despachador repite el arranque hasta 2 veces (también en el validador). Cualquier otro fallo no se repite.
 
+**Contrato de traspasos (ARQ-189)**. Claude y OpenCode entregan plan y hallazgos con las mismas reglas (`validar_traspaso` en `scripts/traspasos.py`): texto no vacío, de 200.000 caracteres como máximo y sin credenciales; la última línea de los hallazgos es el veredicto, con las reglas del párrafo siguiente. Si se incumple, se muestra el diagnóstico y la fase no se confirma; `completada` exige `APROBADO`. Los registros validados llevan `contrato: 1` y se vuelven a comprobar al reanudar; los anteriores se reanudan como antes. Codex queda fuera.
+
 **Veredicto de OpenCode (ARQ-186)**. Cada rol se ejecuta en una sesión independiente. El despachador recoge el último mensaje completo del asistente en JSONL, descarta las salidas de herramientas y guarda el plan y los hallazgos de cada ejecución. El revisor trabaja en modo de lectura. La última línea debe indicar `APROBADO` (`OK`), `CAMBIOS NECESARIOS` (`CAMBIOS`) o `BLOQUEADO`. Se admite el prefijo `Veredicto:` y una línea `Skills usadas: …` después. Una respuesta incompleta, ausente o contradictoria impide publicar. Cada corrección se revisa de nuevo.
 
 Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real, que puede encadenar varios tickets). Abre opencode en `~/agentes-lab` y con `main` limpio: así comparte cerrojo y `logs/despachador.log` con launchd y no ejecuta código sin revisar. Ambos comprueban antes que Ollama responda (`curl -s -m 3 http://127.0.0.1:11434/api/version`) y solo invocan `DESPACHADOR_MOTOR=opencode python3 scripts/despachador.py [--simular]`; nunca hacen a mano los pasos del ciclo (Jira, worktree, `VERSION`, PR, publicación). Con opencode no se aplica el presupuesto de Claude (ARQ-181): si la simulación dice «espero», es por fallos seguidos recientes, no por cuota; la skill `dispatcher-launch` lo explica al informar. La etiqueta `motor-opencode` (ARQ-35, abajo) solo hace falta para la alternativa automática con motor claude.
@@ -120,8 +130,12 @@ Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real
 
 Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES` (carpeta dedicada con prefijo `.agentes-lab-worktrees` directamente en el directorio personal, o subruta de `RUNNER_TEMP` en Actions), `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
 
+## Tickets «En revisión» fusionados a mano (ARQ-261)
+
+En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` no toca nada. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
+
 ## Integrar `main` antes del PR (ARQ-124)
-GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`.
+GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`. Mientras espera la fusión, si el PR da conflicto (`mergeable=CONFLICTING` o `mergeStateStatus=DIRTY`) en dos sondeos seguidos, bloquea al momento con «PR en conflicto con main», sin esperar a los tiempos máximos (ARQ-145); la limpieza del PR y la rama es la de cualquier fallo de fusión.
 
 ## Checkpoints del agente Claude (ARQ-222)
 
@@ -175,6 +189,11 @@ Limitación: «éxito a la primera» cuenta los tickets finalizados sin ejecucio
 no da ejecuciones por ticket, así que es aproximado (se marca así en el markdown). El comparativo con el sprint anterior
 solo incluye el gasto.
 
+## Revisión semanal de arquitectura (ARQ-128)
+
+Después del sprint, `scripts/resumen-semanal.sh` ejecuta `scripts/revision_semanal.py` (sin LLM, coste 0) sobre la semana de cuota recién cerrada y escribe `logs/revision-semanal.md`: bloqueos por causa, tickets con reintentos y coste perdido, ejecuciones M/L más caras, e2e sin ejecutar y comparación con la semana anterior. Si existe el `notas/sprints/AAAA-Wss.md` de esa semana, añade la misma sección tras su marcador de diagnóstico (el comentario de ARQ-66 no la incluye).
+La causa sale de `causa_fallo` de `logs/consumo.jsonl` y, si falta, del texto de las líneas `BLOQUEADO` de `logs/despachador.log`; en la salida solo van claves, causas fijas y cifras. Un fallo solo deja un aviso y no cambia el código de salida del job.
+
 ## Definición de «listo» y spec (ARQ-93)
 
 Un ticket con talla solo se construye si su descripción tiene criterios de aceptación (un apartado «Criterios de aceptación» con contenido, «HECHO CUANDO» o líneas Dado / Cuando / Entonces) o si lleva la etiqueta `spec-ok`.
@@ -198,7 +217,7 @@ Antes de abrir el PR, un validador independiente del motor elegido comprueba la 
 - Si algún escenario falla, el programador recibe solo los fallidos (máx. 2 vueltas). Un `error` (sin veredicto) no se corrige.
 - El resultado se publica como commit status `validacion-aceptacion` en el SHA final; si no se supera, el PR queda abierto sin fusionar. Tras una vuelta de revisión se valida de nuevo. Si esa nueva validación falla, no vuelve al programador: se bloquea con el PR abierto. Si el check no se puede publicar (3 intentos), el PR también queda abierto.
 - Sin criterios de aceptación el check sale `success` con «sin criterios: no validado».
-- Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope propio del validador Claude: 0,40 $eq por validación, independiente del presupuesto restante del ticket. Si Claude informa `error_max_budget_usd` o `budget_exhausted`, el log y Jira identifican el tope agotado. Con OpenCode el validador no invoca Claude.
+- Métrica: `tasa_validador` (se muestra en la tabla de consumo). Tope propio del validador Claude: 0,40 $eq por validación (calibrado con su coste real, ver [ritmo y presupuesto](ritmo-y-presupuesto.md)), independiente del presupuesto restante del ticket. Si Claude informa `error_max_budget_usd` o `budget_exhausted`, el log y Jira identifican el tope agotado. Con OpenCode el validador no invoca Claude.
 - Los escenarios guardados se reutilizan entre reintentos: si editas la spec a mano, borra `logs/escenarios/CLAVE.json`.
 - Límites: el aislamiento es por permisos, no un sandbox (un Bash con ruta absoluta podría leer los escenarios); en Actions `logs/` es efímero; los PRs de opencode sin presupuesto no se validan.
 
@@ -209,3 +228,19 @@ Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, veri
 ## Retrospectiva de fallos (ARQ-98)
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
+
+## Estado por ticket (ARQ-156)
+
+`logs/<CLAVE>.estado.json` (respeta `DESPACHADOR_LOGS`) refleja la última fase de cada ticket; se conserva al terminar. Ver `docs/adr/ADR-156-estado-por-ticket.md`.
+
+| Campo | Contenido |
+|---|---|
+| `fase` | `agente`, `verificacion`, `pr`, `ci`, `revision`, `fusion`, `publicacion`, `hecho` o `bloqueado` |
+| `desde` | inicio de la fase (ISO 8601 con zona) |
+| `detalle` | qué se hace o se espera |
+| `pr` | URL del PR o `null` |
+| `vuelta` | 0 en la primera ejecución; 1 o 2 en las correcciones |
+| `timeout` | hora límite de la fase (ISO 8601) o `null` |
+| `motivo` | razón del bloqueo o de la corrección, o `null`; sin secretos, máximo 300 caracteres |
+
+Un ticket que espera revisión humana, se pausa por límite de uso o vuelve a la cola por la red figura como `bloqueado` con su motivo. Un fallo al escribir el fichero solo se anota en el log.

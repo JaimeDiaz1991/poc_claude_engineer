@@ -3,6 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 from unittest import mock
+import datetime as dt
 
 import pytest
 
@@ -655,6 +656,13 @@ def test_limite_de_codex_pausa_y_no_bloquea(entorno, con_codex):
     with pytest.raises(d.ErrorLimiteUso) as e:
         validar_con(Agotado(), con_codex, entorno)
     assert (e.value.reinicio.hour, e.value.reinicio.minute) == (2, 55) and e.value.hasta > e.value.reinicio
+    assert e.value.motor == "codex"
+    fin = (dt.datetime.now() + dt.timedelta(days=2)).replace(microsecond=0)  # ARQ-304: manda la API
+    with mock.patch.object(d, "leer_limites_codex",
+                           return_value={"semana": {"pct": 100.0, "reinicio": fin.timestamp()}}):
+        with pytest.raises(d.ErrorLimiteUso) as api:
+            validar_con(Agotado(), con_codex, entorno)
+    assert (api.value.reinicio, api.value.tipo) == (fin, "semana")
     assert d.leer_consumo(d.CONSUMO)[-1]["limite"] is True
 
 

@@ -63,13 +63,33 @@ def semana_cuota(ts: dt.datetime, reinicio=REINICIO) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
-def coste_codex_micro(tokens: dict, tarifas: dict) -> Optional[int]:
-    """Micro-USD de Codex a partir de tokens x precio (None si faltan tokens o precios)."""
-    precios = ((tarifas.get("motores") or {}).get("codex") or {}).get("precio_usd_por_millon")
+CLASES_PRECIO = ("input", "cached", "cache_write", "output")
+
+
+def modelo_codex(tarifas: dict, modelo) -> tuple[dict, Decimal]:
+    """(precios en USD por millón, tope en USD por turno) de un modelo de Codex. ValueError dice qué falta:
+    nunca se usa el precio de otro modelo."""
+    modelos = ((tarifas.get("motores") or {}).get("codex") or {}).get("modelos") or {}
+    datos = modelos.get(modelo) or {}
+    crudos = datos.get("precio_usd_por_millon") or {}
+    valores = {**{k: crudos.get(k) for k in CLASES_PRECIO}, "tope_usd": datos.get("tope_usd")}
     try:
+        numeros = {k: Decimal(str(v)) for k, v in valores.items() if v is not None and not isinstance(v, bool)}
+    except ArithmeticError:
+        numeros = {}
+    faltan = [k for k in valores if k not in numeros or not numeros[k].is_finite() or numeros[k] <= 0]
+    if faltan:
+        raise ValueError(f"config/tarifas.json no tiene {', '.join(faltan)} del modelo de Codex «{modelo}»")
+    tope = numeros.pop("tope_usd")
+    return numeros, tope
+
+
+def coste_codex_micro(tokens: dict, tarifas: dict, modelo=None) -> Optional[int]:
+    """Micro-USD de Codex a partir de tokens x precio del modelo (None si faltan tokens o precios)."""
+    try:
+        p, _ = modelo_codex(tarifas, modelo)
         ent, sal = int(tokens["entrada"]), int(tokens["salida"])
         cl, cc = int(tokens.get("cache_lectura") or 0), int(tokens.get("cache_creacion") or 0)
-        p = {k: Decimal(str(v)) for k, v in precios.items()}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
     sin_cache = max(ent - cl - cc, 0)
@@ -221,7 +241,7 @@ def tokens_de_model_usage(model_usage) -> Optional[dict]:
     return total
 
 
-def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict) -> Optional[list]:
+def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict, modelo=None) -> Optional[list]:
     """Coste de Codex por rol: cada turno trae su rol y sus tokens, sin estimar (fuente `medido`).
     Se valora cada turno con la tarifa y el redondeo se absorbe para que la suma sea el total."""
     if total_micro is None or not turnos:
@@ -231,7 +251,7 @@ def desglose_codex(total_micro: Optional[int], turnos: list, tarifas: dict) -> O
         acum = por_rol.setdefault(tu["rol"], dict.fromkeys(CLAVES_TOKENS, 0))
         for k in CLAVES_TOKENS:
             acum[k] += int((tu.get("tokens") or {}).get(k) or 0)
-    costes = {r: coste_codex_micro(t, tarifas) for r, t in por_rol.items()}
+    costes = {r: coste_codex_micro(t, tarifas, modelo) for r, t in por_rol.items()}
     if any(c is None for c in costes.values()):
         return None
     partes = repartir_micro(total_micro, costes)
@@ -259,7 +279,7 @@ def normalizar(evento: dict, tarifas: dict, ahora: Optional[dt.datetime] = None)
     if e["fuente"] not in FUENTES + (None,):
         raise ValueError(f"fuente desconocida: {e['fuente']}")
     if e["coste_nativo_micro"] is None and e["fuente"] == "tokens_x_precio" and e["motor_pagador"] == "codex":
-        e["coste_nativo_micro"] = coste_codex_micro(e["tokens"], tarifas)
+        e["coste_nativo_micro"] = coste_codex_micro(e["tokens"], tarifas, e.get("modelo"))
     if e["coste_nativo_micro"] is not None:
         e["coste_nativo_micro"] = _entero_o_none(e["coste_nativo_micro"])
     e["eur_micro"] = evento.get("eur_micro")

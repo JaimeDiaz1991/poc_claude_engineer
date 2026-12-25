@@ -14,7 +14,7 @@ En Codex, la salida completa debe incluir pruebas con estado y el comando declar
 |---|---|---|
 | Claude | Implementado, por defecto | Tope de gasto en la propia CLI, subagentes y checkpoints por fase |
 | opencode | Implementado | Modelo local de Ollama; tallas XS y S; no toma tickets de prioridad máxima |
-| Codex | Experimental | *App-server*, sin red y con escritura limitada al worktree; tope de 0,30 $ aunque la talla permita más |
+| Codex | Experimental | *App-server*, sin red y con escritura limitada al worktree; tope de 0,30 $ en la escala de GPT-6 Luna aunque la talla permita más (en dólares, el `tope_usd` de cada modelo; ver [costes](../costes.md)) |
 
 ## Actualizaciones de la CLI de Codex
 
