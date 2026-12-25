@@ -305,3 +305,13 @@ En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos 
 | `motivo` | razón del bloqueo o de la corrección, o `null`; sin secretos, máximo 300 caracteres |
 
 Un ticket que espera revisión humana, se pausa por límite de uso o vuelve a la cola por la red figura como `bloqueado` con su motivo. Un fallo al escribir el fichero solo se anota en el log.
+
+## Fusión automática con rutas reservadas (ARQ-321)
+
+`proyectos[].fusion_automatica` en `config/proyecto.json` (por defecto `false`; encendido solo en ARQ). La regla y la lista de reservados están en [`FACTORY_RULES.md`](../FACTORY_RULES.md) y `scripts/riesgo.py`.
+
+- El log (`Riesgo de CLAVE-N: …`) y un comentario en el PR dicen qué regla decidió (en riesgo bajo, la etiqueta del PR). Los reservados llevan la etiqueta `riesgo-reservado`.
+- En riesgo medio o alto el despachador no usa auto-merge: espera los checks del proyecto más `revision-claude` (uno omitido no vale) y fusiona él mismo.
+- Si un check falla, no llega o el PR entra en conflicto, el PR **queda abierto** con `revision-humana`; no se cierra.
+- Si hubo una corrección después de abrir el PR (cambios pedidos o reintento de validación), el revisor interno no la ha visto: el riesgo medio o alto espera a una persona.
+- El camino de opencode no pasa por esta puerta.
