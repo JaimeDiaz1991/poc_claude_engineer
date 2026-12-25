@@ -156,9 +156,12 @@ class TestMotivoAtasco(unittest.TestCase):
 
 
 class TestCasoArq119(unittest.TestCase):
-    """Enlaces REALES: líneas «Salto» del log del despachador del 2026-12-11 11:48:21 (cadenas de
-    ARQ-16/17/27 y BOLO-121). El log no trae etiquetas ni estados: que las cabezas estén en To Do
-    y sin talla es un SUPUESTO."""
+    """Contrastado con el log del despachador del 2026-12-11 (consulta de entonces, commit 8ef17b4:
+    solo To Do, con talla XS-L y sin `bloqueado`).
+
+    DEMOSTRADO: los enlaces (líneas «Salto» de las 11:48:21); a las 11:38:19, «No hay tickets
+    pendientes» con SALTADOS_1138 en To Do y con talla; las cabezas no eran elegibles.
+    SUPUESTO: por qué no lo eran (el log no lo dice). Por eso se prueban varios motivos."""
 
     ENLACES = {
         "ARQ-16": "ARQ-15", "ARQ-17": "ARQ-16", "ARQ-19": "ARQ-17", "ARQ-27": "ARQ-17",
@@ -182,6 +185,24 @@ class TestCasoArq119(unittest.TestCase):
         self.assertEqual(informe["atasco"], {
             "codigo": "esperan_talla", "desglose": {"sin_talla": 3, "dependencias": 20}})
         self.assertFalse(vigia.hay_problemas(vigia.analizar(gr)))
+
+    SALTADOS_1138 = {"ARQ-27", "ARQ-28"} | {k for k in ENLACES if k.startswith("BOLO-")}
+
+    def test_pasada_vacia_de_las_1138(self):
+        # ARQ-16/17/19 no salían a las 11:38: aún no eran elegibles.
+        motivos = {"sin_talla": (), "talla_propuesta": ("talla-propuesta-s",),
+                   "bloqueado": ("talla-s", "bloqueado")}
+        for motivo, etiquetas in motivos.items():
+            with self.subTest(motivo=motivo):
+                gr = {k: n(bloqueado_por=v.split()) if k in self.SALTADOS_1138
+                      else n(etiquetas=(), bloqueado_por=v.split()) for k, v in self.ENLACES.items()}
+                gr.update({k: n(etiquetas=etiquetas) for k in ("ARQ-15", "BOLO-121", "BOLO-123")})
+                informe = vigia.diagnosticar(gr, {"ARQ", "BOLO"})
+                self.assertEqual([(c["clave"], c["motivo"], c["retiene"]) for c in informe["cabezas"]],
+                                 [("BOLO-121", motivo, 15), ("BOLO-123", motivo, 7), ("ARQ-15", motivo, 5)])
+                self.assertEqual(informe["atasco"], {
+                    "codigo": "varios" if motivo == "bloqueado" else "esperan_talla",
+                    "desglose": {motivo: 3, "dependencias": 20}})
 
 
 class TestAtascoAutoenlace(unittest.TestCase):
