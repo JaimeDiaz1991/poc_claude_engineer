@@ -132,6 +132,7 @@ import estado_ticket  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter  # noqa: E402
 import revision_opencode  # noqa: E402
+import enrutado_coste  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -523,9 +524,15 @@ def gastado(registros: list[dict], desde: dt.datetime) -> float:
     return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
+def coste_contra_tope(r: dict) -> float:
+    """Coste en la escala de los topes. Codex guarda dólares de su modelo y `factor_tope` los devuelve a la
+    escala de la talla (ARQ-303); sin factor (claude, opencode, filas antiguas) es el coste tal cual."""
+    return (r.get("coste") or 0.0) / (r.get("factor_tope") or 1)
+
+
 def gastado_en_ticket(registros: list[dict], clave: str, desde: dt.datetime) -> float:
     """Lo gastado en un ticket desde su primera ejecución (la completa y las vueltas de corrección)."""
-    return sum(r.get("coste") or 0.0 for r in registros
+    return sum(coste_contra_tope(r) for r in registros
                if r.get("clave") == clave and dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
@@ -555,7 +562,8 @@ def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
                 and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") \
                 and r.get("motor") != "opencode":  # coste 0 de opencode no calibra
             por_clave[r.get("clave")] = r
-    return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
+    ultimas = sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
+    return [{**r, "coste": coste_contra_tope(r)} if r.get("factor_tope") else r for r in ultimas]
 
 
 def coste_estimado(talla: Talla, registros: list[dict]) -> float:
@@ -578,7 +586,7 @@ def aviso_talla(registros: list[dict], talla: Talla) -> None:
     # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
     veces = Counter(str(r.get("clave")) for r in registros
                     if r.get("talla") == talla.nombre and not r.get("limite")
-                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") and (r.get("coste") or 0) >= talla.tope)
+                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") and coste_contra_tope(r) >= talla.tope)
     for clave, n in veces.items():
         if n >= 2:
             log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
@@ -1496,7 +1504,7 @@ def _leer_json(codigo: int, salida: str, error: str, que: str):
     return None
 
 
-CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest,reviewDecision,headRefOid,reviews"
+CAMPOS_PR = "state,mergedAt,mergeCommit,autoMergeRequest,reviewDecision,headRefOid,reviews,mergeable,mergeStateStatus"
 
 
 def cambios_pedidos(datos: dict) -> Optional[dict]:
@@ -1557,6 +1565,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     - Una review CHANGES_REQUESTED sobre el commit actual lanza ErrorCambiosPedidos (ver cambios_pedidos).
     - Si el check requerido no aparece en ESPERA_APARICION_CHECKS, cierra y reabre el PR una vez por llamada
       (ARQ-124); si sigue sin aparecer, o el PR tiene conflictos: «el CI no arrancó».
+    - PR abierto en conflicto (mergeable=CONFLICTING o mergeStateStatus=DIRTY) en dos sondeos seguidos:
+      ErrorFusion «PR en conflicto con main» sin esperar más (ARQ-145).
     - Si pasa TIEMPO_MAX_FUSION, o el PR se cierra sin fusionar: ErrorFusion.
     - `al_pasar_checks(datos_pr)` se llama en cada sondeo con los checks en verde hasta que
       devuelve True (ha fusionado). Lo usa el despachador para fusionar él mismo cuando no hay
@@ -1568,6 +1578,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     reloj = reloj or time.monotonic
     inicio = reloj()
     fusionado_por_mi = False
+    conflictos = 0          # ARQ-145: sondeos seguidos en conflicto (GitHub calcula mergeable en diferido)
     relanzado = False       # ¿ya se relanzó revision-claude?
     recuperado = False      # ARQ-124: ¿ya se intentó recuperar el check ausente?
     sin_recuperar = ""      # motivo por el que no se pudo reabrir el PR
@@ -1575,6 +1586,9 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
     inicio_relanzado = ""   # startedAt del intento que se relanzó: mientras no cambie, el fallo es el viejo
     while True:
         datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd), "el estado")
+        en_conflicto = isinstance(datos, dict) and (datos.get("mergeable") == "CONFLICTING"
+                                                    or datos.get("mergeStateStatus") == "DIRTY")
+        conflictos = conflictos + 1 if en_conflicto else 0
         if isinstance(datos, dict):
             estado = estado_pr(datos)
             if estado == "fusionado":
@@ -1586,6 +1600,8 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 autor = (pedida.get("author") or {}).get("login", "")
                 raise ErrorCambiosPedidos(f"El revisor pidió cambios en {url_pr}", pedida.get("url", ""),
                                           pedida.get("body") or "", autor, datos.get("headRefOid", ""))
+            if conflictos >= 2:
+                raise ErrorFusion(f"PR en conflicto con main: {url_pr}")
 
         checks = _leer_json(*ejecutar("gh", "pr", "checks", url_pr, "--json",
                                       "name,bucket,state,link,workflow,startedAt", cwd=cwd), "checks")
@@ -1613,7 +1629,7 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 if resultado == "fallo":
                     raise ErrorFusion(f"la revisión externa falló sin revisar en {url_pr} → "
                                       f"{rev.get('link') or '(sin enlace)'}")
-            if resultado == "ok" and al_pasar_checks and not fusionado_por_mi:
+            if resultado == "ok" and al_pasar_checks and not fusionado_por_mi and not conflictos:
                 fusionado_por_mi = bool(al_pasar_checks(datos if isinstance(datos, dict) else None))
             ausentes = [c["name"] for c in problemas if c.get("bucket") == "ausente"]
             if ausentes and transcurrido - inicio_recuperacion > ESPERA_APARICION_CHECKS:
@@ -2450,6 +2466,7 @@ def _detalle_ticket(elegido: dict, registros) -> dict:
         "tipo": f["issuetype"]["name"], "comentarios": comentarios or "(sin comentarios)",
         "talla": talla_calibrada(TALLAS["talla-xs"] if refinar else talla, registros),
         "etiquetas": etiquetas,
+        "prioridad": elegido.get("prioridad") or (f.get("priority") or {}).get("name"),
     }
 
 
@@ -3504,6 +3521,15 @@ def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None,
                                       diagnostico=adaptador.diagnosticar())
 
 
+def tokens_de_codex(uso) -> dict:
+    """Columnas de tokens del libro a partir de `asdict(Usage)`, lo que entrega el adaptador de Codex."""
+    contadores = uso.get("contadores") if isinstance(uso, Mapping) else None
+    contadores = contadores if isinstance(contadores, Mapping) else {}
+    return {"entrada": contadores.get("input"), "salida": contadores.get("output"),
+            "cache_lectura": contadores.get("cached"), "cache_creacion": contadores.get("cache_write"),
+            "razonamiento": contadores.get("reasoning")}
+
+
 def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float, log_agente: Path,
                     resultado: Path, *, fase: str = "completa", vuelta: int = 0,
                     origen: Optional[str] = None) -> dict:
@@ -3538,7 +3564,9 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     returncode = r.returncode if r is not None else metadatos.get("returncode", 1)
     limite = salida_json.get("api_error") == "usage_limit_reached"
     subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
-    coste_contabilizado = normalizado.coste_usd if normalizado.coste_usd is not None else tope
+    factor_tope = metadatos.get("factor_tope") if motor == "codex" else None
+    tope_real = tope * factor_tope if factor_tope else tope  # Codex: dólares del modelo del turno
+    coste_contabilizado = normalizado.coste_usd if normalizado.coste_usd is not None else tope_real
     if motor == "codex":
         uso_codex = normalizado.uso or {}
         contadores = uso_codex.get("contadores") if isinstance(uso_codex, Mapping) else None
@@ -3557,8 +3585,12 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         "coste": round(coste_contabilizado, 4), "coste_verificado": normalizado.coste_usd is not None,
         "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
         "limite": limite, "subagentes": subagentes,
-        "tope": tope, "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
+        "tope": round(tope_real, 4), "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     }
+    if motor == "codex":
+        registro["modelo"] = modelo
+        if factor_tope:
+            registro["factor_tope"] = factor_tope
     if registro["motor"] == "claude":
         registro.update({
             "turnos": salida_json.get("num_turns"), "modelo": modelo,
@@ -3588,14 +3620,9 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             res_gasto, causa_gasto = "error", normalizado.error
         else:
             res_gasto, causa_gasto = "ok", None
-        contad = (normalizado.uso or {}).get("contadores") if isinstance(normalizado.uso, Mapping) else None
-        contad = (contad or {}).get("total") if isinstance((contad or {}).get("total"), Mapping) else (contad or {})
-        tokens_gasto = {"entrada": contad.get("inputTokens"), "salida": contad.get("outputTokens"),
-                        "cache_lectura": contad.get("cachedInputTokens"),
-                        "cache_creacion": contad.get("cacheWriteInputTokens"),
-                        "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else gasto.tokens_de_model_usage(
-                            salida_json.get("modelUsage"))
-        unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope)
+        tokens_gasto = tokens_de_codex(normalizado.uso) if motor == "codex" else gasto.tokens_de_model_usage(
+            salida_json.get("modelUsage"))
+        unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope_real)
         roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
         return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
                 "fase": fase, "vuelta": vuelta, "intento": 1, "tokens": tokens_gasto,
@@ -4420,13 +4447,19 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     return texto
 
 
-def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path) -> tuple[str, float]:
-    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $). Sin veredicto, lanza."""
+def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path,
+                      medida: Optional[dict] = None) -> tuple[str, float]:
+    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $). Sin veredicto, lanza.
+    En `medida` deja modelo, factor de tope y tokens, también si el turno falla."""
     quitar_config_de_rama(copia, CONFIG_RAMA_CODEX)
     tope = presupuesto_efectivo_motor("codex", TOPE_VALIDACION)
     r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
         roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
         contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado})
+    if medida is not None:
+        metadatos = r.metadatos or {}
+        medida.update({"modelo": metadatos.get("modelo"), "factor_tope": metadatos.get("factor_tope"),
+                       "tokens": tokens_de_codex(r.uso)})
     log_agente.write_text(json.dumps({"estado": r.estado, "coste_usd": r.coste_usd, "error": r.error,
                                       "salida": dict(r.salida or {})}, ensure_ascii=False), encoding="utf-8")
     if r.estado != "ok":
@@ -4459,7 +4492,8 @@ def _roles_gasto(motor: str, normalizado, coste_gasto, ruta, salida_json) -> Opt
             turnos = normalizado.uso.get("turnos") if isinstance(normalizado.uso, Mapping) else None
             if not isinstance(turnos, list) or not all(isinstance(x, Mapping) and x.get("rol") for x in turnos):
                 return None
-            return gasto.desglose_codex(coste_gasto, turnos, gasto.cargar_tarifas())
+            return gasto.desglose_codex(coste_gasto, turnos, gasto.cargar_tarifas(),
+                                        normalizado.uso.get("modelo"))
         if motor == "claude":
             carpeta = gasto.dir_subagentes(ruta, salida_json.get("session_id"))
             if not carpeta:
@@ -4497,7 +4531,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                        unidad=unidad, fuente=fuente, resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
-    temporales, salida_json = [], {}
+    temporales, salida_json, medida = [], {}, {}
     estado, fallidos, motivo = "error", [], ""
     try:
         if not con_opencode:
@@ -4528,7 +4562,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             if t.get("preview_url"):
                 raise RuntimeError("Codex no admite validación de preview con red desactivada")
             log(f"Validando {t['clave']} con Codex (log: {log_agente})")
-            texto, coste = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente)
+            texto, coste = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente, medida)
             salida_json = {"total_cost_usd": coste}
         else:
             # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
@@ -4565,10 +4599,12 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         for d in temporales:
             shutil.rmtree(d, ignore_errors=True)
     limite = salida_json.get("api_error") == "usage_limit_reached"
-    anotar_consumo(CONSUMO, {**registro, "validacion": estado, "limite": limite,
+    de_codex = {k: medida[k] for k in ("modelo", "factor_tope") if medida.get(k)}
+    anotar_consumo(CONSUMO, {**registro, **de_codex, "validacion": estado, "limite": limite,
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
+        "modelo": medida.get("modelo"), "tokens": medida.get("tokens"),
         "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
         "unidad": unidad,
         "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
@@ -4930,6 +4966,8 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
     estado, detalle = senales.tras_despliegue(
         t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
         api=api, comentar=comentar, proyectos=list(TODOS_LOS_PROYECTOS))
+    if estado in ("fallo", "ok"):  # «inconcluso» no dice si hubo rollback
+        t["rollback"] = estado == "fallo"
     if estado == "fallo":
         raise ErrorPublicacion(detalle)
     if estado == "inconcluso":
@@ -5223,6 +5261,8 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
         campos = {"resultado": resultado, "verde_primera": verde}
         if t.get("e2e_sin_ejecutar"):
             campos["e2e_sin_ejecutar"] = True
+        if "rollback" in t:
+            campos["rollback"] = t["rollback"]
         if resultado == "fallo":
             campos["causa_fallo"] = causa or "otro"
         if entregado:
@@ -5731,12 +5771,82 @@ def _traza_iniciar(t: dict, repetir: bool = False) -> Optional[dict]:
     return None
 
 
+def _vigilar_enrutado(config, registros: list, ahora: dt.datetime, minimo: int) -> bool:
+    """Guardarraíl del enrutado por coste. Devuelve si se puede seguir enrutando."""
+    ruta = LOGS / "enrutado_coste.json"
+    nuevo = not ruta.exists()
+    estado = enrutado_coste.leer_estado(ruta, ahora)
+    if not estado["desactivado"]:
+        motivo, antes, despues = enrutado_coste.guardarrail(
+            registros, ahora, dt.datetime.fromisoformat(estado["activado"]), minimo)
+        if motivo:
+            estado.update(desactivado=ahora.isoformat(timespec="seconds"), motivo=motivo,
+                          antes=antes, despues=despues)
+            enrutado_coste.guardar_estado(ruta, estado)
+            log(f"Enrutado por coste DESACTIVADO por el guardarraíl: {motivo}")
+        elif nuevo:
+            enrutado_coste.guardar_estado(ruta, estado)
+    if not estado["desactivado"]:
+        return True
+    if config.ticket_tracker and not estado.get("avisado"):
+        try:
+            comentar(config.ticket_tracker,
+                     f"Enrutado por coste desactivado ({estado['desactivado']}): {estado['motivo']}.\n"
+                     f"Para reactivarlo, revisa la causa y borra {ruta.name} en la carpeta de logs.")
+            estado["avisado"] = True
+            enrutado_coste.guardar_estado(ruta, estado)
+        except Exception as e:  # queda avisado=false y se reintenta en el siguiente ticket
+            log(f"No pude avisar en {config.ticket_tracker} de la desactivación del enrutado: {e}")
+    return False
+
+
+def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None) -> None:
+    """ARQ-253: fija t["motor"] si otro motor permitido entrega PR más baratos sin perder calidad.
+    Apagado, sin muestras o ante cualquier fallo no toca nada."""
+    ajuste = getattr(config, "enrutado_coste", None)
+    if not isinstance(ajuste, dict) or not ajuste.get("activo") or t.get("motor") or t.get("refinar"):
+        return
+    try:
+        ahora = ahora or dt.datetime.now()
+        minimo = ajuste["min_muestras"]
+        registros = leer_consumo(CONSUMO)
+        if not _vigilar_enrutado(config, registros, ahora, minimo):
+            return
+        actual, talla = motor_de(os.environ), t["talla"]
+        stats = enrutado_coste.estadisticas(gasto.leer_libro(LOGS / "gasto"), registros, talla.nombre)
+        if not enrutado_coste.comparable(stats.get(actual), minimo):
+            return
+        candidatos = []
+        for m in enrutado_coste.PERMITIDOS[actual]:
+            if m == actual or not enrutado_coste.comparable(stats.get(m), minimo):
+                continue
+            if not elegibles_para_motor([t], m):
+                continue
+            if m == "opencode" and not apto_opencode(t.get("etiquetas"), t.get("descripcion")):
+                continue
+            try:
+                preflight_ticket_motor(m, talla=talla.nombre, presupuesto_usd=talla.tope)
+            except Exception as e:
+                log(f"Enrutado por coste: {m} no pasa el preflight para {t['clave']}: {e}")
+                continue
+            candidatos.append(m)
+        elegido = enrutado_coste.elegir(stats, actual, candidatos, minimo)
+        if elegido != actual:
+            t["motor"] = elegido
+            log(f"Enrutado por coste: {t['clave']} (talla {talla.nombre}) va con {elegido} en vez de {actual}: "
+                f"{stats[elegido]['eur_por_pr']:.2f} frente a {stats[actual]['eur_por_pr']:.2f} EUR por PR; "
+                f"éxito a la primera {stats[elegido]['exito_primera']} % y {stats[actual]['exito_primera']} %.")
+    except Exception as e:
+        log(f"Enrutado por coste no aplicado a {t.get('clave')} (se sigue como siempre): {e}")
+
+
 def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[dict]) -> tuple[int, bool]:
     """Un ticket de principio a fin. Devuelve (código de salida, ¿se puede encadenar otro?)."""
     log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     resultado = ruta_resultado(t["clave"])
     ruta, rama = None, ""
     t["modelo"], t["ajustes"] = config.modelo, config.tallas
+    aplicar_enrutado_coste(t, config)
     motor = t.get("motor") or motor_de(os.environ)
     try:
         preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope)
