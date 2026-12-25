@@ -178,6 +178,54 @@ def poner_al_dia(d, t: dict, ruta: Path, pr: dict) -> None:
         d.sh("gh", "pr", "edit", pr["url"], "--title", titulo, cwd=ruta, check=False)
 
 
+def _ultimo_status(d, proyecto, url: str, sha: str) -> Optional[dict]:
+    """El status validacion-aceptacion más reciente de `sha`, o None. Lanza si no se puede leer."""
+    codigo, salida, error = d.sh_resultado(
+        "gh", "api", f"repos/{d.repo_de_url_pr(url)}/commits/{sha}/statuses?per_page=100", cwd=proyecto.repo)
+    if codigo != 0:  # con error, gh imprime también un JSON: no vale mirar solo la salida
+        raise RuntimeError(f"no pude leer los status de {sha[:8]}: {(error or salida)[-200:]}")
+    return next((s for s in json.loads(salida) if s.get("context") == validador.CONTEXTO), None)
+
+
+def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
+    """ARQ-348: un push sin validar no puede perder el rojo de validacion-aceptacion. Si el último status de la
+    rama es rojo y no está en la cabeza, se republica en ella; el verde nunca se copia. False si se acaba de
+    recuperar un rojo o no se pudo comprobar: en esta pasada el PR no está listo para fusionar."""
+    url, datos = pr["url"], estado.get(pr["url"], {})
+    if pr.get("headRefOid") and datos.get("validacion_vista") == pr["headRefOid"]:
+        return True
+    try:
+        rama = pr["headRefName"]
+        d.git_fetch("main", proyecto.repo)
+        d.git_fetch(rama, proyecto.repo)
+        shas = d.sh("git", "rev-list", "--topo-order", f"origin/main..origin/{rama}", cwd=proyecto.repo).split()
+        anterior, status = "", None
+        for anterior in shas:
+            status = _ultimo_status(d, proyecto, url, anterior)
+            if status:
+                break
+        rojo = False
+        if status and anterior != shas[0]:
+            if status.get("state") in ("failure", "error"):
+                estados = {v: k for k, v in validador.ESTADOS_GITHUB.items()}
+                validador.publicar_status(lambda *a: d.sh(*a, cwd=proyecto.repo), d.repo_de_url_pr(url), shas[0],
+                                          estados[status["state"]], status.get("description") or "")
+                d.log(f"{pr['clave']}: {validador.CONTEXTO} en rojo en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
+                rojo = True
+            else:
+                d.log(f"{pr['clave']}: {validador.CONTEXTO} estaba en verde en {anterior[:8]}; no lo copio a "
+                      f"{shas[0][:8]}, que no se ha validado ({url})")
+    except Exception as e:
+        d.log(f"{pr['clave']}: no pude comprobar o publicar {validador.CONTEXTO} en {url}: {e}")
+        estado.setdefault(url, {})["status_pendiente"] = True
+        return False
+    datos = estado.setdefault(url, {})
+    datos.pop("status_pendiente", None)
+    if shas:
+        datos["validacion_vista"] = shas[0]
+    return not rojo
+
+
 def resolver_con_programador(d, t: dict, ruta: Path, chocan: list[str], vuelta: int,
                              corregir: Callable) -> None:
     d.sh_resultado("git", "merge", "--no-edit", "origin/main", cwd=ruta)  # queda a medias, con los conflictos
@@ -364,6 +412,8 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                         d.esperar_cabeza(pr["url"], ruta, sha)
                         t["validacion"] = d.validar(t, ruta, sha)[0]
                         d.publicar_validacion(t, ruta, pr["headRefName"], pr["url"], sha)
+                    else:
+                        arrastrar_validacion(d, proyecto, {**pr, "headRefOid": ""}, estado)
                 except d.ErrorLimiteUso:
                     datos["intentos"] = intentos  # el límite de uso no gasta intento
                     raise
@@ -378,6 +428,7 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                     d.anotar_estado(t, "bloqueado", "espera revisión humana", motivo=f"PR abierto: {pr['url']}")
             else:
                 poner_al_dia(d, t, ruta, pr)
+                arrastrar_validacion(d, proyecto, {**pr, "headRefOid": ""}, estado)
                 if arreglados:
                     estado.setdefault(pr["url"], {})["repetidos"] = sorted(
                         set(datos.get("repetidos", [])) | set(arreglados))
@@ -415,6 +466,8 @@ def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optio
     try:
         for proyecto in d.PROYECTOS.values():
             try:
+                for pr in _propios(d, proyecto):  # también los verdes: pudieron perder el rojo en un push anterior
+                    arrastrar_validacion(d, proyecto, pr, estado)
                 lista = candidatos(d, proyecto)
             except Exception as e:
                 d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
@@ -496,6 +549,8 @@ def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = Non
             for pr in _propios(d, proyecto):
                 datos = estado.get(pr["url"], {})
                 causa, depende = _situacion(d, proyecto, pr)
+                if depende == "listo" and datos.get("status_pendiente"):
+                    causa, depende = f"sin poder comprobar {validador.CONTEXTO}", "despachador"
                 if datos.get("agotado"):
                     causa, depende = f"intentos agotados ({causa})", "persona"
                 elif depende == "listo":
@@ -600,6 +655,10 @@ def fusionar_listos(d, *, detalle: Callable) -> None:
                 # con auto-merge activo ya se encarga GitHub
                 if (estado.get(pr["url"], {}).get("agotado") or pr.get("autoMergeRequest")
                         or motivo_persona(d, pr, registro) or _situacion(d, proyecto, pr)[1] != "listo"):
+                    continue
+                al_dia = arrastrar_validacion(d, proyecto, pr, estado)
+                _guardar_estado(d, estado)
+                if not al_dia:
                     continue
                 t = detalle(pr["clave"])
                 apartado = sorted(set(t.get("etiquetas") or []) & set(d.ETIQUETAS_EN_ESPERA))
