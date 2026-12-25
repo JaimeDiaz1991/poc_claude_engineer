@@ -52,6 +52,16 @@ def test_periodo_anterior_a_la_primera_entrega_trabajo_y_espera():
     assert antes["minutos_trabajo"] == antes["espera_pr_total_minutos"] == "sin dato"
 
 
+def test_coste_desconocido_no_es_cero():
+    entrega = [issue("ARQ-1", "2026-12-23T12:00:00+0100")]
+    viejo = {"inicio": "2026-12-01T10:00:00", "clave": "ARQ-9", "coste": 1.0}
+    sin_verificar = {"inicio": "2026-12-23T10:00:00", "clave": "ARQ-1", "coste": 2.0, "coste_verificado": False}
+    p = agregar(entrega, [viejo, sin_verificar])[-1]
+    assert p["coste_por_entrega"] == {"eq_usd": "sin dato", "usd": "sin dato"}
+    codex = {"inicio": "2026-12-23T10:00:00", "clave": "ARQ-1", "coste": 2.0, "motor": "codex"}
+    assert agregar(entrega, [codex])[-1]["coste_por_entrega"] == {"eq_usd": "sin dato", "usd": 2.0}
+
+
 def test_rango_de_la_vista():
     hoy = D(2026, 12, 25)
     assert r.inicio_ultimos(hoy, "dia") == D(2026, 12, 12)

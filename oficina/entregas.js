@@ -27,7 +27,7 @@ function tiempoPeriodo(p){
  const filas=[["Trabajo",p.minutos_trabajo,"var(--bien)"],["Cuota",con?m.cuota:null,"var(--motor)"],["Espera de PR",p.espera_pr_total_minutos,"var(--persona)"],
   ["Paradas",con?m.temporizador+m.sin_tickets+m.pausa:null,"var(--control)"]].map(([nombre,min,color])=>({nombre,valor:enHoras(min),color}));
  if(con)filas[3].nota=`temporizador ${(m.temporizador/60).toFixed(1)} h · sin tickets ${(m.sin_tickets/60).toFixed(1)} h · pausa ${(m.pausa/60).toFixed(1)} h`;
- return grafico("Tiempo en "+nombrePeriodo(p,agrupacion),"h",filas,"Trabajo, cuota y paradas salen del log; la espera de PR suma la de cada ticket entregado y puede solaparse con lo demás.",[],{decimales:1,nota:""});
+ return grafico("Tiempo en "+nombrePeriodo(p,agrupacion),"h",filas,"Trabajo, cuota y paradas salen del log (cada ejecución cuenta 60 min como mucho); la espera de PR suma la de cada ticket entregado y puede solaparse con lo demás.",[],{decimales:1,nota:""});
 }
 function pintarEntregas(){
  pintarLinea();
@@ -44,8 +44,10 @@ function pintarEntregas(){
   return{...base(x),valor:x.total_entregas,cifra:`${nEntregas(x.total_entregas)} (${pr} producto, ${fa} factoría)`,
    partes:[{valor:pr,color:"var(--agente)"},{valor:fa,color:"var(--motor)"}],mas:[pr,fa]}}),
   "Elige un periodo para ver sus tickets.",["Producto","Factoría"],{decimales:0,nota:"",elegida:p.desde}));
- poner($("e-coste"),grafico("Coste por entrega","$eq",d.periodos.map(x=>{const c=x.coste_por_entrega,usd=typeof c==="object"&&c.usd?c.usd:null;
-  return{...base(x),valor:typeof c==="object"?c.eq_usd:null,nota:usd?`+ ${usd.toFixed(2)} USD de Codex`:"",mas:[usd?usd.toFixed(2):"sin dato"]}}),
+ poner($("e-coste"),grafico("Coste por entrega","$eq",d.periodos.map(x=>{const c=x.coste_por_entrega,con=typeof c==="object",usd=con&&hayDato(c.usd)?c.usd:null;
+  const supuesto=typeof x.coste_supuesto==="object"&&(x.coste_supuesto.eq_usd||x.coste_supuesto.usd);
+  return{...base(x),valor:con&&hayDato(c.eq_usd)?c.eq_usd:null,
+   nota:[usd==null?"":`+ ${usd.toFixed(2)} USD de Codex`,supuesto?"hay coste sin verificar, no incluido":""].filter(Boolean).join(" · "),mas:[usd?usd.toFixed(2):"sin dato"]}}),
   "Gasto del periodo, también el de tickets sin terminar, entre sus entregas.",["USD (Codex)"]));
  poner($("e-ciclo"),grafico("Mediana hasta la entrega","h",d.periodos.map(x=>{const c=x.ciclo_minutos,casos=c.n+(c.n===1?" caso":" casos");
   return{...base(x),valor:enHoras(c.mediana),nota:c.n?casos:"",mas:[c.n]}}),"Desde que un agente empieza el ticket hasta que queda finalizado.",["Casos"],{decimales:1,nota:""}));

@@ -192,7 +192,7 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
         p = periodos.setdefault(clave, {
             "desde": dia, "entregas": {x: {"producto": 0, "factoria": 0} for x in proyectos},
             "total_entregas": 0, "tickets": [], "hitos": [], **{g: dict.fromkeys(UNIDADES.values(), 0.0) for g in ("coste", "abiertos", "supuesto")},
-            "ciclo": [], "espera": [], "trabajo": 0.0, "humanas": [], "paradas": dict.fromkeys(CAUSAS, 0.0)})
+            "con_coste": set(), "ciclo": [], "espera": [], "trabajo": 0.0, "humanas": [], "paradas": dict.fromkeys(CAUSAS, 0.0)})
         p["hasta"] = dia
         dia += dt.timedelta(days=1)
 
@@ -248,6 +248,7 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
             p["supuesto"][unidad] += coste
             continue
         p["coste"][unidad] += coste
+        p["con_coste"].add(unidad)
         if r.get("clave") and r["clave"] not in hechos:
             p["abiertos"][unidad] += coste
     for h in hitos_propios:
@@ -276,7 +277,9 @@ def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hit
             "entregas": p["entregas"], "total_entregas": n,
             "con_entregas": primer_cierre is not None and primer_cierre <= p["hasta"], "tickets": p["tickets"], "hitos": p["hitos"],
             "coste_total": _importes(p["coste"]) if con_gasto else SIN_DATO,
-            "coste_por_entrega": _importes(p["coste"], n) if n and con_gasto else SIN_DATO,
+            # Una unidad sin ningún coste verificado en el periodo es desconocida, no un cero (ARQ-325).
+            "coste_por_entrega": {u: v if u in p["con_coste"] else SIN_DATO
+                                  for u, v in _importes(p["coste"], n).items()} if n and con_gasto else SIN_DATO,
             "gasto_en_abiertos": _importes(p["abiertos"]) if con_gasto else SIN_DATO,
             "coste_supuesto": _importes(p["supuesto"]) if con_gasto else SIN_DATO,
             "ciclo_minutos": _resumen_tiempos(p["ciclo"]), "espera_pr_minutos": _resumen_tiempos(p["espera"]),
