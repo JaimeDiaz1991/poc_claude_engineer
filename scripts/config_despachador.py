@@ -32,7 +32,7 @@ CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tar
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
-          "nitro_horas", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
+          "nitro_horas", "max_pr_abiertos", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
           "enrutado_coste", "freno_gasto_perdido", "topes_fases",
           "cache_ttl", "cache_ttl_fases", "fases")
 CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
@@ -97,6 +97,7 @@ class Config:
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
     nitro_horas: Optional[float] = 2
+    max_pr_abiertos: Optional[int] = 3  # ARQ-323: null = sin límite
     freno_gasto_perdido: dict = field(default_factory=lambda: dict(FRENO_POR_DEFECTO))  # ARQ-254
     topes_fases: dict = field(default_factory=lambda: dict(TOPES_FASES_POR_DEFECTO))
     reserva_codex_sesion_pct: float = 15.0  # ARQ-304: % de la ventana de 5 h de Codex que se deja libre
@@ -417,6 +418,9 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         horas = _numero(horas, f"{ruta}: nitro_horas")
         if not horas or not math.isfinite(horas * 3600):
             raise ErrorConfig(f"{ruta}: nitro_horas debe ser una duración positiva en horas o null")
+    max_pr = datos.get("max_pr_abiertos", 3)
+    if max_pr is not None:
+        max_pr = _entero_positivo(max_pr, f"{ruta}: max_pr_abiertos", cero=True)
     tope_total, topes_proyecto = _topes_diarios(datos.get("tope_diario", {}), f"{ruta}: tope_diario")
     pesos_proyectos = _pesos_proyectos(
         datos.get("pesos_proyectos", PESOS_PROYECTOS_POR_DEFECTO), f"{ruta}: pesos_proyectos")
@@ -459,4 +463,4 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
-                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, fases={k: v for k, v in fases.items() if v}, **reservas_codex)
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr, fases={k: v for k, v in fases.items() if v}, **reservas_codex)

@@ -2,13 +2,18 @@
 
 Uno por proyecto y pasada. Sin modelo si solo choca VERSION o si hay un check rojo ya arreglado en main;
 con otros conflictos, checks en rojo o cambios pedidos (ARQ-337) vuelve el programador a la misma rama:
-MAX_INTENTOS por PR entre todas las causas. Nunca fusiona ni usa --force.
+MAX_INTENTOS por PR entre todas las causas. Nunca usa --force.
+
+ARQ-323: fusiona los PR listos cuyo commit ya pasó la puerta de riesgo (uno por proyecto y pasada) y deja en
+pr-abiertos.json el estado de cada uno, con el que se frena la entrada de tickets nuevos.
 
 `d` es el módulo del despachador: se recibe para no importarlo dos veces (se ejecuta como __main__).
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import os
 import re
 import shutil
 
@@ -19,10 +24,12 @@ from typing import Callable, Optional
 
 FIRMA = "por el despachador de agentes."  # la llevan los dos cuerpos de PR del despachador
 ESTADO = "atender-pr.json"
+REGISTRO = "pr-registro.json"  # ARQ-323: lo que se comprobó de cada PR al pasar la puerta de riesgo
+ABIERTOS = "pr-abiertos.json"  # ARQ-323: lo lee la Oficina
 MAX_INTENTOS = 2
 PASADAS_ROJO_EN_MAIN = 3  # margen para que main se arregle antes de avisar
 CAMPOS = ("number,url,title,body,headRefName,baseRefName,isCrossRepository,mergeable,"
-          "reviewDecision,autoMergeRequest,headRefOid")
+          "reviewDecision,autoMergeRequest,headRefOid,createdAt,isDraft,labels")
 
 
 def _json(d, ruta: Path, *args: str):
@@ -423,3 +430,186 @@ def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optio
                     d.log(f"{pr['clave']}: no pude atender {pr['url']}: {e}")
     finally:
         _guardar_estado(d, estado)
+
+
+def _escribir_json(ruta: Path, datos) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_name(ruta.name + ".tmp")
+    tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, ruta)
+
+
+def _leer_registro(logs: Path) -> dict:
+    try:
+        return json.loads((logs / REGISTRO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def anotar_registro(logs: Path, url: str, **datos) -> None:
+    registro = _leer_registro(logs)
+    registro[url] = {**registro.get(url, {}), **datos}
+    _escribir_json(logs / REGISTRO, registro)
+
+
+def motivo_persona(d, pr: dict, registro: dict) -> str:
+    """Por qué un PR en verde no lo fusiona el despachador; "" si puede intentarlo."""
+    datos = registro.get(pr["url"])
+    if pr.get("isDraft"):
+        return "es un borrador"
+    if any(x.get("name") == d.riesgo.ETIQUETA_HUMANO for x in pr.get("labels") or []):
+        return "reservado a una persona"
+    if not datos:
+        return "sin registro de validación"
+    if datos.get("sha") != pr.get("headRefOid"):
+        return "el commit cambió después de validarlo"
+    return datos.get("espera_persona", "")
+
+
+def _situacion(d, proyecto, pr: dict) -> tuple[str, str]:
+    """(causa, de quién depende) según GitHub: «despachador», «ci» o «listo»."""
+    checks = _checks(d, proyecto, pr["url"])
+    rojos = [c["name"] for c in rojos_de(d, checks, proyecto.checks)]
+    if pr.get("mergeable") == "CONFLICTING":
+        return "conflicto con main", "despachador"
+    if rojos:
+        return "checks en rojo: " + ", ".join(rojos), "despachador"
+    if pr.get("reviewDecision") == "CHANGES_REQUESTED":
+        return "cambios pedidos por el revisor", "despachador"
+    if pr.get("mergeable") != "MERGEABLE" or d.clasificar_checks(checks, proyecto.checks)[0] != "ok":
+        return "checks en marcha", "ci"
+    return "listo para fusionar", "listo"
+
+
+def _propios(d, proyecto) -> list[dict]:
+    prs = _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS)
+    return [{**pr, "clave": k} for pr in prs if (k := clave_propia(pr, proyecto.clave))]
+
+
+def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = None) -> dict:
+    """Estado de cada PR abierto del despachador; lo escribe en ABIERTOS. No cuentan para el límite los que
+    solo esperan a una persona ni los que agotaron sus intentos: la factoría no debe pararse sola."""
+    ahora = ahora or dt.datetime.now(dt.timezone.utc)
+    estado, registro, filas, errores = _leer_estado(d), _leer_registro(d.LOGS), [], []
+    for proyecto in d.PROYECTOS.values():
+        try:
+            for pr in _propios(d, proyecto):
+                datos = estado.get(pr["url"], {})
+                causa, depende = _situacion(d, proyecto, pr)
+                if datos.get("agotado"):
+                    causa, depende = f"intentos agotados ({causa})", "persona"
+                elif depende == "listo":
+                    motivo = motivo_persona(d, pr, registro) or registro.get(pr["url"], {}).get("apartado", "")
+                    causa, depende = (f"{causa}; {motivo}", "persona") if motivo else (causa, "despachador")
+                try:
+                    creado = dt.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00"))
+                    horas = round((ahora - creado).total_seconds() / 3600, 1)
+                except (KeyError, ValueError, AttributeError, TypeError):
+                    horas = None
+                filas.append({"proyecto": proyecto.clave, "clave": pr["clave"], "numero": pr.get("number"),
+                              "url": pr["url"], "causa": causa, "creado": pr.get("createdAt", ""),
+                              "antiguedad_horas": horas, "intentos": datos.get("intentos", 0),
+                              "depende_de": depende, "cuenta": depende != "persona"})
+        except Exception as e:
+            d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
+            errores.append(proyecto.clave)
+    datos = {"actualizado": ahora.isoformat(timespec="seconds"), "limite": limite,
+             "cuentan": sum(f["cuenta"] for f in filas), "prs": filas, "sin_datos": errores}
+    try:
+        _escribir_json(d.LOGS / ABIERTOS, datos)
+    except OSError as e:
+        d.log(f"No pude escribir {ABIERTOS}: {e}")
+    return datos
+
+
+def motivo_freno(datos: dict) -> str:
+    limite = datos.get("limite")
+    if limite is None or datos["cuentan"] <= limite:
+        return ""
+    cuales = "; ".join(f"{f['clave']} #{f['numero']} {f['causa']}" for f in datos["prs"] if f["cuenta"])
+    return f"{datos['cuentan']} PR abiertos (límite {limite}), no cojo tickets nuevos: {cuales}"
+
+
+def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
+    """Puerta de riesgo y fusión de un PR listo. True si quedó fusionado (y gasta el turno del proyecto)."""
+    clave, url, rama = pr["clave"], pr["url"], pr["headRefName"]
+    ruta = _abrir_worktree(d, proyecto, clave, rama)
+    try:
+        sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
+        if sha != datos["sha"]:
+            return False  # entró un commit entre medias
+        t["talla"] = next((x for x in d.TALLAS.values() if x.nombre == datos.get("talla")), None)
+        t.update(veredicto=datos.get("veredicto", ""), sin_revisor_interno=datos.get("sin_revisor_interno", False),
+                 url_pr=url)
+        for campo in ("validacion", "validacion_nota"):
+            if datos.get(campo) is not None:
+                t[campo] = datos[campo]
+        # ARQ-256: con VERSION en la rama hay que comprobar que siga libre antes de fusionar
+        if not d.version_al_fusionar(clave, ruta) or d.sh(
+                "git", "diff", "--name-only", "origin/main...HEAD", "--", "VERSION", cwd=ruta).strip():
+            t["version"] = (ruta / "VERSION").read_text().strip()
+        try:
+            d.puerta_de_riesgo(t, ruta, rama, url)
+            requeridos = proyecto.checks
+            if t.get("fusion_con_permiso"):
+                requeridos = tuple(dict.fromkeys((*requeridos, d.CHECK_REVISION)))
+
+            def revalidar(nuevo: str) -> None:
+                if "validacion" in t:
+                    d.validar_contra_preview(t, ruta, url, nuevo)
+                    d.publicar_validacion(t, ruta, rama, url, nuevo)
+
+            # con_permiso: un fallo deja el PR abierto; nunca lo cierra ni borra la rama
+            sha_merge = d.fusionar_con_version_propia(
+                t, ruta, rama, url, sha, lambda actual, mas: d.fusionar_con_puerta(
+                    url, ruta, actual, rama, checks_requeridos=requeridos, con_permiso=True, **mas), revalidar)
+        except d.ErrorRevisionHumana as e:
+            if not _leer_registro(d.LOGS).get(url, {}).get("espera_persona"):  # la puerta ya anotó su motivo
+                anotar_registro(d.LOGS, url, espera_persona="falló la fusión automática")
+            d.log(f"{clave}: {url} espera a una persona: {e}")
+            return False
+        t["pr_fusionado"] = True
+        d.log(f"PR fusionado: {url} ({sha_merge[:12] or 'sin SHA'})")
+        try:
+            nueva = t.get("version") or (ruta / "VERSION").read_text().strip()
+            d._publicar_lo_fusionado(t, ruta, rama, nueva, url, sha_merge)
+            d.cerrar_en_jira(t, t.get("version", nueva), url)
+            try:
+                d.jira("issue", "edit", clave, "--label", f"-{d.ETIQUETA_BLOQUEO}", "--no-input")
+            except Exception as e:
+                d.log(f"{clave}: publicado, pero no pude quitar «{d.ETIQUETA_BLOQUEO}»: {e}")
+        except Exception as e:  # ya está en main: no se reintenta; lo cierra una persona
+            d.bloquear(t, f"El PR {url} se fusionó, pero falló su publicación o su cierre: {e}",
+                       d.LOGS / f"{clave}.log", devolver=False)
+        return True
+    finally:
+        _cerrar_worktree(d, proyecto, ruta)
+
+
+def fusionar_listos(d, *, detalle: Callable) -> None:
+    """Como mucho una fusión por proyecto y pasada: cada una deja desfasados a los demás PR."""
+    estado, registro = _leer_estado(d), _leer_registro(d.LOGS)
+    for proyecto in d.PROYECTOS.values():
+        try:
+            prs = sorted(_propios(d, proyecto), key=lambda x: x.get("number") or 0)
+        except Exception as e:
+            d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
+            continue
+        for pr in prs:
+            try:
+                # con auto-merge activo ya se encarga GitHub
+                if (estado.get(pr["url"], {}).get("agotado") or pr.get("autoMergeRequest")
+                        or motivo_persona(d, pr, registro) or _situacion(d, proyecto, pr)[1] != "listo"):
+                    continue
+                t = detalle(pr["clave"])
+                apartado = sorted(set(t.get("etiquetas") or []) & set(d.ETIQUETAS_EN_ESPERA))
+                # se anota para que no cuente en el límite; se vuelve a mirar en cada pasada
+                anotar_registro(d.LOGS, pr["url"], apartado=f"ticket {apartado[0]}" if apartado else "")
+                if apartado:
+                    continue
+                if _fusionar(d, proyecto, pr, t, registro[pr["url"]]):
+                    break
+            except d.ErrorLimiteUso:
+                raise
+            except Exception as e:
+                d.log(f"{pr['clave']}: no pude fusionar {pr['url']}: {e}")
