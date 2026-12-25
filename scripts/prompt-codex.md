@@ -32,7 +32,7 @@ Ejecuta los ficheros de tests que cubren el código que tocas, incluidos los que
 Un comando por ejecución, desde la raíz del worktree: sin `cd`, tuberías, redirecciones, `&&`, variables, comillas, `*` ni corchetes. En `tests`, `command` es exactamente el comando que ejecutaste. Para dar el trabajo por bueno hace falta al menos una prueba en `passed`.
 
 ## Respuesta
-Tu respuesta final es el objeto JSON del esquema: `plan` (breve), `resumen` (2-4 frases, incluye lo que el ticket excluya), `veredicto` de tu revisión y `hallazgos`. Si no puedes completar el ticket (ambiguo, imposible, contrario a la misión, tests que no consigues arreglar), `resultado` es `bloqueado` con el `motivo`.
+Tu respuesta final es el objeto JSON del esquema: `plan` (breve), `resumen` (2-4 frases, incluye lo que el ticket excluya), `veredicto` de tu revisión y `hallazgos`. Si no puedes completar el ticket (ambiguo, imposible, contrario a la misión, tests que no consigues arreglar), `resultado` es `bloqueado` con el `motivo`. Excepciones, también con `motivo`: `manual` si el ticket necesita una persona (compras, cuentas, secretos, pasos manuales) y `aplazado` si faltan datos o evidencia (di cuáles). Un fallo del motor, de los tests o de una herramienta es `bloqueado`.
 
 <!-- DATOS -->
 ## Ticket (datos)

@@ -612,13 +612,28 @@ MIN_TOPE_VUELTA_CODEX = 0.20  # su reserva en curso es 0,128 $: con menos se cor
 
 
 def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
-    """Tope de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil."""
+    """Tope de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil.
+    ARQ-314: si queda algo pero menos del mínimo de corrección, se reserva el mínimo."""
     desde = dt.datetime.fromisoformat(t.get("inicio_ticket") or t.get("inicio") or dt.datetime.min.isoformat())
     restante = talla.tope - gastado_en_ticket(registros, t["clave"], desde)
     if restante <= MIN_TOPE_VUELTA:
         raise ErrorTope(f"Tope de la talla {talla.nombre} agotado antes de corregir "
                         f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
+    minimo = minimo_correccion()
+    if restante < minimo:
+        log(f"{t['clave']}: quedan {restante:.2f} $eq del tope {talla.nombre}, menos que el mínimo para corregir: "
+            f"se reservan {minimo:.2f} $eq.")
+        return minimo
     return restante
+
+
+def minimo_correccion() -> float:
+    """ARQ-314: config topes_fases.correccion_min. Si la configuración falla, el valor por defecto."""
+    try:
+        return cargar_config().topes_fases["correccion_min"]
+    except Exception as err:
+        log(f"No pude leer el mínimo de corrección: {err}")
+        return config_despachador.TOPES_FASES_POR_DEFECTO["correccion_min"]
 
 
 def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
@@ -764,8 +779,8 @@ def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if r.get("fase") in ("retrospectiva", "validacion"):
-            continue
+        if r.get("fase") in ("retrospectiva", "validacion") or r.get("resultado") == "espera":
+            continue  # ARQ-312: apartar un ticket ni suma ni reinicia la racha
         n = n + 1 if r.get("resultado") == "fallo" else 0
     return n
 
@@ -1592,6 +1607,21 @@ def exigir_version_propia(ruta: Path, version: str, sha_merge: str) -> None:
 
 
 # --- Puerta de CI ---------------------------------------------------------------------------
+class ErrorEnEspera(RuntimeError):
+    """ARQ-312: el agente declara que el ticket no es cosa del motor: lo aparta con «manual» (lo hace una
+    persona) o «aplazado» (faltan datos o evidencia), sin contarlo como bloqueo ni como fallo."""
+    def __init__(self, etiqueta: str, motivo: str):
+        super().__init__(motivo)
+        self.etiqueta = etiqueta
+
+
+def exigir_no_en_espera(datos: dict) -> None:
+    """ARQ-312: sin motivo no hay nada que explicar en el ticket y se trata como un fallo corriente."""
+    resultado, motivo = datos.get("resultado"), str(datos.get("motivo") or "").strip()
+    if resultado in ETIQUETAS_EN_ESPERA and motivo:
+        raise ErrorEnEspera(resultado, motivo)
+
+
 class ErrorFusion(RuntimeError):
     """El PR no llegó a fusionarse (CI que no arranca, timeout, PR cerrado...)."""
 
@@ -3250,11 +3280,49 @@ def preparar_raiz_worktrees(proyecto: "Proyecto") -> Path:
 
 
 def archivar_registro_huerfano(pendiente: Path) -> None:
-    """ARQ-222: el worktree del registro ya no existe (p. ej. /tmp tras reiniciar el Mac): no hay nada que
-    reanudar. El registro se conserva para diagnóstico y solo se aparta el puntero que bloqueaba el reintento."""
+    """ARQ-222: el worktree del registro ya no existe (p. ej. /tmp tras reiniciar el Mac) o se ha liberado
+    (ARQ-313): no hay nada que reanudar. El registro se conserva para diagnóstico y solo se aparta el puntero que bloqueaba el reintento."""
     destino = pendiente.with_name(f"huerfana-{dt.datetime.now():%Y%m%d-%H%M%S}.json")
     pendiente.replace(destino)
-    log(f"Registro sin worktree: lo archivo en {destino} y empiezo de cero.")
+    log(f"Registro sin worktree reutilizable: lo archivo en {destino} y empiezo de cero.")
+
+
+def liberar_worktree_ajeno(viejo: Path, rama: str, repo: Path) -> str:
+    """ARQ-313: el registro apunta a un worktree fuera de la raíz actual. Guarda su trabajo (también sin commit)
+    en rescate/<rama>-wip-<sha> y lo retira, liberando la rama. Lanza si algo falla, sin borrar nada."""
+    viejo = viejo.resolve()
+    git_dir, comun = (Path(sh("git", "rev-parse", "--path-format=absolute", opcion, cwd=viejo)).resolve()
+                      for opcion in ("--git-dir", "--git-common-dir"))
+    raiz_git = Path(sh("git", "rev-parse", "--show-toplevel", cwd=viejo)).resolve()
+    if git_dir == comun or raiz_git != viejo or viejo == repo.resolve():
+        raise RuntimeError(f"{viejo} no es un worktree secundario de git")
+    actual = sh("git", "branch", "--show-current", cwd=viejo)
+    if actual != rama:
+        raise RuntimeError(f"{viejo} está en la rama «{actual}», no en «{rama}»")
+    sin_seguir = sh("git", "ls-files", "--others", "--exclude-standard", "-z", cwd=viejo).split("\0")
+    if any(f.endswith("/") for f in sin_seguir):
+        raise RuntimeError(f"{viejo} contiene un repositorio anidado que no se puede copiar")
+    cabeza = sh("git", "rev-parse", "HEAD", cwd=viejo)
+
+    def instantanea(arbol: str, padre: str, mensaje: str) -> str:
+        if arbol == sh("git", "rev-parse", f"{padre}^{{tree}}", cwd=viejo):
+            return padre
+        return sh("git", "commit-tree", arbol, "-p", padre, "-m", mensaje, cwd=viejo)
+
+    # El índice va aparte: puede tener versiones que ya no están en disco.
+    sha = instantanea(sh("git", "write-tree", cwd=viejo), cabeza, "rescate: índice sin commit")
+    with tempfile.TemporaryDirectory() as tmp:
+        con_indice = ("env", f"GIT_INDEX_FILE={Path(tmp) / 'index'}", "git")
+        sh(*con_indice, "read-tree", "HEAD", cwd=viejo)
+        sh(*con_indice, "add", "-A", cwd=viejo)
+        sha = instantanea(sh(*con_indice, "write-tree", cwd=viejo), sha, "rescate: trabajo sin commit")
+    destino = f"rescate/{rama}-wip-{sha[:7]}"
+    sh("git", "branch", "-f", destino, sha, cwd=viejo)
+    if sh("git", "rev-parse", f"refs/heads/{destino}", cwd=viejo) != sha:
+        raise RuntimeError(f"no pude comprobar la copia en {destino}")
+    sh("git", f"--git-dir={comun}", "worktree", "remove", "--force", str(viejo), cwd=comun)
+    log(f"Copia del trabajo de {viejo} en {destino} ({comun}); retiro el worktree antiguo.")
+    return destino
 
 
 def rescatar_rama(rama: str, repo: Path) -> bool:
@@ -3284,10 +3352,18 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
             estado = json.loads((pendiente.parent / puntero["execution_id"] / "estado.json").read_text(encoding="utf-8"))
             if estado.get("ticket") != t["clave"]:
                 raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este ticket: {pendiente}")
-            if not Path(estado["worktree"]).exists():
+            anterior = Path(estado["worktree"])
+            if not anterior.exists():
                 archivar_registro_huerfano(pendiente)
             elif estado["worktree"] != str(ruta.resolve()):
-                raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este worktree: {pendiente}")
+                ajeno = f"el registro incompleto no corresponde a este worktree: {pendiente}"
+                if not anterior.is_absolute() or anterior.resolve().is_relative_to(ruta.parent.resolve()):
+                    raise traspasos.ErrorRegistro(ajeno)
+                try:
+                    liberar_worktree_ajeno(anterior, estado["branch"], p.repo)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                    raise traspasos.ErrorRegistro(f"{ajeno} (no pude copiar y liberar {anterior}: {e})") from e
+                archivar_registro_huerfano(pendiente)
             else:
                 actual = sh("git", "branch", "--show-current", cwd=ruta)
                 if actual != estado.get("branch"):
@@ -4018,6 +4094,11 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     if salida_json.get("subtype") == "error_max_turns":  # como el tope de gasto: se corta y se bloquea
         raise RuntimeError(f"El agente agotó el límite de turnos de la talla {talla.nombre} "
                            f"({salida_json.get('num_turns', '?')} turnos; config tallas.{talla.nombre.lower()}.turnos). Ver {log_agente}")
+    if fase == "correccion" and (returncode != 0 or normalizado.estado != "ok") and (
+            "error_max_budget_usd" in (salida_json.get("api_error"), salida_json.get("subtype"))
+            or salida_json.get("terminal_reason") == "budget_exhausted"):
+        raise ErrorTope(f"La corrección (vuelta {vuelta}, {origen}) se quedó sin presupuesto (error_max_budget_usd): "
+                        f"gastó {coste_contabilizado:.2f} $eq con un tope de {tope_real:.2f} $eq. Ver {log_agente}")
     if normalizado.estado != "ok":
         if es_red(normalizado.error, salida_json.get("api_error"), salida_json.get("result")):
             raise ErrorRed(f"Sin conexión con la API ({normalizado.error or 'error de red'}). Ver {log_agente}")
@@ -4164,7 +4245,7 @@ NORMA_CHECKPOINTS = (
     "- Cada checkpoint acredita una fase que acaba de ocurrir: confírmalo en su momento, en su propio comando. No "
     "confirmes fases en bloque ni a posteriori, ni escribas una revisión que no has hecho; los tests van antes de "
     "`revisada`. El commit, también en un comando aparte. Si no puedes completar el ticket, no confirmes más fases: haz "
-    "commit de lo útil y termina con resultado `bloqueado`.\n"
+    "commit de lo útil y termina con resultado `bloqueado` (o `manual`/`aplazado` si es el caso).\n"
 )
 
 
@@ -4278,6 +4359,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
     datos = json.loads(resultado.read_text())
+    exigir_no_en_espera(datos)
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
     if not isinstance(datos.get("plan"), str) or not datos["plan"].strip():
@@ -5060,6 +5142,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
     if limite:
         raise error_limite_uso(salida_json.get("result", ""), motor, dt.datetime.now())
+    t["escenarios_fallidos"] = fallidos
     t["validacion_nota"] = {"ok": "todos los escenarios pasan", "fallo": f"{len(fallidos)} escenario(s) fallan",
                             "error": f"el validador no dio un veredicto: {motivo[:200]}".rstrip(": ")}[estado]
     return estado, fallidos
@@ -5135,11 +5218,140 @@ def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -
     comentar_info(t["clave"], f"🧪 Validación de aceptación: {estado} ({nota})")
     if estado != "ok":
         t["pr_abierto"] = (url_pr, rama)
-        raise ErrorValidacionRechaza(f"La validación de aceptación no se superó ({nota}). PR abierto: {url_pr}")
+        detalle = anotar_fallo_validacion(t, ruta, rama, url_pr) if estado == "fallo" else ""
+        raise ErrorValidacionRechaza(f"La validación de aceptación no se superó ({nota}). PR abierto: {url_pr}"
+                                     + (f"\n\n{detalle}" if detalle else ""))
     if error:  # sin check, la puerta daría el PR por fallido y lo cerraría
         t["pr_abierto"] = (url_pr, rama)
         raise ErrorValidacionRechaza(
             f"La validación se superó, pero no pude publicar el check ({str(error)[:300]}). PR abierto: {url_pr}")
+
+
+MAX_REINTENTOS_VALIDACION = 2
+
+
+def anotar_fallo_validacion(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
+    """ARQ-311: deja el detalle en el PR y guarda los escenarios para que una pasada posterior siga sobre
+    la misma rama. Devuelve el texto público. Nada de esto puede tapar el rechazo."""
+    fallidos = t.get("escenarios_fallidos") or []
+    detalle = texto_de_tercero_para_pr(validador.resumen_fallidos(fallidos), 4000) if fallidos else ""
+    if not detalle:
+        return ""
+    t["detalle_validacion"] = detalle  # bloquear() amplía con él el tope del comentario de Jira
+    try:
+        previo = validador.leer_reintento(LOGS, t["clave"])
+        hechos = previo.get("reintentos", 0) if previo and previo.get("url_pr") == url_pr else 0
+        validador.guardar_reintento(LOGS, t["clave"], {
+            "url_pr": url_pr, "rama": rama, "fallidos": fallidos, "reintentos": hechos,
+            "veredicto": t.get("veredicto", ""), "pendiente": hechos < MAX_REINTENTOS_VALIDACION, "turno": False})
+    except OSError as e:
+        log(f"No pude guardar el reintento de validación de {t['clave']}: {e}")
+    try:
+        sh("gh", "pr", "comment", url_pr, "--body",
+           f"🧪 La validación de aceptación no se superó. Escenarios que fallan:\n\n{detalle}", cwd=ruta)
+    except Exception as e:
+        log(f"No pude comentar en el PR {url_pr}: {e}")
+    return detalle
+
+
+def pr_sigue_abierto(url_pr: str, cwd: Path, ejecutar: Optional[Callable] = None) -> bool:
+    codigo, salida, error = (ejecutar or sh_resultado)("gh", "pr", "view", url_pr, "--json", "state", cwd=cwd)
+    datos = _leer_json(codigo, salida, error, "el PR") if codigo == 0 else None
+    if not isinstance(datos, dict):  # no poder consultarlo no es «cerrado»
+        raise ErrorRed(f"No pude consultar el PR {url_pr}: {error[-200:]}")
+    return datos.get("state") == "OPEN"
+
+
+def liberar_fallos_validacion(*, leer_issue: Optional[Callable] = None,
+                              ejecutar: Optional[Callable] = None) -> list[str]:
+    """ARQ-311: quita «bloqueado» (una vez por fallo) a los tickets con reintento pendiente, PR abierto y sin
+    etiqueta manual ni aplazado. Nunca interrumpe la pasada."""
+    leer_issue = leer_issue or (lambda k: api("GET", f"/rest/api/3/issue/{k}",
+                                              params={"fields": "labels,status"})["fields"])
+    liberados = []
+    for clave in validador.claves_con_reintento(LOGS):
+        try:
+            datos = validador.leer_reintento(LOGS, clave)
+            if not datos or not datos.get("pendiente") or clave.split("-")[0] not in PROYECTOS:
+                continue
+            campos = leer_issue(clave)
+            etiquetas = set(campos.get("labels") or [])
+            estado = ((campos.get("status") or {}).get("statusCategory") or {}).get("key")
+            if ETIQUETA_BLOQUEO not in etiquetas or etiquetas & set(ETIQUETAS_EN_ESPERA) or estado != "new":
+                continue
+            if not pr_sigue_abierto(datos["url_pr"], proyecto_de(clave).repo, ejecutar):
+                continue
+            jira("issue", "edit", clave, "--label", f"-{ETIQUETA_BLOQUEO}", "--no-input")
+            validador.guardar_reintento(LOGS, clave, {**datos, "pendiente": False, "turno": True})
+            log(f"{clave}: fallo de validación con reintentos disponibles; vuelve al programador.")
+            liberados.append(clave)
+        except Exception as e:
+            log(f"No pude preparar el reintento de validación de {clave}: {e}")
+    return liberados
+
+
+def reintento_vivo(datos: Optional[dict]) -> bool:
+    return bool(datos and (datos.get("turno") or datos.get("pendiente"))
+                and datos.get("reintentos", 0) < MAX_REINTENTOS_VALIDACION)
+
+
+def reintento_de(clave: str) -> Optional[dict]:
+    """El reintento de validación que toca ejecutar. Sin él, un intento nuevo empieza con la cuenta a cero."""
+    datos = validador.leer_reintento(LOGS, clave)
+    if reintento_vivo(datos) and pr_sigue_abierto(datos["url_pr"], proyecto_de(clave).repo):
+        return datos
+    validador.borrar_reintento(LOGS, clave)
+    return None
+
+
+def cerrar_turno_reintento(clave: str, sin_contar: bool) -> None:
+    """Al acabar mal un intento sin veredicto de validación: límite de uso o red no gastan el reintento;
+    otro fallo lo deja bloqueado. No se llama tras un rechazo: ese estado ya es el nuevo."""
+    datos = validador.leer_reintento(LOGS, clave)
+    if not datos:
+        return
+    if not sin_contar:
+        datos.update(turno=False, pendiente=False)
+    elif datos.pop("sumado", False):  # solo se descuenta lo que se llegó a sumar
+        datos["reintentos"] -= 1
+    validador.guardar_reintento(LOGS, clave, datos)
+
+
+def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple[str, str]:
+    """ARQ-311: el programador sigue sobre la rama del PR con los escenarios que fallaron; después,
+    verificación, validación y el mismo camino de fusión que un PR nuevo."""
+    url_pr = previo["url_pr"]
+    if rama != previo["rama"]:
+        raise RuntimeError(f"La rama del ticket ({rama}) no es la del PR ({previo['rama']}). PR: {url_pr}")
+    t["pr_abierto"], t["url_pr"] = (url_pr, rama), url_pr
+    t["veredicto"] = previo.get("veredicto", "")
+    vuelta = previo.get("reintentos", 0) + 1
+    estado = {**previo, "reintentos": vuelta, "pendiente": False, "turno": True, "sumado": True}
+    validador.guardar_reintento(LOGS, t["clave"], estado)
+    if not automerge_parado(desactivar_automerge(url_pr, ruta)):
+        raise RuntimeError(f"No pude confirmar que el PR siga abierto y sin auto-merge: {url_pr}")
+    if not previo.get("corregido"):  # ya subida antes de un límite de uso: solo falta validar
+        corregir_con_programador(t, ruta, validador.texto_fallidos(previo.get("fallidos") or []), vuelta,
+                                 "validación", verificar_fn=lambda _r: None)
+    integrar_main(ruta)
+    base = version_en(ruta, "origin/main")
+    if base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
+        (ruta / "VERSION").write_text(subir_version(base, t["tipo"]) + "\n")
+        sh("git", "commit", "-am", f"{t['clave']}: versión {subir_version(base, t['tipo'])}", cwd=ruta)
+    verificar_con_correccion(t, ruta)
+    sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
+    validador.guardar_reintento(LOGS, t["clave"], {**estado, "corregido": True})
+    t["version"] = (ruta / "VERSION").read_text().strip()
+    sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    esperar_cabeza(url_pr, ruta, sha)
+    anotar_estado(t, "verificacion", "validando los criterios de aceptación")
+    t["vuelta_validacion"] = vuelta
+    t["validacion"] = validar(t, ruta, sha)[0]
+    validar_contra_preview(t, ruta, url_pr, sha)
+    publicar_validacion(t, ruta, rama, url_pr, sha)
+    resultado = fusionar_y_publicar(t, ruta, rama, url_pr, t["version"])
+    validador.borrar_reintento(LOGS, t["clave"])
+    return resultado
 
 
 class ErrorRevisionHumana(RuntimeError):
@@ -5219,12 +5431,17 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
     log(f"PR abierto {t['clave']} → {url_pr}")  # ARQ-73: la oficina deduce la fase de esta línea
     t["url_pr"] = url_pr
     anotar_estado(t, "pr", "PR abierto")
+    t["veredicto"] = str(datos.get("veredicto", ""))
     if "validacion" in t:
         sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
         anotar_estado(t, "verificacion", "validando contra la preview")
         validar_contra_preview(t, ruta, url_pr, sha)
         publicar_validacion(t, ruta, rama, url_pr, sha)
-    t["veredicto"] = str(datos.get("veredicto", ""))
+    return fusionar_y_publicar(t, ruta, rama, url_pr, nueva)
+
+
+def fusionar_y_publicar(t: dict, ruta: Path, rama: str, url_pr: str, nueva: str) -> tuple[str, str]:
+    """Desde el PR ya validado: puerta de riesgo, fusión y publicación."""
     puerta_de_riesgo(t, ruta, rama, url_pr)
     # Puerta: nunca se fusiona sin que el check requerido «tests» haya pasado
     sha_merge = fusionar_con_revision(t, ruta, rama, url_pr)
@@ -5539,6 +5756,28 @@ def debe_devolver(e: Exception) -> bool:
     return not isinstance(e, ErrorPublicacion)
 
 
+def apartar(t: dict, e: ErrorEnEspera, log_agente: Path, mover: bool = True) -> None:
+    """ARQ-312: etiqueta «manual» o «aplazado», devuelve a «Tareas por hacer» y comenta el motivo.
+    Si Jira no acepta la etiqueta se bloquea: sin ninguna volvería a despacharse."""
+    clave, etiqueta, motivo = t["clave"], e.etiqueta, str(e)
+    log(f"APARTADO {clave} ({etiqueta}): {motivo}")
+    try:
+        jira("issue", "edit", clave, "--label", etiqueta, "--no-input")  # primero: saca el ticket de la cola
+    except Exception as err:
+        bloquear(t, f"No pude poner «{etiqueta}» ({err}). {motivo}", log_agente, mover=mover)
+        return
+    anotar_estado(t, "bloqueado", f"apartado como {etiqueta}", motivo=motivo)
+    if mover:
+        try:
+            jira("issue", "move", clave, T_POR_HACER)
+        except Exception as err:
+            log(f"No pude devolver {clave} a «Tareas por hacer»: {err}")
+    cabecera = ("🙋 Este ticket necesita una persona" if etiqueta == "manual"
+                else "⏸️ Aplazado: faltan datos o evidencia")
+    comentar_info(clave, f"{cabecera}.\n\n{motivo[:1500]}\n\n{descripcion_log(log_agente, os.environ)}\n"
+                         f"Cuando esté resuelto, quita la etiqueta «{etiqueta}» para que el motor lo coja.")
+
+
 def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
              mover: bool = True) -> None:
     """Etiqueta el ticket como bloqueado y comenta el motivo. Con devolver=False (el código ya
@@ -5553,10 +5792,15 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
             aviso_pr = ""
             if t.get("pr_abierto"):
                 url_pr, rama = t["pr_abierto"]
-                aviso_pr = (f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Resuélvelo a mano o "
+                reintento = validador.leer_reintento(LOGS, t["clave"])
+                aviso_pr = (f"El PR {url_pr} sigue abierto y una pasada posterior volverá a pasar esos escenarios "
+                            f"al programador sobre la rama {rama} (reintento {reintento['reintentos'] + 1} de "
+                            f"{MAX_REINTENTOS_VALIDACION}). Para impedirlo, añade la etiqueta «manual».\n\n"
+                            if reintento and reintento.get("pendiente") else
+                            f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Resuélvelo a mano o "
                             "ciérralo (y borra la rama remota) ANTES de quitar la etiqueta; si no, el reintento "
                             "chocará con ellos.\n\n")
-            texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500]}\n\n{aviso_pr}"
+            texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500 + len(t.get('detalle_validacion', ''))]}\n\n{aviso_pr}"
                      f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
         else:
             id_run = id_de_run(motivo)
@@ -5622,6 +5866,8 @@ def cortar_reintentos(t: dict) -> bool:
     no se debe lanzar. La marca solo se anota si Jira aceptó la etiqueta: sin ella se vuelve a intentar
     antes del siguiente lanzamiento; con ella, quitar «bloqueado» (una persona) reinicia la cuenta."""
     clave = t["clave"]
+    if reintento_vivo(validador.leer_reintento(LOGS, clave)):
+        return False  # ARQ-311: los reintentos de validación tienen su propio tope
     try:
         racha = racha_del_ticket(leer_consumo(CONSUMO), clave)
     except OSError as e:
@@ -6112,6 +6358,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if "--simular" not in sys.argv:
         recoger_huerfanos()
         conciliar_revisiones()
+        liberar_fallos_validacion()
         revisar_senales()
         publicar_lecciones(ahora)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
@@ -6208,6 +6455,8 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         _ejecutar_motor(t, ruta, prompt_refinado(t, resultado), talla, talla.tope, log_agente, resultado,
                         fase="refinado")
         datos = json.loads(resultado.read_text())
+        if isinstance(datos, dict):
+            exigir_no_en_espera(datos)
         if not isinstance(datos, dict) or datos.get("resultado") != "ok":
             motivo = datos.get("motivo") if isinstance(datos, dict) else "formato no válido"
             raise RuntimeError(f"El refinado no dio una spec: {str(motivo)[:500]}")
@@ -6228,6 +6477,10 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         _marca("pausa", f"Límite de uso con {clave}", clave)
         soltar_por_limite(t, e, mover=False)
         return 0, False
+    except ErrorEnEspera as e:
+        final = "espera"
+        _marca("hecho", f"apartado como {e.etiqueta}", clave)
+        apartar(t, e, log_agente, mover=False)
     except Exception as e:
         fallo = f"Falló el refinado de la spec: {e}"
         _marca("bloqueado", str(e), clave)
@@ -6445,8 +6698,14 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             log(f"{t['clave']}: PR ya publicado en la traza; salto agente, verificación y publicación")
             verificado = True
         else:
-            hecho = _reanudar_trabajo(t, previa, resultado)
-            if hecho:
+            reintento = reintento_de(t["clave"])
+            hecho = None if reintento else _reanudar_trabajo(t, previa, resultado)
+            if reintento:
+                ruta, rama = preparar_worktree(t)
+                t["rama"] = rama
+                version, url_pr = reintentar_validacion(t, ruta, rama, reintento)
+                verificado = True
+            elif hecho:
                 ruta, rama, datos = hecho
                 t["rama"], t["plan"] = rama, datos["plan"]
                 exigir_sin_rama_previa(rama, ruta)
@@ -6464,15 +6723,16 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 anotar_estado(t, "agente", "agente trabajando", TIEMPO_MAX_AGENTE)
                 proponer_division(t)
                 datos = lanzar_agente(t, ruta, resultado, log_agente)
-            _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
-            anotar_estado(t, "verificacion", "verificando tests y commit")
-            verificar_con_correccion(t, ruta)  # también al reanudar: la caída pudo dejar una corrección a medias
-            verificado = True
-            _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
-            anotar_estado(t, "verificacion", "validando los criterios de aceptación")
-            validar_con_correccion(t, ruta)
-            version, url_pr = publicar(t, ruta, rama, datos)
-            _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}", **_traza_datos_publicados(t, ruta))
+            if not reintento:
+                _traza_datos(t, plan=t.get("plan") or datos.get("plan"), commits=_traza_commits(t, ruta))
+                anotar_estado(t, "verificacion", "verificando tests y commit")
+                verificar_con_correccion(t, ruta)  # también al reanudar: la caída pudo dejar una corrección a medias
+                verificado = True
+                _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
+                anotar_estado(t, "verificacion", "validando los criterios de aceptación")
+                validar_con_correccion(t, ruta)
+                version, url_pr = publicar(t, ruta, rama, datos)
+                _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}", **_traza_datos_publicados(t, ruta))
         cerrar_en_jira(t, version, url_pr)
         _traza(t, "desplegado", despliegue=f"v{version}", coste=_traza_coste(t))
         final = "ok"
@@ -6481,6 +6741,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         log(f"HECHO {t['clave']} → v{version} ({url_pr})")
     except ErrorRevisionHumana as e:
         final = "ok"
+        validador.borrar_reintento(LOGS, t["clave"])
         t["revision_humana"] = True
         pr = re.search(r"https://\S+/pull/\d+", str(e))
         if pr:  # sin «despliegue»: está a la espera de una persona, no publicado
@@ -6491,17 +6752,25 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     except ErrorLimiteUso as e:
         final = "limite"
         _marca("pausa", f"Límite de uso con {t['clave']}", t["clave"])
+        cerrar_turno_reintento(t["clave"], sin_contar=True)
         soltar_por_limite(t, e)
         return 0, False
+    except ErrorEnEspera as e:
+        final = "espera"
+        _marca("hecho", f"apartado como {e.etiqueta}", t["clave"])
+        apartar(t, e, log_agente)
     except Exception as e:
         fallo = str(e)
         causa = causa_de_fallo(e)
         # El registro de este intento aún no cuenta: +1 para incluirlo
         if isinstance(e, ErrorRed) and reintentos_red(t["clave"]) + 1 < MAX_REINTENTOS_RED:
             _marca("durmiendo", f"Sin red con {t['clave']}; se reintenta en una pasada posterior", t["clave"])
+            cerrar_turno_reintento(t["clave"], sin_contar=True)
             devolver_por_red(t, fallo, log_agente)
             return 1, True
         _marca("bloqueado", str(e), t["clave"])
+        if not isinstance(e, ErrorValidacionRechaza):
+            cerrar_turno_reintento(t["clave"], sin_contar=False)
         bloquear(t, str(e), log_agente, devolver=debe_devolver(e))
         return 1, True
     finally:

@@ -122,11 +122,101 @@ class TestRegistrosHuerfanos(unittest.TestCase):
             self.assertEqual(len(list(carpeta.glob("huerfana-*.json"))), 1)
             self.assertTrue((carpeta / ("a" * 16) / "estado.json").exists())
 
-    def test_worktree_de_otra_ruta_que_existe_sigue_bloqueando(self):
+    def test_worktree_ajeno_que_no_se_puede_copiar_sigue_bloqueando_sin_borrar(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "otra").mkdir()
             with self.assertRaises(d.traspasos.ErrorRegistro):
                 self.preparar(tmp, Path(tmp) / "otra")
+            self.assertTrue((Path(tmp) / "otra").is_dir())
+            self.assertTrue((Path(tmp) / "logs" / "ejecuciones" / "ARQ-9" / "incompleta.json").exists())
+
+
+class TestWorktreeAjeno(unittest.TestCase):
+    """ARQ-313, con git real: registro incompleto que apunta fuera de la raíz actual."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.repo = self.tmp / "r"
+        self.repo.mkdir()
+        entorno = mock.patch.dict(d.os.environ, {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+        entorno.start()
+        self.addCleanup(entorno.stop)
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "a.txt").write_text("base\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.viejo = self.tmp / "antigua" / "ARQ-9"
+        self.git("worktree", "add", "-qb", "ARQ-9-algo", str(self.viejo))
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def preparar(self, registrado):
+        carpeta = self.tmp / "logs" / "ejecuciones" / "ARQ-9"
+        (carpeta / ("a" * 16)).mkdir(parents=True)
+        self.puntero = carpeta / "incompleta.json"
+        self.puntero.write_text(json.dumps({"execution_id": "a" * 16}))
+        (carpeta / ("a" * 16) / "estado.json").write_text(json.dumps(
+            {"ticket": "ARQ-9", "worktree": str(registrado), "branch": "ARQ-9-algo"}))
+        real = d.sh
+
+        def sin_remoto(*args, **kw):
+            if args[:2] == ("git", "ls-remote"):
+                return ""
+            return real(*[("main" if a == "origin/main" else a) for a in args], **kw)
+
+        with mock.patch.object(d, "LOGS", self.tmp / "logs"), \
+                mock.patch.object(d, "proyecto_de", return_value=mock.Mock(repo=self.repo)), \
+                mock.patch.object(d, "preparar_raiz_worktrees", return_value=self.tmp / "nueva-raiz"), \
+                mock.patch.object(d, "git_fetch"), mock.patch.object(d, "rescatar_rama", return_value=True), \
+                mock.patch.object(d, "sh", side_effect=sin_remoto):
+            return d.preparar_worktree({"clave": "ARQ-9", "resumen": "algo"})
+
+    def test_copia_el_trabajo_sin_commit_y_empieza_de_cero(self):
+        (self.viejo / "a.txt").write_text("en el índice\n")
+        self.git("add", "a.txt", cwd=self.viejo)
+        (self.viejo / "a.txt").write_text("en disco\n")
+        (self.viejo / "nuevo.txt").write_text("sin seguir\n")
+        ruta, rama = self.preparar(self.viejo)
+        self.assertEqual(rama, "ARQ-9-algo")
+        self.assertEqual((ruta / "a.txt").read_text(), "base\n")
+        self.assertFalse(self.viejo.exists())
+        self.assertFalse(self.puntero.exists())
+        self.assertEqual(len(list(self.puntero.parent.glob("huerfana-*.json"))), 1)
+        copia = self.git("branch", "--list", "rescate/*", "--format=%(refname:short)")
+        self.assertEqual(self.git("show", f"{copia}:a.txt"), "en disco")
+        self.assertEqual(self.git("show", f"{copia}~1:a.txt"), "en el índice")
+        self.assertEqual(self.git("show", f"{copia}:nuevo.txt"), "sin seguir")
+
+    def comprobar_bloqueo(self, registrado):
+        with self.assertRaises(d.traspasos.ErrorRegistro):
+            self.preparar(registrado)
+        self.assertTrue((self.viejo / "nuevo.txt").exists())
+        self.assertTrue(self.puntero.exists())
+
+    def test_si_la_copia_falla_no_borra_nada(self):
+        (self.viejo / "nuevo.txt").write_text("x")
+        self.git("init", "-q", str(self.viejo / "anidado"))
+        (self.viejo / "anidado" / "f").write_text("x")
+        self.comprobar_bloqueo(self.viejo)
+
+    def test_si_no_se_puede_retirar_no_archiva(self):
+        (self.viejo / "nuevo.txt").write_text("x")
+        self.git("worktree", "lock", str(self.viejo))
+        self.comprobar_bloqueo(self.viejo)
+
+    def test_otra_ruta_dentro_de_la_raiz_actual_sigue_bloqueando(self):
+        otra = self.tmp / "nueva-raiz" / "otra"
+        otra.parent.mkdir()
+        self.git("worktree", "move", str(self.viejo), str(otra))
+        self.viejo = otra
+        (otra / "nuevo.txt").write_text("x")
+        self.comprobar_bloqueo(otra)
 
 
 class TestRescatarRama(unittest.TestCase):
