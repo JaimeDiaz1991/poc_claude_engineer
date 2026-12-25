@@ -305,3 +305,20 @@ En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos 
 | `motivo` | razón del bloqueo o de la corrección, o `null`; sin secretos, máximo 300 caracteres |
 
 Un ticket que espera revisión humana, se pausa por límite de uso o vuelve a la cola por la red figura como `bloqueado` con su motivo. Un fallo al escribir el fichero solo se anota en el log.
+
+## Resolutor de atascos sin IA (ARQ-319)
+
+Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados o parados y aplica una receta fija (`scripts/resolutor.py`, sin modelo). Con `--simular` solo enumera las acciones.
+
+| Causa | Cuándo | Receta |
+|---|---|---|
+| `red`, `jira`, `ci_no_arranca` | sin conexión; `jira` con tiempo agotado o 5xx; el CI no arrancó | quitar `bloqueado` |
+| `tiempo_test:<fichero>` | un test que el diff no toca (ni él ni su módulo) agotó el tiempo | quitar `bloqueado` |
+| `reinicio` | «En curso» propio, reclamado antes del arranque del Mac y sin PR | vuelve a la cola ya, con los commits en `rescate/` |
+
+- Máximo 2 devoluciones por ticket (el reinicio no cuenta). Ante la duda, o con causa desconocida, no se toca y queda como «sin receta».
+- La misma causa en 3 tickets distintos en 24 h deja de reintentarse y crea (o comenta) un ticket con `arregla-motor`, `causa-<causa>` y `manual`. Mientras ese ticket siga abierto, la causa no se reintenta aunque pasen las 24 h.
+- El motivo sale del último comentario `⛔` de la cuenta del despachador; si hay después otro comentario (salvo la retrospectiva o el vigía), no se toca. Un bloqueo ya devuelto que alguien vuelve a marcar `bloqueado` tampoco.
+- `tiempo_test` exige la marca de tiempo agotado en la línea del test; con aserciones fallidas u otros tests fallidos no hay receta.
+- No toca tickets con `manual`, `revision-humana`, `aplazado`, `atasco` o `arregla-motor`, con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
+- Registro: `logs/resolutor.jsonl` (ticket, causa, receta, intento, resultado). Es también el contador de intentos.
