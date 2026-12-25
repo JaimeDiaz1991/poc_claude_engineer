@@ -43,6 +43,7 @@ from xml.parsers.expat import ExpatError
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acciones_oficina  # noqa: E402
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
@@ -56,6 +57,7 @@ import traspasos  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parent.parent
 LOG = RAIZ / "logs" / "despachador.log"
+ACCIONES = RAIZ / "logs" / "acciones-humanas.jsonl"  # ARQ-339: una línea por intento
 PAUSA = RAIZ / "logs" / "pausa-hasta"
 NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
@@ -608,6 +610,15 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
             "total": len(avisos)}
 
 
+def _atencion_con_pr(tickets: list[dict]) -> dict:
+    """ARQ-339: la bandeja, con la situación en GitHub de cada PR que espera a una persona."""
+    a = atencion(tickets, claves_con_pr_abierta())
+    prs = acciones_oficina.situacion({x["clave"] for x in a["humanos"]})
+    for x in a["humanos"]:
+        x["pr"] = prs[x["clave"]]
+    return a
+
+
 def confirmar_talla(clave: str, talla: str) -> None:
     """Quita la propuesta del ticket (si la tiene en la caché) y pone la talla confirmada. Lanza RuntimeError."""
     cmd = ["jira", "issue", "edit", clave, "--no-input"]
@@ -946,7 +957,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "sacos": sacos.sacos(registros_consumo),
         "freno": freno,
         "cola": _prevision(tickets, ahora, motor, ollama, nitro != 0, rojos, incompleto, codex),
-        "atencion": atencion(tickets, claves_con_pr_abierta()),
+        "atencion": _atencion_con_pr(tickets),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
@@ -1708,7 +1719,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1739,6 +1750,9 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/talla":
             self._talla()
             return
+        if ruta == "/fusionar":
+            self._fusionar()
+            return
         if ruta in ("/pausar", "/reanudar"):
             horas = 3
             if ruta == "/pausar":
@@ -1764,6 +1778,9 @@ class Manejador(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(cuerpo)))
             self.end_headers()
             self.wfile.write(cuerpo)
+            return
+        if acciones_oficina.ocupada():  # reiniciar ahora dejaría una fusión a medias
+            self.send_error(409)
             return
         self.send_response(202)
         self.send_header("Content-Length", "0")
@@ -1792,6 +1809,34 @@ class Manejador(BaseHTTPRequestHandler):
             return
         cuerpo = json.dumps({"clave": clave, "talla": talla}).encode()
         self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _fusionar(self) -> None:
+        """Cuerpo {"clave": "ARQ-12", "numero": 34, "commit": "<sha visto>"} y nada más. Espera al diálogo del Mac."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            if not isinstance(d, dict) or set(d) != {"clave", "numero", "commit"}:
+                raise ValueError
+            clave, numero, commit = d["clave"], d["numero"], d["commit"]
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
+                    and clave.rsplit("-", 1)[0] in motor_cola.TODOS_LOS_PROYECTOS
+                    and type(numero) is int and numero > 0
+                    and isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        status, res = acciones_oficina.fusionar(clave, numero, commit, ACCIONES)
+        if status == 200:
+            _prs_abiertas.update(t=0.0, claves=None)  # el PR deja de estar «a la espera» en la siguiente consulta
+        cuerpo = json.dumps(res).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()

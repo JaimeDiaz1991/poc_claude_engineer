@@ -119,3 +119,14 @@ consultas, se avisa con la hora del último dato.
 - «Necesita tu atención» agrupa los motivos repetidos y ordena los grupos por cuántos tickets desbloquean (los propios más los que dependen de ellos). Cada grupo dice la acción siguiente. Sin avisos se reduce a una línea.
 - El tablero muestra todos los tickets recibidos (las finalizadas, solo las últimas) y busca por clave o texto, proyecto y talla en el navegador, sin peticiones.
 - Al pulsar una clave se abre un panel lateral. Sus datos salen de `GET /ticket/CLAVE.json` (solo lectura): etapas de la traza, coste verificado de `logs/consumo.jsonl`, enlace a Jira y PR. Lo desconocido se muestra «sin dato». No escribe nada en Jira.
+
+## Aprobar y fusionar un PR en espera (ARQ-339)
+
+El grupo «PR a la espera de una persona» enseña, por cada PR con la etiqueta `revision-humana`, el riesgo, el tamaño, un enlace a los cambios y su situación en GitHub: listo, en conflicto, check en rojo (cuál), comprobando o cambios pedidos. Se consulta aparte y vale 60 s. «Aprobar y fusionar» solo se activa si está listo; aprobar es fusionar, porque `main` no pide aprobaciones.
+
+1. Mira los cambios con el enlace y pulsa el botón. La página envía solo clave, número y commit; el repo sale de `config/proyecto.json`.
+2. El servidor vuelve a consultar el PR. Si algo cambió, incluido el commit, responde 409 con el motivo.
+3. Se abre una ventana del Mac con proyecto, número, título y riesgo. Compara el commit con el de la fila y pulsa «Fusionar» (Intro cancela; para llegar con el tabulador, activa la navegación por teclado en los ajustes de macOS). Cancelar, cerrarla o no contestar en 60 s es que no.
+4. Se comprueba otra vez y se fusiona (squash) ese commit exacto. El ticket lo cierra el despachador en su próxima pasada.
+
+Solo hay una acción a la vez. Mientras dura, la Oficina no se reinicia desde la página. Cada intento anota su inicio y su resultado en `logs/acciones-humanas.jsonl` (fecha, acción, clave, PR, commit y resultado). El código está en `scripts/acciones_oficina.py`; por qué la confirmación va fuera de la página, en [seguridad](seguridad.md#fusionar-desde-la-oficina-arq-339).

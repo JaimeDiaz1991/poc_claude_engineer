@@ -32,6 +32,14 @@ function incidencia(x,esperas){
 function dependencia(clave,esperas){
  const m=esperas.get(clave);return m?`<br><span aria-hidden="true">⏳</span> <span class="mut">Además ${esc(m)}</span>`:"";
 }
+// ARQ-339: situación en GitHub de un PR en espera. El motivo va siempre con texto; el icono solo acompaña.
+const ICONO_PR={listo:"✅",conflicto:"⚔",rojo:"❌",cambios:"↩",comprobando:"⏳"};
+const textoPR=p=>p?`<span aria-hidden="true">${ICONO_PR[p.situacion]||"❔"}</span> ${esc(p.texto)}`:"Consultando GitHub…";
+function filaPR(x,esperas){
+ const p=x.pr,riesgo=p?.riesgo||x.riesgo,k=esc(x.clave);
+ return `<li data-key="${k}" class="pr">${abrir(x.clave)} ${esc(x.resumen)}<br><span class="mut">Riesgo ${esc(riesgo||"sin dato")}${p?.numero?` · +${esc(p.mas)} −${esc(p.menos)} líneas en ${esc(p.ficheros)} ficheros · commit ${esc(p.commit.slice(0,7))} · <a href="${esc(p.url)}/files" target="_blank" rel="noopener">Ver los cambios del PR ${esc(p.numero)}</a>`:""}</span>
+  <br><span id="pr-${k}">${textoPR(p)}</span>${p?.numero?` <button type="button" class="fusionar" data-fusionar="${k}" data-numero="${esc(p.numero)}" data-commit="${esc(p.commit)}" aria-describedby="pr-${k}"${p.situacion==="listo"?"":" disabled"}>Aprobar y fusionar ${k}</button>`:""}${dependencia(x.clave,esperas)}</li>`;
+}
 function bandeja(a,esperando){
  const esperas=new Map([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[])].filter(x=>x.depende?.length).map(x=>[x.clave,"depende de "+x.depende.join(", ")]));
  const todas=[...esperando.filter(e=>!esperas.has(e.clave)),...[...esperas].map(([clave,motivo])=>({clave,motivo}))];
@@ -42,7 +50,7 @@ function bandeja(a,esperando){
    return lista("bloq-"+[...k].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7),`${tipo}: ${esc((xs[0].motivo||"Motivo no disponible").replace(/^(?:⛔|⚠️?)\s*/,"").split("\n")[0].slice(0,90))}`,xs,sig,x=>incidencia(x,esperas))}),
   lista("tallas","Tallas por confirmar",a.tallas,"Confirma la talla para que entre en la cola",x=>`<li data-key="${esc(x.clave)}">${abrir(x.clave)} ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button>${dependencia(x.clave,esperas)}</li>`),
   lista("grandes","XL por partir",a.xl,"Parte el ticket en otros más pequeños en Jira",simple),
-  lista("humanos","PR a la espera de una persona",a.humanos||[],"Revisa el PR y fusiónalo o ciérralo",x=>simple({...x,resumen:(x.riesgo?`[riesgo ${x.riesgo}] `:"")+x.resumen}))];
+  lista("humanos","PR a la espera de una persona",a.humanos||[],"Mira los cambios y apruébalo aquí, o ciérralo en GitHub",x=>filaPR(x,esperas))];
  return grupos.filter(g=>g.claves.length).map(g=>({...g,peso:desbloquea(g,todas)})).sort((x,y)=>y.peso-x.peso||(y.titulo.startsWith("Fallo de CI")-x.titulo.startsWith("Fallo de CI")));
 }
 function paneles(){
@@ -67,3 +75,13 @@ function paneles(){
 $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-clave]");if(!b)return;
  accion(b,async()=>{const r=await enviar("/talla",{clave:b.dataset.clave,talla:b.dataset.talla}).catch(()=>null);
   if(r&&r.ok){huella="";cargar();return true}$("estado").textContent="No se pudo confirmar la talla";return false})});
+$("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-fusionar]");if(!b||b.dataset.estado==="pendiente")return;
+ const {fusionar,numero,commit}=b.dataset;
+ avisar("Confirma en la ventana que se abre en el Mac (60 segundos)");
+ accion(b,async()=>{
+  let r=null,d={};try{r=await enviar("/fusionar",{clave:fusionar,numero:Number(numero),commit});d=await r.json()}catch(e){}
+  avisar(d.mensaje||d.error||(r?"No se pudo fusionar ("+r.status+")":"No llego al servidor de la oficina: comprueba el PR en GitHub"));
+  const conFoco=document.activeElement===b;huella="";await cargar();
+  // el botón se apaga o desaparece si el PR ya no está listo: el foco no se pierde
+  if(conFoco&&(b.disabled||!b.isConnected))($("grupo-humanos")||$("prevision-atencion")).focus({preventScroll:true});
+  return !!(r&&r.ok)})});
