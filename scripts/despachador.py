@@ -3203,12 +3203,15 @@ def _fecha_iso(texto: str) -> dt.datetime:
     return dt.datetime.strptime(texto, formato)
 
 
-def _entrada_en_revision(issue: dict) -> Optional[dt.datetime]:
-    """Última vez que el ticket pasó a «En revisión», según el historial que trae la búsqueda."""
+def _entrada_en_revision(issue: dict, estados: tuple = ("in review", "en revisión")) -> Optional[dt.datetime]:
+    """Última vez que el ticket pasó a «En revisión» (o a otro de `estados`), según el historial de la búsqueda."""
     entradas = [_fecha_iso(c["created"]) for c in issue.get("changelog", {}).get("histories", [])
-                if any(i["field"] == "status" and (i.get("toString") or "").casefold() in ("in review", "en revisión")
+                if any(i["field"] == "status" and (i.get("toString") or "").casefold() in estados
                        for i in c["items"])]
     return max(entradas, default=None)
+
+
+ESTADOS_POR_HACER = ("to do", "por hacer", "tareas por hacer")
 
 
 def _salida(ejecutar: Callable, cwd: Path, *args: str) -> str:
@@ -3251,10 +3254,12 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                          etiquetar=None, comentar_fn=None, cerrar=None) -> list[str]:
     """ARQ-261: un ticket «En revisión» cuyo PR se fusionó a mano pasa a «Finalizada» (con autonomía 1,
     además se etiqueta y publica la release); si se cerró sin fusionar, vuelve a «Por hacer» bloqueado.
+    También cierra un ticket «bloqueado» devuelto a «Por hacer» si su PR se fusionó después.
     Nunca despliega ni lanza: cada ticket va aparte y lo que falle se reintenta en la siguiente pasada."""
     buscar = buscar or (lambda: api("GET", "/rest/api/3/search/jql", params={
-        "jql": f'project IN ({", ".join(PROYECTOS)}) AND status = "In Review"',
-        "fields": "summary,labels", "expand": "changelog", "maxResults": "50"})["issues"])
+        "jql": f'project IN ({", ".join(PROYECTOS)}) AND (status = "In Review" OR '
+               f'(status = "To Do" AND labels = "{ETIQUETA_BLOQUEO}"))',
+        "fields": "summary,labels,status", "expand": "changelog", "maxResults": "100"})["issues"])
     ejecutar = ejecutar or sh_resultado
     fetch = fetch or git_fetch
     mover = mover or (lambda k, estado: jira("issue", "move", k, estado))
@@ -3272,7 +3277,8 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
     for issue in issues:
         k = issue["key"]
         try:
-            if ETIQUETA_SPEC_PROPUESTA in issue["fields"].get("labels", []):
+            etiquetas = issue["fields"].get("labels", [])
+            if ETIQUETA_SPEC_PROPUESTA in etiquetas and ETIQUETA_SPEC_OK not in etiquetas:
                 continue  # espera la aprobación de la spec: un PR antiguo no decide nada
             p = proyecto_de(k)
             if p.clave not in prs_de:
@@ -3287,6 +3293,13 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                 prs = [x for x in prs if x["state"] == "OPEN" or _fecha_iso(x["closedAt"]) >= entrada]
             if not prs or any(x["state"] == "OPEN" for x in prs):
                 continue
+            estado = (issue["fields"].get("status") or {}).get("name", "").casefold()
+            if estado in ESTADOS_POR_HACER:
+                # Bloqueado y devuelto a la cola: solo cuenta una fusión posterior a esa devolución.
+                vuelta = _entrada_en_revision(issue, ESTADOS_POR_HACER)
+                prs = [x for x in prs if x["state"] == "MERGED" and vuelta and _fecha_iso(x["closedAt"]) >= vuelta]
+                if not prs:
+                    continue
             pr = max(prs, key=lambda x: x["number"])
             if pr["state"] == "CLOSED":
                 etiquetar(k)  # primero la etiqueta: sin ella se volvería a despachar
