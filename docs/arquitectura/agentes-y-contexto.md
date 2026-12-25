@@ -35,6 +35,8 @@ Cuántos agentes participan **depende de la talla**, no es fijo: en XS trabaja u
 
 En opencode los roles son tres ejecuciones seguidas; en Codex, un único turno que los recorre en orden.
 
+Codex no recibe la plantilla de Claude: tiene la suya, [`scripts/prompt-codex.md`](../../scripts/prompt-codex.md), con un modo por fase (completo, corrección y validación). El texto fijo va delante y los datos del ticket detrás, para aprovechar la caché de entrada. De `FACTORY_RULES.md` solo recibe los ficheros prohibidos (con los umbrales) y las dudas, además de la misión; las órdenes de Git, suite completa, Jira y checkpoints no le llegan porque las ejecuta la factoría. El `scripts/prompt-agente.md` propio de un repo consumidor tampoco le llega (sí sus bloques declarados).
+
 ## Qué ve cada uno
 
 | Rol | Recibe | No recibe, a propósito |

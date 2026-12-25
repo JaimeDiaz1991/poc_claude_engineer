@@ -5,6 +5,8 @@
   "descanso_minutos": 0,
   "descanso_tras_fallo_minutos": 15,
   "reserva_sesion_pct": 15,
+  "reserva_codex_sesion_pct": 15,
+  "reserva_codex_semana_pct": 40,
   "modelo": "sonnet",
   "nitro_horas": null,
   "tope_diario": {"total": 12, "por_proyecto": {}},
@@ -19,6 +21,7 @@
   "esquema_agentes": "tres_agentes",
   "freno_gasto_perdido": {"activo": false, "umbral_pct": 30, "min_tickets": 5, "dias": 7},
   "topes_fases": {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5},
+  "enrutado_coste": {"activo": false, "min_muestras": 5},
   "tallas": {
     "xs": {"skills": [], "skills_web": [], "turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "constructor": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},
     "s": {"skills": ["python-testing"], "skills_web": ["modern-web-guidance", "accessibility"], "turnos": null, "contexto": {"max_skills": null, "max_tokens": null}, "roles": {"principal": {"modelo": null, "esfuerzo": null}, "planificador": {"modelo": null, "esfuerzo": null}, "constructor": {"modelo": null, "esfuerzo": null}, "programador": {"modelo": null, "esfuerzo": null}, "revisor": {"modelo": null, "esfuerzo": null}}},

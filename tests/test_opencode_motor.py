@@ -477,7 +477,7 @@ class TestMotorOpencodeSinLimitesClaude(unittest.TestCase):
 
     def correr_main(self, motor, argv=("despachador.py",), pausa_futura=False, manual=None, franja=True,
                     nitro=False, siguiente=None, procesar=None, motivos=None):
-        nombres = ("cargar_token", "log", "proponer_tallas", "recoger_huerfanos", "publicar_lecciones",
+        nombres = ("cargar_token", "log", "proponer_tallas", "recoger_huerfanos", "conciliar_revisiones", "publicar_lecciones",
                    "intentar_con_opencode", "escribir_salida", "estado_presupuesto", "_marca")
         cfg = mock.MagicMock()
         cfg.pausa_sesion_interactiva = False
@@ -691,7 +691,7 @@ class TestMainConLogsMotor(unittest.TestCase):
     """ARQ-182: main() resuelve el motor una vez al principio de la pasada."""
 
     def correr(self, contenido, extra=None):
-        nombres = ("cargar_token", "log", "proponer_tallas", "recoger_huerfanos", "publicar_lecciones",
+        nombres = ("cargar_token", "log", "proponer_tallas", "recoger_huerfanos", "conciliar_revisiones", "publicar_lecciones",
                    "intentar_con_opencode", "escribir_salida", "estado_presupuesto", "_marca")
         cfg = mock.MagicMock()
         cfg.pausa_sesion_interactiva = False
