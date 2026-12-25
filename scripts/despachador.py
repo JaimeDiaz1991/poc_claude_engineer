@@ -523,9 +523,15 @@ def gastado(registros: list[dict], desde: dt.datetime) -> float:
     return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
+def coste_contra_tope(r: dict) -> float:
+    """Coste en la escala de los topes. Codex guarda dólares de su modelo y `factor_tope` los devuelve a la
+    escala de la talla (ARQ-303); sin factor (claude, opencode, filas antiguas) es el coste tal cual."""
+    return (r.get("coste") or 0.0) / (r.get("factor_tope") or 1)
+
+
 def gastado_en_ticket(registros: list[dict], clave: str, desde: dt.datetime) -> float:
     """Lo gastado en un ticket desde su primera ejecución (la completa y las vueltas de corrección)."""
-    return sum(r.get("coste") or 0.0 for r in registros
+    return sum(coste_contra_tope(r) for r in registros
                if r.get("clave") == clave and dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
@@ -555,7 +561,8 @@ def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
                 and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") \
                 and r.get("motor") != "opencode":  # coste 0 de opencode no calibra
             por_clave[r.get("clave")] = r
-    return sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
+    ultimas = sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
+    return [{**r, "coste": coste_contra_tope(r)} if r.get("factor_tope") else r for r in ultimas]
 
 
 def coste_estimado(talla: Talla, registros: list[dict]) -> float:
@@ -578,7 +585,7 @@ def aviso_talla(registros: list[dict], talla: Talla) -> None:
     # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
     veces = Counter(str(r.get("clave")) for r in registros
                     if r.get("talla") == talla.nombre and not r.get("limite")
-                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") and (r.get("coste") or 0) >= talla.tope)
+                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") and coste_contra_tope(r) >= talla.tope)
     for clave, n in veces.items():
         if n >= 2:
             log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
@@ -3497,6 +3504,15 @@ def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None,
                                       diagnostico=adaptador.diagnosticar())
 
 
+def tokens_de_codex(uso) -> dict:
+    """Columnas de tokens del libro a partir de `asdict(Usage)`, lo que entrega el adaptador de Codex."""
+    contadores = uso.get("contadores") if isinstance(uso, Mapping) else None
+    contadores = contadores if isinstance(contadores, Mapping) else {}
+    return {"entrada": contadores.get("input"), "salida": contadores.get("output"),
+            "cache_lectura": contadores.get("cached"), "cache_creacion": contadores.get("cache_write"),
+            "razonamiento": contadores.get("reasoning")}
+
+
 def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float, log_agente: Path,
                     resultado: Path, *, fase: str = "completa", vuelta: int = 0,
                     origen: Optional[str] = None) -> dict:
@@ -3531,7 +3547,9 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     returncode = r.returncode if r is not None else metadatos.get("returncode", 1)
     limite = salida_json.get("api_error") == "usage_limit_reached"
     subagentes = (salida_json.get("subagent_stats") or {}).get("by_type", {})
-    coste_contabilizado = normalizado.coste_usd if normalizado.coste_usd is not None else tope
+    factor_tope = metadatos.get("factor_tope") if motor == "codex" else None
+    tope_real = tope * factor_tope if factor_tope else tope  # Codex: dólares del modelo del turno
+    coste_contabilizado = normalizado.coste_usd if normalizado.coste_usd is not None else tope_real
     if motor == "codex":
         uso_codex = normalizado.uso or {}
         contadores = uso_codex.get("contadores") if isinstance(uso_codex, Mapping) else None
@@ -3550,8 +3568,12 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
         "coste": round(coste_contabilizado, 4), "coste_verificado": normalizado.coste_usd is not None,
         "minutos": round((dt.datetime.now() - inicio).total_seconds() / 60, 1),
         "limite": limite, "subagentes": subagentes,
-        "tope": tope, "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
+        "tope": round(tope_real, 4), "motor": t.get("motor") or motor_de(os.environ), "tokens": tokens, "rondas_revisor": subagentes.get("revisor", 0),
     }
+    if motor == "codex":
+        registro["modelo"] = modelo
+        if factor_tope:
+            registro["factor_tope"] = factor_tope
     if registro["motor"] == "claude":
         registro.update({
             "turnos": salida_json.get("num_turns"), "modelo": modelo,
@@ -3581,14 +3603,9 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
             res_gasto, causa_gasto = "error", normalizado.error
         else:
             res_gasto, causa_gasto = "ok", None
-        contad = (normalizado.uso or {}).get("contadores") if isinstance(normalizado.uso, Mapping) else None
-        contad = (contad or {}).get("total") if isinstance((contad or {}).get("total"), Mapping) else (contad or {})
-        tokens_gasto = {"entrada": contad.get("inputTokens"), "salida": contad.get("outputTokens"),
-                        "cache_lectura": contad.get("cachedInputTokens"),
-                        "cache_creacion": contad.get("cacheWriteInputTokens"),
-                        "razonamiento": contad.get("reasoningOutputTokens")} if motor == "codex" else gasto.tokens_de_model_usage(
-                            salida_json.get("modelUsage"))
-        unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope)
+        tokens_gasto = tokens_de_codex(normalizado.uso) if motor == "codex" else gasto.tokens_de_model_usage(
+            salida_json.get("modelUsage"))
+        unidad_gasto, fuente_gasto, coste_gasto = _coste_gasto(motor, normalizado.coste_usd, tope_real)
         roles_gasto = _roles_gasto(motor, normalizado, coste_gasto, ruta, salida_json)
         return {"roles": roles_gasto, "origen": "ejecucion", "motor_pagador": motor, "modelo": modelo, "talla": talla.nombre,
                 "fase": fase, "vuelta": vuelta, "intento": 1, "tokens": tokens_gasto,
@@ -4393,13 +4410,19 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
     return texto
 
 
-def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path) -> tuple[str, float]:
-    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $). Sin veredicto, lanza."""
+def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path,
+                      medida: Optional[dict] = None) -> tuple[str, float]:
+    """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $). Sin veredicto, lanza.
+    En `medida` deja modelo, factor de tope y tokens, también si el turno falla."""
     quitar_config_de_rama(copia, CONFIG_RAMA_CODEX)
     tope = presupuesto_efectivo_motor("codex", TOPE_VALIDACION)
     r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
         roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
         contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado})
+    if medida is not None:
+        metadatos = r.metadatos or {}
+        medida.update({"modelo": metadatos.get("modelo"), "factor_tope": metadatos.get("factor_tope"),
+                       "tokens": tokens_de_codex(r.uso)})
     log_agente.write_text(json.dumps({"estado": r.estado, "coste_usd": r.coste_usd, "error": r.error,
                                       "salida": dict(r.salida or {})}, ensure_ascii=False), encoding="utf-8")
     if r.estado != "ok":
@@ -4432,7 +4455,8 @@ def _roles_gasto(motor: str, normalizado, coste_gasto, ruta, salida_json) -> Opt
             turnos = normalizado.uso.get("turnos") if isinstance(normalizado.uso, Mapping) else None
             if not isinstance(turnos, list) or not all(isinstance(x, Mapping) and x.get("rol") for x in turnos):
                 return None
-            return gasto.desglose_codex(coste_gasto, turnos, gasto.cargar_tarifas())
+            return gasto.desglose_codex(coste_gasto, turnos, gasto.cargar_tarifas(),
+                                        normalizado.uso.get("modelo"))
         if motor == "claude":
             carpeta = gasto.dir_subagentes(ruta, salida_json.get("session_id"))
             if not carpeta:
@@ -4470,7 +4494,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                        unidad=unidad, fuente=fuente, resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
-    temporales, salida_json = [], {}
+    temporales, salida_json, medida = [], {}, {}
     estado, fallidos, motivo = "error", [], ""
     try:
         if not con_opencode:
@@ -4501,7 +4525,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             if t.get("preview_url"):
                 raise RuntimeError("Codex no admite validación de preview con red desactivada")
             log(f"Validando {t['clave']} con Codex (log: {log_agente})")
-            texto, coste = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente)
+            texto, coste = validar_con_codex(copia, prompt + SALIDA_VALIDADOR_CODEX, resultado, log_agente, medida)
             salida_json = {"total_cost_usd": coste}
         else:
             # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
@@ -4538,10 +4562,12 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         for d in temporales:
             shutil.rmtree(d, ignore_errors=True)
     limite = salida_json.get("api_error") == "usage_limit_reached"
-    anotar_consumo(CONSUMO, {**registro, "validacion": estado, "limite": limite,
+    de_codex = {k: medida[k] for k in ("modelo", "factor_tope") if medida.get(k)}
+    anotar_consumo(CONSUMO, {**registro, **de_codex, "validacion": estado, "limite": limite,
                              "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
     _apuntar_gasto(t, lambda: {
         "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
+        "modelo": medida.get("modelo"), "tokens": medida.get("tokens"),
         "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
         "unidad": unidad,
         "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
