@@ -79,7 +79,8 @@ def sandbox_policy_for(cwd: str | os.PathLike[str]) -> dict[str, object]:
 def output_schema_for(fase: str) -> dict[str, object]:
     """Strict structured outputs consumed by each dispatcher path."""
     if fase == "refinado":
-        props = {"resultado": {"type": "string", "enum": ["ok"]}, "spec": {"type": "string"},
+        props = {"resultado": {"type": "string", "enum": ["ok", "manual", "aplazado"]}, "spec": {"type": "string"},
+                 "motivo": {"type": "string"},
                  "escenarios": {"type": "array", "items": {
                      "type": "object", "properties": {campo: {"type": "string"}
                                                            for campo in ("nombre", "dado", "cuando", "entonces")},
@@ -104,7 +105,7 @@ def output_schema_for(fase: str) -> dict[str, object]:
                  }}}
         required = list(props)
     else:
-        props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado"]},
+        props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado", "manual", "aplazado"]},
                  "plan": {"type": "string"}, "resumen": {"type": "string"},
                  "veredicto": {"type": "string", "enum": ["APROBADO", "BLOQUEADO"]},
                  "hallazgos": {"type": "string"},
@@ -222,7 +223,7 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
     if not isinstance(data, dict):
         raise GuardError("la salida estructurada de Codex no es un objeto")
     if fase == "completa":
-        if (data.get("resultado") not in ("ok", "bloqueado")
+        if (data.get("resultado") not in ("ok", "bloqueado", "manual", "aplazado")
                 or not isinstance(data.get("plan"), str) or not data["plan"].strip()
                 or not isinstance(data.get("resumen"), str)
                 or not isinstance(data.get("hallazgos"), str)
@@ -270,7 +271,10 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
             if not data["motivo"]:
                 raise GuardError("Codex devolvió una tarea bloqueada sin motivo")
     elif fase == "refinado":
-        if (data.get("resultado") != "ok" or not isinstance(data.get("spec"), str)
+        if data.get("resultado") in ("manual", "aplazado"):  # ARQ-312: sin spec, pero con motivo
+            if not isinstance(data.get("motivo"), str) or not data["motivo"].strip():
+                raise GuardError("Codex apartó el ticket sin motivo")
+        elif (data.get("resultado") != "ok" or not isinstance(data.get("spec"), str)
                 or not data["spec"].strip() or not isinstance(data.get("escenarios"), list)):
             raise GuardError("Codex no devolvió una spec y escenarios válidos")
     elif fase == "validacion":

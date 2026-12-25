@@ -73,7 +73,8 @@ def resumir_consumo(registros: list[dict], caso: str, version: str) -> dict:
              for clave, nombre in FASES for v in [[x for x in claude if fase(x) == clave]] if v]
     tallas = []
     for t in ("XS", "S", "M", "L"):
-        v = [x for x in claude if x.get("motor") and fase(x) == "completa" and x.get("talla") == t and not x.get("limite")]
+        v = [x for x in claude if x.get("motor") and fase(x) == "completa" and x.get("talla") == t and not x.get("limite")
+             and x.get("resultado") != "espera"]  # ARQ-312: un apartado no es un intento
         if len(v) >= 10:  # con menos muestras, los percentiles no dicen nada
             costes = [x["coste"] for x in v]
             q = statistics.quantiles(costes, n=4, method="inclusive")
