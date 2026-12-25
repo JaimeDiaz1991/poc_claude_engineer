@@ -110,6 +110,8 @@ La portada resume las entregas de hoy, de esta semana y de este mes, cada una fr
 
 ![Vista de entregas de la Oficina, con datos reales del 18 al 25/12/2026](img/oficina-entregas.png)
 
+La captura usa el volcado real de Jira de `tests/datos/`, con el consumo y el log locales. Los títulos se toman del log del despachador; los que no constan allí salen como «sin dato».
+
 ## Actualización en pantalla (ARQ-275)
 
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
