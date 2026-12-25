@@ -44,3 +44,27 @@ entra en la media. El informe compara el porcentaje de éxito, las vueltas media
 total en $eq y el tiempo total en minutos. La columna B−A expresa la diferencia absoluta
 en las unidades de cada fila, en puntos porcentuales para el éxito a la primera.
 La ejecución real y la decisión corresponden a ARQ-260.
+
+## Entregas por día, semana y mes (ARQ-324)
+
+`GET /ritmo-entregas.json?desde=AAAA-MM-DD&hasta=AAAA-MM-DD&agrupacion=dia|semana|mes` en la Oficina
+(por defecto, los últimos 30 días por día). La lógica está en `scripts/ritmo_entregas.py`, sin IA.
+No es la cifra de «fusionados» de `metricas_factoria.py`, que incluye lo entregado a una persona.
+
+| Dato | Definición |
+|---|---|
+| Entrega | Ticket en «Finalizada»; fecha del último cambio a ese estado, en Europe/Madrid. Sin épicas ni etiqueta `sustituido` |
+| Factoría / producto | Todo el primer proyecto (ARQ) y los tickets con etiqueta de departamento son factoría; el resto, producto |
+| Hitos | Épicas cerradas y `config/hitos.json` |
+| Coste | Lo gastado en el periodo según `logs/consumo.jsonl`; por entrega, dividido entre las entregas del periodo |
+| Gasto en abiertos | Coste del periodo en tickets que hoy no están finalizados |
+| Ciclo | Mediana y percentil 90, en minutos, desde la primera ejecución del ticket hasta la entrega |
+| Espera del PR | Del último «PR abierto» del log a la entrega |
+| Minutos parados | Según los avisos del log: cuota (límite o presupuesto), temporizador, sin tickets y pausa manual; cada aviso cuenta 60 min como máximo |
+| Intervenciones | Bloqueos y avisos de revisión humana del log, o etiqueta `revision-humana` (al menos 1). La media es solo de las entregas con constancia; el resto va en `intervenciones_sin_dato` |
+
+Sin datos se escribe «sin dato», nunca 0. Jira se consulta como mucho cada 10 minutos y solo por lo cambiado;
+la caché está en `logs/entregas-cache.json` (bórrala para recargar todo, por ejemplo tras borrar tickets).
+Si Jira falla, la respuesta lleva `desactualizado: true`.
+
+**Pendiente:** contrastar las cifras del 18 al 25/12/2026 con Jira y añadir como test esos datos anonimizados.

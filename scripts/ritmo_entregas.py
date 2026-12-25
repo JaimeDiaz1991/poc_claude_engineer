@@ -1,0 +1,206 @@
+"""ARQ-324: fuente única de entregas para la Oficina, sin IA. Funciones puras: reciben datos y devuelven cifras.
+
+Una entrega es un ticket que está en «Finalizada»; su fecha es la del último cambio a ese estado
+(`statuscategorychangedate`), en Europe/Madrid. Las épicas son hitos y los tickets `sustituido` no cuentan.
+Definiciones completas en docs/evaluar-factoria.md.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import re
+from statistics import median
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from gasto import departamentos_de
+
+ZONA = ZoneInfo("Europe/Madrid")
+AGRUPACIONES = ("dia", "semana", "mes")
+CAMPOS_JIRA = ["summary", "status", "statuscategorychangedate", "labels", "issuetype", "fixVersions"]
+ETIQUETA_SUSTITUIDO = "sustituido"
+SIN_DATO = "sin dato"
+CAUSAS = ("cuota", "temporizador", "sin_tickets", "pausa")
+TOPE_PARADA = 60  # minutos: el intervalo máximo del despachador; más silencio (Mac dormido) no se atribuye
+MAX_DIAS = 800
+
+
+def fecha_madrid(texto) -> Optional[dt.datetime]:
+    """ISO de Jira (`+0100`) o del log y el consumo (sin zona: hora de Madrid) -> datetime en Madrid."""
+    if isinstance(texto, dt.datetime):
+        f = texto
+    else:
+        try:
+            f = dt.datetime.fromisoformat(re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", str(texto)))
+        except ValueError:
+            return None
+    return f.astimezone(ZONA) if f.tzinfo else f.replace(tzinfo=ZONA)
+
+
+def ticket_de_jira(issue: dict) -> dict:
+    """Reduce un issue de la API a lo que se guarda en caché."""
+    f = issue.get("fields") or {}
+    versiones = f.get("fixVersions") or []
+    return {"clave": issue["key"], "titulo": f.get("summary") or "",
+            "hecho": (f.get("status") or {}).get("name") == "Finalizada",
+            "cerrado": f.get("statuscategorychangedate"),
+            "etiquetas": f.get("labels") or [],
+            "epica": (f.get("issuetype") or {}).get("name") in ("Epic", "Épica"),
+            "version": versiones[-1].get("name") if versiones else None}
+
+
+def inicio_periodo(dia: dt.date, agrupacion: str) -> dt.date:
+    if agrupacion == "semana":
+        return dia - dt.timedelta(days=dia.weekday())
+    return dia.replace(day=1) if agrupacion == "mes" else dia
+
+
+def validar_intervalo(desde: dt.date, hasta: dt.date, agrupacion: str) -> None:
+    if agrupacion not in AGRUPACIONES:
+        raise ValueError("agrupación no válida")
+    if not 0 <= (hasta - desde).days < MAX_DIAS:
+        raise ValueError("intervalo no válido")
+
+
+def percentil(valores: list, p: float) -> Optional[float]:
+    """Rango más cercano: siempre es un valor observado."""
+    if not valores:
+        return None
+    return sorted(valores)[max(0, math.ceil(p / 100 * len(valores)) - 1)]
+
+
+def _resumen_tiempos(valores: list) -> dict:
+    if not valores:
+        return {"mediana": SIN_DATO, "p90": SIN_DATO, "n": 0}
+    return {"mediana": round(median(valores), 1), "p90": round(percentil(valores, 90), 1), "n": len(valores)}
+
+
+def datos_del_log(eventos: list[dict]) -> tuple[dict, dict]:
+    """(último PR abierto por ticket, intervenciones humanas registradas por ticket)."""
+    pr, humanas = {}, {}
+    for e in eventos:
+        msg = e["msg"]
+        if m := re.match(r"PR abierto ([A-Z][A-Z0-9]*-\d+) ", msg):
+            pr[m.group(1)] = fecha_madrid(e["ts"])
+        elif m := (re.match(r"BLOQUEADO ([A-Z][A-Z0-9]*-\d+)\b", msg)
+                   or re.match(r"([A-Z][A-Z0-9]*-\d+): 👤 Revisión humana necesaria", msg)):
+            humanas[m.group(1)] = humanas.get(m.group(1), 0) + 1
+    return pr, humanas
+
+
+def _causa(msg: str) -> Optional[str]:
+    if msg.startswith("Pasada terminada sin encadenar:"):
+        resto = msg.split(":", 1)[1].strip()
+        return _causa(resto) or "temporizador"
+    if msg.startswith("Despachador en pausa manual"):
+        return "pausa"
+    if msg.startswith("En pausa por límite de uso") or "pero espero:" in msg:
+        return "cuota"
+    if msg.startswith(("No hay tickets pendientes", "No hay tickets motor-opencode aptos")):
+        return "sin_tickets"
+    return None
+
+
+def paradas(eventos: list[dict]) -> list[tuple[dt.datetime, str, float]]:
+    """(instante, causa, minutos): cada aviso de parada dura hasta el siguiente aviso o arranque."""
+    marcas = []
+    for e in eventos:
+        causa = _causa(e["msg"])
+        if causa or e["msg"].startswith(("Motor", "Modo Nitro", "Proyectos atendidos", "Lanzando ")):
+            marcas.append((fecha_madrid(e["ts"]), causa))
+    salida = []
+    for (ts, causa), (siguiente, _) in zip(marcas, marcas[1:]):
+        minutos = (siguiente - ts).total_seconds() / 60
+        if causa and minutos > 0:
+            salida.append((ts, causa, min(minutos, TOPE_PARADA)))
+    return salida
+
+
+def agregar(tickets: list[dict], registros: list[dict], eventos: list[dict], hitos_propios: list[dict],
+            desde: dt.date, hasta: dt.date, agrupacion: str, proyectos: list[str], sitio: str) -> dict:
+    validar_intervalo(desde, hasta, agrupacion)
+    periodos: dict = {}
+    dia = desde
+    while dia <= hasta:
+        clave = inicio_periodo(dia, agrupacion)
+        p = periodos.setdefault(clave, {
+            "desde": dia, "entregas": {x: {"producto": 0, "factoria": 0} for x in proyectos},
+            "total_entregas": 0, "tickets": [], "hitos": [], "coste": 0.0, "abiertos": 0.0,
+            "ciclo": [], "espera": [], "humanas": [], "paradas": dict.fromkeys(CAUSAS, 0.0)})
+        p["hasta"] = dia
+        dia += dt.timedelta(days=1)
+
+    def periodo(momento: Optional[dt.datetime]) -> Optional[dict]:
+        if momento is None or not desde <= momento.date() <= hasta:
+            return None
+        return periodos[inicio_periodo(momento.date(), agrupacion)]
+
+    inicios: dict = {}
+    for r in registros:
+        momento = fecha_madrid(r.get("inicio"))
+        if momento and r.get("clave") and not r.get("fase"):
+            inicios[r["clave"]] = min(momento, inicios.get(r["clave"], momento))
+    pr, humanas = datos_del_log(eventos)
+    hechos = {t["clave"] for t in tickets if t["hecho"]}
+
+    for t in {t["clave"]: t for t in tickets}.values():
+        cerrado = fecha_madrid(t["cerrado"])
+        p = periodo(cerrado)
+        if not t["hecho"] or p is None or ETIQUETA_SUSTITUIDO in t["etiquetas"]:
+            continue
+        clave, proyecto = t["clave"], t["clave"].rsplit("-", 1)[0]
+        if t["epica"]:
+            p["hitos"].append({"tipo": "epica", "fecha": cerrado.date().isoformat(), "clave": clave,
+                               "texto": t["titulo"]})
+            continue
+        if proyecto not in p["entregas"]:
+            continue
+        # El primer proyecto es el motor: todo lo suyo es factoría; en el resto lo marca el departamento.
+        clase = "factoria" if proyecto == proyectos[0] or departamentos_de(t["etiquetas"]) else "producto"
+        p["entregas"][proyecto][clase] += 1
+        p["total_entregas"] += 1
+        inicio = inicios.get(clave)
+        if inicio and inicio <= cerrado:
+            p["ciclo"].append((cerrado - inicio).total_seconds() / 60)
+        if clave in pr and pr[clave] <= cerrado:
+            p["espera"].append((cerrado - pr[clave]).total_seconds() / 60)
+        n = humanas.get(clave) or (1 if "revision-humana" in t["etiquetas"] else None)
+        if n:
+            p["humanas"].append(n)
+        p["tickets"].append({"clave": clave, "titulo": t["titulo"], "version": t["version"],
+                             "enlace": f"{sitio.rstrip('/')}/browse/{clave}", "clase": clase,
+                             "fecha": cerrado.date().isoformat(), "intervenciones": n or SIN_DATO})
+
+    for r in registros:
+        p, coste = periodo(fecha_madrid(r.get("inicio"))), r.get("coste")
+        if p is None or not isinstance(coste, (int, float)) or isinstance(coste, bool):
+            continue
+        p["coste"] += coste
+        if r.get("clave") and r["clave"] not in hechos:
+            p["abiertos"] += coste
+    for h in hitos_propios:
+        momento = fecha_madrid(h["fecha"])
+        if p := periodo(momento):
+            p["hitos"].append({"tipo": "propio", "fecha": h["fecha"], "texto": h["texto"]})
+    for ts, causa, minutos in paradas(eventos):
+        if p := periodo(ts):
+            p["paradas"][causa] += minutos
+
+    primer_evento = min((fecha_madrid(e["ts"]) for e in eventos), default=None)
+    salida = []
+    for p in periodos.values():
+        n, humanas_p = p["total_entregas"], p["humanas"]
+        con_log = primer_evento is not None and primer_evento.date() <= p["hasta"]
+        salida.append({
+            "desde": p["desde"].isoformat(), "hasta": p["hasta"].isoformat(),
+            "entregas": p["entregas"], "total_entregas": n, "tickets": p["tickets"], "hitos": p["hitos"],
+            "coste_total": round(p["coste"], 4),
+            "coste_por_entrega": round(p["coste"] / n, 4) if n else SIN_DATO,
+            "gasto_en_abiertos": round(p["abiertos"], 4),
+            "ciclo_minutos": _resumen_tiempos(p["ciclo"]), "espera_pr_minutos": _resumen_tiempos(p["espera"]),
+            # La media es solo sobre entregas con constancia; las demás no son un cero.
+            "intervenciones_por_entrega": round(sum(humanas_p) / len(humanas_p), 2) if humanas_p else SIN_DATO,
+            "intervenciones_sin_dato": n - len(humanas_p),
+            "minutos_parados": {c: round(m) for c, m in p["paradas"].items()} if con_log else SIN_DATO})
+    return {"desde": desde.isoformat(), "hasta": hasta.isoformat(), "agrupacion": agrupacion,
+            "zona": "Europe/Madrid", "periodos": salida}
