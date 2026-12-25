@@ -13,7 +13,6 @@ nav a{font-size:13px;padding:6px}header{gap:6px}#boss{gap:6px}#boss svg.fig{widt
 #cal-grid .cab{font-weight:600;text-align:center;border:0;min-height:0}.g-bajo{background:#d7efd9;color:#14301a}.g-medio{background:#fbe7a8;color:#3d2e00}.g-alto{background:#f6b8b0;color:#4a0f08}
 @media(prefers-color-scheme:dark){.g-bajo{background:#1f4a28;color:#e4f6e6}.g-medio{background:#5c4a0a;color:#fff3cf}.g-alto{background:#6e241c;color:#ffe3df}}
 #saco{border-left:4px solid var(--motor)}
-#saco h2{margin:0 0 4px;font:600 17px/1.2 Charter,Georgia,serif}
 main.ver-consumo>:not(#consumo){display:none!important}
 #consumo>.panel{margin-bottom:12px}
 #consumo h3{margin:0 0 8px;font-size:var(--t3)}

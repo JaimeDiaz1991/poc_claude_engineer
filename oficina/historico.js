@@ -19,7 +19,7 @@ function verVista(){const c=location.hash==="#consumo";
  const enlace=document.querySelector('nav a[href="#consumo"]');c?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current");
  if(c){calendario();$("h-consumo").focus({preventScroll:true});scrollTo(0,0)}
  else if(location.hash)$(location.hash.slice(1))?.scrollIntoView()}
-addEventListener("hashchange",verVista);verVista();
+addEventListener("hashchange",verVista);
 function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
  if(!x||!x.tickets||!x.tickets.length){poner(el,'<p class="mut">Sin datos de consumo.</p>');return}
  const filas=x.tickets.map(t=>({nombre:t.clave,valor:t.coste,color:t.ok?"var(--bien)":"var(--mal)",nota:(t.ok?"correcto":"fallo")+(t.supera_tope?" · ⚠ supera el tope":""),
