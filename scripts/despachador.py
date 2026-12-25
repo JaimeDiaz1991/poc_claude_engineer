@@ -115,6 +115,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
+import atender_pr  # noqa: E402
 import config_despachador  # noqa: E402
 import validador  # noqa: E402
 import riesgo  # noqa: E402
@@ -3582,9 +3583,10 @@ def liberar_worktree_ajeno(viejo: Path, rama: str, repo: Path) -> str:
     return destino
 
 
-def rescatar_rama(rama: str, repo: Path) -> bool:
+def rescatar_rama(rama: str, repo: Path, rescates: Optional[list] = None) -> bool:
     """Antes de borrar o mover una rama local, guarda en rescate/ los commits que no están en main (ARQ-222).
-    Devuelve False si había commits y no se pudieron guardar: entonces la rama no se debe borrar."""
+    Devuelve False si había commits y no se pudieron guardar: entonces la rama no se debe borrar.
+    En «rescates» anota la rama rescate/ creada, para contarlo en Jira (ARQ-228)."""
     sha = sh("git", "branch", "--list", rama, "--no-merged", "origin/main", "--format=%(objectname)",
              cwd=repo, check=False)
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
@@ -3595,7 +3597,28 @@ def rescatar_rama(rama: str, repo: Path) -> bool:
         log(f"No pude guardar los commits de {rama} ({sha[:7]}) en {destino}: conservo la rama.")
         return False
     log(f"Guardo los commits sin fusionar de {rama} en {destino}.")
+    if rescates is not None and destino not in rescates:
+        rescates.append(destino)
     return True
+
+
+def cambios_sin_commit(ruta: Path) -> bool:
+    """¿Hay cambios de ficheros versionados sin commit? Si git no puede decirlo, se supone que sí (ARQ-228)."""
+    if not (ruta / ".git").exists():
+        return False
+    try:
+        return bool(sh("git", "status", "--porcelain", "--untracked-files=no", cwd=ruta).strip())
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return True
+
+
+def error_rescate_imposible(rama: str, repo: Path) -> RuntimeError:
+    return RuntimeError(
+        f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/. A mano, en {repo}: "
+        f"1) guarda los commits: `git branch copia/{rama} {rama}`; "
+        f"2) borra la rama: `git branch -D {rama}` (si está en uso, retira antes su worktree: `git worktree list`); "
+        "3) comprueba que no haya una rama llamada «rescate» (impide crear rescate/...); "
+        f"4) quita la etiqueta «{ETIQUETA_BLOQUEO}».")
 
 
 def preparar_worktree(t: dict) -> tuple[Path, str]:
@@ -3631,6 +3654,15 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
                 raise
             raise traspasos.ErrorRegistro(f"registro de ejecución incompleto inválido: {pendiente}: {e}") from e
     git_fetch("main", p.repo)
+    rescates = t.setdefault("rescates", [])
+    if ruta.exists() and cambios_sin_commit(ruta):
+        # ARQ-228: limpiar() lo conservó con trabajo sin commit; se copia antes de retirarlo.
+        try:
+            rescates.append(liberar_worktree_ajeno(ruta, sh("git", "branch", "--show-current", cwd=ruta), p.repo))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"{ruta} tiene cambios sin commit y no pude copiarlos a rescate/ ({e}). A mano: "
+                               "haz commit o copia esos cambios, retira el worktree con "
+                               f"`git worktree remove --force {ruta}` y quita la etiqueta «{ETIQUETA_BLOQUEO}».") from e
     if ruta.exists():
         sh("git", "worktree", "remove", "--force", str(ruta), cwd=p.repo, check=False)
         shutil.rmtree(ruta, ignore_errors=True)
@@ -3639,12 +3671,12 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
     existe_remota = sh("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=p.repo, check=False)
     if existe_remota.strip():
         git_fetch(rama, p.repo)
-        if not rescatar_rama(rama, p.repo):
-            raise RuntimeError(f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/")
+        if not rescatar_rama(rama, p.repo, rescates):
+            raise error_rescate_imposible(rama, p.repo)
         sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=p.repo)
         return ruta, rama
-    if not rescatar_rama(rama, p.repo):
-        raise RuntimeError(f"la rama local {rama} tiene commits sin fusionar que no pude guardar en rescate/")
+    if not rescatar_rama(rama, p.repo, rescates):
+        raise error_rescate_imposible(rama, p.repo)
     sh("git", "branch", "-D", rama, cwd=p.repo, check=False)
     sh("git", "worktree", "add", "-b", rama, str(ruta), "origin/main", cwd=p.repo)
     return ruta, rama
@@ -5576,6 +5608,36 @@ def reintento_de(clave: str) -> Optional[dict]:
     return None
 
 
+def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa: bool) -> None:
+    """ARQ-336: pone al día los PR abiertos (ver atender_pr). Nunca detiene la pasada."""
+    def detalle(clave: str) -> dict:
+        etiquetas = api("GET", f"/rest/api/2/issue/{clave}", params={"fields": "labels"})["fields"]["labels"]
+        t = _detalle_ticket({"clave": clave, "etiquetas": etiquetas}, leer_consumo(CONSUMO))
+        proyecto = proyecto_de(clave)
+        texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
+        t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
+        return t
+
+    def puede_modelo(t: dict) -> str:
+        registros = leer_consumo(CONSUMO)
+        if en_pausa:
+            return "en pausa por límite de uso"
+        if motor_de(os.environ) == "opencode" and not elegibles_para_motor([t], "opencode"):
+            return "el ticket no es apto para opencode"
+        cabe_ya, motivo = cabe(t["talla"], registros, ahora, presupuesto, nitro=nitro_activo(),
+                               sin_cuota_claude=sin_limites_claude(os.environ))
+        return freno_motor(registros) or ("" if cabe_ya else motivo)
+
+    try:
+        atender_pr.atender_prs(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)
+    except ErrorLimiteUso as e:
+        PAUSA.write_text(e.hasta.isoformat(timespec="minutes"))
+        anotar_limite(e, "PR abiertos", dt.datetime.now())
+        log(f"LÍMITE DE USO al atender los PR: pausa hasta {e.hasta:%Y-%m-%d %H:%M}.")
+    except Exception as e:  # noqa: BLE001
+        log(f"No pude atender los PR abiertos: {e}")
+
+
 def cerrar_turno_reintento(clave: str, sin_contar: bool) -> None:
     """Al acabar mal un intento sin veredicto de validación: límite de uso o red no gastan el reintento;
     otro fallo lo deja bloqueado. No se llama tras un rechazo: ese estado ya es el nuevo."""
@@ -6051,6 +6113,17 @@ def apartar(t: dict, e: ErrorEnEspera, log_agente: Path, mover: bool = True) -> 
                          f"Cuando esté resuelto, quita la etiqueta «{etiqueta}» para que el motor lo coja.")
 
 
+def aviso_rescate(t: dict) -> str:
+    """Guarda ya los commits de la rama (limpiar() va después del comentario) y nombra las ramas rescate/."""
+    rescates = t.setdefault("rescates", [])
+    if t.get("rama"):
+        try:
+            rescatar_rama(t["rama"], proyecto_de(t["clave"]).repo, rescates)
+        except Exception as e:  # noqa: BLE001 - nunca impide comentar el bloqueo
+            log(f"No pude guardar la rama de {t['clave']} en rescate/: {e}")
+    return f"Trabajo guardado en la rama local: {', '.join(rescates)}\n\n" if rescates else ""
+
+
 def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
              mover: bool = True) -> None:
     """Etiqueta el ticket como bloqueado y comenta el motivo. Con devolver=False (el código ya
@@ -6074,6 +6147,7 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
                             "ciérralo (y borra la rama remota) ANTES de quitar la etiqueta; si no, el reintento "
                             "chocará con ellos.\n\n")
             texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500 + len(t.get('detalle_validacion', ''))]}\n\n{aviso_pr}"
+                     f"{aviso_rescate(t)}"
                      f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
         else:
             id_run = id_de_run(motivo)
@@ -6249,6 +6323,9 @@ def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
         except (OSError, ValueError, KeyError, TypeError) as e:
             log(f"Conservo {ruta}: no pude validar el registro incompleto: {e}")
             return
+    if rescatar and cambios_sin_commit(ruta):  # ARQ-228: aunque el registro esté en «completada»
+        log(f"Conservo {ruta}: el ticket no acabó bien y hay cambios sin commit")
+        return
     repo = proyecto_de(t["clave"]).repo
     sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
     if rescatar and not rescatar_rama(rama, repo):
@@ -6714,6 +6791,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if "--simular" not in sys.argv:
         recoger_huerfanos()
         conciliar_revisiones()
+        atender_prs_abiertos(presupuesto, ahora, en_pausa)
         liberar_fallos_validacion()
         revisar_senales()
     vigilar_atascos(config, escribir="--simular" not in sys.argv)

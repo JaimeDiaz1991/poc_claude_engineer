@@ -136,6 +136,19 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 
 En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` sin `spec-ok` no toca nada. También mira los tickets `bloqueado` en «Por hacer»: solo los cierra si el PR se fusionó después de volver a la cola. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
 
+## Poner al día los PR abiertos (ARQ-336)
+
+En cada pasada, justo después de la conciliación (también en pausa por límite de uso; no con `--simular`, pausa manual ni fuera de franja), `scripts/atender_pr.py` mira los PR abiertos que abrió el despachador (rama `CLAVE-N-…` contra `main`, sin forks y con su firma en el cuerpo), también los de `revision-humana`. Atiende **como mucho uno por proyecto y pasada**, primero el más cercano a fusionarse (sin cambios pedidos, menos checks sin pasar, aprobado, más antiguo).
+
+| Situación | Qué hace |
+|---|---|
+| Verde o con checks en marcha y sin conflicto | No lo toca |
+| Solo choca `VERSION` | Integra `main`, recalcula la versión y sube a la misma rama, sin modelo |
+| Sin conflicto, con un check en rojo que en `main` está en verde | Integra `main` una sola vez por check, para que se repita |
+| Choca en otros ficheros | Vuelve al programador en la misma rama: máximo 2 veces y dentro del tope del ticket. Agotadas, comenta en el ticket qué ficheros chocan |
+
+Nunca fusiona ni usa `--force`. Si el PR tenía auto-merge activo lo desactiva antes de subir (si no puede confirmarlo, no sube), así que ese PR queda para fusionarlo a mano. Los intentos se guardan en `logs/atender-pr.json`; un límite de uso no gasta intento. Un PR en el que falló la puesta al día pasa detrás de los demás hasta que se consiga. Con el motor `opencode`, el programador solo atiende tickets aptos para él. El programador solo se lanza si hay presupuesto y no hay pausa ni freno de motor; lo trivial se hace igualmente.
+
 ## Integrar `main` antes del PR (ARQ-124)
 GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de subir `VERSION` y abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`. Mientras espera la fusión, si el PR da conflicto (`mergeable=CONFLICTING` o `mergeStateStatus=DIRTY`) en dos sondeos seguidos, bloquea al momento con «PR en conflicto con main», sin esperar a los tiempos máximos (ARQ-145); la limpieza del PR y la rama es la de cualquier fallo de fusión.
 
@@ -147,6 +160,9 @@ GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y des
 - Si el worktree de un registro incompleto ya no existe (la ruta cambia al reiniciar el Mac), el puntero se archiva como `huerfana-*.json` y el ticket empieza de cero.
 - Si ese worktree existe fuera de la raíz actual de worktrees (p. ej. tras cambiar de carpeta de trabajo), se guarda su trabajo, incluido el que está sin commit (no los archivos ignorados), en la rama local `rescate/<rama>-wip-<sha>` de su repositorio, se retira el worktree, se archiva el registro y el ticket empieza de cero. Si la copia o la retirada fallan, se bloquea y no se borra nada. Si está dentro de la raíz actual pero en otra ruta, se sigue bloqueando.
 - Antes de borrar una rama local con commits sin fusionar, se guarda en `rescate/<rama>-<sha>`.
+- El comentario de bloqueo en Jira nombra las ramas `rescate/...` creadas. Si no se puede crear, el error explica cómo guardar los commits a mano.
+- Si el ticket no acaba bien y hay cambios de ficheros versionados sin commit, `limpiar()` conserva el worktree aunque el registro esté en «completada»; el siguiente intento los copia a `rescate/<rama>-wip-<sha>` antes de retirarlo.
+- El checkpoint «completada» se rechaza si los hallazgos guardados dicen CAMBIOS NECESARIOS.
 - Si el resultado es `ok` pero el registro no está en «completada», el bloqueo indica las fases que faltan y si la rama tiene commits (causa: checkpoints sin confirmar).
 - Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
 - Prueba manual pendiente: un ticket XS con motor claude debe llegar a «completada» (caso de referencia: ARQ-221, PR #153).
