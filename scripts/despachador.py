@@ -2186,7 +2186,12 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
             # Petición de cambios vigente sin nuevo veredicto (timeout, merge rechazado...): el PR sigue abierto
             raise ErrorRevisionRechaza(f"{e}\nEl revisor tiene una petición de cambios vigente y no se ha pronunciado "
                                        f"sobre el último commit. PR: {url_pr}") from e
-        _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar, mirar_revision=not isinstance(e, ErrorCI))
+        if isinstance(e, ErrorCI):  # ARQ-337: PR y rama siguen; atender_pr devuelve al programador
+            codigo, _, error = ejecutar("gh", "pr", "merge", url_pr, "--disable-auto", cwd=cwd)
+            if codigo != 0:
+                log(f"No pude desactivar el auto-merge de {url_pr}: {error[-300:]}")
+        else:
+            _limpiar_pr(url_pr, cwd, rama, str(e), ejecutar)
         raise
 
 
@@ -5642,9 +5647,10 @@ def anotar_fallo_validacion(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     try:
         previo = validador.leer_reintento(LOGS, t["clave"])
         hechos = previo.get("reintentos", 0) if previo and previo.get("url_pr") == url_pr else 0
+        otros = atender_pr.intentos_de(sys.modules[__name__], url_pr)  # ARQ-337: cuenta compartida
         validador.guardar_reintento(LOGS, t["clave"], {
             "url_pr": url_pr, "rama": rama, "fallidos": fallidos, "reintentos": hechos,
-            "veredicto": t.get("veredicto", ""), "pendiente": hechos < MAX_REINTENTOS_VALIDACION, "turno": False})
+            "veredicto": t.get("veredicto", ""), "pendiente": hechos + otros < MAX_REINTENTOS_VALIDACION, "turno": False})
     except OSError as e:
         log(f"No pude guardar el reintento de validación de {t['clave']}: {e}")
     try:
@@ -5703,6 +5709,27 @@ def reintento_de(clave: str) -> Optional[dict]:
         return datos
     validador.borrar_reintento(LOGS, clave)
     return None
+
+
+def continuar_pr_si_hay(t: dict, rama: str, ruta: Path) -> None:
+    """ARQ-337: con un PR abierto del despachador no se lanza ErrorRamaPrevia: se arregla lo que falle y el
+    ticket queda «En revisión». Sin PR propio (o si no se puede mirar) se mantiene el bloqueo."""
+    try:
+        exigir_sin_rama_previa(rama, ruta)
+    except ErrorRamaPrevia:
+        proyecto = proyecto_de(t["clave"])
+        try:
+            pr = atender_pr.pr_del_ticket(sys.modules[__name__], proyecto, t["clave"])
+        except Exception as e:  # noqa: BLE001
+            log(f"{t['clave']}: no pude mirar el PR abierto: {e}")
+            pr = None
+        if not pr or pr["headRefName"] != rama:
+            raise
+        texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
+        t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
+        atender_pr.continuar(sys.modules[__name__], proyecto, pr, t, ruta)
+        t["pr_abierto"] = (pr["url"], rama)
+        raise ErrorRevisionHumana(f"Continúo el PR abierto {pr['url']}: se fusiona a mano cuando esté en verde.")
 
 
 def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa: bool) -> None:
@@ -6062,6 +6089,9 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
             puerta_de_riesgo(t, ruta, rama, url_pr)
         except ErrorRevisionHumana:
             raise
+        except ErrorCI:
+            t["pr_abierto"] = (url_pr, rama)  # ARQ-337: el PR sigue abierto
+            raise
         except ErrorRevisionRechaza:
             t["pr_abierto"] = (url_pr, rama)  # petición de cambios vigente sin veredicto: el PR sigue abierto
             raise
@@ -6255,9 +6285,8 @@ def bloquear(t: dict, motivo: str, log_agente: Path, devolver: bool = True,
                             f"al programador sobre la rama {rama} (reintento {reintento['reintentos'] + 1} de "
                             f"{MAX_REINTENTOS_VALIDACION}). Para impedirlo, añade la etiqueta «manual».\n\n"
                             if reintento and reintento.get("pendiente") else
-                            f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Resuélvelo a mano o "
-                            "ciérralo (y borra la rama remota) ANTES de quitar la etiqueta; si no, el reintento "
-                            "chocará con ellos.\n\n")
+                            f"El PR {url_pr} sigue abierto y la rama remota {rama} existe. Los checks en rojo y los cambios pedidos "
+                            "se retoman solos; al quitar la etiqueta se continúa ese mismo PR.\n\n")
             texto = (f"⛔ El equipo de agentes no pudo completar este ticket.\n\n{motivo[:1500 + len(t.get('detalle_validacion', ''))]}\n\n{aviso_pr}"
                      f"{aviso_rescate(t)}"
                      f"{descripcion_log(log_agente, os.environ)}\nPara reintentarlo, quita la etiqueta «{ETIQUETA_BLOQUEO}».")
@@ -7468,7 +7497,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             elif hecho:
                 ruta, rama, datos = hecho
                 t["rama"], t["plan"] = rama, datos["plan"]
-                exigir_sin_rama_previa(rama, ruta)
+                continuar_pr_si_hay(t, rama, ruta)
                 log(f"{t['clave']}: reanudo con el worktree y el resultado del agente ya hechos "
                     f"(etapa {previa['etapa']}); no se relanza el agente")
             else:
@@ -7476,7 +7505,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 ruta, rama = preparar_worktree(t)
                 t["preparando"] = False
                 t["rama"] = rama
-                exigir_sin_rama_previa(rama, ruta)  # PR o rama remota de un intento anterior: se bloquea con aviso claro
+                continuar_pr_si_hay(t, rama, ruta)  # PR abierto: se continúa; rama suelta: se bloquea con aviso
                 if previa:  # no hay trabajo que reutilizar: la traza no puede seguir en una etapa ya perdida
                     _apuntar_gasto(t, origen="cierre", fase="cierre", resultado="fallo", causa="caída")
                     _traza_iniciar(t, repetir=True)

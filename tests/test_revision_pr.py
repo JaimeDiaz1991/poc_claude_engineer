@@ -253,12 +253,12 @@ class TestFusionarConPuertaCambios(td.BasePublicar, unittest.TestCase):
         self.assertEqual(self.borrados_remotos(), [])
         self.assertEqual([m for m in self.merges() if "--disable-auto" in m], [])
 
-    def test_otros_errores_siguen_limpiando(self):
+    def test_ci_rojo_conserva_el_pr(self):  # ARQ-337
         ej = EjecutorRevision([vista(decision="", reviews=[])], respuestas_checks=[td.checks_json(td.check("fail"))])
         with self.assertRaises(d.ErrorCI):
             self.fusionar(ej)
-        self.assertEqual(len(self.cierres()), 1)
-        self.assertEqual(len(self.borrados_remotos()), 1)
+        self.assertEqual(len(self.cierres()), 0)
+        self.assertEqual(len(self.borrados_remotos()), 0)
 
 
 class TestPublicarConRevision(td.BasePublicar, unittest.TestCase):
@@ -343,7 +343,7 @@ class TestPublicarConRevision(td.BasePublicar, unittest.TestCase):
         self.assertEqual(self.cierres(), [])
         self.assertIn("pr_abierto", self.ticket)
 
-    def test_error_de_ci_tras_la_vuelta_limpia_y_olvida_el_pr(self):
+    def test_error_de_ci_tras_la_vuelta_conserva_el_pr(self):
         vistas = [vista(), vista(decision="", head=SHA_N1, reviews=[])]
         self.corregir = mock.Mock(side_effect=[SHA_N1])
         ej = EjecutorRevision(vistas, respuestas_checks=[td.checks_json(td.check("fail"))], respuestas={
@@ -351,8 +351,8 @@ class TestPublicarConRevision(td.BasePublicar, unittest.TestCase):
         with mock.patch.object(d, "corregir_con_programador", self.corregir):
             with self.assertRaises(d.ErrorFusion):
                 self.publicar(ej)
-        self.assertEqual(len(self.cierres()), 1)  # aquí sí se cierra: ya no hay vueltas que dar
-        self.assertNotIn("pr_abierto", self.ticket)
+        self.assertFalse(self.cierres())  # ARQ-337: atender_pr lo retoma
+        self.assertIn("pr_abierto", self.ticket)
 
     @mock.patch.object(d, "integrar_main", lambda ruta: None)  # su fetch es anterior a la fusión (ARQ-124)
     def test_errores_de_publicacion_no_se_mezclan(self):

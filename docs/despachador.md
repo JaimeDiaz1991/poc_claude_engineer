@@ -156,7 +156,12 @@ En cada pasada, justo después de la conciliación (también en pausa por límit
 | Verde o con checks en marcha y sin conflicto | No lo toca |
 | Solo choca `VERSION` | Integra `main`, recalcula la versión y sube a la misma rama, sin modelo |
 | Sin conflicto, con un check en rojo que en `main` está en verde | Integra `main` una sola vez por check, para que se repita |
-| Choca en otros ficheros | Vuelve al programador en la misma rama: máximo 2 veces y dentro del tope del ticket. Agotadas, comenta en el ticket qué ficheros chocan |
+| Check en rojo (`tests`, `a11y`, CodeQL, `validacion-aceptacion`…) que no falla también en `main` | Vuelve al programador en la misma rama con el extracto del log, como datos y sin secretos (ARQ-337) |
+| Cambios pedidos por el revisor sobre el commit actual | Igual, con sus hallazgos |
+| `revision-claude` en rojo sin veredicto | Se relanza una vez por commit; si no se puede o vuelve a fallar, `bloqueado`. No gasta intento |
+| Choca en otros ficheros | Vuelve al programador en la misma rama |
+
+**Intentos (ARQ-337).** 2 por PR, compartidos entre todas las causas (incluidos los reintentos de validación) y dentro del tope del ticket. Agotados, devuelve el ticket a «Tareas por hacer» con `bloqueado` y comenta check, causa y enlace; no se reintenta hasta que actúe una persona. Si esa persona fusiona el PR a mano, también cierra el ticket a mano: el cierre automático (ARQ-261) solo mira «En revisión». Al quitar `bloqueado`, si el PR del despachador sigue abierto no se lanza `ErrorRamaPrevia`: los intentos agotados vuelven a cero, se arregla lo que falle y el ticket queda «En revisión» para fusionarlo a mano. Un check requerido en rojo durante la fusión ya no cierra el PR ni borra la rama: se desactiva el auto-merge y se retoma aquí.
 
 Nunca fusiona ni usa `--force`. Si el PR tenía auto-merge activo lo desactiva antes de subir (si no puede confirmarlo, no sube), así que ese PR queda para fusionarlo a mano. Los intentos se guardan en `logs/atender-pr.json`; un límite de uso no gasta intento. Un PR en el que falló la puesta al día pasa detrás de los demás hasta que se consiga. Con el motor `opencode`, el programador solo atiende tickets aptos para él. El programador solo se lanza si hay presupuesto y no hay pausa ni freno de motor; lo trivial se hace igualmente.
 

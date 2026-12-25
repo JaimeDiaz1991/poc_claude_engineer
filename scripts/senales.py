@@ -47,10 +47,15 @@ def log(msg: str) -> None:
 
 def sanear(texto) -> str:
     """Quita tokens y correos y acota la longitud."""
+    return quitar_secretos(texto)[:MAX_TEXTO]
+
+
+def quitar_secretos(texto) -> str:
+    """Quita tokens y correos sin recortar."""
     texto = str(texto)
     for patron, cambio in _SECRETOS:
         texto = patron.sub(cambio, texto)
-    return texto[:MAX_TEXTO]
+    return texto
 
 
 def firma(proyecto: str, origen: str, mensaje: str) -> str:
