@@ -190,7 +190,7 @@ def test_auto_merge_opencode_exige_tests_y_revision(monkeypatch, tmp_path):
 
 def test_pr_opencode_reutiliza_publicacion_y_cierre_normales(monkeypatch, tmp_path):
     orden = []
-    monkeypatch.setattr(d, "fusionar_pr_opencode", lambda *a: orden.append("fusionar") or "c" * 40)
+    monkeypatch.setattr(d, "fusionar_pr_opencode", lambda *a, **k: orden.append("fusionar") or "c" * 40)
     monkeypatch.setattr(d, "_publicar_lo_fusionado", lambda *a: orden.append("publicar"))
     monkeypatch.setattr(d, "cerrar_en_jira", lambda *a: orden.append("cerrar"))
 
@@ -199,7 +199,7 @@ def test_pr_opencode_reutiliza_publicacion_y_cierre_normales(monkeypatch, tmp_pa
 
 
 def test_pr_opencode_envuelve_fallo_de_publicacion_como_error_post_merge(monkeypatch, tmp_path):
-    monkeypatch.setattr(d, "fusionar_pr_opencode", lambda *a: "c" * 40)
+    monkeypatch.setattr(d, "fusionar_pr_opencode", lambda *a, **k: "c" * 40)
 
     def falla_publicacion(*_args):
         raise RuntimeError("falló Actions")

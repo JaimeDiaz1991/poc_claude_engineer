@@ -16,3 +16,12 @@ La web oficial está en Cloudflare Workers: https://poc-conversor.agentes-lab.wo
 4. **Ojo con el propio ARQ-6.** El despachador que esté corriendo en el Mac es el código anterior. Si es él quien publica este ticket, se publicará dos veces a la vez: desde el Mac (tag, `gh release create` y `publicar.sh`) y desde `publicar.yml`, que se dispara al fusionar. Es una carrera de una sola vez: en el workflow la release es idempotente, pero el `gh release create` del despachador viejo puede fallar si el workflow la crea antes, y entonces bloquearía el ticket. Conviene fusionar ARQ-6 a mano (con la etiqueta `bloqueado` para que el despachador no lo coja) o vigilar esa publicación y cerrar el ticket a mano si hace falta.
 
 Puede existir además una copia estática del ejemplo en GitHub Pages, desde un repo aparte. **El despachador no la actualiza**: puede quedarse atrás.
+
+## Releases de los PR fusionados a mano (autonomía 1, ARQ-261)
+
+Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despachador lee `VERSION` en el commit de fusión y, si no existe la etiqueta `vX.Y.Z` en el remoto, ejecuta `gh release create vX.Y.Z --target <sha> --generate-notes`, con `--notes-start-tag` en la etiqueta anterior (y `--latest=false` si ya hay una superior).
+
+- El destino es el último commit de `main` (first-parent) que lleva esa versión: varios PR con la misma versión dan una sola release.
+- Si la etiqueta ya existe no hace nada; los PR cerrados sin fusionar no etiquetan.
+- No despliega ni toca producción (eso lo hace `ci.yml`). No se aplica a repos con `publicar.yml` o `publicacion: actions`.
+- Si falla, el ticket sigue «En revisión» y se reintenta. Después se pone la fixVersion en Jira y se cierra.

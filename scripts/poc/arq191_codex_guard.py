@@ -15,15 +15,11 @@ from typing import Any, Iterable, Mapping
 CAP = Decimal("0.30")
 # ARQ-288: con 20k tokens Codex compactaba sin parar y agotaba el turno sin tocar un fichero
 CONTEXT_WINDOW = 128_000
+# Tope y precios de referencia (GPT-6 Luna): el despachador presupuesta en esta escala y el adaptador la
+# convierte a dólares del modelo real con `tope_usd / CAP` (config/tarifas.json, ARQ-303)
 RESPONSE_RESERVE = Decimal(CONTEXT_WINDOW) * Decimal("0.50") / 1_000_000  # toda la ventana a precio de salida
 IN_FLIGHT_RESERVE = RESPONSE_RESERVE * 2
 STOP_AT = CAP - IN_FLIGHT_RESERVE
-PRICES = {
-    "input": Decimal("0.10") / 1_000_000,
-    "cached": Decimal("0.01") / 1_000_000,
-    "cache_write": Decimal("0.25") / 1_000_000,
-    "output": Decimal("0.50") / 1_000_000,
-}
 COUNTERS = ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens",
             "outputTokens", "reasoningOutputTokens", "totalTokens")
 REQUIRED_COUNTERS = set(COUNTERS) - {"cacheWriteInputTokens"}
@@ -106,20 +102,23 @@ class Usage:
             raise GuardError("totalTokens does not match input + output")
         return u
 
-    def cost(self) -> Decimal:
+    def cost(self, precios: Mapping[str, Decimal]) -> Decimal:
+        """Coste en USD con los precios por millón del modelo del turno."""
         uncached = self.input - self.cached - self.cache_write
-        return (Decimal(uncached) * PRICES["input"] +
-                Decimal(self.cached) * PRICES["cached"] +
-                Decimal(self.cache_write) * PRICES["cache_write"] +
-                Decimal(self.output) * PRICES["output"])
+        return (Decimal(uncached) * precios["input"] +
+                Decimal(self.cached) * precios["cached"] +
+                Decimal(self.cache_write) * precios["cache_write"] +
+                Decimal(self.output) * precios["output"]) / 1_000_000
 
 
 class BudgetGuard:
-    def __init__(self, cap: Decimal = CAP):
-        if cap <= IN_FLIGHT_RESERVE:
+    def __init__(self, precios: Mapping[str, Decimal], cap: Decimal = CAP):
+        reserva = 2 * Decimal(CONTEXT_WINDOW) * precios["output"] / 1_000_000
+        if cap <= reserva:
             raise GuardError("budget cannot cover response reserve")
+        self.precios = dict(precios)
         self.cap = cap
-        self.stop_at = cap - IN_FLIGHT_RESERVE
+        self.stop_at = cap - reserva
         self.latest: Usage | None = None
         self.cost = Decimal(0)
         self.interrupt_sent = False
@@ -133,7 +132,7 @@ class BudgetGuard:
                 raise GuardError("cumulative usage decreased")
             if usage.input < self.latest.input or usage.output < self.latest.output:
                 raise GuardError("cumulative usage regressed")
-        new_cost = usage.cost()
+        new_cost = usage.cost(self.precios)
         if new_cost < self.cost:
             raise GuardError("computed cost decreased")
         self.cost = new_cost

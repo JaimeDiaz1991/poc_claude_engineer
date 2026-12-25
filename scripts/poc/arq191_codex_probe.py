@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,10 @@ GUARDED_TURN_TIMEOUT_SECONDS = 1800.0
 DEFAULT_REPO_CWD = Path(__file__).resolve().parents[2]
 
 
+# El canario de interrupción no contabiliza gasto: precios a cero, nunca los de un modelo concreto
+SIN_PRECIOS = dict.fromkeys(("input", "cached", "cache_write", "output"), Decimal(0))
+
+
 class AppServerProbe:
     def __init__(self, process: Any):
         if process.stdin is None or process.stdout is None or process.stderr is None:
@@ -39,6 +44,7 @@ class AppServerProbe:
         self.notifications: list[dict[str, Any]] = []
         self._stdout_buffer = bytearray()
         self.effective_context_window: int | None = None
+        self.model: str | None = None
 
     def _stdout_closed_error(self, phase: str) -> GuardError:
         details = []
@@ -183,12 +189,13 @@ class AppServerProbe:
                 raise GuardError(f"Codex did not apply the requested workspace-write sandbox: {effective!r}")
             if result.get("runtimeWorkspaceRoots") != [cwd]:
                 raise GuardError("Codex did not apply the requested runtime workspace root")
+        self.model = result.get("model")  # el modelo real del hilo, no el de la configuración
         return thread["id"]
 
     def interrupt_canary(self, thread_id: str, turn_id: str) -> None:
         """Cancela un turno ya identificado sin esperar al primer dato de consumo."""
         deadline = time.monotonic() + RESPONSE_TIMEOUT_SECONDS
-        protocol = AppServerProtocol(BudgetGuard(), thread_id, turn_id)
+        protocol = AppServerProtocol(BudgetGuard(SIN_PRECIOS), thread_id, turn_id)
         protocol.next_id = self.next_id
         request = protocol.interrupt()
         self.next_id = protocol.next_id
