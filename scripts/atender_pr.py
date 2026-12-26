@@ -610,9 +610,7 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
                 requeridos = tuple(dict.fromkeys((*requeridos, d.CHECK_REVISION)))
 
             def revalidar(nuevo: str) -> None:
-                if "validacion" in t:
-                    d.validar_contra_preview(t, ruta, url, nuevo)
-                    d.publicar_validacion(t, ruta, rama, url, nuevo)
+                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo)
 
             # con_permiso: un fallo deja el PR abierto; nunca lo cierra ni borra la rama
             sha_merge = d.fusionar_con_version_propia(

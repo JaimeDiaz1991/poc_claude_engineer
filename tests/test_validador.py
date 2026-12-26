@@ -804,3 +804,26 @@ def test_con_fallo_y_sin_comprobar_bloquea_y_deja_la_lista(tmp_path, monkeypatch
     with pytest.raises(d.ErrorValidacionRechaza):
         d.publicar_validacion(t, tmp_path, "rama", "url", "abc")
     assert any(o[:3] == ("gh", "pr", "comment") for o in ordenes)
+
+
+def test_sin_comprobar_tras_recalcular_la_version_no_fusiona(monkeypatch):
+    ordenes, fusiones = [], []
+    monkeypatch.setattr(d, "sh", lambda *a, **k: ordenes.append(a) or "")
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: "nuevo")
+    monkeypatch.setattr(d, "validar_contra_preview", lambda t, *a: t.update(
+        validacion="sin_comprobar", escenarios_sin_comprobar=[SIN]))
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    monkeypatch.setattr(d, "repo_de_url_pr", lambda u: "o/r")
+    monkeypatch.setattr(validador, "publicar_status", lambda *a: None)
+    t = ticket(validacion="ok")
+
+    def fusionar(sha, extra):
+        fusiones.append(sha)
+        raise d.ErrorVersionOcupada("ocupada")
+
+    with pytest.raises(d.ErrorRevisionHumana, match="no hay navegador"):
+        d.fusionar_con_version_propia(t, Path("/x"), "rama", "url", "abc", fusionar,
+                                      lambda s: d.revalidar_antes_de_fusionar(t, Path("/x"), "rama", "url", s))
+    assert fusiones == ["abc"] and t["pr_abierto"] == ("url", "rama")
+    assert any(d.riesgo.ETIQUETA_HUMANO in o for o in ordenes)

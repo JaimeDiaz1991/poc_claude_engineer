@@ -5822,6 +5822,19 @@ def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -
             f"La validación se superó, pero no pude publicar el check ({str(error)[:300]}). PR abierto: {url_pr}")
 
 
+def revalidar_antes_de_fusionar(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -> None:
+    """Valida un SHA nuevo cuando la puerta de riesgo ya pasó: aquí «sin comprobar» (ARQ-237) frena la fusión."""
+    if "validacion" not in t:
+        return
+    validar_contra_preview(t, ruta, url_pr, sha)
+    publicar_validacion(t, ruta, rama, url_pr, sha)
+    if t["validacion"] == "sin_comprobar":
+        t["pr_abierto"] = (url_pr, rama)
+        sh("gh", "pr", "edit", url_pr, "--add-label", riesgo.ETIQUETA_HUMANO, cwd=ruta, check=False)
+        raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\nSin comprobar:\n"
+                                  f"{t.get('detalle_sin_comprobar', '')}")
+
+
 def anotar_sin_comprobar(t: dict, ruta: Path, url_pr: str) -> None:
     """ARQ-237: deja en el PR la lista de lo no comprobado y la guarda para el aviso a la persona."""
     t.pop("detalle_sin_comprobar", None)
@@ -6378,10 +6391,8 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
     extra = {"avisar_preview": aviso} if aviso else {}
     proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
     extra["checks_requeridos"] = proyecto.checks if proyecto else CHECKS_REQUERIDOS
-    def revalidar(sha_nuevo: str) -> None:
-        if "validacion" in t:  # ARQ-94: el SHA nuevo necesita su propio check
-            validar_contra_preview(t, ruta, url_pr, sha_nuevo)
-            publicar_validacion(t, ruta, rama, url_pr, sha_nuevo)
+    def revalidar(sha_nuevo: str) -> None:  # ARQ-94: el SHA nuevo necesita su propio check
+        revalidar_antes_de_fusionar(t, ruta, rama, url_pr, sha_nuevo)
 
     if "clave" in t:
         extra["avisar_preview"] = _aviso_de_fase(t, extra["checks_requeridos"], aviso)
