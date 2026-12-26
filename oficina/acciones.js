@@ -56,12 +56,19 @@ async function ponerMotor(motor,anterior){const b=$("motor");await accion(b,asyn
 function pedirMotor(motor){const ds=S?S.despachador:{},actual=ds.motor||"claude";
  if((actual==="opencode"&&motor!=="opencode"&&!confirm("Con "+(NOMBRE_MOTOR[motor]||motor)+" el despachador vuelve a gastar cuota de pago desde la próxima pasada. ¿Cambiar de motor?"))
   ||(motor==="opencode"&&!ds.ollama&&!confirm("Ollama no responde en esta máquina: con opencode el despachador no cogerá tickets hasta que arranque. ¿Cambiar a opencode igualmente?")))return pintarMotor(ds);
- ponerMotor(motor,["claude","codex","opencode"].includes(actual)?actual:null)}
+ ponerMotor(motor,["claude","codex","opencode","auto"].includes(actual)?actual:null)}
+$("vetoclaude").onclick=()=>{const b=$("vetoclaude"),activo=!(S&&S.despachador.veto_claude);
+ if(!activo&&!confirm("¿Quitar el veto? El despachador volverá a poder usar Claude."))return;
+ accion(b,async()=>{let r=null;try{r=await enviar("/veto-claude",{activo})}catch(e){}
+  if(r&&r.ok){huella="";await cargar();tick();avisar(activo?"Claude vetado":"Veto a Claude quitado");return true}
+  avisar("No se pudo cambiar el veto a Claude");return false})};
 // elegir no aplica: con las flechas se pasa por los demás motores sin activarlos
 $("motor").onchange=e=>{motorElegido=e.target.value};
 $("motor-cambiar").onclick=()=>{const m=motorElegido;motorElegido=null;
  if(!m||(S&&m===(S.despachador.motor||"claude")))return avisar("Ese motor ya está elegido");pedirMotor(m)};
-function pintarMotor(ds){const mo=ds.motor||"claude",codex=ds.codex||{};
+function pintarMotor(ds){const mo=ds.motor||"claude",codex=ds.codex||{},t=ds.motor_trabajando;
+ atr($("vetoclaude"),"aria-pressed",ds.veto_claude?"true":"false");
+ texto($("auto-nota"),mo==="auto"&&t?"Trabajando ahora con "+(NOMBRE_MOTOR[t]||t)+".":"En cada ticket, el primer motor disponible.");
  if($("motor").dataset.estado==="pendiente")return;
  for(const i of document.querySelectorAll("#motor input")){i.checked=i.value===(motorElegido||mo);if(i.value==="codex")i.disabled=!(ds.codex&&ds.codex.disponible)}
  texto($("codex-nota"),ds.codex&&ds.codex.disponible?"Alternativa en la nube, con su propia cuota.":"No disponible: "+(codex.detalle||"sin dato")+".")}
@@ -71,8 +78,9 @@ $("control").addEventListener("close",()=>{document.body.append($("aviso"));moto
 // Chips: lo que se aparta del estado normal, cada uno con su forma de quitarlo.
 function chipsDe(ds){const c=[],p=ds.proyectos,en=ds.enfoque,mo=ds.motor||"claude",fr=(ds.franjas&&ds.franjas.permitidas)||[];
  if(ds.pausa_hasta)c.push(["pausa","En pausa hasta "+ds.pausa_hasta,"Reanudar"]);
+ if(ds.veto_claude)c.push(["veto","Claude vetado","Quitar veto"]);
  if(ds.nitro){const s=ds.nitro_restante;c.push(["nitro","Nitro, "+(s===null?"sin caducidad":s===undefined?"tiempo restante sin dato":"quedan "+Math.max(1,Math.ceil(s/60))+" min"),"Desactivar"])}
- if(mo!=="claude")c.push(["motor","Motor "+(NOMBRE_MOTOR[mo]||mo),"Volver a Claude"]);
+ if(mo!=="claude")c.push(["motor","Motor "+(NOMBRE_MOTOR[mo]||mo)+(mo==="auto"&&ds.motor_trabajando?" ("+(NOMBRE_MOTOR[ds.motor_trabajando]||ds.motor_trabajando)+")":""),"Volver a Claude"]);
  if(p&&p.activos.length<p.disponibles.length)c.push(["proyectos","Solo "+p.activos.join(", "),"Atender todos"]);
  if(en&&en.activos.length)c.push(["enfoque","Enfoque en "+en.activos.join(", "),"Quitar enfoque"]);
  if(ds.sin_tope_diario)c.push(["tope","Sin tope diario","Reactivar tope"]);
@@ -86,7 +94,7 @@ function pintarChips(ds){
  oculto(entra,false);oculto(sale,true);if(enfocado)entra.focus({preventScroll:true});
  // quitado el chip que tenía el foco, pasa al siguiente o a «Control»
  if(tenia&&!$("chips").contains(document.activeElement))($("chips").querySelector("button")||$("abrir-control")).focus({preventScroll:true})}
-const QUITAR={pausa:()=>$("reanudar").click(),nitro:()=>ponerNitro(false),motor:()=>pedirMotor("claude"),
+const QUITAR={pausa:()=>$("reanudar").click(),nitro:()=>ponerNitro(false),veto:()=>$("vetoclaude").click(),motor:()=>pedirMotor("claude"),
  proyectos:b=>accion(b,()=>ordenar("/proyectos",{proyectos:S.despachador.proyectos.disponibles},"Se atienden todos los proyectos","No se pudieron cambiar los proyectos")),
  enfoque:b=>accion(b,()=>ordenar("/enfoque",{enfoque:[]},"Enfoque quitado, desde el siguiente ciclo","No se pudo quitar el enfoque")),
  tope:b=>ajustarHoy(b,{ignorar:false}),franjas:()=>$("abrir-control").click()};

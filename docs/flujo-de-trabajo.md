@@ -145,7 +145,7 @@ El nivel `autonomia` de `config/proyecto.json` se valida al cargar (ARQ: 2, BOLO
 | 2 | Auto-merge si el riesgo es bajo |
 | 3 | Auto-merge salvo riesgo alto |
 
-El nivel **decide quién fusiona**: el despachador clasifica el riesgo de cada PR y, si no puede fusionarse solo, lo deja abierto con la etiqueta `revision-humana` y el ticket en «En revisión». La tabla completa está en [`FACTORY_RULES.md`](../FACTORY_RULES.md#puerta-de-revisión-por-riesgo).
+El nivel **decide quién fusiona**: el despachador clasifica el riesgo de cada PR y, si no puede fusionarse solo, lo deja abierto con la etiqueta `revision-humana` y el ticket en «En revisión». La tabla completa está en [`FACTORY_RULES.md`](../FACTORY_RULES.md#puerta-de-revisión-por-riesgo). Antes de entregarlo espera a los checks requeridos y a la revisión: si pide cambios sobre el commit actual hace las mismas vueltas de corrección (máximo 2, dentro del tope del ticket), sin activar el auto-merge ni fusionar nunca, y el aviso en Jira dice si está todo en verde o qué falta. Con las vueltas agotadas, el ticket se bloquea y el PR sigue abierto.
 
 ## 7. Prerrequisitos y puesta en marcha
 
@@ -208,3 +208,20 @@ Un ticket con talla solo se construye si su descripción tiene criterios de acep
 3. Para pedir otro refinado, quita `spec-propuesta`.
 
 Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).
+
+La [Oficina](oficina-mac.md#especificaciones-y-decisiones-arq-342) también la aprueba.
+
+## Pedir una decisión (ARQ-342)
+
+Etiqueta `decision` y esta sección en la descripción:
+
+```text
+DECISIÓN
+¿Qué base de datos usamos?
+- SQLite (recomendada)
+- Postgres
+```
+
+Una sola sección, con 2 a 4 opciones distintas y exactamente una `(recomendada)`; si está mal, solo hay enlace a Jira.
+
+Elegir comenta `Decisión: <opción>` (con la nota) y cambia `decision` por `decidido`, sin quitar `manual` ni cerrar.

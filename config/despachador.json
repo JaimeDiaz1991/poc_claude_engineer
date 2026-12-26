@@ -16,6 +16,7 @@
     "correccion": {"modelo": null, "esfuerzo": null},
     "retrospectiva": {"modelo": null, "esfuerzo": null}
   },
+  "motores_auto": ["claude", "opencode"],
   "codex": {
     "tallas": {"xs": {"modelo": null, "esfuerzo": null}, "s": {"modelo": null, "esfuerzo": null}, "m": {"modelo": null, "esfuerzo": null}, "l": {"modelo": null, "esfuerzo": null}},
     "fases": {"refinado": {"modelo": null, "esfuerzo": null}, "validacion": {"modelo": null, "esfuerzo": null}, "correccion": {"modelo": null, "esfuerzo": null}}

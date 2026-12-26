@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
+import motores
+
 try:  # importado como scripts.config_despachador o con scripts/ en sys.path
     from . import gasto
 except ImportError:
@@ -33,7 +35,7 @@ PERFILES = {
               "cuota_5h": None, "cuota_semana": None},
 }
 PLAN_POR_DEFECTO = "pro"
-CLAVES = ("plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
+CLAVES = ("motores_auto", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
@@ -115,6 +117,7 @@ class Config:
     cache_ttl: Optional[str] = None      # ARQ-315
     cache_ttl_fases: dict = field(default_factory=dict)
     fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
+    motores_auto: tuple = ("claude", "opencode")  # ARQ-291: orden de preferencia del motor «auto»
     codex: dict = field(default_factory=dict)  # ARQ-309: {"tallas": …, "fases": …} de Codex
 
 
@@ -445,6 +448,10 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
     tallas = _tallas(datos.get("tallas", {}), f"{ruta}: tallas")
+    motores_auto = datos.get("motores_auto", ["claude", "opencode"])
+    if (not isinstance(motores_auto, list) or not motores_auto
+            or any(m not in motores.MOTORES for m in motores_auto) or len(set(motores_auto)) != len(motores_auto)):
+        raise ErrorConfig(f"{ruta}: motores_auto debe ser una lista sin repetidos de {', '.join(motores.MOTORES)}")
     horas = datos.get("nitro_horas", 2)
     if horas is not None:
         horas = _numero(horas, f"{ruta}: nitro_horas")
@@ -497,4 +504,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
-                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr, fases={k: v for k, v in fases.items() if v}, codex=codex, **reservas_codex)
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr, fases={k: v for k, v in fases.items() if v}, motores_auto=tuple(motores_auto), codex=codex,
+                  **reservas_codex)
