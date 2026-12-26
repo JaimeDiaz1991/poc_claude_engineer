@@ -359,3 +359,14 @@ Agotar el tope no tira el trabajo, y el motivo en Jira empieza por «Tope agotad
 - **Reintento de un ticket con PR abierto** (tras quitar `bloqueado`): el tope se cuenta desde el reintento; el gasto anterior no descuenta.
 - **Sin PR** (p. ej. tests en rojo o corrección cortada a medias): se guarda la rama, el commit y los hallazgos en `logs/tope/CLAVE-N.json`. Al quitar `bloqueado`, el reintento sigue desde ese commit sin relanzar al agente, con el tope contado desde el reintento.
 - **Con PR abierto**: si lo pedía el revisor, los hallazgos quedan comentados en el PR; si solo había que ponerlo al día, el aviso dice gasto, tope y enlace, una sola vez.
+
+## Tickets de seguridad (ARQ-242)
+
+Un ticket con la etiqueta `seguridad` no sale del Mac sin una persona. Al terminar el agente, el despachador no hace push ni abre PR: los commits quedan en la rama local `CLAVE-N-…` y el ticket vuelve a «Tareas por hacer» con `manual`.
+
+Para aprobarlo: revisa la rama, añade la etiqueta `seguridad-aprobada` y quita `manual`. El siguiente intento parte del commit guardado (`logs/tope/CLAVE-N.json`), no relanza al agente, repite verificación y validación, y publica por el camino normal.
+
+- Los comentarios de Jira de estos tickets se sustituyen por un aviso sin detalle (también después de aprobar); solo salen el aviso de espera y el de publicado. El detalle está en `logs/`.
+- No hay retrospectiva (sus lecciones acaban en un PR público), no se refinan (sin criterios quedan en `manual`) y opencode no los coge.
+- Con un PR ya abierto y sin aprobación, el despachador no lo continúa. La puesta al día de PR abiertos (ARQ-336) no mira esta etiqueta: ese código ya es público.
+- El texto del ticket en Jira no se toca, y el PR que se abre tras aprobar lleva la descripción y el resumen como cualquier otro: revísalos antes de aprobar.
