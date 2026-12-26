@@ -246,7 +246,7 @@ La causa sale de `causa_fallo` de `logs/consumo.jsonl` y, si falta, del texto de
 
 Un ticket con talla solo se construye si su descripción tiene criterios de aceptación (un apartado «Criterios de aceptación» con contenido, «HECHO CUANDO» o líneas Dado / Cuando / Entonces) o si lleva la etiqueta `spec-ok`.
 
-1. Sin criterios, el despachador hace un refinado (presupuesto XS, instrucciones de `scripts/refinar-spec.md`), comenta la spec con la marca `📝 Spec propuesta` y pone `spec-propuesta`. El ticket no se mueve.
+1. Sin criterios, el despachador hace un refinado (presupuesto XS, instrucciones de `scripts/refinar-spec.md`), comenta la spec con la marca `📝 Spec propuesta` y pone `spec-propuesta`. El ticket no se mueve. Además del ticket, el refinado recibe como datos su épica padre y los tickets que lo bloquean («is blocked by», también finalizados; máximo 5): clave, resumen, estado y descripción, recortada a 4000 caracteres por ticket. Si Jira falla al leerlos, el refinado sigue, el prompt dice qué no se pudo leer y queda en el log.
 2. Para aprobarla, añade `spec-ok`. Puedes corregirla antes editando ese comentario (manda el más reciente que empiece por la marca).
 3. Para pedir otro refinado, quita `spec-propuesta`.
 
