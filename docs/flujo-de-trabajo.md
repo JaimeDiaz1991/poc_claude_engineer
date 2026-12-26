@@ -170,7 +170,7 @@ Con `DESPACHADOR_MOTOR=opencode` el despachador usa opencode con un modelo local
 | Plan y hallazgos explícitos guardados por ejecución en `LOGS/ejecuciones/` | Roles y reglas de los agentes |
 | Roles y reglas de los agentes | Solo tallas XS/S; exige Ollama en `127.0.0.1:11434`; coste 0 |
 
-Los agentes de opencode se generan desde `.claude/agents` con `scripts/sincronizar-agentes.py`.
+Los agentes de opencode se generan desde `.claude/agents` con `scripts/sincronizar-agentes.py`. En los agentes sin `Write`, `Edit` ni `Bash` se deniega además todo lo no declarado (`"*": false`). El agente `controlador` (estimador, auditor y revisor de cálculos, solo lectura) se llama a mano: no forma parte del flujo del despachador.
 
 ## 9. Cómo usarlo: ejemplo paso a paso
 
