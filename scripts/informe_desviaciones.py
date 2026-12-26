@@ -4,7 +4,8 @@
 - Previsto: campo de Jira «Presupuesto (EUR)» (coste medio de la talla, fijado una sola vez).
 - Real: suma de `coste` ($eq) de TODAS las ejecuciones del ticket en consumo.jsonl (sin filtro de fechas,
   con reintentos, correcciones, refinado, validación y retrospectiva), pasada a EUR con los factores actuales.
-- Talla: la primera registrada en el log.
+- Talla: la etiqueta de Jira, nunca la del log (el refinado se registra como talla-xs). `talla-x` es la confirmada;
+  con solo `talla-propuesta-x` se muestra y agrega aparte como propuesta. Sin ninguna, o con varias: sin_talla.
 - Desviación = real - previsto; % sobre el previsto. Por talla se calcula sobre las sumas.
 - Un ticket con alguna ejecución sin coste no es comparable: una suma parcial daría un real de menos.
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -55,33 +57,50 @@ def previstos_de_jira(datos) -> dict:
             for c in ids if _numero(i.get("fields", {}).get(c))}
 
 
+def tallas_de_jira(datos) -> dict:
+    """{clave: etiqueta de talla}: la confirmada manda; si no hay, la propuesta."""
+    paginas = datos if isinstance(datos, list) else [datos]
+    tallas = {}
+    for i in (i for p in paginas for i in p.get("issues", [])):
+        etiquetas = i.get("fields", {}).get("labels") or []
+        for patron in (r"talla-(xs|s|m|l|xl)", r"talla-propuesta-(xs|s|m|l|xl)"):
+            halladas = [e for e in etiquetas if re.fullmatch(patron, e)]
+            if halladas:
+                if len(halladas) == 1:
+                    tallas[i["key"]] = halladas[0]
+                break
+    return tallas
+
+
 def _desviacion(previsto: float, real: float) -> dict:
     return {"previsto_eur": round(previsto, 6), "real_eur": round(real, 6),
             "desviacion_eur": round(real - previsto, 6),
             "desviacion_pct": round((real - previsto) / previsto * 100, 1)}
 
 
-def informe(registros: list, previstos: dict, factores: costes.Factores) -> dict:
+def informe(registros: list, previstos: dict, tallas: dict, factores: costes.Factores) -> dict:
     por_clave: dict = {}
     for r in registros:
         por_clave.setdefault(r["clave"], []).append(r)
     comparables, sin_datos, por_talla = {}, {}, {}
     for clave in sorted(set(por_clave) | set(previstos)):
         rs = sorted(por_clave.get(clave, []), key=lambda r: str(r.get("inicio", "")))
-        tallas = [r["talla"] for r in rs if r.get("talla")]
+        talla = tallas.get(clave)
         previsto = previstos.get(clave)
         motivos = []
         if previsto is None or previsto <= 0:
             motivos.append("sin_previsto")
         if not rs or not all(_numero(r.get("coste")) for r in rs):
             motivos.append("sin_real")
-        if not tallas:
+        if not talla:
             motivos.append("sin_talla")
         if motivos:
+            if talla and talla.startswith("talla-propuesta-"):
+                motivos.append(talla)
             sin_datos[clave] = motivos
             continue
         real = costes.a_eur(sum(r["coste"] for r in rs), factores)
-        comparables[clave] = {"talla": tallas[0], "talla_cambiada": len(set(tallas)) > 1,
+        comparables[clave] = {"talla": talla, "talla_cambiada": len({r["talla"] for r in rs if r.get("talla")}) > 1,
                               "ejecuciones": len(rs), **_desviacion(previsto, real)}
     for talla in sorted({t["talla"] for t in comparables.values()}):
         claves = [c for c, t in comparables.items() if t["talla"] == talla]
@@ -116,8 +135,9 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
-        previstos = previstos_de_jira(json.loads(a.jira.read_text(encoding="utf-8")))
-        inf = informe(leer_log(a.log), previstos, costes.factores_desde_env(os.environ))
+        datos = json.loads(a.jira.read_text(encoding="utf-8"))
+        previstos = previstos_de_jira(datos)
+        inf = informe(leer_log(a.log), previstos, tallas_de_jira(datos), costes.factores_desde_env(os.environ))
     except (OSError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

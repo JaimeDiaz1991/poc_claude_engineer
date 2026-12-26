@@ -8,7 +8,7 @@
 | **Métrica** | Cobertura: tickets comparables / tickets (log más exportación), en % |
 | **Línea base** | 0 % el 26/12/2026: `informe_consumo.py` da coste por ticket y talla, pero no lo compara con ningún previsto (comprobado leyendo su código) |
 | **Tope de gasto** | 1,00 $eq |
-| **Resultado** | **Parcial.** Log (5 a 26/12/2026, 803 ejecuciones): 283 tickets, los 283 con talla y coste en todas sus ejecuciones, 8 con más de una talla. La cobertura final queda **sin medir**: la ejecución autónoma no tenía permitido leer Jira. El cálculo está probado con datos de prueba. Gasto real: el que publique el despachador en el ticket |
+| **Resultado** | **Parcial.** Log (5 a 26/12/2026, 803 ejecuciones): 283 tickets, los 283 con coste en todas sus ejecuciones, 8 con más de una talla en el log. La talla del informe sale de las etiquetas de Jira (confirmada o, aparte, propuesta). La cobertura final queda **sin medir**: la ejecución autónoma no tenía permitido leer Jira. El cálculo está probado con datos de prueba. Gasto real: el que publique el despachador en el ticket |
 | **Valoración** | Mejora 1 (no se pudo medir) · Coste 5 · Esfuerzo 5 · Riesgo 5 · Aprendizaje 2 = 18 |
 | **Decisión** | `ajustar`: aunque suma 18, no se adopta sin haber medido la cobertura con datos de Jira |
 
