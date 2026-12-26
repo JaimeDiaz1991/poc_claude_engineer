@@ -143,8 +143,6 @@ import enrutado_coste  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
-CONFIG_PROYECTO = config_proyecto.cargar()  # ARQ-55: config/proyecto.json
-JIRA = CONFIG_PROYECTO.sitio
 RAIZ_DESPACHADOR = Path(__file__).resolve().parent.parent  # ~/agentes-lab
 RUTA_PROMPT_AGENTE = RAIZ_DESPACHADOR / "scripts" / "prompt-agente.md"
 
@@ -189,6 +187,9 @@ def ruta_worktrees(proyecto: "Proyecto", env: Mapping[str, str]) -> Path:
 
 
 LOGS = ruta_logs(os.environ)
+# ARQ-55: config/proyecto.json; ARQ-352: más los añadidos en esta máquina desde la Oficina
+CONFIG_PROYECTO, AVISO_LOCALES = config_proyecto.cargar_con_locales(LOGS)
+JIRA = CONFIG_PROYECTO.sitio
 CONSUMO = LOGS / "consumo.jsonl"
 PAUSA = LOGS / "pausa-hasta"
 NITRO = LOGS / "nitro"  # ARQ-113: si existe, se ignora el presupuesto de ritmo (lo crea la oficina)
@@ -241,6 +242,7 @@ class Proyecto:
     rutas_riesgo_alto: tuple = ()
     checks: tuple = config_proyecto.CHECKS_POR_DEFECTO
     fusion_automatica: bool = False
+    local: bool = False                                  # ARQ-352: solo se atiende si se nombra
 
     @property
     def worktrees(self) -> Path:                         # raíz dedicada por repositorio
@@ -258,7 +260,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
                                p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto, p.checks,
-                               p.fusion_automatica)
+                               p.fusion_automatica, p.local)
             for p in config.proyectos}
 
 
@@ -267,12 +269,12 @@ TODOS_LOS_PROYECTOS = construir_proyectos(CONFIG_PROYECTO, os.environ)
 
 def filtrar_proyectos(todos: dict, env: Mapping[str, str]) -> dict:
     """DESPACHADOR_PROYECTOS (p. ej. «ARQ») limita los proyectos atendidos y DESPACHADOR_EN_ACTIONS
-    deja solo los marcados `en_actions`. Sin ellas, todos."""
+    deja solo los marcados `en_actions`. Sin ellas, todos los versionados (ARQ-352)."""
     if env.get("DESPACHADOR_EN_ACTIONS"):
         todos = {c: p for c, p in todos.items() if p.en_actions}
     pedidos = [c.strip().upper() for c in (env.get("DESPACHADOR_PROYECTOS") or "").split(",") if c.strip()]
     if not pedidos:
-        return dict(todos)
+        return {c: p for c, p in todos.items() if not p.local}
     desconocidos = [c for c in pedidos if c not in todos]
     if desconocidos:
         raise ValueError(f"DESPACHADOR_PROYECTOS: proyecto desconocido {', '.join(desconocidos)} "
@@ -286,11 +288,13 @@ PROYECTOS_FICHERO = LOGS / "proyectos"  # ARQ-221: lo escribe la oficina (una cl
 def resolver_proyectos(todos: dict, env: Mapping[str, str], ruta: Optional[Path] = None) -> tuple[dict, str, str]:
     """ARQ-221: DESPACHADOR_PROYECTOS > logs/proyectos > todos. Devuelve (proyectos, origen, aviso).
 
+    «Todos» son los de config/proyecto.json: un proyecto local solo se atiende si se nombra (ARQ-352).
     Un fichero inválido (claves desconocidas, ilegible) no detiene el despachador: aviso y todos.
     """
     if (env.get("DESPACHADOR_PROYECTOS") or "").strip():
         return filtrar_proyectos(todos, env), "entorno", ""
     base = filtrar_proyectos(todos, {k: v for k, v in env.items() if k != "DESPACHADOR_PROYECTOS"})
+    elegibles = {c: p for c, p in todos.items() if c in base or (p.local and not env.get("DESPACHADOR_EN_ACTIONS"))}
     ruta = PROYECTOS_FICHERO if ruta is None else ruta
     try:
         texto = ruta.read_text()
@@ -301,14 +305,21 @@ def resolver_proyectos(todos: dict, env: Mapping[str, str], ruta: Optional[Path]
     pedidos = [c.strip().upper() for c in texto.replace(",", "\n").splitlines() if c.strip()]
     if not pedidos:
         return base, "todos", ""
-    desconocidos = [c for c in pedidos if c not in base]
+    desconocidos = [c for c in pedidos if c not in elegibles]
     if desconocidos:
         return base, "todos", (f"logs/proyectos inválido: proyecto desconocido {', '.join(desconocidos)[:80]} "
-                               f"(válidos: {', '.join(base)}); atiendo todos")
-    return {c: base[c] for c in dict.fromkeys(pedidos)}, "logs/proyectos", ""
+                               f"(válidos: {', '.join(elegibles)}); atiendo todos")
+    return {c: elegibles[c] for c in dict.fromkeys(pedidos)}, "logs/proyectos", ""
 
 
 PROYECTOS, ORIGEN_PROYECTOS, AVISO_PROYECTOS = resolver_proyectos(TODOS_LOS_PROYECTOS, os.environ)
+
+
+def proyectos_vigilados() -> dict:
+    """Los que recorren el vigía, las señales y las discrepancias: todos menos los locales sin marcar (ARQ-352)."""
+    return {c: p for c, p in TODOS_LOS_PROYECTOS.items() if c in PROYECTOS or not getattr(p, "local", False)}
+
+
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
@@ -3067,8 +3078,8 @@ SIN_PENDIENTES = "No hay tickets pendientes."
 
 
 def leer_grafo() -> tuple[dict, dict]:
-    """Tickets sin terminar de todos los proyectos: (grafo, ids de enlace por (ticket, bloqueador))."""
-    params = {"jql": f"project IN ({', '.join(TODOS_LOS_PROYECTOS)}) AND statusCategory != Done",
+    """Tickets sin terminar de los proyectos vigilados: (grafo, ids de enlace por (ticket, bloqueador))."""
+    params = {"jql": f"project IN ({', '.join(proyectos_vigilados())}) AND statusCategory != Done",
               "fields": "status,labels,issuetype,issuelinks", "maxResults": "100"}
     issues: list[dict] = []
     while True:
@@ -6757,7 +6768,7 @@ def registrar_discrepancia(t: dict, url_pr: str, e: ErrorCambiosPedidos, hallazg
 def revisar_discrepancias() -> None:
     """ARQ-257: una persona puede pedir cambios en los PR que la esperan, ya fuera de fusionar_con_revision;
     en cada pasada se anota la primera petición de cambios de los que el revisor interno aprobó. Nunca interrumpe la pasada."""
-    for p in TODOS_LOS_PROYECTOS.values():
+    for p in proyectos_vigilados().values():
         try:
             prs = _leer_json(*sh_resultado("gh", "pr", "list", "--state", "all", "--label", riesgo.ETIQUETA_HUMANO,
                                            "--limit", "30", "--json", "url,title,body,reviews", cwd=p.repo),
@@ -7079,7 +7090,7 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
         return
     estado, detalle = senales.tras_despliegue(
         t["clave"], proyecto.web, ruta / cf.get("carpeta", ""), cf.get("worker", ""), nueva,
-        api=api, comentar=comentar, proyectos=list(TODOS_LOS_PROYECTOS))
+        api=api, comentar=comentar, proyectos=list(proyectos_vigilados()))
     if estado in ("ok", "fallo"):
         t["rollback"] = estado == "fallo"  # ARQ-254: lo lee el guardarraíl del freno
     if estado == "fallo":
@@ -7095,22 +7106,23 @@ def comprobar_produccion(t: dict, ruta: Path, nueva: str, modo: str) -> None:
 def revisar_senales() -> None:
     """ARQ-97: errores de producción, scrapers, buzón y despliegues manuales. Nunca interrumpe la pasada."""
     try:
+        proyectos = proyectos_vigilados()
         workers = {}
-        for clave, p in TODOS_LOS_PROYECTOS.items():
+        for clave, p in proyectos.items():
             # Sin worker configurado se toma el primer nombre del host (<worker>.<cuenta>.workers.dev)
             host = urllib.parse.urlparse(p.web or "").hostname or ""
             worker = cloudflare_de(clave).get("worker") or host.split(".")[0]
             if worker:
                 workers[worker] = clave
-        senales.revisar(list(TODOS_LOS_PROYECTOS), workers, LOGS, api=api, env=os.environ,
+        senales.revisar(list(proyectos), workers, LOGS, api=api, env=os.environ,
                         ahora=dt.datetime.now(dt.timezone.utc),
-                        repos={clave: p.repo for clave, p in TODOS_LOS_PROYECTOS.items()})
+                        repos={clave: p.repo for clave, p in proyectos.items()})
         # En cada pasada (no cada hora): un publicar.yml a mano no pasa por comprobar_produccion
-        for clave, p in TODOS_LOS_PROYECTOS.items():
+        for clave, p in proyectos.items():
             cf = cloudflare_de(clave)
             if p.web and p.en_actions and es_worker(cf, p.repo):
                 senales.humo_manual(clave, p.web, p.repo, p.repo / cf.get("carpeta", ""), cf.get("worker", ""),
-                                    LOGS, api=api, proyectos=list(TODOS_LOS_PROYECTOS),
+                                    LOGS, api=api, proyectos=list(proyectos),
                                     ahora=dt.datetime.now(dt.timezone.utc))
     except Exception as e:
         log(f"No pude revisar las señales de producción: {senales.sanear(e)}")
@@ -8044,6 +8056,8 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     if (os.environ.get("DESPACHADOR_MOTOR") or "").strip().lower() != motor:  # lo decide el fichero
         os.environ["DESPACHADOR_MOTOR"] = motor
         log(f"Motor: {motor} (logs/motor)")
+    if AVISO_LOCALES:
+        log(f"Aviso: {AVISO_LOCALES}")
     if AVISO_PROYECTOS:
         log(f"Aviso: {AVISO_PROYECTOS}")
     if ORIGEN_PROYECTOS != "todos":
