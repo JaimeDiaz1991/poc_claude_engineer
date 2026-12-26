@@ -22,6 +22,7 @@ import config_proyecto
 TRANSICIONES = ("Por hacer", "En curso", "In Review", "Listo")
 ETIQUETA_LAUNCHD = "dev.agentes-lab.despachador"
 ETIQUETA_GUARDIAN = "dev.agentes-lab.guardian"
+WORKFLOW_CI = "Tests"  # el mismo que despachador.WORKFLOW_CI: de otro workflow, el check «tests» no cuenta
 
 
 def ejecutar(orden: list, cwd: Path = None) -> tuple:
@@ -66,15 +67,52 @@ def transiciones_jira(sitio: str, clave: str, login: str, token: str, pedir) -> 
     return not faltan, f"añade en el flujo de {clave} las transiciones: {', '.join(faltan)}" if faltan else ""
 
 
+def _leer_ci(repo: Path) -> str:
+    """Texto de ci.yml; vacío si no está o no se puede leer."""
+    try:
+        return (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
+def _valor(texto: str) -> str:
+    """Valor de una línea YAML «clave: valor», sin comillas ni comentario."""
+    m = re.match(r"""\s*(?:"([^"]*)"|'([^']*)'|(.*?))\s*(?:\s#.*)?$""", texto)
+    return next((g for g in m.groups() if g is not None), "") if m else ""
+
+
+def ci_valido(texto: str) -> bool:
+    """¿El workflow se llama «Tests» y tiene un job cuyo check es «tests»? Lo que exige `clasificar_checks`."""
+    lineas = [x for x in texto.splitlines() if x.strip() and not x.lstrip().startswith("#")]
+    if WORKFLOW_CI not in [_valor(x[5:]) for x in lineas if x.startswith("name:")]:
+        return False
+    checks, dentro, sangria, sangria_job = [], False, 0, 0
+    for linea in lineas:
+        margen = len(linea) - len(linea.lstrip())
+        if margen == 0:
+            dentro, sangria = bool(re.match(r"jobs:\s*(#.*)?$", linea)), 0
+            continue
+        if not dentro:
+            continue
+        sangria = sangria or margen  # la del primer job
+        if margen == sangria:
+            checks.append(_valor(linea.split(":", 1)[0]))
+            sangria_job = 0
+            continue
+        sangria_job = sangria_job or margen
+        if margen == sangria_job and checks and linea.lstrip().startswith("name:"):
+            checks[-1] = _valor(linea.lstrip()[5:])  # con «name», el check se llama así y no como el job
+    return "tests" in checks
+
+
 def comprobar_publicacion(p, repo: Path, run) -> tuple:
     """(nombre, ok, arreglo) según el modo de publicación, con el mismo orden que el despachador."""
     flujos = repo / ".github" / "workflows"
-    ci = flujos / "ci.yml"
     modo = p.publicacion
     if modo in ("auto", "actions"):
         if (flujos / "publicar.yml").exists():
             modo = "cloudflare"
-        elif ci.exists() and re.search(r"^  deploy:", ci.read_text(encoding="utf-8"), re.M):
+        elif re.search(r"^  deploy:", _leer_ci(repo), re.M):
             modo = "deploy-ci"
         else:
             modo = "script" if modo == "auto" else "cloudflare"
@@ -85,7 +123,7 @@ def comprobar_publicacion(p, repo: Path, run) -> tuple:
         ok = any(os.access(repo / "scripts" / s, os.X_OK) for s in ("publish.sh", "publicar.sh"))
         return nombre, ok, "crea scripts/publish.sh y dale permiso con chmod +x"
     if modo == "deploy-ci":
-        ok = ci.exists() and bool(re.search(r"^  deploy:", ci.read_text(encoding="utf-8"), re.M))
+        ok = bool(re.search(r"^  deploy:", _leer_ci(repo), re.M))
         return nombre, ok, "añade un job «deploy» a .github/workflows/ci.yml"
     if not (flujos / "publicar.yml").exists():
         return nombre, False, "falta .github/workflows/publicar.yml (ver scripts/init-proyecto.py)"
@@ -125,12 +163,15 @@ def comprobar_proyecto(sitio: str, p, login: str, token: str, *, run=ejecutar, p
         res.append((f"{p.clave}: repo", False, f"no existe {repo}: clónalo o corrige {donde}"))
         return res
     # init-proyecto.py escribe en config/proyecto.json: a un proyecto local (ARQ-352) no le sirve
-    for nombre, fichero, a_mano in (
-            ("VERSION", "VERSION", "crea en la raíz un fichero VERSION con «0.1.0» y súbelo a main"),
-            ("CI (.github/workflows/ci.yml)", ".github/workflows/ci.yml",
-             "crea .github/workflows/ci.yml con un job «tests» que ejecute las pruebas y súbelo a main")):
-        res.append((f"{p.clave}: {nombre}", (repo / fichero).is_file(),
-                    a_mano if p.local else "créalo con scripts/init-proyecto.py"))
+    con_init = "créalo con scripts/init-proyecto.py"
+    res.append((f"{p.clave}: VERSION", (repo / "VERSION").is_file(),
+                "crea en la raíz un fichero VERSION con «0.1.0» y súbelo a main" if p.local else con_init))
+    contrato = f"«name: {WORKFLOW_CI}» (tal cual) y un job «tests» que ejecute las pruebas; el despachador no cuenta otro"
+    if (repo / ".github/workflows/ci.yml").exists():  # init no sobrescribe: hay que corregirlo a mano
+        arreglo = f"en .github/workflows/ci.yml pon {contrato}. Súbelo a main"
+    else:
+        arreglo = f"crea .github/workflows/ci.yml con {contrato}. Súbelo a main" if p.local else con_init
+    res.append((f"{p.clave}: CI (.github/workflows/ci.yml)", ci_valido(_leer_ci(repo)), arreglo))
     codigo, salida = run(["gh", "api", "repos/{owner}/{repo}/rules/branches/main"], repo)
     try:
         exigidos = [c["context"] for r in json.loads(salida) if r["type"] == "required_status_checks"

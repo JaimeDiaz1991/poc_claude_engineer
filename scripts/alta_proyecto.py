@@ -85,11 +85,20 @@ def validar(clave: str, repo: str, logs: Path, *, run: Callable, pedir: Callable
         raise Rechazo(f"{ruta} no es un repositorio de git con copia de trabajo")
     if not os.path.samefile(raiz, ruta):
         raise Rechazo(f"Indica la raíz del repo ({_limpio(raiz, MAX_RUTA)}), no una subcarpeta")
+    try:
+        motor.ruta_worktrees(motor.Proyecto(clave, ruta, ""), env)
+    except ValueError as e:
+        raise Rechazo(f"No se puede trabajar en la carpeta {_limpio(ruta.name)}: {e}. Su nombre necesita alguna letra "
+                      "sin tilde o algún número") from e
+    try:
+        publicacion = "auto" if config_proyecto.tiene_despliegue(ruta) else "ninguna"
+    except (OSError, ValueError) as e:
+        raise Rechazo("No se puede leer .github/workflows/ci.yml como texto UTF-8: corrígelo antes") from e
     for otro in motor.construir_proyectos(config, env).values():
         if otro.repo.is_dir() and comun == _git(otro.repo, run, "--git-common-dir"):
             raise Rechazo(f"Ese repo ya es el de {otro.clave}")
     return {"clave": clave, "nombre": _nombre_en_jira(config.sitio, clave, run, pedir, env), "repo": str(ruta),
-            "publicacion": "auto" if config_proyecto.tiene_despliegue(ruta) else "ninguna"}
+            "publicacion": publicacion}
 
 
 def _anadir(clave: str, repo: str, logs: Path, ejecutar: Callable, **red) -> None:

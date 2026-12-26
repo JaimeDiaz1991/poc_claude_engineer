@@ -126,6 +126,21 @@ def test_cada_rechazo_se_explica_y_no_guarda_nada(e, tmp_path, clave, repo, codi
     assert e.resultados()[-1].startswith("no añadido")
 
 
+def test_un_nombre_de_carpeta_sin_ruta_de_worktrees_se_rechaza(e, tmp_path):
+    estado, res = e.alta(repo=_repo(tmp_path / "温度計"))
+    assert estado == 409 and "worktrees" in res["error"] and "carpeta" in res["error"]
+    assert not e.mensajes and not e.guardados()
+
+
+@pytest.mark.parametrize("roto", ["no es utf-8", "es una carpeta"])
+def test_un_ci_ilegible_se_rechaza_con_su_motivo(e, roto):
+    ci = e.repo / ".github" / "workflows" / "ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_bytes(b"name: \xff\xfe") if roto == "no es utf-8" else ci.mkdir()
+    estado, res = e.alta()
+    assert estado == 409 and "ci.yml" in res["error"] and not e.mensajes and not e.guardados()
+
+
 @pytest.mark.parametrize("jira, codigo, motivo", [
     (_http(404), 409, "No existe"), (_http(401), 502, "Jira"), (OSError("sin red"), 502, "Jira"),
     ({"key": "NUEVA", "name": "x"}, 409, "NUEVA"), ({}, 502, "Jira"), ([], 502, "Jira")])

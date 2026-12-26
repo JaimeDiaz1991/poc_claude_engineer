@@ -29,7 +29,8 @@ RUTAS_RESERVADAS = {
     "secretos o permisos": RUTAS_ALTAS["secretos o permisos"] + ("*permiso*", "*permission*"),
     "la propia puerta": ("scripts/riesgo.py", "tests/test_riesgo*", "tests/test_puerta*", "scripts/validador.py",
                          "tests/test_validador*", "scripts/config_proyecto.py",
-                         "scripts/despachador.py", "scripts/revision_opencode.py", "scripts/revisar_claude.py", "scripts/acciones_oficina.py")
+                         "scripts/despachador.py", "scripts/revision_opencode.py", "scripts/revisar_claude.py", "scripts/acciones_oficina.py",
+                         "scripts/alta_proyecto.py")
                         + RUTAS_ALTAS["puerta de CI o publicación"],
     "dinero": ("*gasto*", "*tarifa*", "*tope*", "*coste*", "*presupuesto*", "*sacos*",
                "scripts/config_despachador.py"),

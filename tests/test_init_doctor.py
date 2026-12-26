@@ -150,10 +150,50 @@ def test_doctor_comprueba_el_ci_y_a_un_local_no_le_remite_a_init(tmp_path, local
     assert all(("init-proyecto" in faltan()[n]) is not local for n in (ci, version))
     (repo / "VERSION").write_text("0.1.0")
     (repo / ".github/workflows").mkdir(parents=True)
-    (repo / ".github/workflows/ci.yml").write_text("jobs: {}")
+    (repo / ".github/workflows/ci.yml").write_text("name: Tests\njobs:\n  tests:\n    runs-on: x\n")
     assert not {ci, version} & set(faltan())
     p = dataclasses.replace(p, repo=str(tmp_path / "no"))
     assert ("proyectos-locales.json" in faltan()["THERMO: repo"]) is local
+
+
+JOB = "jobs:\n  tests:\n    runs-on: ubuntu-latest\n"
+
+
+@pytest.mark.parametrize("texto, vale", [
+    ("name: Tests\n" + JOB, True), ("name: 'Tests'  # puerta\n" + JOB, True), ('name: "Tests"\r\n' + JOB, True),
+    ("name: Tests\njobs:\n    # comentario\n\n    'tests': # puerta\n        name: \"tests\" # no tocar\n", True),
+    ("name: Tests\njobs:\n  otro:\n    name: tests\n", True),
+    ("name: CI\n" + JOB, False), ("name: tests\n" + JOB, False), ("name: Tests CI\n" + JOB, False), (JOB, False),
+    ("name: Tests\njobs:\n  build:\n    steps:\n      - name: tests\n", False),
+    ("name: Tests\njobs:\n  tests:\n    name: Pruebas\n", False),
+    ("name: Tests\non:\n  tests:\njobs:\n  build:\n    runs-on: x\n", False),
+    ("name: Tests\n# jobs:\n#   tests:\n", False), ("name: Tests\njobs: {}\n", False), ("", False)])
+def test_doctor_exige_el_workflow_y_el_job_que_mira_el_despachador(tmp_path, texto, vale):
+    """`clasificar_checks` solo cuenta el check «tests» de un workflow llamado «Tests»."""
+    ci = tmp_path / ".github/workflows/ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_bytes(texto.encode())
+    p = config_proyecto.DatosProyecto("THERMO", str(tmp_path), publicacion="ninguna", local=True)
+    ok, arreglo = next((ok, a) for n, ok, a in doctor.comprobar_proyecto(
+        SITIO, p, "", "", run=lambda orden, cwd=None: (1, ""), env={}) if "CI (" in n)
+    assert ok is vale and "name: Tests" in arreglo and "«tests»" in arreglo
+
+
+def test_doctor_admite_la_plantilla_y_el_ci_de_arq():
+    raiz = SCRIPTS.parent
+    for ci in (raiz / "plantillas/ci.yml", raiz / ".github/workflows/ci.yml"):
+        assert doctor.ci_valido(ci.read_text(encoding="utf-8")), ci
+    import despachador
+    assert doctor.WORKFLOW_CI == despachador.WORKFLOW_CI
+
+
+def test_doctor_con_un_ci_ilegible_no_se_cae(tmp_path):
+    ci = tmp_path / ".github/workflows/ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_bytes(b"name: Tests\xff\n")
+    p = config_proyecto.DatosProyecto("THERMO", str(tmp_path), publicacion="auto", local=True)
+    res = doctor.comprobar_proyecto(SITIO, p, "", "", run=lambda orden, cwd=None: (1, ""), env={})
+    assert not next(ok for n, ok, _ in res if "CI (" in n)
 
 
 def test_doctor_conoce_los_proyectos_locales(tmp_path, monkeypatch, capsys):

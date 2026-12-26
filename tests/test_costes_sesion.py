@@ -155,3 +155,20 @@ def test_main_devuelve_1_si_no_se_puede_guardar(tmp_path, monkeypatch):
         return jira(metodo, ruta, cuerpo, params)
 
     assert cs.main(["--ticket", "ARQ-1", "--aplicar", "--transcripciones", str(tmp_path)], api=rota) == 1
+
+
+def test_main_consulta_tambien_los_proyectos_locales(tmp_path, monkeypatch):
+    import config_proyecto
+    monkeypatch.setattr(cs, "_raiz_principal", lambda: Path("/x/repo"))
+    monkeypatch.setenv("DESPACHADOR_LOGS", str(tmp_path / "logs"))
+    config_proyecto.guardar_local(tmp_path / "logs", "THERMO", "/x/thermo", "ninguna")
+    escribir(tmp_path / "-x-repo" / "s1.jsonl", turno("a", "10:00"))
+    jira, jql = Jira(), []
+
+    def api(metodo, ruta, cuerpo=None, params=None):
+        if ruta.endswith("/search/jql"):
+            jql.append(params["jql"])
+        return jira(metodo, ruta, cuerpo, params)
+
+    assert cs.main(["--recuperar", "--transcripciones", str(tmp_path)], api=api) == 0
+    assert jql[0].startswith("project in (ARQ, BOLO, THERMO)")
