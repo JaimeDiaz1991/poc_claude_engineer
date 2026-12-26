@@ -5972,7 +5972,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
             con_npm = not con_opencode and validador.instalar_dependencias(copia, entorno_opencode(os.environ), log)
             resultado = temporales[1] / "resultado.json"
             datos = json.dumps({"resumen": t.get("resumen"), "spec": texto_de_descripcion(t.get("descripcion")),
-                                "escenarios": pedir,
+                                "escenarios": pedir, "notas_excluidas": validador.notas_excluidas(ruta, sha),
                                 **({"ya_comprobados": list(hechos)} if hechos else {})}, ensure_ascii=False)
             prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
                       + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")

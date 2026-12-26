@@ -14,6 +14,8 @@ ESTADOS_GITHUB = {"ok": "success", "fallo": "failure", "error": "error", "sin_co
 MAX_ESCENARIOS = 12
 MAX_CAMPO = 600
 CAMPOS = ("nombre", "dado", "cuando", "entonces")
+MARCA_SIN_COMPROBAR = "SIN COMPROBAR:"  # ARQ-350: en el detalle, equivale a `comprobado: false`
+MAX_RUTAS_NOTAS = 500
 
 
 def dir_escenarios(logs: Path) -> Path:
@@ -64,6 +66,19 @@ def preparar_copia(ruta: Path, sha: str, destino: Path = None) -> Path:
     return destino
 
 
+def notas_excluidas(ruta: Path, sha: str) -> dict:
+    """ARQ-350: rutas (nunca contenido) de los ficheros de notas/ del commit, que `preparar_copia` quita."""
+    arbol = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", sha, "--", "notas"], cwd=ruta, check=True,
+                           capture_output=True, timeout=300).stdout.decode("utf-8", errors="replace")
+    # «modo tipo hash\truta»; solo ficheros normales (100…): ni enlaces ni submódulos
+    rutas = [nombre for meta, _, nombre in (e.partition("\t") for e in arbol.split("\0")) if meta.startswith("100")]
+    completa = len(rutas) <= MAX_RUTAS_NOTAS
+    aviso = "La carpeta notas/ se excluye a propósito de la copia: aquí solo van las rutas del commit."
+    if not completa:
+        aviso += " Lista recortada: que falte una ruta no prueba que no exista (SIN COMPROBAR)."
+    return {"aviso": aviso, "rutas": rutas[:MAX_RUTAS_NOTAS], "lista_completa": completa}
+
+
 def instalar_dependencias(copia: Path, env: dict, registrar=lambda mensaje: None) -> bool:
     """ARQ-232: la copia sale de git, sin node_modules; sin ellos no se puede comprobar la interfaz ni `npm test`.
     `--ignore-scripts` y `--git=git` (manda sobre su .npmrc): la rama no ejecuta código al instalar. `env` debe venir de una lista de
@@ -91,9 +106,17 @@ def interpretar(texto: str, esperados=()) -> tuple[str, list[dict], list[dict]]:
         return "error", [], []
     if set(esperados) - {str(e["nombre"])[:MAX_CAMPO] for e in lista}:
         return "error", [], []
+    lista = [con_marca(e) for e in lista]
     fallidos = [e for e in lista if not e["pasa"] and e.get("comprobado") is not False]
     estado = "fallo" if fallidos else "sin_comprobar" if _sin_ejecutar(lista) else "ok"
     return estado, fallidos, _acotar_escenarios(lista)
+
+
+def con_marca(e: dict) -> dict:
+    """ARQ-350: la marca en `detalle` equivale a `comprobado: false` (ARQ-237) y nunca pasa."""
+    if str(e.get("detalle") or "").lstrip().upper().startswith(MARCA_SIN_COMPROBAR):
+        return {**e, "comprobado": False, "pasa": False}
+    return e
 
 
 def _sin_ejecutar(lista: list[dict]) -> list[dict]:
@@ -104,7 +127,7 @@ def no_comprobados(texto: str) -> list[dict]:
     """Escenarios que no se pudieron ejecutar, con su motivo en `detalle`. Vacío si el veredicto no vale."""
     if interpretar(texto)[0] == "error":
         return []
-    return _sin_ejecutar(json.loads(texto)["escenarios"])
+    return _sin_ejecutar([con_marca(e) for e in json.loads(texto)["escenarios"]])
 
 
 def leer_parcial(texto: str) -> Optional[tuple[list[dict], list[dict]]]:
@@ -118,7 +141,7 @@ def leer_parcial(texto: str) -> Optional[tuple[list[dict], list[dict]]]:
     def hecho(e: dict) -> bool:
         return isinstance(e.get("pasa"), bool) and isinstance(e.get("comprobado", True), bool)
 
-    return [e for e in lista if hecho(e)], [e for e in lista if not hecho(e)]
+    return [con_marca(e) for e in lista if hecho(e)], [e for e in lista if not hecho(e)]
 
 
 def texto_fallidos(fallidos: list[dict]) -> str:
