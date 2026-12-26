@@ -62,6 +62,8 @@ El despachador rellena en cada ticket de `ARQ` y `BOLO` lo presupuestado y lo ga
 | `Cuota real (%)` | Lo mismo como % de la cuota semanal |
 | `Tokens` | Entrada + salida + lectura y creación de caché (domina la lectura de caché) |
 
+**Sumas por épica** (`costes.sumas_por_epica`): un ticket pertenece a la épica que sea su `parent` directo de tipo Epic; si no lo tiene (o su padre es de otro tipo), se agrupa como «sin épica». Cada ticket se convierte a EUR con sus factores congelados antes de sumar. No escribe nada en Jira ni se ejecuta en las pasadas del despachador; los cuadres se comprueban en `tests/test_consistencia_costes.py`.
+
 Los campos se crean a mano (administrador de Jira) y se añaden a las pantallas de edición y vista de ambos proyectos; se localizan por nombre. En proyectos team-managed no hay pantallas: cada campo se añade a **cada tipo de ticket** (tarea, error, historia…). Si no existen, el dato queda igualmente en la propiedad.
 
 Parámetros (variables de entorno; admiten coma decimal):
