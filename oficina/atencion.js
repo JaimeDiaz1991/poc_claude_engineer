@@ -41,7 +41,7 @@ function filaPR(x,esperas){
   <br><span id="pr-${k}">${textoPR(p)}</span>${p?.numero?` <button type="button" class="fusionar" data-fusionar="${k}" data-numero="${esc(p.numero)}" data-commit="${esc(p.commit)}" aria-describedby="pr-${k}"${p.situacion==="listo"?"":" disabled"}>Aprobar y fusionar ${k}</button>`:""}${dependencia(x.clave,esperas)}</li>`;
 }
 function bandeja(a,esperando){
- const esperas=new Map([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[])].filter(x=>x.depende?.length).map(x=>[x.clave,"depende de "+x.depende.join(", ")]));
+ const esperas=new Map([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[]),...(a.specs||[]),...(a.decisiones||[])].filter(x=>x.depende?.length).map(x=>[x.clave,"depende de "+x.depende.join(", ")]));
  const todas=[...esperando.filter(e=>!esperas.has(e.clave)),...[...esperas].map(([clave,motivo])=>({clave,motivo}))];
  const motivos=new Map();
  for(const x of a.bloqueados){const k=huellaMotivo(x.motivo||"")||"sin motivo";if(!motivos.has(k))motivos.set(k,[]);motivos.get(k).push(x)}
@@ -50,13 +50,15 @@ function bandeja(a,esperando){
    return lista("bloq-"+[...k].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7),`${tipo}: ${esc((xs[0].motivo||"Motivo no disponible").replace(/^(?:⛔|⚠️?)\s*/,"").split("\n")[0].slice(0,90))}`,xs,sig,x=>incidencia(x,esperas))}),
   lista("tallas","Tallas por confirmar",a.tallas,"Confirma la talla para que entre en la cola",x=>`<li data-key="${esc(x.clave)}">${abrir(x.clave)} ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button>${dependencia(x.clave,esperas)}</li>`),
   lista("grandes","XL por partir",a.xl,"Parte el ticket en otros más pequeños en Jira",simple),
-  lista("humanos","PR a la espera de una persona",a.humanos||[],"Mira los cambios y apruébalo aquí, o ciérralo en GitHub",x=>filaPR(x,esperas))];
+  lista("humanos","PR a la espera de una persona",a.humanos||[],"Mira los cambios y apruébalo aquí, o ciérralo en GitHub",x=>filaPR(x,esperas)),
+  lista("specs","Especificaciones por aprobar",a.specs||[],"Abre la especificación y apruébala, o corrígela en Jira",x=>filaSpec(x,esperas)),
+  lista("decisiones","Decisiones",a.decisiones||[],"Responde a la pregunta",x=>filaDecision(x,esperas))];
  return grupos.filter(g=>g.claves.length).map(g=>({...g,peso:desbloquea(g,todas)})).sort((x,y)=>y.peso-x.peso||(y.titulo.startsWith("Fallo de CI")-x.titulo.startsWith("Fallo de CI")));
 }
 function paneles(){
  const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
  // Lo que ya está en Atención no se repite como «en espera»
- const enAtencion=new Set([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[])].map(x=>x.clave)),
+ const enAtencion=new Set([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[]),...(a.specs||[]),...(a.decisiones||[])].map(x=>x.clave)),
   enEspera=c.esperando.filter(x=>!enAtencion.has(x.clave));
  poner($("prevision"),`<span>Próximo ticket</span><strong>${esc(c.siguiente||"Ninguno elegible")}</strong>
   <a id="prevision-atencion" href="#atencion">${a.total} avisos</a><a id="prevision-cola" href="#cola">${enEspera.length} en espera</a>

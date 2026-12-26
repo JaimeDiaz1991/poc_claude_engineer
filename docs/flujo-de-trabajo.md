@@ -208,3 +208,20 @@ Un ticket con talla solo se construye si su descripción tiene criterios de acep
 3. Para pedir otro refinado, quita `spec-propuesta`.
 
 Con opencode no se refina. Un refinado fallido deja el ticket `bloqueado`. Con `spec_xs_sin_aprobacion` los XS se aprueban solos (ver [config-proyecto.md](config-proyecto.md)). Plantilla: [plantilla-spec.md](plantilla-spec.md).
+
+La [Oficina](oficina-mac.md#especificaciones-y-decisiones-arq-342) también la aprueba.
+
+## Pedir una decisión (ARQ-342)
+
+Para contestarla desde la Oficina, pon la etiqueta `decision` y esta sección en la descripción:
+
+```text
+DECISIÓN
+¿Qué base de datos usamos?
+- SQLite (recomendada)
+- Postgres
+```
+
+Una sola sección, con 2 a 4 opciones distintas en lista y exactamente una `(recomendada)`. Acaba en el siguiente encabezado o línea fuera de la lista.
+
+Elegir deja el comentario `Decisión: <opción>` (con la nota) y cambia `decision` por `decidido`, sin quitar `manual` ni cerrar. Si la sección falta o está mal, solo hay enlace a Jira.

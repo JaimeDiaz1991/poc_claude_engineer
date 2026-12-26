@@ -138,3 +138,11 @@ El grupo «PR a la espera de una persona» enseña, por cada PR con la etiqueta 
 4. Se comprueba otra vez y se fusiona (squash) ese commit exacto. El ticket lo cierra el despachador en su próxima pasada.
 
 Solo hay una acción a la vez. Mientras dura, la Oficina no se reinicia desde la página. Cada intento anota su inicio y su resultado en `logs/acciones-humanas.jsonl` (fecha, acción, clave, PR, commit y resultado). El código está en `scripts/acciones_oficina.py`; por qué la confirmación va fuera de la página, en [seguridad](seguridad.md#fusionar-desde-la-oficina-arq-339).
+
+## Especificaciones y decisiones (ARQ-342)
+
+- **Especificaciones por aprobar**: tickets en «Por hacer» con `spec-propuesta`, sin `spec-ok` y sin criterios de aceptación en la descripción (los que el despachador no coge sin aprobarla), que no sean `manual` ni `aplazado`. Al desplegarla se lee de Jira el último comentario propio que empieza por `📝 Spec propuesta`; se muestra como texto plano. «Aprobar» añade `spec-ok`, y no lo hace si la spec cambió desde que la abriste. Para corregirla, el enlace a Jira.
+- **Decisiones**: tickets sin terminar con `decision`, también los `manual` y `aplazado`. El formato está en [flujo de trabajo](flujo-de-trabajo.md#pedir-una-decisión-arq-342).
+
+Los dos grupos cuentan en el total de avisos (cada ticket, una vez) y se ordenan por los tickets que desbloquean. Igual que al fusionar, cada acción se confirma en un diálogo nativo del Mac y anota inicio y resultado en `logs/acciones-humanas.jsonl`.
+

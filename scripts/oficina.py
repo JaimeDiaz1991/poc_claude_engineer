@@ -80,7 +80,7 @@ PAGINA = RAIZ / "oficina" / "index.html"
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -340,7 +340,9 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
                        "creado": f.get("created") or "", "criterios": motor_cola.tiene_criterios(f.get("description")),
                        "prioridad": (f.get("priority") or {}).get("name", "Medium"),
                        "bloqueantes": bloqueantes, "citadas": citadas,
-                       "motivo_bloqueo": motivo, "bloqueado_desde": desde})
+                       "motivo_bloqueo": motivo, "bloqueado_desde": desde,
+                       "decision": acciones_oficina.leer_decision(f.get("description"))
+                       if acciones_oficina.ETIQUETA_DECISION in etiquetas else None})
     return salida
 
 
@@ -600,14 +602,33 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
                and (con_pr is None or t["clave"] in con_pr)]
     en_espera = [{"clave": t["clave"], "resumen": t["resumen"],
                   "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
+    # ARQ-342: specs que el despachador espera (sin criterios no construye) y decisiones pendientes.
+    specs = [{"clave": t["clave"], "resumen": t["resumen"], "jira": _url_jira(t["clave"])} for t in vivos
+             if t["estado"] == "por_hacer" and not t.get("criterios")
+             and acciones_oficina.motor.ETIQUETA_SPEC_PROPUESTA in (t.get("etiquetas") or [])
+             and acciones_oficina.motor.ETIQUETA_SPEC_OK not in (t.get("etiquetas") or [])]
+    # Las decisiones también salen de los «manual» y «aplazado»: es lo que los retiene.
+    decisiones = [{"clave": t["clave"], "resumen": t["resumen"], "jira": _url_jira(t["clave"]),
+                   "decision": t.get("decision")} for t in (*vivos, *espera)
+                  if acciones_oficina.ETIQUETA_DECISION in (t.get("etiquetas") or [])]
+    if specs or decisiones:
+        bloquea: dict = {}
+        for t in tickets:
+            if t["estado"] != "hecho":
+                for k in dependencias_pendientes(t, tickets):
+                    bloquea[k] = bloquea.get(k, 0) + 1
+        for grupo in (specs, decisiones):
+            for x in grupo:
+                x["desbloquea"] = bloquea.get(x["clave"], 0)
+            grupo.sort(key=lambda x: -x["desbloquea"])
     # Un ticket puede estar a la vez bloqueado y XL: el total cuenta claves únicas, no filas.
-    avisos = {x["clave"] for grupo in (bloq, tallas, xl, humanos) for x in grupo}
-    por_clave = {t["clave"]: t for t in vivos}
-    for x in (*bloq, *tallas, *xl, *humanos):
+    avisos = {x["clave"] for grupo in (bloq, tallas, xl, humanos, specs, decisiones) for x in grupo}
+    por_clave = {t["clave"]: t for t in (*vivos, *espera)}
+    for x in (*bloq, *tallas, *xl, *humanos, *specs, *decisiones):
         if pend := dependencias_pendientes(por_clave[x["clave"]], tickets):
             x["depende"] = pend
     return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos, "en_espera": en_espera,
-            "total": len(avisos)}
+            "specs": specs, "decisiones": decisiones, "total": len(avisos)}
 
 
 def _atencion_con_pr(tickets: list[dict]) -> dict:
@@ -889,6 +910,14 @@ def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
     if _cache_pr["ticket"] != ticket or time.time() - _cache_pr["t"] > 30:
         _cache_pr.update(t=time.time(), ticket=ticket, valor=semaforo_pr(ticket))
     return _cache_pr["valor"]
+
+
+def _api_jira(metodo: str, ruta: str, cuerpo: Optional[dict] = None, params: Optional[dict] = None):
+    """API de Jira del despachador, con el token del llavero si el entorno no lo trae."""
+    token = _entorno_jira().get("JIRA_API_TOKEN")
+    if token:
+        os.environ.setdefault("JIRA_API_TOKEN", token)
+    return acciones_oficina.motor.api(metodo, ruta, cuerpo, params, esperas=[])
 
 
 def _url_jira(clave: str) -> Optional[str]:
@@ -1740,7 +1769,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1773,6 +1802,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/fusionar":
             self._fusionar()
+            return
+        if ruta in ("/spec", "/decidir"):
+            self._responder_persona(ruta)
             return
         if ruta in ("/pausar", "/reanudar"):
             horas = 3
@@ -1862,6 +1894,47 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()
         self.wfile.write(cuerpo)
+
+    def _json(self, status: int, res: dict) -> None:
+        cuerpo = json.dumps(res).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _responder_persona(self, ruta: str) -> None:
+        """ARQ-342. /spec: {"clave", "comentario", "huella"}. /decidir: {"clave", "opcion", "huella", "nota"}."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= 4 * MAX_CUERPO:  # la nota libre, ya escapada, no cabe en MAX_CUERPO
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            campos = {"clave", "comentario", "huella"} if ruta == "/spec" else {"clave", "opcion", "huella", "nota"}
+            if not isinstance(d, dict) or set(d) != campos:
+                raise ValueError
+            clave, huella = d["clave"], d["huella"]
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
+                    and clave.rsplit("-", 1)[0] in PROYECTOS
+                    and isinstance(huella, str) and re.fullmatch(r"[0-9a-f]{64}", huella)):
+                raise ValueError
+            if ruta == "/spec":
+                if not (isinstance(d["comentario"], str) and re.fullmatch(r"[0-9]{1,20}", d["comentario"])):
+                    raise ValueError
+            elif not (type(d["opcion"]) is int and isinstance(d["nota"], str)
+                      and len(d["nota"]) <= acciones_oficina.MAX_NOTA):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        if ruta == "/spec":
+            status, res = acciones_oficina.aprobar_spec(clave, d["comentario"], huella, ACCIONES, _api_jira)
+        else:
+            status, res = acciones_oficina.decidir(clave, d["opcion"], huella, d["nota"].strip(), ACCIONES, _api_jira)
+        if status == 200:
+            _cache["t"] = 0  # fuerza releer Jira en el próximo estado
+        self._json(status, res)
 
     def _hoy(self) -> None:
         """Cuerpo {"accion": "reiniciar"} o {"ignorar": bool}; cualquier otra cosa es 400."""
@@ -2025,6 +2098,15 @@ class Manejador(BaseHTTPRequestHandler):
             return
         ruta = self.path.split("?")[0]
         etiqueta = None
+        if m := re.fullmatch(r"/spec/([A-Z][A-Z0-9]{1,19}-[0-9]{1,9})\.json", ruta):
+            if m.group(1).rsplit("-", 1)[0] not in PROYECTOS:
+                self.send_error(404)
+                return
+            try:
+                self._json(200, acciones_oficina.leer_spec(m.group(1), _api_jira))
+            except acciones_oficina.Rechazo as e:
+                self._json(e.estado, {"error": str(e)})
+            return
         if ruta == "/estado.json":
             datos = estado()
             etiqueta = etiqueta_estado(datos)
