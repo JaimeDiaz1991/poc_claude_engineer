@@ -96,6 +96,10 @@ def output_schema_for(fase: str) -> dict[str, object]:
             "required": [*textos, "pasa"], "additionalProperties": False,
         }}}
         required = list(props)
+    elif fase == "diagnostico":
+        props = {"causa": {"type": "string"}, "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+                 "receta": {"type": "string", "enum": ["devolver", "ninguna"]}, "propuesta": {"type": "string"}}
+        required = list(props)
     elif fase == "correccion":
         props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado", "rechazado"]},
                  "resumen": {"type": "string"}, "motivo": {"type": "string"},
@@ -281,6 +285,9 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
     elif fase == "validacion":
         if not isinstance(data.get("escenarios"), list) or not data["escenarios"]:
             raise GuardError("Codex no devolvió los escenarios validados")
+    elif fase == "diagnostico":
+        if not isinstance(data.get("causa"), str) or not data["causa"].strip():
+            raise GuardError("Codex no devolvió un diagnóstico")
     elif fase == "correccion":
         if data.get("resultado") not in ("ok", "bloqueado", "rechazado"):
             raise GuardError("Codex devolvió un resultado de corrección desconocido")

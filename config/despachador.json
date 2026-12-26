@@ -14,8 +14,10 @@
     "refinado": {"modelo": null, "esfuerzo": null},
     "validacion": {"modelo": null, "esfuerzo": null},
     "correccion": {"modelo": null, "esfuerzo": null},
-    "retrospectiva": {"modelo": null, "esfuerzo": null}
+    "retrospectiva": {"modelo": null, "esfuerzo": null},
+    "diagnostico": {"modelo": null, "esfuerzo": null}
   },
+  "diagnostico": {"max_dia": 3, "tope": 0.20},
   "nitro_horas": null,
   "max_pr_abiertos": 3,
   "tope_diario": {"total": 12, "por_proyecto": {}},

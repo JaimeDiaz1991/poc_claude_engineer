@@ -341,6 +341,18 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 - No toca tickets con `manual`, `revision-humana`, `aplazado`, `atasco` o `arregla-motor`, con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
 - Registro: `logs/resolutor.jsonl` (ticket, causa, receta, intento, resultado). Es también el contador de intentos.
 
+## Diagnóstico con modelo de los fallos sin receta (ARQ-320)
+
+Solo cuando el resolutor deja un bloqueo como `sin_receta` (con su motivo en `logs/resolutor.jsonl`), `diagnosticar_fallos` pregunta al motor activo (`scripts/diagnostico.py`).
+
+- **Cuándo**: después de la pausa manual, la franja, el freno por fallos del motor, la pausa por límite de uso y la cuota. Con `--simular` no se llama.
+- **Una vez por huella**: la causa normalizada (sin fechas, claves, SHA, rutas temporales ni números, salvo el código HTTP). Otro ticket con la misma huella reutiliza el resultado.
+- **Topes**: `diagnostico.max_dia` (3; `0` lo apaga) y `diagnostico.tope` (0,20 $eq por llamada). La llamada se apunta antes de hacerla; agotado el día, el fallo espera. Un límite de uso pausa el despachador y no resuelve la huella. Modelo y esfuerzo de Claude: `fases.diagnostico`. El gasto va al libro con fase `diagnostico` y no cuenta como intento del ticket.
+- **Solo lectura**: sin herramientas y en una carpeta vacía (Codex: su sandbox sobre esa carpeta, sin red). Recibe el motivo del bloqueo y el final del último registro del ticket, sin secretos ni correos y marcados como datos.
+- **Resultado** (esquema cerrado): `causa`, `confianza`, `receta` (`devolver` o `ninguna`) y `propuesta`. Ejecuta el código, no el modelo: `devolver` respeta las etiquetas intocables, el máximo de devoluciones, los PR abiertos y el bloqueo por intentos fallidos seguidos. Cualquier otra acción acaba en un único ticket por huella (`talla-propuesta-s`, `manual`, `diag-<huella>`). Una respuesta inválida queda para una persona.
+- El ticket recibe un comentario «🩺 Diagnóstico» con la causa. Registro: `logs/diagnostico.jsonl`.
+- **Límite**: la receta aprendida es la respuesta guardada por huella; no se escriben recetas nuevas en `resolutor.py`.
+
 ## Fusión automática con rutas reservadas (ARQ-321)
 
 `proyectos[].fusion_automatica` en `config/proyecto.json` (por defecto `false`; encendido solo en ARQ). La regla y la lista de reservados están en [`FACTORY_RULES.md`](../FACTORY_RULES.md) y `scripts/riesgo.py`.
