@@ -133,6 +133,7 @@ import senales  # noqa: E402
 import vigia  # noqa: E402
 import estado_ticket  # noqa: E402
 import resolutor  # noqa: E402
+import runtime_descartado  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
@@ -7066,7 +7067,9 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         sesion = "desactivada"
     else:
         sesion = "activada, hay una sesión abierta" if sesion_abierta() else "activada, sin sesión abierta"
+    descartada = runtime_descartado.leer(LOGS)
     return "\n".join((
+        *((runtime_descartado.texto(descartada),) if descartada else ()),
         estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
         "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p),
         f"Reserva: {reserva}",
@@ -7077,6 +7080,20 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         "Modo Nitro: " + ("NITRO (ignora el presupuesto de ritmo)" if nitro_activo() else "no"),
         "Motor: " + motor_efectivo(os.environ),
     ))
+
+
+def avisar_runtime_descartado() -> None:
+    """ARQ-245: un único aviso (log y notificación) por versión del motor descartada."""
+    def avisar(texto: str) -> None:
+        log(texto)
+        try:
+            activo = cargar_config().notificar
+        except config_despachador.ErrorConfig:
+            activo = False
+        import informe_consumo
+        informe_consumo.notificar("Motor sin actualizar", texto, activo)
+
+    runtime_descartado.avisar_una_vez(LOGS, avisar)
 
 
 def motor_efectivo(env: Mapping[str, str]) -> str:
@@ -7404,6 +7421,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
 
     if "--simular" not in sys.argv:
         _resolver_gasto_humano()
+        avisar_runtime_descartado()
 
     try:  # ARQ-182: el motor se fija una vez por pasada; los motor_de(os.environ) posteriores lo ven
         motor = resolver_motor(os.environ)

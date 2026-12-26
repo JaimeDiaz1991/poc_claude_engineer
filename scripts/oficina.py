@@ -50,6 +50,7 @@ from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
 import ritmo_entregas  # noqa: E402
+import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
@@ -961,6 +962,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
+        "runtime": runtime_descartado.leer(motor_cola.LOGS),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
         "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
