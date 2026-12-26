@@ -629,6 +629,7 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
             nueva = t.get("version") or (ruta / "VERSION").read_text().strip()
             d._publicar_lo_fusionado(t, ruta, rama, nueva, url, sha_merge)
             d.cerrar_en_jira(t, t.get("version", nueva), url)
+            d.auditar_cierre(t)
             try:
                 d.jira("issue", "edit", clave, "--label", f"-{d.ETIQUETA_BLOQUEO}", "--no-input")
             except Exception as e:
