@@ -43,7 +43,7 @@ Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cu
 - Si el ticket excluye algo (p. ej. «sin tests», «sin cablear»), dilo en el `resumen` para que el revisor lo sepa.
 
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
-- Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>", "skills": ["<skill usada>"]}} (`skills` puede ir vacía)
+- Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>", "e2e": "<ejecutados|sin_ejecutar|no_aplica>", "skills": ["<skill usada>"]}} (`skills` puede ir vacía; `e2e`: `sin_ejecutar` si has escrito o tocado pruebas e2e que no se han ejecutado, `ejecutados` si se han ejecutado, `no_aplica` si el cambio no lleva e2e)
 - Si no puedes completarlo (ticket ambiguo, imposible, tests que no consigues arreglar, revisor que rechaza tras 2 vueltas): escribe {{"resultado": "bloqueado", "motivo": "<por qué>"}}
 - Si el ticket necesita una persona (compras, cuentas, secretos, configuración o pasos manuales que ningún agente puede hacer): {{"resultado": "manual", "motivo": "<qué tiene que hacer la persona>"}}
 - Si faltan datos o evidencia para hacerlo (p. ej. un alta sin fuente que la respalde, o una decisión sin tomar): {{"resultado": "aplazado", "motivo": "<qué falta exactamente>"}}
