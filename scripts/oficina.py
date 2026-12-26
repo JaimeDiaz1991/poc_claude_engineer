@@ -75,6 +75,7 @@ SERVICIO = "dev.agentes-lab.despachador"
 LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
+MAX_CUERPO_ACCION = 8192  # ARQ-341: cabe la indicación (1000 caracteres, también escapados)
 PAGINA = RAIZ / "oficina" / "index.html"
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
@@ -389,6 +390,44 @@ def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS,
     return datos[:limite]
 
 
+def _leer_jira_rest(ruta: str, env: dict) -> dict:
+    texto = motor_cola.leer_config_jira(env)
+    m = re.search(r"^server:\s*(\S+)", texto or "", re.M)
+    if not m:
+        raise ValueError("Falta server en el config de jira-cli")
+    auth = base64.b64encode(f"{motor_cola.resolver_login(env, texto)}:{env.get('JIRA_API_TOKEN', '')}".encode())
+    req = urllib.request.Request(m.group(1).rstrip("/") + ruta, headers={
+        "Authorization": f"Basic {auth.decode()}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+class JiraOficina:
+    """ARQ-341: lo que las acciones leen y escriben en Jira, siempre recién consultado."""
+
+    def ticket(self, clave: str) -> tuple[dict, list[dict]]:
+        env = _entorno_jira()
+        t = parsear_tickets(_buscar_jira(f"key = {clave}", env, limite=1))[0]
+        citadas = [k for k in t["citadas"] if k.split("-")[0] in PROYECTOS]
+        otros = parsear_tickets(_buscar_jira(f"key in ({','.join(citadas)})", env), len(citadas)) if citadas else []
+        return t, [t, *otros]
+
+    def comentarios(self, clave: str) -> list[str]:
+        datos = _leer_jira_rest(f"/rest/api/3/issue/{clave}/comment?orderBy=-created&maxResults=100",
+                                _entorno_jira())
+        return [_texto(c.get("body")) for c in datos.get("comments") or []]
+
+    def _escribir(self, *orden: str) -> None:
+        subprocess.run(["jira", "issue", *orden, "--no-input"], capture_output=True, text=True, timeout=60,
+                       env=_entorno_jira(), check=True)
+
+    def comentar(self, clave: str, texto: str) -> None:
+        self._escribir("comment", "add", clave, texto)
+
+    def desbloquear(self, clave: str) -> None:
+        self._escribir("edit", clave, "--label", "-bloqueado")
+
+
 def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
     if not hechas:
         return _buscar_jira(f"project = {p} AND statusCategory != Done ORDER BY created DESC", env)
@@ -581,6 +620,17 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
     return claves
 
 
+def _accion_de_bloqueo(t: dict, tickets: list[dict], con_pr: Optional[set]) -> dict:
+    """ARQ-341: qué botón lleva el aviso («reintentar» o «relanzar») o por qué no lleva ninguno."""
+    if t["estado"] == "en_curso" and acciones_oficina.publicacion_fallida(t.get("motivo_bloqueo")):
+        return {"accion": "relanzar"}
+    if t["estado"] != "por_hacer":
+        return {}
+    if porque := acciones_oficina.motivo_sin_reintento(t, tickets):
+        return {"sin_reintento": porque}
+    return {"accion": "reintentar", "pr_abierta": t["clave"] in (con_pr or ())}
+
+
 def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
     # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
@@ -589,7 +639,8 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     espera = [t for t in vivos if {"manual", "aplazado"} & set(t.get("etiquetas") or [])]
     vivos = [t for t in vivos if t not in espera]
     bloq = [{"clave": t["clave"], "resumen": t["resumen"], "motivo": t.get("motivo_bloqueo", ""),
-             "desde": t.get("bloqueado_desde", "")} for t in vivos if t["bloqueado"]]
+             "desde": t.get("bloqueado_desde", ""), **_accion_de_bloqueo(t, tickets, con_pr)}
+            for t in vivos if t["bloqueado"]]
     tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
               for t in vivos if t.get("talla_propuesta")]
     xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos
@@ -613,6 +664,10 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
 def _atencion_con_pr(tickets: list[dict]) -> dict:
     """ARQ-339: la bandeja, con la situación en GitHub de cada PR que espera a una persona."""
     a = atencion(tickets, claves_con_pr_abierta())
+    registros = leer_consumo_seguro(CONSUMO)[0]
+    for x in a["bloqueados"]:
+        if x.get("accion") == "reintentar":
+            x["intentos"] = sum(r.get("clave") == x["clave"] for r in registros)
     prs = acciones_oficina.situacion({x["clave"] for x in a["humanos"]})
     for x in a["humanos"]:
         x["pr"] = prs[x["clave"]]
@@ -1740,7 +1795,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/reintentar", "/relanzar", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1773,6 +1828,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/fusionar":
             self._fusionar()
+            return
+        if ruta in ("/reintentar", "/relanzar"):
+            self._accion_de_ticket(ruta[1:])
             return
         if ruta in ("/pausar", "/reanudar"):
             horas = 3
@@ -1856,6 +1914,37 @@ class Manejador(BaseHTTPRequestHandler):
         status, res = acciones_oficina.fusionar(clave, numero, commit, ACCIONES)
         if status == 200:
             _prs_abiertas.update(t=0.0, claves=None)  # el PR deja de estar «a la espera» en la siguiente consulta
+        cuerpo = json.dumps(res).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _accion_de_ticket(self, accion: str) -> None:
+        """ARQ-341. Cuerpo {"clave": "ARQ-12"} (y "indicacion" al reintentar): un ticket por petición."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO_ACCION:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            opcionales = {"indicacion"} if accion == "reintentar" else set()
+            if not isinstance(d, dict) or not {"clave"} <= set(d) <= {"clave"} | opcionales:
+                raise ValueError
+            clave, indicacion = d["clave"], d.get("indicacion", "")
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
+                    and clave.rsplit("-", 1)[0] in motor_cola.TODOS_LOS_PROYECTOS
+                    and isinstance(indicacion, str) and len(indicacion) <= acciones_oficina.MAX_INDICACION):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        if accion == "reintentar":
+            status, res = acciones_oficina.reintentar(clave, indicacion, ACCIONES, JiraOficina())
+        else:
+            status, res = acciones_oficina.relanzar(clave, ACCIONES, JiraOficina())
+        if status == 200:
+            _cache["t"] = 0  # fuerza releer Jira en el próximo estado
         cuerpo = json.dumps(res).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

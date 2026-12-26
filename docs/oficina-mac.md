@@ -138,3 +138,15 @@ El grupo «PR a la espera de una persona» enseña, por cada PR con la etiqueta 
 4. Se comprueba otra vez y se fusiona (squash) ese commit exacto. El ticket lo cierra el despachador en su próxima pasada.
 
 Solo hay una acción a la vez. Mientras dura, la Oficina no se reinicia desde la página. Cada intento anota su inicio y su resultado en `logs/acciones-humanas.jsonl` (fecha, acción, clave, PR, commit y resultado). El código está en `scripts/acciones_oficina.py`; por qué la confirmación va fuera de la página, en [seguridad](seguridad.md#fusionar-desde-la-oficina-arq-339).
+
+## Reintentar un ticket y relanzar una publicación (ARQ-341)
+
+Los avisos de bloqueo se resuelven desde la propia fila. Cada botón actúa sobre un solo ticket; no hay reintento en bloque.
+
+**Reintentar** (ticket bloqueado en «Tareas por hacer») quita la etiqueta `bloqueado`. La fila enseña el último motivo, cuántas veces se ha intentado y, si hay un PR abierto, avisa de que se continuará ese PR. La indicación es opcional (máx. 1000 caracteres): se comenta en Jira antes, y si el comentario falla no se quita la etiqueta. No pide confirmación en el Mac.
+
+No se ofrece, y la fila dice por qué, si depende de tickets sin terminar, lleva `manual`, `atasco`, `aplazado`, `revision-humana` o `arregla-motor`, o el despachador no lo cogería (talla sin confirmar, XL…). Los `manual` y `aplazado` salen en la cola con su motivo. Si queda una rama remota sin PR abierto, se rechaza al pulsar y hay que borrarla a mano: la Oficina no borra ramas.
+
+**Relanzar publicación** (ticket «En curso» con `bloqueado` y el código ya en `main`) ejecuta `gh run rerun <id> --failed`. El servidor lee el run del comentario completo y comprueba que es del repo del ticket, de `publicar.yml`, de `main` y que ha fallado. Si hay un run posterior, relanza ese (solo si también ha fallado) en lugar de publicar una versión vieja. Pide la confirmación nativa del Mac. No cambia nada en Jira: cuando la publicación termine bien, cierra el ticket a mano. No cubre repos sin `publicar.yml`.
+
+Ambas acciones vuelven a consultar Jira justo antes de actuar y anotan inicio y resultado en `logs/acciones-humanas.jsonl`.
