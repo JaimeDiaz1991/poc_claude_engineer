@@ -99,13 +99,22 @@ def test_checks_en_rojo(gh):
     assert "Falta: Falló el CI" in aviso
 
 
-def test_sin_tope_para_corregir_se_entrega_diciendo_que_falta(gh, monkeypatch):
-    def sin_tope(*a):
-        raise d.ErrorTopeSinLanzar("sin tope")
+@pytest.mark.parametrize("bucket, esperado", [("pass", "en verde"), ("fail", "en rojo: tests"),
+                                              ("pending", "sin terminar: tests")])
+@pytest.mark.parametrize("error, entrega", [(d.ErrorTopeSinLanzar, d.ErrorRevisionHumana),
+                                            (d.ErrorSinCambios, d.ErrorSinCambios)])
+def test_sin_corregir_espera_los_checks_y_dice_que_falta(gh, monkeypatch, bucket, esperado, error, entrega):
+    def nada(*a):
+        raise error("motivo del programador")
 
-    gh["pide"] = {"s0"}
-    monkeypatch.setattr(d, "corregir_con_programador", sin_tope)
-    assert "Falta: sin tope" in entregar(gh, d.ErrorRevisionHumana)
+    gh["pide"], gh["tests"] = {"s0"}, bucket
+    monkeypatch.setattr(d, "corregir_con_programador", nada)
+    reloj = iter(range(0, 10**7, 600))
+    monkeypatch.setattr(d.time, "monotonic", lambda: next(reloj))
+    aviso = entregar(gh, entrega)
+    assert [o for o in gh["ordenes"] if o[1:3] == ("pr", "checks")]
+    assert esperado in aviso and "cambios pedidos, sin atender" in aviso and "motivo del programador" in aviso
+    assert ("y dejar los checks en verde" in aviso) == (bucket != "pass")
 
 
 def test_peticion_vieja_vigente_no_se_anuncia_en_verde(gh):

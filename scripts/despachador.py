@@ -6449,6 +6449,13 @@ def estado_checks_requeridos(url_pr: str, ruta: Path, sha: str, base, avisar: Op
     return f"Checks requeridos: {'; '.join(partes) or f'en verde ({chr(44).join(requeridos)})'}."
 
 
+def falta_tras_revision(url_pr: str, ruta: Path, sha: str, base, avisar: Optional[Callable] = None) -> str:
+    """ARQ-231: estado de un PR que se entrega con cambios pedidos sin atender (espera antes a los checks)."""
+    checks = estado_checks_requeridos(url_pr, ruta, sha, base, avisar)
+    verde = "" if "en verde" in checks else " y dejar los checks en verde"
+    return f"{checks}\nRevisión: cambios pedidos, sin atender.\n⚠️ Falta: atender los cambios de la revisión{verde}."
+
+
 def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str,
                           humano: Optional["ErrorRevisionHumana"] = None) -> str:
     """Vueltas de corrección de _fusionar_con_revision. Con `humano` (o si una corrección sube el riesgo)
@@ -6459,8 +6466,9 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str,
     except ErrorSinCambios as s:
         if not estado["humano"]:
             raise
-        raise ErrorSinCambios(f"{s}\n\nAdemás, el PR necesita a una persona para fusionarse: {url_pr}\n"
-                              "⚠️ Falta: resolver los cambios pedidos por la revisión.") from s
+        # El estado va delante: bloquear() recorta el motivo
+        raise ErrorSinCambios(f"El PR necesita a una persona para fusionarse: {url_pr}\n"
+                              f"{falta_tras_revision(url_pr, ruta, *estado['revision'])}\n\n{s}") from s
     except (ErrorRevisionHumana, ErrorRevisionRechaza, ErrorLimiteUso, ErrorGuardarrailes):
         raise
     except Exception as e:
@@ -6468,6 +6476,9 @@ def fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str,
         if not estado["humano"] or estado.get("corrigiendo"):
             raise
         t["pr_abierto"] = (url_pr, rama)
+        if isinstance(e, ErrorTopeSinLanzar):
+            falta = falta_tras_revision(url_pr, ruta, *estado["revision"])
+            raise ErrorRevisionHumana(f"{estado['humano']}\n{falta}\nNo se corrigió: {e}") from e
         raise ErrorRevisionHumana(f"{estado['humano']}\n⚠️ Falta: {e}") from e
 
 
@@ -6509,17 +6520,14 @@ def _fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str, estado: 
             return sha_merge
         except ErrorCambiosPedidos as e:
             t["pr_abierto"] = (url_pr, rama)  # lo que diga bloquear(): el PR no se cierra
+            estado["revision"] = (sha, extra["checks_requeridos"], extra.get("avisar_preview"))
             if vuelta == VUELTAS_REVISOR:
                 review_rest = None if e.url_review else localizar_review(url_pr, e.head, ruta)
                 enlace = e.url_review or (review_rest or {}).get("html_url") or "(sin enlace a la review)"
                 falta = ""
                 if estado["humano"]:  # ARQ-231: lo que falta va delante, bloquear() recorta el motivo
-                    checks = estado_checks_requeridos(url_pr, ruta, sha, extra["checks_requeridos"],
-                                                      extra.get("avisar_preview"))
                     falta = ("El PR necesita a una persona para fusionarse.\n"
-                             f"{checks}\nRevisión: cambios pedidos, sin atender.\n"
-                             "⚠️ Falta: atender los cambios de la revisión"
-                             f"{'' if 'en verde' in checks else ' y dejar los checks en verde'}.\n")
+                             f"{falta_tras_revision(url_pr, ruta, *estado['revision'])}\n")
                 raise ErrorRevisionRechaza(
                     f"El revisor sigue pidiendo cambios tras {VUELTAS_REVISOR} vueltas de corrección. "
                     f"Revisión: {enlace} — PR: {url_pr}\n{falta}\n{acotar(e.cuerpo, 1000)}"
