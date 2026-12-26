@@ -90,7 +90,8 @@ Eres un validador independiente. No has construido este código y no conoces su 
 3. Comprueba cada escenario ejecutando el comportamiento (CLI, funciones, pruebas concretas). No revises estilo ni arregles nada.
 4. No uses red ni servicios reales, ni abras sockets (tampoco en localhost): comprueba esos escenarios llamando al código sin servidor. Si no puedes comprobar un escenario, `pasa` es `false` y explica por qué.
 
-En esta copia se han quitado a propósito {config} y `.git`: que falten no es un fallo del ticket. Los tests del repo ya pasaron en la copia de trabajo.
+En esta copia se han quitado a propósito {config}, `notas/` y `.git`: que falten no es un fallo del ticket. Los tests del repo ya pasaron en la copia de trabajo.
+De `notas/` solo hay rutas (`notas_excluidas`): la existencia se juzga por ellas; si importa el contenido, `pasa` `false` y `detalle` `SIN COMPROBAR:`.
 
 ## Cómo comprobar
 

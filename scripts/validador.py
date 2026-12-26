@@ -13,6 +13,8 @@ ESTADOS_GITHUB = {"ok": "success", "fallo": "failure", "error": "error"}
 MAX_ESCENARIOS = 12
 MAX_CAMPO = 600
 CAMPOS = ("nombre", "dado", "cuando", "entonces")
+MARCA_SIN_COMPROBAR = "SIN COMPROBAR:"  # ARQ-350: con ella en el detalle, un escenario nunca pasa
+MAX_RUTAS_NOTAS = 500
 
 
 def dir_escenarios(logs: Path) -> Path:
@@ -63,6 +65,19 @@ def preparar_copia(ruta: Path, sha: str, destino: Path = None) -> Path:
     return destino
 
 
+def notas_excluidas(ruta: Path, sha: str) -> dict:
+    """ARQ-350: rutas (nunca contenido) de los ficheros de notas/ del commit, que `preparar_copia` quita."""
+    arbol = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", sha, "--", "notas"], cwd=ruta, check=True,
+                           capture_output=True, timeout=300).stdout.decode("utf-8", errors="replace")
+    # «modo tipo hash\truta»; solo ficheros normales (100…): ni enlaces ni submódulos
+    rutas = [nombre for meta, _, nombre in (e.partition("\t") for e in arbol.split("\0")) if meta.startswith("100")]
+    completa = len(rutas) <= MAX_RUTAS_NOTAS
+    aviso = "La carpeta notas/ se excluye a propósito de la copia: aquí solo van las rutas del commit."
+    if not completa:
+        aviso += " Lista recortada: que falte una ruta no prueba que no exista (SIN COMPROBAR)."
+    return {"aviso": aviso, "rutas": rutas[:MAX_RUTAS_NOTAS], "lista_completa": completa}
+
+
 def instalar_dependencias(copia: Path, env: dict, registrar=lambda mensaje: None) -> bool:
     """ARQ-232: la copia sale de git, sin node_modules; sin ellos no se puede comprobar la interfaz ni `npm test`.
     `--ignore-scripts` y `--git=git` (manda sobre su .npmrc): la rama no ejecuta código al instalar. `env` debe venir de una lista de
@@ -89,6 +104,8 @@ def interpretar(texto: str, esperados=()) -> tuple[str, list[dict], list[dict]]:
         return "error", [], []
     if set(esperados) - {str(e["nombre"])[:MAX_CAMPO] for e in lista}:
         return "error", [], []
+    lista = [{**e, "pasa": False} if str(e.get("detalle") or "").lstrip().upper().startswith(MARCA_SIN_COMPROBAR)
+             else e for e in lista]
     fallidos = [e for e in lista if not e["pasa"]]
     return ("fallo" if fallidos else "ok"), fallidos, _acotar_escenarios(lista)
 

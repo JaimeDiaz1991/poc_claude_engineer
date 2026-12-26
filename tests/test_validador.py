@@ -73,7 +73,8 @@ def test_validar_aislado_y_guarda_escenarios(entorno):
     with mock.patch.object(d.subprocess, "run", side_effect=correr), \
             mock.patch.object(d, "opciones_cli", return_value=set()):
         assert d.validar(ticket(), entorno, "HEAD") == ("ok", [])
-    assert "COMENTARIO-SECRETO" not in visto["prompt"] and "plan.md" not in visto["prompt"]
+    assert "COMENTARIO-SECRETO" not in visto["prompt"]
+    assert "notas/plan.md" in visto["prompt"]  # ARQ-350: la ruta sí; el contenido, no
     assert visto["cwd"] != entorno and not visto["cwd"].exists()
     assert f"Read(/{d.LOGS}/**)" in visto["args"]
     assert validador.leer_escenarios(d.LOGS, "ARQ-1") == [ESC]
@@ -701,3 +702,71 @@ def test_validacion_lanza_con_la_duracion_de_cache_configurada(entorno, monkeypa
     monkeypatch.setattr(d, "cache_ttl_de", lambda fase, talla: "5m" if fase == "validacion" else None)
     _, llamadas = _validar_registrando(entorno)
     assert llamadas[-1][1]["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+
+
+# --- ARQ-350: notas/ se excluye, pero sus rutas llegan al validador ---
+CASOS_NOTAS = {  # ruta pedida, ¿depende del contenido?, estado esperado
+    "existe": ("notas/sub/qa ñ.md", False, "ok"),
+    "no_existe": ("notas/falta.md", False, "fallo"),
+    "contenido": ("notas/plan.md", True, "fallo"),
+}
+
+
+@pytest.mark.parametrize("motor", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("caso", CASOS_NOTAS)
+def test_notas_excluidas(entorno, monkeypatch, motor, caso):
+    """El modelo falso juzga solo con lo que recibe; en «contenido» dice que pasa y manda la marca."""
+    monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
+    (entorno / "notas" / "plan.md").write_text("CONTENIDO-RESERVADO")
+    (entorno / "notas" / "sub").mkdir()
+    (entorno / "notas" / "sub" / "qa ñ.md").write_text("CONTENIDO-RESERVADO")
+    (entorno / "notas" / "enlace.md").symlink_to("plan.md")
+    for orden in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
+                                  "-c", "commit.gpgsign=false", "commit", "-qm", "notas"]):
+        subprocess.run(["git", *orden], cwd=entorno, check=True)
+    (entorno / "notas" / "falta.md").write_text("sin commit")
+    pedida, de_contenido, esperado = CASOS_NOTAS[caso]
+    real, visto = subprocess.run, {}
+
+    def juzgar(prompt, copia):
+        datos = json.JSONDecoder().raw_decode(prompt[prompt.index('{"resumen"'):])[0]
+        visto.update(prompt=prompt, notas=datos["notas_excluidas"], hay_notas=(copia / "notas").exists())
+        detalle = "SIN COMPROBAR: notas/ se excluye" if de_contenido else ""
+        return [{**ESC, "pasa": pedida in datos["notas_excluidas"]["rutas"], "detalle": detalle}]
+
+    class Codex(CodexFalso):
+        def ejecutar(self, **kw):
+            self.escenarios = juzgar(kw["prompt"], kw["contexto"]["cwd"])
+            return super().ejecutar(**kw)
+
+    def correr(args, **kw):
+        if args[0] == "claude":
+            resultado = Path(args[args.index("--add-dir") + 1]) / "resultado.json"
+            resultado.write_text(json.dumps({"escenarios": juzgar(args[2], Path(kw["cwd"]))}))
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/sandbox-exec":
+            args = args[3:]
+        if args[0] == "opencode":
+            escenarios = juzgar(args[-1], Path(kw["cwd"]))
+            kw["stdout"].write(evento(json.dumps({"escenarios": escenarios})))
+            return subprocess.CompletedProcess(args, 0)
+        return real(args, **kw)
+
+    t = ticket()
+    with mock.patch.object(d.subprocess, "run", side_effect=correr), \
+            mock.patch.dict(d.ADAPTADORES_EJECUCION, {"codex-app-server": Codex()}), \
+            mock.patch.object(d, "opciones_cli", return_value=set()):
+        estado, fallidos = d.validar(t, entorno, "HEAD")
+    assert estado == esperado, t["validacion_nota"]
+    assert visto["notas"]["rutas"] == ["notas/plan.md", "notas/sub/qa ñ.md"] and visto["notas"]["lista_completa"]
+    assert "excluye a propósito" in visto["notas"]["aviso"]
+    if motor != "opencode":  # opencode lleva las instrucciones en el fichero del agente, no en el mensaje
+        assert "`notas_excluidas" in visto["prompt"]
+    assert "CONTENIDO-RESERVADO" not in visto["prompt"] and not visto["hay_notas"]
+    assert not de_contenido or "SIN COMPROBAR" in fallidos[0]["detalle"]
+
+
+def test_lista_de_notas_acotada(entorno, monkeypatch):
+    monkeypatch.setattr(validador, "MAX_RUTAS_NOTAS", 0)
+    notas = validador.notas_excluidas(entorno, "HEAD")
+    assert notas["rutas"] == [] and notas["lista_completa"] is False
