@@ -14,6 +14,7 @@ No se aplican sus partes sobre Jira, modo autónomo y despachador, orquestación
 
 ## Código
 - Escribe tests para cada criterio, salvo que el ticket los excluya; en ese caso ejecuta los que ya existan.
+- Muestras reales: Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan.
 - Lee solo los archivos que necesites. No busques en la web. No dejes procesos en segundo plano.
 - Textos visibles nuevos: pon sus claves en los locales es/en del proyecto.
 - Si cambias un comportamiento, contrato o configuración, actualiza su documentación.
@@ -58,6 +59,9 @@ Una puerta de calidad ha fallado sobre tu trabajo previo, que está en el worktr
 
 ## AGENTS.md dentro de la factoría
 No se aplican sus partes sobre Jira, modo autónomo y despachador, orquestación y subagentes, ramas, commits y PR, CI y publicación, ni el laboratorio de innovación. Sí se aplican las de código: idioma, estructura, convenciones y documentación.
+
+## Muestras reales
+Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan.
 
 ## Pruebas
 Ejecuta los ficheros de tests relacionados con los hallazgos. Ejemplos de la forma de comando:

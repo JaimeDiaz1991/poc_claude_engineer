@@ -37,6 +37,7 @@ Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.c
 Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cuerpo del PR):
 - Si añades textos visibles, pon sus claves en los locales es/en del proyecto.
 - Incluye tests, salvo que el ticket los excluya de forma explícita.
+- Muestras reales: Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan. Pásaselo a `programador` si delegas.
 <!-- BLOQUE:web -->
 - Si añades clases nuevas, añade sus estilos.
 <!-- /BLOQUE:web -->
@@ -67,6 +68,7 @@ Esta es la vuelta {vuelta} de {maximo} de corrección. Ya estás en el worktree 
 Reglas:
 1. NO replanifiques ni delegues en `planificador` ni en `revisor`. Corrige solo lo que señalan los hallazgos.
 2. Los tests deben seguir en verde: ejecuta {verificacion}.
+   Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan.
 3. Si un hallazgo contradice la descripción del ticket, puedes RECHAZARLO con una justificación escrita. Los rechazos van en el JSON de resultado, no en el ticket.
 4. Haz commit de los cambios de código y tests en la rama actual, con mensajes que empiecen por `{clave}: `. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
 5. No uses la CLI `jira`: el despachador publicará el resumen en el ticket a partir del JSON.

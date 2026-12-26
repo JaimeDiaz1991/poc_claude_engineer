@@ -131,3 +131,30 @@ def test_prompts_de_claude_y_opencode_sin_cambios(motor, tmp_path):
         assert vistos[0] == completo + cola
     correccion = d.prompt_hallazgos(d.plantilla_de(texto, "hallazgos"), t, "falla", "tests", 1, resultado_vuelta)
     assert vistos[1] == correccion + cola
+
+
+# --- ARQ-239: muestras reales y procedencia de cada campo ------------------------------------
+def _plano(texto):
+    return " ".join(texto.split())
+
+
+def _exige_muestras_reales(texto):
+    for trozo in ("`logs/`", "`consumo.jsonl`", "textos de agentes", "muestras reales",
+                  "sin datos personales ni secretos"):
+        assert trozo in _plano(texto), trozo
+
+
+@pytest.mark.parametrize("plantilla", ["prompt-agente.md", "prompt-codex.md"])
+@pytest.mark.parametrize("modo", ["completo", "hallazgos"])
+def test_prompt_del_agente_exige_muestras_reales(plantilla, modo):
+    texto = d.plantilla_de((RAIZ / "scripts" / plantilla).read_text(encoding="utf-8"), modo)
+    _exige_muestras_reales(texto)
+    assert "guardadas como tests" in _plano(texto)
+
+
+@pytest.mark.parametrize("ruta", [".claude/agents/revisor.md", ".opencode/agent/revisor.md",
+                                  "docs/checklist-revision.md"])
+def test_revisor_exige_muestras_reales_y_origen_de_cada_campo(ruta):
+    texto = (RAIZ / ruta).read_text(encoding="utf-8")
+    _exige_muestras_reales(texto)
+    assert "quién lo escribe" in _plano(texto) and "qué pasa si falta" in _plano(texto)
