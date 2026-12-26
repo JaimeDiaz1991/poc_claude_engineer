@@ -46,6 +46,7 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 .chip button{border-radius:var(--r3);min-height:26px;padding:2px 10px;font-weight:400}
 .chip-nitro,.chip-motor{border-color:var(--motor)}
 .chip-pausa{border-style:dashed}
+.chip-veto{border-color:var(--agente)}
 #control{position:fixed;inset:0 0 0 auto;margin:0;height:100%;max-height:100%;width:min(440px,100%);padding:0 16px 16px;border:0;border-left:2px solid var(--linea);background:var(--tarjeta);color:var(--tinta);box-shadow:var(--sombra3);overflow:auto;overscroll-behavior:contain}
 #control::backdrop{background:var(--velo)}
 #control .tapa{display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:var(--tarjeta);z-index:1}
@@ -55,7 +56,7 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #motor label{display:block}
 #motor[data-estado="pendiente"]{opacity:.7}
 #control .nota{margin:2px 0 10px;color:var(--suave);font-size:var(--t1)}
-#nitro[aria-pressed="true"]{border:2px solid var(--motor);background:var(--motor);color:var(--sobre);font-weight:600}
+#nitro[aria-pressed="true"],#vetoclaude[aria-pressed="true"]{border:2px solid var(--motor);background:var(--motor);color:var(--sobre);font-weight:600}
 #control-estado{margin:0;font-weight:600}
 #boss svg.fig{width:64px}
 #clock{flex-direction:row;gap:10px;justify-content:center}

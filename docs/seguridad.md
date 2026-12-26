@@ -28,7 +28,22 @@ Pendiente: replicar la puerta en BOLO (otro repo).
 
 ### PR que solo sube VERSION (ARQ-347)
 
-Es la única excepción a la revisión de Claude. `revision-claude.yml` ejecuta `scripts/pr_solo_version.py` desde el commit base (y solo en PR contra la rama por defecto), antes de traer el código del PR. Decide por contenido, leído por la API: un único fichero, `VERSION` en la raíz, modificado sin cambiar de modo, de un `X.Y.Z` a otro mayor y sin nada más; además compara los árboles del ancestro común y de la cabeza. Título, rama, autor y etiquetas no cuentan. Cualquier duda o error deja la revisión como siempre. La ruleset no cambia.
+Es una de las dos excepciones a la revisión de Claude (la otra, abajo). `revision-claude.yml` ejecuta `scripts/pr_solo_version.py` desde el commit base (y solo en PR contra la rama por defecto), antes de traer el código del PR. Decide por contenido, leído por la API: un único fichero, `VERSION` en la raíz, modificado sin cambiar de modo, de un `X.Y.Z` a otro mayor y sin nada más; además compara los árboles del ancestro común y de la cabeza. Título, rama, autor y etiquetas no cuentan. Cualquier duda o error deja la revisión como siempre. La ruleset no cambia.
+
+### Reutilizar una revisión aprobada (ARQ-317)
+
+Un push que solo integra `main` no se vuelve a revisar: `scripts/revision_reutilizable.py`, leído del commit base, deja el check en verde sin llamar a Claude y enlaza en el resumen la revisión reutilizada. Deben cumplirse **todas** estas condiciones:
+
+- La última review de `github-actions[bot]` en el PR es un `APROBADO` no descartado, y su última línea (`<!-- revisado: SHA -->`, la pone el workflow) coincide con el commit de la review. El workflow solo pone la marca si la revisión se hizo contra la rama por defecto: un `APROBADO` dado contra otra base no sirve aunque luego se cambie la base del PR.
+- La cabeza es exactamente lo aprobado más lo integrado de `main`: el árbol coincide con `git merge-tree` de ambos, sin conflictos.
+- Las líneas añadidas y quitadas frente a `main` son las mismas que las aprobadas (sin contar posiciones ni contexto).
+- Solo se ignora el `VERSION` de la raíz, y si cambia debe seguir siendo un fichero normal con un `X.Y.Z`.
+
+No se miran mensajes de commit, título, rama ni autor. Se revisa entero, como siempre, ante cualquier otro cambio, una resolución de conflicto, `CAMBIOS_NECESARIOS`, un force-push que deje inaccesible el commit aprobado, una review anterior a la marca o cualquier error. Una revisión omitida por límite o resuelta con el fallback de OpenCode no deja review del bot, así que nunca sirve como aprobación: solo se puede reutilizar un `APROBADO` anterior si el cambio propio es idéntico a aquel. La ruleset y los permisos no cambian.
+
+Límite: quien tenga escritura en el repo puede cambiar el propio workflow en su PR (`pull_request`), igual que antes de este cambio.
+
+El workflow fija además el modelo (`--model sonnet`); el alias lo resuelve la versión de la acción, fijada por SHA.
 
 ### Fallback de revisión local OpenCode (ARQ-184)
 
@@ -57,7 +72,7 @@ Las claves de seguridad se pasan por argumentos (una versión que no las conozca
 
 ## Check de validación de aceptación (ARQ-94)
 
-En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio:
+En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio: (ARQ-237: con escenarios sin comprobar el status queda en `pending` y se publica igual, tras comprobar la lista del PR.)
 
 ```
 gh api repos/OWNER/REPO/statuses/SHA -f context=validacion-aceptacion -f state=success -f description="revisado a mano"

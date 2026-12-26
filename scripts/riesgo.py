@@ -103,7 +103,7 @@ def parsear_borrados(salida: str) -> set[str]:
 
 
 def clasificar(ficheros, talla="", validacion=None, veredicto="", politica=None) -> tuple[str, list[str]]:
-    """(nivel, motivos). `ficheros` = [(ruta, líneas)]; `validacion`: «ok», «fallo», «error» o None."""
+    """(nivel, motivos). `ficheros` = [(ruta, líneas)]; `validacion`: «ok», «fallo», «error», «sin_comprobar» o None."""
     politica = politica or {}
     if not ficheros:
         return "alto", ["no se pudo leer el diff"]
@@ -122,7 +122,7 @@ def clasificar(ficheros, talla="", validacion=None, veredicto="", politica=None)
         medios.append("ficheros binarios")
     if talla not in ("XS", "S"):
         medios.append(f"talla {talla or 'desconocida'}")
-    if validacion in ("fallo", "error"):
+    if validacion in ("fallo", "error", "sin_comprobar"):
         altos.append(f"validación de aceptación: {validacion}")
     texto = (veredicto or "").upper().replace("_", " ")
     if "CAMBIOS NECESARIOS" in texto or "RECHAZ" in texto:
