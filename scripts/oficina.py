@@ -64,6 +64,7 @@ NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
 ENFOQUE_FICHERO = RAIZ / "logs" / "enfoque"  # misma señal que scripts/despachador.py
 PROYECTOS_FICHERO = RAIZ / "logs" / "proyectos"  # ARQ-221: misma señal que scripts/despachador.py
+VETO_CLAUDE = RAIZ / "logs" / "veto-claude"  # ARQ-291: solo lo quita una persona desde aquí
 MOTORES = motor_cola.MOTORES  # catálogo y lista blanca del contrato compartido
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
@@ -133,7 +134,7 @@ def paso_de_linea(msg: str, clave: str) -> Optional[str]:
         fase_de_linea(msg, clave))
 
 
-RE_MOTOR = re.compile(r"Motor: ([a-z]+) \(logs/motor\)")  # la escribe cada pasada tras tomar el cerrojo
+RE_MOTOR = re.compile(r"Motor: ([a-z]+) \((?:logs/motor|auto)\)")  # la escribe cada pasada tras tomar el cerrojo
 
 
 def _fin_de_viaje(msg: str, clave: str) -> bool:
@@ -525,6 +526,11 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
+        if motor == "auto":  # la previsión usa el motor que tocaría ahora
+            hasta_claude = d.leer_pausa(PAUSA)
+            sin_claude = VETO_CLAUDE.exists() or bool(hasta_claude and ahora < hasta_claude)
+            libres = [m for m in config.motores_auto if not (m == "claude" and sin_claude)]
+            motor = libres[0] if libres else "claude"
         pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
         hasta = d.leer_pausa(PAUSA)
         limite = f"Límite de Claude hasta {hasta:%Y-%m-%d %H:%M}" if hasta and hasta > ahora else ""
@@ -950,7 +956,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
                         "nitro": nitro != 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
+                        "motor": motor, "ollama": ollama, "codex": codex,
+                        "veto_claude": VETO_CLAUDE.exists(),
+                        "motor_trabajando": leer_motor_trabajando() if d["modo"] == "trabajando" else None, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(registros_consumo),
@@ -1233,12 +1241,30 @@ def leer_motor(ruta: Optional[Path] = None) -> str:
         return "claude"
     if not motor:
         return "claude"
-    return motor if motor in MOTORES else "invalido"
+    return motor if motor in (*MOTORES, "auto") else "invalido"
+
+
+def leer_motor_trabajando(ruta: Optional[Path] = None) -> Optional[str]:
+    """Motor real del ticket en curso (lo escribe el despachador)."""
+    try:
+        motor = (ruta or MOTOR.with_name("motor-trabajando")).read_text().strip()
+    except OSError:
+        return None
+    return motor if motor in MOTORES else None
+
+
+def cambiar_veto_claude(activo: bool, ruta: Optional[Path] = None) -> None:
+    ruta = VETO_CLAUDE if ruta is None else ruta
+    if not activo:
+        ruta.unlink(missing_ok=True)
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.touch()
 
 
 def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
     """Escribe (opencode) o borra (claude) logs/motor. Solo valores de la lista blanca."""
-    if not isinstance(motor, str) or motor not in MOTORES:
+    if not isinstance(motor, str) or motor not in (*MOTORES, "auto"):
         raise ValueError(f"motor desconocido: {motor!r}")
     ruta = MOTOR if ruta is None else ruta
     if motor == "claude":  # es el defecto: sin fichero
@@ -1742,7 +1768,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1754,6 +1780,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/motor":
             self._motor()
+            return
+        if ruta == "/veto-claude":
+            self._veto_claude()
             return
         if ruta == "/proyectos":
             self._proyectos()
@@ -1919,6 +1948,26 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _veto_claude(self) -> None:
+        """ARQ-291: veto manual a Claude, cuerpo JSON {"activo": bool}."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict) or not isinstance(datos.get("activo"), bool):
+                raise ValueError
+        except ValueError:  # incluye JSON roto y UnicodeDecodeError
+            self.send_error(400)
+            return
+        cambiar_veto_claude(datos["activo"])
+        cuerpo = json.dumps({"veto_claude": datos["activo"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
     def _proyectos(self) -> None:
         """Cuerpo JSON {"proyectos": ["ARQ", ...]}; vacío o «todos» = todos. Clave desconocida: 400."""
         try:
@@ -1990,7 +2039,7 @@ class Manejador(BaseHTTPRequestHandler):
             if not 0 < largo <= MAX_CUERPO:
                 raise ValueError
             datos = json.loads(self.rfile.read(largo))
-            if not isinstance(datos, dict) or datos.get("motor") not in MOTORES:
+            if not isinstance(datos, dict) or datos.get("motor") not in (*MOTORES, "auto"):
                 raise ValueError
         except (ValueError, TypeError):  # incluye JSON roto, UnicodeDecodeError y valores no hashables
             self.send_error(400)
