@@ -2831,9 +2831,17 @@ def aplicar_topes_diarios(candidatos: list[dict], registros: list[dict], ahora: 
     return resultado
 
 
+ETIQUETA_ARREGLA_MOTOR = "arregla-motor"
+
+
+def arregla_motor(candidato: dict) -> bool:
+    return ETIQUETA_ARREGLA_MOTOR in (candidato.get("etiquetas") or [])
+
+
 def alternar_proyecto(candidatos: list[dict], registros: list[dict], pesos: Optional[dict] = None,
                       ahora: Optional[dt.datetime] = None) -> list[dict]:
-    """Reparte candidatos por peso dentro de cada prioridad, sin alterar el orden de Jira entre proyectos."""
+    """Reparte candidatos por peso dentro de cada prioridad, sin alterar el orden de Jira entre proyectos.
+    Los arregla-motor salen antes que el resto de su prioridad (ARQ-246)."""
     pesos = pesos if isinstance(pesos, dict) else {}
     ahora = ahora or dt.datetime.now()
     iniciados = tickets_iniciados_hoy(registros, ahora)
@@ -2850,24 +2858,27 @@ def alternar_proyecto(candidatos: list[dict], registros: list[dict], pesos: Opti
         j = i
         while j < len(candidatos) and candidatos[j].get("prioridad") == candidatos[i].get("prioridad"):
             j += 1
-        grupos = {}
-        orden_proyectos = []
-        for c in candidatos[i:j]:
-            proyecto = proyecto_de_clave(c["clave"])
-            peso = pesos.get(proyecto, 1)
-            if peso <= 0:
-                continue
-            if proyecto not in grupos:
-                grupos[proyecto] = []
-                orden_proyectos.append(proyecto)
-            grupos[proyecto].append(c)
-        virtual = {k: conteos.get(k, 0) for k in grupos}
-        orden_desempate = [k for k in orden_proyectos if k != ultimo] + [ultimo]
-        while any(grupos.values()):
-            proyecto = min((k for k in orden_proyectos if grupos[k]),
-                           key=lambda k: (virtual[k] / pesos.get(k, 1), orden_desempate.index(k)))
-            salida.append(grupos[proyecto].pop(0))
-            virtual[proyecto] += 1
+        virtual: dict = {}
+        for tanda in ([c for c in candidatos[i:j] if arregla_motor(c)],
+                      [c for c in candidatos[i:j] if not arregla_motor(c)]):
+            grupos = {}
+            orden_proyectos = []
+            for c in tanda:
+                proyecto = proyecto_de_clave(c["clave"])
+                peso = pesos.get(proyecto, 1)
+                if peso <= 0:
+                    continue
+                if proyecto not in grupos:
+                    grupos[proyecto] = []
+                    orden_proyectos.append(proyecto)
+                    virtual.setdefault(proyecto, conteos.get(proyecto, 0))
+                grupos[proyecto].append(c)
+            orden_desempate = [k for k in orden_proyectos if k != ultimo] + [ultimo]
+            while any(grupos.values()):
+                proyecto = min((k for k in orden_proyectos if grupos[k]),
+                               key=lambda k: (virtual[k] / pesos.get(k, 1), orden_desempate.index(k)))
+                salida.append(grupos[proyecto].pop(0))
+                virtual[proyecto] += 1
         i = j
     return salida
 
