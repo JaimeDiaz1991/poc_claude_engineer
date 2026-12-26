@@ -6512,6 +6512,8 @@ def _fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str, estado: 
                 sh("gh", "pr", "comment", url_pr, "--body",
                    f"Tope agotado: {tope}\n\nHallazgos pendientes:\n\n"
                    f"{texto_de_tercero_para_pr(hallazgos, MAX_HALLAZGOS)}", cwd=ruta, check=False)
+                if isinstance(tope, ErrorTopeSinLanzar):  # ARQ-231: no se lanzó nada, se puede entregar
+                    estado["corrigiendo"] = False
                 raise
             except ErrorSinCambios as s:
                 try:  # el despachador no puede forzar otro veredicto: deja la justificación en el PR
@@ -6519,9 +6521,6 @@ def _fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str, estado: 
                        f"El despachador no ha cambiado nada tras la revisión.\n\n{str(s)[:1500]}", cwd=ruta)
                 except Exception as err:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
-                raise
-            except ErrorTope:
-                estado["corrigiendo"] = False  # no se lanzó nada
                 raise
             # GitHub puede conservar el auto-merge al cambiar el SHA. Incluso si ya
             # estaba desactivado, exigir confirmación explícita antes de subir la corrección.

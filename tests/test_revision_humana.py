@@ -101,7 +101,7 @@ def test_checks_en_rojo(gh):
 
 def test_sin_tope_para_corregir_se_entrega_diciendo_que_falta(gh, monkeypatch):
     def sin_tope(*a):
-        raise d.ErrorTope("sin tope")
+        raise d.ErrorTopeSinLanzar("sin tope")
 
     gh["pide"] = {"s0"}
     monkeypatch.setattr(d, "corregir_con_programador", sin_tope)
@@ -172,3 +172,12 @@ def test_vueltas_agotadas_con_checks_pendientes_espera_a_que_terminen(gh, monkey
     monkeypatch.setattr(d.time, "sleep", dormir)
     gh["pide"], gh["tests"] = {"s0", "s1", "s2"}, "pending"
     assert "en rojo: tests" in entregar(gh, d.ErrorRevisionRechaza)
+
+
+def test_tope_agotado_a_media_correccion_no_se_entrega(gh, monkeypatch):
+    def a_medias(*a):
+        raise d.ErrorTope("agotado a medias")
+
+    gh["pide"] = {"s0"}
+    monkeypatch.setattr(d, "corregir_con_programador", a_medias)
+    assert "agotado a medias" in entregar(gh, d.ErrorTope)
