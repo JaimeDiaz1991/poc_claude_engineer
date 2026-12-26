@@ -173,6 +173,29 @@ def totales(registro: dict) -> dict:
             "tokens": sum(sum((e.get("tokens") or {}).values()) for e in con_dato)}
 
 
+def _epica(issue: dict) -> Optional[str]:
+    """La épica es el `parent` directo de tipo Epic; cualquier otro padre no cuenta."""
+    padre = (issue.get("fields") or {}).get("parent") or {}
+    tipo = ((padre.get("fields") or {}).get("issuetype") or {}).get("name")
+    return padre.get("key") if tipo == "Epic" else None
+
+
+def sumas_por_epica(tickets: Iterable[tuple], actuales: Factores) -> dict:
+    """Agrega pares (issue de Jira, registro) por épica; los tickets sin épica van bajo None.
+    Cada ticket se convierte a EUR con los factores congelados en su presupuesto. Un ticket sin
+    ningún dato se cuenta en `sin_dato`, no como coste 0 conocido."""
+    sumas: dict = {}
+    for issue, registro in tickets:
+        s = sumas.setdefault(_epica(issue), {"tickets": 0, "sin_dato": 0, "usd": 0.0, "eur": 0.0, "tokens": 0})
+        t = totales(registro)
+        s["tickets"] += 1
+        s["sin_dato"] += t["ejecuciones"] == t["sin_dato"]
+        s["usd"] = round(s["usd"] + t["usd"], 6)
+        s["eur"] = round(s["eur"] + round(a_eur(t["usd"], factores_de(registro, actuales)), 6), 6)
+        s["tokens"] += t["tokens"]
+    return sumas
+
+
 # --- Jira ----------------------------------------------------------------------------------
 def _leer_registro(clave: str, api: Callable) -> dict:
     """Solo un 404 significa «todavía no hay registro»; lo demás se propaga para no pisarlo."""
