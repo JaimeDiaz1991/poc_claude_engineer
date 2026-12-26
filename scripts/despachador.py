@@ -307,6 +307,11 @@ PROYECTOS, ORIGEN_PROYECTOS, AVISO_PROYECTOS = resolver_proyectos(TODOS_LOS_PROY
 TIEMPO_MAX_AGENTE = 60 * 60                              # segundos
 TIPOS_PARCHE = {"bug", "error", "fallo"}                 # el resto sube versión menor
 ETIQUETA_BLOQUEO = "bloqueado"
+ETIQUETA_SEGURIDAD = "seguridad"                           # ARQ-242: no se publica sin una persona
+ETIQUETA_SEGURIDAD_OK = "seguridad-aprobada"               # la pone la persona que aprueba publicar
+CLAVES_SENSIBLES: set = set()                              # sus comentarios en Jira van sin detalle
+AVISO_SENSIBLE = ("🔒 Ticket de seguridad: el detalle se omite en Jira y está en el log del despachador. "
+                  "Si tiene «bloqueado», quita la etiqueta para reintentarlo.")
 ETIQUETAS_EN_ESPERA = ("manual", "aplazado")               # ARQ-223: nunca se despachan, sin «bloqueado»
 ETIQUETA_ATASCO = vigia.ETIQUETA_ATASCO                   # ARQ-132: en un ciclo de bloqueos; la gestiona el vigía
 ETIQUETA_SPEC_PROPUESTA = "spec-propuesta"               # ARQ-93: espera la aprobación humana
@@ -1512,18 +1517,31 @@ def git_fetch(remote_ref: str, cwd: Path, config=None) -> str:
                           esperas, operacion="git fetch")
 
 
-def comentar(clave: str, texto: str) -> None:
-    """Comenta por la API REST (la CLI se cuelga a veces); con reintentos."""
+def es_sensible(clave: str) -> bool:
+    """La marca en memoria no llega a otras pasadas (PR abiertos, reintentos): si falta, se miran las etiquetas.
+    Si Jira no responde, la excepción sube y no se publica nada."""
+    if clave not in CLAVES_SENSIBLES:
+        datos = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "labels"})
+        if ETIQUETA_SEGURIDAD in (((datos or {}).get("fields") or {}).get("labels") or []):
+            CLAVES_SENSIBLES.add(clave)
+    return clave in CLAVES_SENSIBLES
+
+
+def comentar(clave: str, texto: str, publico: bool = False) -> None:
+    """Comenta por la API REST (la CLI se cuelga a veces); con reintentos. En un ticket de seguridad solo sale
+    el texto marcado como «publico»; el resto se sustituye por un aviso sin detalle (ARQ-242)."""
+    if not publico and es_sensible(clave):
+        texto = AVISO_SENSIBLE
     cuerpo = {"body": {"type": "doc", "version": 1, "content": [
         {"type": "paragraph", "content": [{"type": "text", "text": parrafo}]} if parrafo else
         {"type": "paragraph"} for parrafo in texto.split("\n")]}}
     api("POST", f"/rest/api/3/issue/{clave}/comment", cuerpo)
 
 
-def comentar_info(clave: str, texto: str) -> None:
+def comentar_info(clave: str, texto: str, publico: bool = False) -> None:
     """Comentario informativo: si falla tras los reintentos se anota y se sigue (no bloquea el ticket)."""
     try:
-        comentar(clave, texto)
+        comentar(clave, texto, **({"publico": True} if publico else {}))
     except Exception as e:
         log(f"No pude comentar en {clave} (se sigue): {e}")
 
@@ -1915,6 +1933,39 @@ def exigir_no_en_espera(datos: dict) -> None:
     resultado, motivo = datos.get("resultado"), str(datos.get("motivo") or "").strip()
     if resultado in ETIQUETAS_EN_ESPERA and motivo:
         raise ErrorEnEspera(resultado, motivo)
+
+
+class ErrorEsperaSeguridad(ErrorEnEspera):
+    """ARQ-242: trabajo terminado de un ticket de seguridad; no sale del Mac hasta que una persona lo apruebe."""
+    def __init__(self, rama: str):
+        super().__init__("manual", f"Ticket de seguridad: no se ha hecho push ni se ha abierto PR. Los commits están "
+                         f"en la rama local {rama}. Para publicarlos, revísalos, añade la etiqueta "
+                         f"«{ETIQUETA_SEGURIDAD_OK}» y quita «manual»: no se repite el trabajo.")
+
+
+def falta_aprobacion(t: dict) -> bool:
+    """Anota de paso el ticket de seguridad (aprobado o no) para que sus comentarios vayan sin detalle."""
+    etiquetas = t.get("etiquetas") or []
+    if ETIQUETA_SEGURIDAD not in etiquetas:
+        return False
+    CLAVES_SENSIBLES.add(t["clave"])
+    return ETIQUETA_SEGURIDAD_OK not in etiquetas
+
+
+def refrescar_etiquetas(t: dict) -> None:
+    """La etiqueta puede haberse puesto con el agente ya en marcha. Sin Jira, valen las conocidas."""
+    try:
+        etiquetas = api("GET", f"/rest/api/3/issue/{t['clave']}", params={"fields": "labels"})["fields"]["labels"]
+        t["etiquetas"] = list(etiquetas)
+    except Exception as e:  # noqa: BLE001
+        log(f"{t['clave']}: no pude releer las etiquetas: {e}")
+    falta_aprobacion(t)
+
+
+def exigir_aprobacion_seguridad(t: dict, rama: str) -> None:
+    refrescar_etiquetas(t)
+    if falta_aprobacion(t):
+        raise ErrorEsperaSeguridad(rama)
 
 
 class ErrorFusion(RuntimeError):
@@ -3179,7 +3230,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         log(f"Topes diarios: {antes_topes - len(candidatos)} ticket(s) esperan al próximo día.")
     if solo_opencode:
         candidatos = [c for c in candidatos if not es_prioridad_maxima(c) and apto_opencode(c["etiquetas"], c["descripcion"])
-                      and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE]
+                      and (talla_de(c["etiquetas"]) or Talla("", 0, 0, 0, "")).nombre in TALLAS_OPENCODE
+                      and ETIQUETA_SEGURIDAD not in c["etiquetas"]]
         if not candidatos:
             return None
         elegido = alternar_proyecto(candidatos, list(registros), p.pesos_proyectos, ahora)[0]
@@ -5263,6 +5315,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     """Camino de opencode: publica el PR y ata el fallback de revisión a su SHA actual."""
     if datos.get("veredicto") != "APROBADO":
         raise RuntimeError("no se publica el PR: el revisor de opencode no lo aprobó")
+    exigir_aprobacion_seguridad(t, rama)
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     nueva = (ruta / "VERSION").read_text().strip()
@@ -5460,6 +5513,13 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         anotar_estado(t, "hecho", f"publicado v{version}")
         log(f"PR de opencode fusionado y publicado: {url_pr} ({sha_merge[:12] or 'sin SHA'})")
         return 1
+    except ErrorEsperaSeguridad as e:  # etiquetado con el agente ya en marcha
+        final = "espera"
+        t["conservar_rama"], t["_datos_agente"] = True, datos
+        guardar_trabajo_tope(t, ruta, rama)
+        apartar(t, e, log_agente)
+        limpiar(t, ruta, rama)
+        return 0
     except Exception as e:
         if es_fallo_motor(t, e):
             devolver_por_motor(t, str(e), log_agente)
@@ -6049,7 +6109,7 @@ def continuar_pr_si_hay(t: dict, rama: str, ruta: Path) -> None:
         except Exception as e:  # noqa: BLE001
             log(f"{t['clave']}: no pude mirar el PR abierto: {e}")
             pr = None
-        if not pr or pr["headRefName"] != rama:
+        if not pr or pr["headRefName"] != rama or falta_aprobacion(t):
             raise
         texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
         t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
@@ -6331,6 +6391,7 @@ def continuar_trabajo_tope(t: dict, ruta: Path) -> dict:
 
 
 def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
+    exigir_aprobacion_seguridad(t, rama)
     anotar_estado(t, "pr", "preparando y abriendo el PR")
     integrar_main(ruta)
     nueva = (ruta / "VERSION").read_text().strip()
@@ -6829,7 +6890,8 @@ def cerrar_en_jira(t: dict, version: str, url_pr: str) -> None:
     jira("issue", "edit", t["clave"], "--fix-version", nombre, "--no-input")
     jira("issue", "move", t["clave"], T_LISTO)
     comentar_info(t["clave"], f"✅ Publicado en {nombre}.\nPR: {url_pr}" + (f"\nWeb: {p.web}" if p.web else "")
-                  + f"\nTraza: python3 scripts/traza.py ver {t['clave']}")
+                  + f"\nTraza: python3 scripts/traza.py ver {t['clave']}",
+                  **({"publico": True} if t["clave"] in CLAVES_SENSIBLES else {}))
 
 
 def debe_devolver(e: Exception) -> bool:
@@ -6856,7 +6918,8 @@ def apartar(t: dict, e: ErrorEnEspera, log_agente: Path, mover: bool = True) -> 
     cabecera = ("🙋 Este ticket necesita una persona" if etiqueta == "manual"
                 else "⏸️ Aplazado: faltan datos o evidencia")
     comentar_info(clave, f"{cabecera}.\n\n{motivo[:1500]}\n\n{descripcion_log(log_agente, os.environ)}\n"
-                         f"Cuando esté resuelto, quita la etiqueta «{etiqueta}» para que el motor lo coja.")
+                         f"Cuando esté resuelto, quita la etiqueta «{etiqueta}» para que el motor lo coja.",
+                  **({"publico": True} if isinstance(e, ErrorEsperaSeguridad) else {}))
 
 
 def aviso_rescate(t: dict) -> str:
@@ -7073,6 +7136,8 @@ def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
         return
     repo = proyecto_de(t["clave"]).repo
     sh("git", "worktree", "remove", "--force", str(ruta), cwd=repo, check=False)
+    if t.get("conservar_rama"):  # ARQ-242: los commits esperan en su rama local a una persona
+        return
     if rescatar and not rescatar_rama(rama, repo):
         return
     sh("git", "branch", "-D", rama, cwd=repo, check=False)
@@ -8106,6 +8171,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     t["modelo"], t["ajustes"] = config.modelo, config.tallas
     aplicar_enrutado_coste(t, config)
     motor = t.get("motor") or motor_de(os.environ)
+    falta_aprobacion(t)  # marca el ticket de seguridad antes del primer comentario
     try:
         preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope)
     except (contrato_motores.ErrorPreflightMotor, KeyError) as e:
@@ -8114,6 +8180,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         anotar_fallo_motor(t, f"Preflight de {motor}: {e}")
         anotar_resultado(t, "fallo", False, registros, "motor")
         return 0, False
+    if t.get("refinar") and t["clave"] in CLAVES_SENSIBLES:  # la spec iría a Jira con el detalle
+        apartar(t, ErrorEnEspera("manual", "Ticket de seguridad sin criterios: los escribe una persona."),
+                log_agente, mover=False)
+        return 0, True
     if t.get("refinar"):
         return refinar_ticket(t, log_agente, resultado)
     if cortar_reintentos(t):
@@ -8140,7 +8210,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             log(f"{t['clave']}: PR ya publicado en la traza; salto agente, verificación y publicación")
             verificado = True
         else:
-            reintento = reintento_de(t["clave"])
+            reintento = None if falta_aprobacion(t) else reintento_de(t["clave"])
             hecho = None if reintento else _reanudar_trabajo(t, previa, resultado)
             if reintento:
                 t["preparando"] = True
@@ -8211,6 +8281,9 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     except ErrorEnEspera as e:
         final = "espera"
         _marca("hecho", f"apartado como {e.etiqueta}", t["clave"])
+        if isinstance(e, ErrorEsperaSeguridad):
+            t["conservar_rama"] = True
+            guardar_trabajo_tope(t, ruta, rama)
         apartar(t, e, log_agente)
     except Exception as e:
         fallo = str(e)
@@ -8235,6 +8308,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             motivo = f"Tope agotado (no es un fallo del código): {e}"
             if ruta is not None and guardar_trabajo_tope(t, ruta, rama):
                 motivo += f"\n\nLos commits se conservan: el reintento continúa desde la rama {rama}."
+        elif t["clave"] in CLAVES_SENSIBLES and ruta is not None and not t.get("url_pr"):
+            guardar_trabajo_tope(t, ruta, rama)  # ya aprobado y sin publicar: tampoco se repite
         else:
             borrar_trabajo_tope(t["clave"])
         bloquear(t, motivo, log_agente, devolver=debe_devolver(e))
@@ -8246,7 +8321,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         anotar_coste_real(t, log_agente)
         if final == "fallo":
             cortar_reintentos(t)
-        if final == "fallo" and causa != "red" and not t.get("devuelto_motor"):
+        if final == "fallo" and causa != "red" and not t.get("devuelto_motor") \
+                and t["clave"] not in CLAVES_SENSIBLES:  # la lección acaba en un PR público
             _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
             retrospectiva_de_fallo(t, fallo, ruta, log_agente)
         _cerrar_gasto(t, final, registros, causa)
