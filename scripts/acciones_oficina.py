@@ -358,12 +358,23 @@ def _run_citado(comentarios: list[str]) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
+def _workflow_publicacion(proyecto) -> str:
+    """El mismo que usa el despachador: publicar.yml o, si no lo hay, ci.yml con job deploy."""
+    ruta = Path(proyecto.repo)
+    if not motor.publica_en_actions(ruta) and motor.tiene_job_deploy(ruta):
+        return motor.ARCHIVO_CI
+    return motor.WORKFLOW_PUBLICAR
+
+
 def _run(proyecto, repo: str, ident: str, ejecutar: Callable) -> dict:
     run = _gh(ejecutar, proyecto.repo, "api", f"repos/{repo}/actions/runs/{ident}")
     if not isinstance(run, dict) or str(run.get("id")) != ident:
         raise Rechazo("GitHub no encuentra ese run")
-    if str(run.get("path", "")).split("@")[0] != f".github/workflows/{motor.WORKFLOW_PUBLICAR}":
+    workflow = _workflow_publicacion(proyecto)
+    if str(run.get("path", "")).split("@")[0] != f".github/workflows/{workflow}":
         raise Rechazo("El run no es del workflow de publicar")
+    if workflow == motor.ARCHIVO_CI and run.get("event") != "push":  # solo el push de main despliega
+        raise Rechazo("El run no es de un push a main: no publica")
     if run.get("head_branch") != "main" or (run.get("head_repository") or {}).get("full_name") != repo:
         raise Rechazo("El run no es de la rama main de ese repositorio")
     return run
@@ -391,8 +402,10 @@ def _relanzar(proyecto, clave: str, jira, ejecutar: Callable, anotado: dict) -> 
     run = _run(proyecto, repo, ident, ejecutar)
     _exigir_fallido(run)
     aviso = ""
+    workflow = _workflow_publicacion(proyecto)
+    solo_push = "&event=push" if workflow == motor.ARCHIVO_CI else ""
     lista = _gh(ejecutar, proyecto.repo, "api",
-                f"repos/{repo}/actions/workflows/{motor.WORKFLOW_PUBLICAR}/runs?branch=main&per_page=1")
+                f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main{solo_push}&per_page=1")
     ultimo = str(((lista or {}).get("workflow_runs") or [{}])[0].get("id") or "")
     if not ultimo:
         raise Rechazo("No se pudieron consultar los runs de publicación", 502)

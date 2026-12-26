@@ -243,3 +243,16 @@ def test_la_bandeja_cuenta_los_intentos_de_consumo(monkeypatch):
                         lambda ruta: ([{"clave": "ARQ-1"}, {"clave": "ARQ-2"}, {"clave": "ARQ-1"}], True))
     monkeypatch.setattr(ao, "situacion", lambda claves: {})
     assert oficina._atencion_con_pr([_ticket(resumen="x", bloqueado=True)])["bloqueados"][0]["intentos"] == 2
+
+
+@pytest.mark.parametrize("evento,estado", [("push", 200), ("pull_request", 409)])
+def test_relanzar_en_repo_con_job_deploy_en_ci(registro, tmp_path, evento, estado):
+    flujos = tmp_path / ".github" / "workflows"
+    flujos.mkdir(parents=True)
+    (flujos / "ci.yml").write_text("jobs:\n  tests:\n  deploy:\n")
+    gh = Gh(runs={100: _run(path=".github/workflows/ci.yml", event=evento)})
+    proyectos = {"ARQ": SimpleNamespace(clave="ARQ", repo=tmp_path)}
+    assert ao.relanzar("ARQ-1", registro, Jira(_en_curso()), proyectos, gh)[0] == estado
+    assert gh.reruns() == ([("gh", "run", "rerun", "100", "--failed")] if estado == 200 else [])
+    if estado == 200:
+        assert any("/workflows/ci.yml/runs?branch=main&event=push" in o[-1] for o in gh.ordenes)
