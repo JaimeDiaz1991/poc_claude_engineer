@@ -3,6 +3,10 @@
 Para un repo que ya tiene su código, sus tests y quizá su despliegue. Caso real: `bolometro` (clave `BOLO`).
 Para un proyecto nuevo, ver el inicio rápido del [README](../README.md).
 
+## Desde la Oficina, sin publicar versión
+
+En el Mac del despachador, «Control» → [«Añadir proyecto»](oficina-mac.md#añadir-un-proyecto-arq-352) registra el proyecto solo en esa máquina y dice qué le falta. No escribe nada en el repo: `VERSION`, el CI y la ruleset son cosa tuya. Usa los pasos de abajo si quieres las plantillas de `init`, el proyecto en `config/proyecto.json` o algo más que los valores por defecto (`tests`, `web`, autonomía…).
+
 ## Pasos
 
 Todo se ejecuta desde la raíz del repo del motor (no desde un worktree: las rutas relativas de
