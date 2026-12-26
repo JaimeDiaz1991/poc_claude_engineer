@@ -135,11 +135,49 @@ def test_alta_responde_y_despues_reinicia(puerto, alta):
     assert alta["reinicios"].wait(5)
 
 
-def test_el_reinicio_espera_a_la_accion_en_curso(alta, monkeypatch):
-    ocupada = iter(["ARQ-1, PR 12", ""])
-    monkeypatch.setattr(oficina.acciones_oficina, "ocupada", lambda: next(ocupada))
-    oficina.reiniciar_al_acabar()
-    assert not alta["reinicios"].is_set() and alta["reinicios"].wait(5)
+def test_el_reinicio_espera_a_la_accion_en_curso_y_no_deja_entrar_otra(alta, monkeypatch, tmp_path):
+    ao, visto, libro = oficina.acciones_oficina, [], tmp_path / "acciones.jsonl"
+    abierta, seguir = threading.Event(), threading.Event()
+
+    def accion(clave, hacer):
+        return ao._registrada(libro, {"clave": clave}, clave, hacer, "hecho", "ok", "no hecho", "falló")
+
+    def reiniciar():  # con el cerrojo tomado: otra acción se rechaza, y la anterior ya anotó su resultado
+        visto.append(accion("ARQ-2", lambda: pytest.fail("no debe ejecutarse"))[0])
+        visto.append([json.loads(x)["resultado"] for x in libro.read_text().splitlines()][:2])
+    monkeypatch.setattr(oficina, "reiniciar", reiniciar)
+    primera = threading.Thread(target=accion, args=("ARQ-1", lambda: (abierta.set(), seguir.wait(10))))
+    primera.start()
+    assert abierta.wait(5)
+    hilo = threading.Thread(target=oficina.reiniciar_al_acabar)
+    hilo.start()
+    time.sleep(0.2)
+    assert not visto
+    seguir.set()
+    hilo.join(10)
+    primera.join(10)
+    assert visto == [409, ["iniciado", "hecho"]] and not ao._accion.locked()
+
+
+def test_si_el_reinicio_falla_se_suelta_el_cerrojo(monkeypatch):
+    def falla():
+        raise OSError("no hay python")
+    monkeypatch.setattr(oficina, "reiniciar", falla)
+    with pytest.raises(OSError):
+        oficina.reiniciar_al_acabar()
+    assert not oficina.acciones_oficina._accion.locked()
+
+
+@pytest.mark.parametrize("nombre", ["_registrada", "_accion_de_ticket"])
+def test_el_resultado_se_anota_antes_de_soltar_el_cerrojo(tmp_path, monkeypatch, nombre):
+    ao, tomado, dumps = oficina.acciones_oficina, [], json.dumps
+    monkeypatch.setattr(ao.json, "dumps", lambda *a, **k: tomado.append(ao._accion.locked()) or dumps(*a, **k))
+    libro = tmp_path / "a.jsonl"
+    if nombre == "_registrada":
+        ao._registrada(libro, {}, "x", lambda: None, "hecho", "ok", "no", "falló")
+    else:
+        ao._accion_de_ticket("relanzar", "ARQ-1", libro, {}, lambda: "ok")
+    assert tomado == [False, True] and not ao._accion.locked()
 
 
 def test_un_rechazo_llega_con_su_motivo_y_no_reinicia(puerto, alta):
@@ -171,6 +209,33 @@ def test_un_rechazo_real_no_guarda_nada(puerto, monkeypatch, tmp_path):
     assert not (tmp_path / "logs" / cp.FICHERO_LOCALES).exists()
     estado, _ = _pedir(puerto, "POST", "/proyectos/alta", json.dumps({"clave": "mal", "repo": "/x"}))
     assert estado == 400
+
+
+# --- tickets de un local sin marcar ---
+
+ACCIONES_DE_TICKET = [
+    ("/fusionar", {"clave": "THERMO-1", "numero": 12, "commit": "a" * 40}, "fusionar"),
+    ("/reintentar", {"clave": "THERMO-1"}, "reintentar"),
+    ("/relanzar", {"clave": "THERMO-1"}, "relanzar"),
+    ("/talla", {"clave": "THERMO-1", "talla": "s"}, None),
+    ("/spec", {"clave": "THERMO-1", "comentario": "2", "huella": "a" * 64}, "aprobar_spec"),
+    ("/decidir", {"clave": "THERMO-1", "opcion": 0, "huella": "a" * 64, "nota": ""}, "decidir")]
+
+
+@pytest.mark.parametrize("ruta, cuerpo, funcion", ACCIONES_DE_TICKET, ids=[a[0] for a in ACCIONES_DE_TICKET])
+def test_un_local_sin_marcar_no_admite_acciones_y_marcado_si(con_local, puerto, monkeypatch, ruta, cuerpo, funcion):
+    hechas = []
+    if funcion:
+        monkeypatch.setattr(oficina.acciones_oficina, funcion, lambda *a: hechas.append(a) or (200, {"mensaje": "ok"}))
+    else:
+        monkeypatch.setattr(oficina, "confirmar_talla", lambda *a: hechas.append(a))
+    estado, res = _pedir(puerto, "POST", ruta, json.dumps(cuerpo))
+    assert estado == 409 and json.loads(res)["error"] == "THERMO no está marcado: márcalo antes en Control"
+    assert not hechas and not oficina.ACCIONES.exists()
+    oficina.cambiar_proyectos([*VERSIONADOS, "THERMO"])  # se lee en el momento, sin reiniciar
+    assert _pedir(puerto, "POST", ruta, json.dumps(cuerpo))[0] == 200 and len(hechas) == 1
+    oficina.PROYECTOS_FICHERO.write_text("THERMO\n")  # un versionado sin marcar sigue como siempre
+    assert _pedir(puerto, "POST", ruta, json.dumps({**cuerpo, "clave": "ARQ-1"}))[0] == 200
 
 
 # --- GET /proyectos/CLAVE/pendiente.json ---

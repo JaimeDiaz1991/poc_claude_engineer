@@ -1867,10 +1867,9 @@ def reiniciar() -> None:
 
 
 def reiniciar_al_acabar() -> None:
-    """Tras un alta: si justo ha empezado otra acción, espera a que termine para no dejarla a medias."""
-    if acciones_oficina.ocupada():
-        threading.Timer(1, reiniciar_al_acabar).start()
-    else:
+    """Espera a la acción en curso, si la hay, y reinicia sin dejar que empiece otra."""
+    with acciones_oficina.sin_acciones("la Oficina se está reiniciando"):
+        time.sleep(0.3)  # deja salir la respuesta de la acción que acaba de terminar
         reiniciar()
 
 
@@ -1965,7 +1964,16 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
         self.wfile.flush()
-        threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+        threading.Thread(target=reiniciar_al_acabar).start()
+
+    def _sin_marcar(self, clave: str) -> bool:
+        """ARQ-352: responde 409 si el ticket es de un proyecto local sin marcar. Todas las acciones sobre un ticket
+        pasan por aquí antes de preguntar, anotar o escribir. La marca se lee ahora, no al arrancar."""
+        proyecto = clave.rsplit("-", 1)[0]
+        if proyecto not in locales_sin_marcar():
+            return False
+        self._json(409, {"error": f"{proyecto} no está marcado: márcalo antes en Control"})
+        return True
 
     def _talla(self) -> None:
         """Cuerpo {"clave": "ARQ-12", "talla": "xs|s|m|l"}; XL nunca se confirma desde aquí."""
@@ -1980,6 +1988,8 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             self.send_error(400)
+            return
+        if self._sin_marcar(clave):
             return
         try:
             confirmar_talla(clave, talla)
@@ -2011,6 +2021,8 @@ class Manejador(BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400)
             return
+        if self._sin_marcar(clave):
+            return
         status, res = acciones_oficina.fusionar(clave, numero, commit, ACCIONES)
         if status == 200:
             _prs_abiertas.update(t=0.0, claves=None)  # el PR deja de estar «a la espera» en la siguiente consulta
@@ -2038,6 +2050,8 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             self.send_error(400)
+            return
+        if self._sin_marcar(clave):
             return
         if accion == "reintentar":
             status, res = acciones_oficina.reintentar(clave, indicacion, ACCIONES, JiraOficina())
@@ -2084,6 +2098,8 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             self.send_error(400)
+            return
+        if self._sin_marcar(clave):
             return
         if ruta == "/spec":
             status, res = acciones_oficina.aprobar_spec(clave, d["comentario"], huella, ACCIONES, _api_jira)
@@ -2205,7 +2221,7 @@ class Manejador(BaseHTTPRequestHandler):
             self.wfile.flush()
         finally:  # aunque la página ya no escuche: la configuración solo se lee al arrancar
             if status == 200:
-                threading.Timer(0.3, reiniciar_al_acabar).start()
+                threading.Thread(target=reiniciar_al_acabar).start()
 
     def _pendiente(self, clave: str) -> None:
         """ARQ-352: qué le falta a un proyecto local. gh y Jira tardan, pero solo esperan quienes lo piden."""
