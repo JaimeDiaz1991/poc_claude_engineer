@@ -150,3 +150,11 @@ No se ofrece, y la fila dice por qué, si depende de tickets sin terminar, lleva
 **Relanzar publicación** (ticket «En curso» con `bloqueado` y el código ya en `main`) ejecuta `gh run rerun <id> --failed`. El servidor lee el run del comentario completo y comprueba que es del repo del ticket, del workflow que publica ese repo (`publicar.yml` o, si no lo hay, `ci.yml` con job `deploy`, y entonces solo de un push), de `main` y que ha fallado. Si hay un run posterior, relanza ese (solo si también ha fallado) en lugar de publicar una versión vieja. Pide la confirmación nativa del Mac. No cambia nada en Jira: cuando la publicación termine bien, cierra el ticket a mano. No cubre repos que publican con un script desde el Mac.
 
 Ambas acciones vuelven a consultar Jira justo antes de actuar y anotan inicio y resultado en `logs/acciones-humanas.jsonl`.
+
+## Especificaciones y decisiones (ARQ-342)
+
+- **Especificaciones por aprobar**: tickets en «Por hacer» con `spec-propuesta`, sin `spec-ok` y sin criterios de aceptación en la descripción (los que el despachador no coge sin aprobarla), que no sean `manual` ni `aplazado`. Al desplegarla se lee de Jira el último comentario propio que empieza por `📝 Spec propuesta`; se muestra como texto plano. «Aprobar» añade `spec-ok`, y no lo hace si la spec cambió desde que la abriste. Para corregirla, el enlace a Jira.
+- **Decisiones**: tickets sin terminar con `decision`, también los `manual` y `aplazado`. El formato está en [flujo de trabajo](flujo-de-trabajo.md#pedir-una-decisión-arq-342).
+
+Los dos grupos cuentan en el total de avisos (cada ticket, una vez) y se ordenan por los tickets que desbloquean. Igual que al fusionar, cada acción se confirma en un diálogo nativo del Mac y anota inicio y resultado en `logs/acciones-humanas.jsonl`.
+

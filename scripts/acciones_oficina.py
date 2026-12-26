@@ -1,4 +1,5 @@
-"""ARQ-339: acciones de una persona desde la Oficina. La primera, aprobar y fusionar un PR en espera.
+"""ARQ-339: acciones de una persona desde la Oficina: aprobar y fusionar un PR en espera y, desde ARQ-342,
+aprobar especificaciones y responder decisiones.
 
 Base común para las siguientes: comprobar el PR en GitHub, confirmar fuera de la página y dejar registro.
 La confirmación es un diálogo nativo del Mac porque los agentes corren en la misma máquina y pueden llamar
@@ -7,6 +8,7 @@ a 127.0.0.1: la cabecera X-Oficina frena a otras webs, no a un proceso local.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import re
 import threading
@@ -28,15 +30,22 @@ MARCA_PUBLICACION = "⚠️ El código ya está en main"  # lo escribe despachad
 MARCA_INDICACION = "🧑 Indicación para el agente (desde la Oficina):"
 MAX_INDICACION = 1000
 RUN_FALLIDO = {"failure", "cancelled", "timed_out", "startup_failure"}
+MAX_NOTA = 500
+ETIQUETA_DECISION, ETIQUETA_DECIDIDO = "decision", "decidido"
 # El texto llega como argumento (argv): nunca se compone AppleScript con datos del PR.
-DIALOGO = f"""on run argv
+def _dialogo(boton: str) -> str:
+    """AppleScript del diálogo; `boton` es siempre un literal de este módulo."""
+    return f"""on run argv
   try
     activate
   end try
-  set r to display dialog (item 1 of argv) with title (item 2 of argv) buttons {{"Cancelar", "{BOTON}"}} default button "Cancelar" cancel button "Cancelar" with icon caution giving up after {ESPERA_DIALOGO}
+  set r to display dialog (item 1 of argv) with title (item 2 of argv) buttons {{"Cancelar", "{boton}"}} default button "Cancelar" cancel button "Cancelar" with icon caution giving up after {ESPERA_DIALOGO}
   if gave up of r then return "caducado"
   return button returned of r
 end run"""
+
+
+DIALOGO = _dialogo(BOTON)
 
 _accion = threading.Lock()     # una sola acción a la vez: el segundo clic no la repite ni abre otro diálogo
 _en_curso = ""
@@ -183,11 +192,10 @@ def situacion(claves: set, proyectos: Optional[dict] = None, ejecutar: Optional[
 
 
 def confirmar(titulo: str, mensaje: str, ejecutar: Callable, boton: str = BOTON,
-              hecho: str = "fusionado") -> bool:
+              hecho: str = "hecho nada") -> bool:
     """Diálogo nativo de macOS. Cancelar, cerrar, no contestar o no poder abrirlo es que no."""
     try:
-        codigo, salida, _ = ejecutar("osascript", "-e", DIALOGO.replace(BOTON, boton), mensaje, titulo,
-                                     timeout=ESPERA_DIALOGO + 15)
+        codigo, salida, _ = ejecutar("osascript", "-e", _dialogo(boton), mensaje, titulo, timeout=ESPERA_DIALOGO + 15)
     except OSError as e:
         raise Rechazo(f"No se pudo abrir la confirmación en el Mac; no se ha {hecho}", 503) from e
     return codigo == 0 and salida.strip() == boton
@@ -245,44 +253,244 @@ def ocupada() -> str:
     return _en_curso if _accion.locked() else ""
 
 
-def fusionar(clave: str, numero: int, commit: str, registro: Path, proyectos: Optional[dict] = None,
-             ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
-    """Aprobar es fusionar. Devuelve (código HTTP, respuesta) y anota en `registro` el inicio y el resultado."""
+def _anotar(registro: Path, datos: dict, resultado: str) -> None:
+    registro.parent.mkdir(parents=True, exist_ok=True)
+    with registro.open("a", encoding="utf-8") as libro:
+        libro.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                                **datos, "resultado": resultado}, ensure_ascii=False) + "\n")
+
+
+def _registrada(registro: Path, datos: dict, en_curso: str, hacer: Callable, hecho: str, mensaje_ok: str,
+                negado: str, fallo: str) -> tuple[int, dict]:
+    """Una acción a la vez, con su inicio y su resultado en el registro. Devuelve (código HTTP, respuesta)."""
     global _en_curso
-    proyecto = (motor.TODOS_LOS_PROYECTOS if proyectos is None else proyectos)[clave.rsplit("-", 1)[0]]
-
-    def anotar(resultado: str) -> None:
-        registro.parent.mkdir(parents=True, exist_ok=True)
-        with registro.open("a", encoding="utf-8") as libro:
-            libro.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                                    "accion": "fusionar", "clave": clave, "pr": numero, "commit": commit,
-                                    "resultado": resultado}, ensure_ascii=False) + "\n")
-
     try:
-        anotar("iniciado")  # antes de actuar: sin registro no se fusiona, y un corte también deja rastro
+        _anotar(registro, datos, "iniciado")  # antes de actuar: sin registro no se hace, y un corte deja rastro
     except OSError:
-        return 500, {"error": "No se puede escribir el registro de acciones; no se ha fusionado"}
-    estado, mensaje, resultado = 500, "Algo falló: comprueba el PR en GitHub", "error"
+        return 500, {"error": f"No se puede escribir el registro de acciones; {negado}"}
+    estado, mensaje, resultado = 500, fallo, "error"
     try:
         if not _accion.acquire(blocking=False):
             raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): contesta a su ventana en el Mac")
         try:
-            _en_curso = f"{clave}, PR {numero}"
-            _fusionar(proyecto, clave, numero, commit, ejecutar or motor.sh_resultado)
+            _en_curso = en_curso
+            hacer()
         finally:
             _accion.release()
-        estado, resultado = 200, "fusionado"
-        mensaje = f"PR {numero} fusionado. {clave} se cerrará en la próxima pasada del despachador"
-        _cache.update(t=0.0, datos={k: v for k, v in _cache["datos"].items() if k != clave})
+        estado, mensaje, resultado = 200, mensaje_ok, hecho
     except Rechazo as e:
-        estado, mensaje, resultado = e.estado, str(e), f"no fusionado: {e}"
+        estado, mensaje, resultado = e.estado, str(e), f"{negado}: {e}"
     except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
         pass
     try:
-        anotar(resultado)
+        _anotar(registro, datos, resultado)
     except OSError:
         mensaje += ". No se pudo anotar el resultado en el registro"
     return estado, {"mensaje": mensaje} if estado == 200 else {"error": mensaje}
+
+
+def fusionar(clave: str, numero: int, commit: str, registro: Path, proyectos: Optional[dict] = None,
+             ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
+    """Aprobar es fusionar. Devuelve (código HTTP, respuesta) y anota en `registro` el inicio y el resultado."""
+    proyecto = (motor.TODOS_LOS_PROYECTOS if proyectos is None else proyectos)[clave.rsplit("-", 1)[0]]
+    estado, res = _registrada(
+        registro, {"accion": "fusionar", "clave": clave, "pr": numero, "commit": commit}, f"{clave}, PR {numero}",
+        lambda: _fusionar(proyecto, clave, numero, commit, ejecutar or motor.sh_resultado), "fusionado",
+        f"PR {numero} fusionado. {clave} se cerrará en la próxima pasada del despachador", "no fusionado",
+        "Algo falló: comprueba el PR en GitHub")
+    if estado == 200:
+        _cache.update(t=0.0, datos={k: v for k, v in _cache["datos"].items() if k != clave})
+    return estado, res
+
+
+# --- ARQ-342: especificaciones por aprobar y decisiones ----------------------------------------
+
+_RE_TITULO = re.compile(r"^\s*(?:#{1,6}\s*|h[1-6]\.\s*)?\*{0,2}DECISI[ÓO]N\*{0,2}\s*:?\s*$", re.I)
+_RE_ENCABEZADO = re.compile(r"^\s*(?:#{1,6}\s|h[1-6]\.\s)")
+_RE_OPCION = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+(.*\S)\s*$")
+_ILEGIBLE = "\x00"   # marca lo que no se sabe representar: esa sección no ofrece botones
+_RE_RECOMENDADA = re.compile(r"\s*\((?:opción\s+)?recomendada\)\s*\.?$", re.I)
+
+
+def _plano(nodo) -> str:
+    """Descripción de Jira como texto: en ADF conserva las viñetas y marca los encabezados."""
+    if isinstance(nodo, str):
+        return nodo
+    if not isinstance(nodo, dict):
+        return ""
+    if nodo.get("type") == "text":
+        return nodo.get("text", "")
+    if nodo.get("type") == "hardBreak":
+        return "\n"
+    tipo, attrs = nodo.get("type"), nodo.get("attrs") or {}
+    if tipo in ("inlineCard", "blockCard", "embedCard"):
+        return str(attrs.get("url") or _ILEGIBLE)
+    if tipo in ("mention", "status", "emoji"):
+        return str(attrs.get("text") or attrs.get("shortName") or _ILEGIBLE)
+    if tipo == "rule":
+        return "## "
+    if tipo not in ("doc", "paragraph", "codeBlock", "heading", "bulletList", "orderedList", "listItem",
+                    "blockquote", "panel", "expand"):
+        return _ILEGIBLE  # fechas, adjuntos, tablas y lo que Jira añada
+    hijos = [_plano(h) for h in nodo.get("content") or []]
+    if tipo == "listItem" and any(h.get("type") in ("bulletList", "orderedList") for h in nodo.get("content") or []):
+        hijos.append(_ILEGIBLE)  # una sublista no son más opciones
+    if tipo in ("paragraph", "codeBlock"):
+        return "".join(hijos)
+    if tipo == "heading":
+        return "## " + "".join(hijos)
+    if tipo == "listItem":
+        # Mayús+Intro o un segundo párrafo siguen siendo la misma opción: una viñeta, una línea
+        return "- " + " ".join(" ".join(hijos).split())
+    return "\n".join(hijos)
+
+
+def leer_decision(descripcion) -> Optional[dict]:
+    """La sección «DECISIÓN»: pregunta, de 2 a 4 opciones y una recomendada. None si falta o está mal formada."""
+    lineas = _plano(descripcion).splitlines()
+    inicios = [i for i, linea in enumerate(lineas) if _RE_TITULO.match(linea)]
+    if len(inicios) != 1:
+        return None
+    pregunta, opciones = [], []
+    resto = iter(lineas[inicios[0] + 1:])
+    for linea in resto:
+        if not linea.strip():
+            continue
+        if _RE_ENCABEZADO.match(linea):
+            break
+        if _ILEGIBLE in linea or linea.strip() in ("-", "*", "•"):
+            return None
+        if opciones and re.match(r"\s+(?:[-*•]|\*{2})\s", linea):
+            return None  # sublista en texto plano
+        m = _RE_OPCION.match(linea)
+        if m:
+            opciones.append(m.group(1))
+        elif opciones:
+            # más viñetas tras un texto suelto: la lista quedaría cortada, mejor ningún botón
+            for otra in resto:
+                if _RE_ENCABEZADO.match(otra):
+                    break
+                if _RE_OPCION.match(otra):
+                    return None
+            break
+        else:
+            pregunta.append(linea.strip())
+    recomendadas = [i for i, o in enumerate(opciones) if _RE_RECOMENDADA.search(o)]
+    opciones = [_RE_RECOMENDADA.sub("", o).strip() for o in opciones]
+    if (not pregunta or not 2 <= len(opciones) <= 4 or len(recomendadas) != 1
+            or not all(opciones) or len(set(opciones)) != len(opciones)):
+        return None
+    datos = {"pregunta": " ".join(pregunta), "opciones": opciones, "recomendada": recomendadas[0]}
+    datos["huella"] = hashlib.sha256(json.dumps(datos, sort_keys=True).encode()).hexdigest()
+    return datos
+
+
+def _jira(api: Callable, metodo: str, ruta: str, cuerpo: Optional[dict] = None, params: Optional[dict] = None):
+    try:
+        return api(metodo, ruta, cuerpo, params)
+    except Exception as e:  # noqa: BLE001 - red, credenciales o respuesta ilegible
+        raise Rechazo("Jira no responde o rechazó la petición", 502) from e
+
+
+def _ficha(api: Callable, clave: str, version: int) -> dict:
+    campos = "labels,description,comment,status"
+    return _jira(api, "GET", f"/rest/api/{version}/issue/{clave}", params={"fields": campos})["fields"]
+
+
+def _exigir_abierto(campos: dict) -> None:
+    if ((campos.get("status") or {}).get("statusCategory") or {}).get("key") == "done":
+        raise Rechazo("El ticket ya está terminado")
+
+
+def _spec(api: Callable, campos: dict) -> Optional[dict]:
+    """La spec vigente: el comentario propio más reciente que empieza por la marca (como el despachador)."""
+    yo = _jira(api, "GET", "/rest/api/2/myself")["accountId"]
+    for c in reversed((campos.get("comment") or {}).get("comments") or []):
+        cuerpo = str(c.get("body") or "").strip()
+        if (c.get("author") or {}).get("accountId") == yo and cuerpo.startswith(motor.MARCA_SPEC):
+            return {"id": str(c.get("id")), "texto": cuerpo[:motor.MAX_SPEC],
+                    "huella": hashlib.sha256(cuerpo.encode()).hexdigest()}
+    return None
+
+
+def leer_spec(clave: str, api: Callable) -> dict:
+    spec = _spec(api, _ficha(api, clave, 2))
+    if not spec:
+        raise Rechazo("No hay ninguna spec propuesta por el despachador en este ticket", 404)
+    return spec
+
+
+def _exigir_spec(api: Callable, clave: str, comentario: str, huella: str) -> None:
+    campos = _ficha(api, clave, 2)
+    _exigir_abierto(campos)
+    etiquetas = campos.get("labels") or []
+    if motor.ETIQUETA_SPEC_OK in etiquetas:
+        raise Rechazo("La spec ya estaba aprobada")
+    if motor.ETIQUETA_SPEC_PROPUESTA not in etiquetas:
+        raise Rechazo("El ticket ya no espera la aprobación de una spec")
+    spec = _spec(api, campos)
+    if not spec or (spec["id"], spec["huella"]) != (comentario, huella):
+        raise Rechazo("La spec ha cambiado desde que la viste: vuelve a abrirla y revísala")
+
+
+def aprobar_spec(clave: str, comentario: str, huella: str, registro: Path, api: Callable,
+                 ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
+    def hacer() -> None:
+        _exigir_spec(api, clave, comentario, huella)
+        mensaje = (f"¿Aprobar la spec de {clave} y añadir «{motor.ETIQUETA_SPEC_OK}»?\n\n"
+                   "Si no has pulsado tú el botón de la Oficina, cancela.")
+        if not confirmar("Oficina de agentes", mensaje, ejecutar or motor.sh_resultado, "Aprobar"):
+            raise Rechazo("Sin confirmar en el Mac: no se ha aprobado")
+        _exigir_spec(api, clave, comentario, huella)  # pudo cambiar con el diálogo abierto
+        _jira(api, "PUT", f"/rest/api/2/issue/{clave}",
+              {"update": {"labels": [{"add": motor.ETIQUETA_SPEC_OK}]}})
+
+    return _registrada(registro, {"accion": "aprobar_spec", "clave": clave, "comentario": comentario,
+                                  "huella": huella}, f"{clave}, spec", hacer, "aprobada",
+                       f"Spec de {clave} aprobada", "no aprobada", "Algo falló: comprueba el ticket en Jira")
+
+
+def _exigir_decision(api: Callable, clave: str, huella: str) -> dict:
+    campos = _ficha(api, clave, 3)
+    _exigir_abierto(campos)
+    if ETIQUETA_DECISION not in (campos.get("labels") or []):
+        raise Rechazo("El ticket ya no espera una decisión")
+    decision = leer_decision(campos.get("description"))
+    if not decision or decision["huella"] != huella:
+        raise Rechazo("La pregunta o las opciones han cambiado desde que las viste: revísalas")
+    return decision
+
+
+def decidir(clave: str, opcion: int, huella: str, nota: str, registro: Path, api: Callable,
+            ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
+    datos = {"accion": "decidir", "clave": clave, "opcion": opcion, "nota": nota}
+
+    def hacer() -> None:
+        decision = _exigir_decision(api, clave, huella)
+        if not 0 <= opcion < len(decision["opciones"]):
+            raise Rechazo("Esa opción no existe")
+        elegida = datos["elegida"] = decision["opciones"][opcion]
+        mensaje = (f"{clave}: {_limpio(decision['pregunta'], 300)}\n\nRespuesta: {_limpio(elegida)}\n"
+                   f"Nota: {_limpio(nota, MAX_NOTA) or '(sin nota)'}\n\n"
+                   "Si no has pulsado tú el botón de la Oficina, cancela.")
+        if not confirmar("Oficina de agentes", mensaje, ejecutar or motor.sh_resultado, "Decidir"):
+            raise Rechazo("Sin confirmar en el Mac: no se ha decidido")
+        _exigir_decision(api, clave, huella)
+        texto = f"Decisión: {elegida}" + (f"\n{nota}" if nota else "")
+        parrafos = [{"type": "paragraph", "content": [{"type": "text", "text": t}]}
+                    for t in texto.split("\n") if t]
+        _jira(api, "POST", f"/rest/api/3/issue/{clave}/comment",
+              {"body": {"type": "doc", "version": 1, "content": parrafos}})
+        try:
+            _jira(api, "PUT", f"/rest/api/2/issue/{clave}", {"update": {"labels": [
+                {"remove": ETIQUETA_DECISION}, {"add": ETIQUETA_DECIDIDO}]}})
+        except Rechazo as e:
+            raise Rechazo(f"El comentario está en Jira, pero no se cambiaron las etiquetas: pon "
+                          f"«{ETIQUETA_DECIDIDO}» y quita «{ETIQUETA_DECISION}» a mano", 502) from e
+
+    return _registrada(registro, datos, f"{clave}, decisión", hacer, "decidido",
+                       f"Decisión de {clave} anotada en Jira", "no decidido",
+                       "Algo falló: comprueba el ticket en Jira")
 
 
 # --- ARQ-341: reintentar un ticket bloqueado y relanzar una publicación fallida ---
@@ -432,7 +640,7 @@ def _relanzar(proyecto, clave: str, jira, ejecutar: Callable, anotado: dict) -> 
     return f"Publicación relanzada (run {ident}). Cuando termine bien, cierra {clave} a mano"
 
 
-def _registrada(accion: str, clave: str, registro: Path, extra: dict, hacer: Callable) -> tuple[int, dict]:
+def _accion_de_ticket(accion: str, clave: str, registro: Path, extra: dict, hacer: Callable) -> tuple[int, dict]:
     """Una sola acción a la vez, con inicio y resultado en `registro`."""
     global _en_curso
 
@@ -475,7 +683,7 @@ def reintentar(clave: str, indicacion: str, registro: Path, jira, proyectos: Opt
                ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
     """Quita «bloqueado» de un ticket en «Tareas por hacer», dejando antes la indicación si la hay."""
     proyecto, indicacion = _proyecto(clave, proyectos), _limpio(indicacion, MAX_INDICACION)
-    return _registrada("reintentar", clave, registro, {"indicacion": bool(indicacion)},
+    return _accion_de_ticket("reintentar", clave, registro, {"indicacion": bool(indicacion)},
                        lambda: _reintentar(proyecto, clave, indicacion, jira, ejecutar or motor.sh_resultado))
 
 
@@ -483,5 +691,5 @@ def relanzar(clave: str, registro: Path, jira, proyectos: Optional[dict] = None,
              ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
     """`gh run rerun --failed` de la publicación fallida, con confirmación en el Mac. No toca Jira."""
     proyecto, anotado = _proyecto(clave, proyectos), {}
-    return _registrada("relanzar", clave, registro, anotado,
+    return _accion_de_ticket("relanzar", clave, registro, anotado,
                        lambda: _relanzar(proyecto, clave, jira, ejecutar or motor.sh_resultado, anotado))

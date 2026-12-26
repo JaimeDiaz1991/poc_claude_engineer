@@ -86,3 +86,4 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 /* ARQ-341: reintentar y relanzar desde el aviso */
 #atencion .indicacion{display:block;margin:4px 0}#atencion .indicacion input{display:block;width:100%;min-height:32px;box-sizing:border-box;font:inherit}
 #atencion button.resolver{min-height:32px;padding:4px 12px;font-weight:700;max-width:100%}
+#atencion pre.spec{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font-size:13px}#atencion textarea{width:100%;max-width:480px;font:inherit;color:inherit;background:transparent;border:1px solid var(--borde);border-radius:7px}#atencion .pr button{min-height:32px;max-width:100%}#atencion .pr button:disabled{opacity:.55;cursor:not-allowed}#atencion textarea:focus-visible,#atencion summary:focus-visible{outline:3px solid var(--agente);outline-offset:1px}
