@@ -239,3 +239,19 @@ console.log("SIN"+filaDecision({...x,decision:null}));
     con, sin = salida.split("SIN")
     assert "data-decidir" in con and "data-aprobar" in con
     assert not re.search("<button", sin) and "https://j/browse/ARQ-1" in sin
+
+
+@pytest.mark.parametrize("extra", ["salto", "parrafo"])
+def test_vineta_con_varias_lineas_no_pierde_opciones(extra):
+    adf = _adf("A (recomendada)", "B", "C")
+    item = adf["content"][-1]["content"][1]["content"]
+    detalle = {"type": "text", "text": "detalle"}
+    if extra == "salto":
+        item[0]["content"] += [{"type": "hardBreak"}, detalle]
+    else:
+        item.append({"type": "paragraph", "content": [detalle]})
+    assert ao.leer_decision(adf)["opciones"] == ["A", "B detalle", "C"]
+
+
+def test_texto_suelto_entre_vinetas_no_ofrece_una_lista_cortada():
+    assert ao.leer_decision("DECISIÓN\n¿P?\n- A (recomendada)\n- B\ndetalle\n- C") is None

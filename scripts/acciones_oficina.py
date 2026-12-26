@@ -333,7 +333,8 @@ def _plano(nodo) -> str:
     if tipo == "heading":
         return "## " + "".join(hijos)
     if tipo == "listItem":
-        return "- " + "\n".join(hijos)
+        # Mayús+Intro o un segundo párrafo siguen siendo la misma opción: una viñeta, una línea
+        return "- " + " ".join(" ".join(hijos).split())
     return "\n".join(hijos)
 
 
@@ -344,7 +345,8 @@ def leer_decision(descripcion) -> Optional[dict]:
     if len(inicios) != 1:
         return None
     pregunta, opciones = [], []
-    for linea in lineas[inicios[0] + 1:]:
+    resto = iter(lineas[inicios[0] + 1:])
+    for linea in resto:
         if not linea.strip():
             continue
         if _RE_ENCABEZADO.match(linea):
@@ -357,6 +359,12 @@ def leer_decision(descripcion) -> Optional[dict]:
         if m:
             opciones.append(m.group(1))
         elif opciones:
+            # más viñetas tras un texto suelto: la lista quedaría cortada, mejor ningún botón
+            for otra in resto:
+                if _RE_ENCABEZADO.match(otra):
+                    break
+                if _RE_OPCION.match(otra):
+                    return None
             break
         else:
             pregunta.append(linea.strip())
