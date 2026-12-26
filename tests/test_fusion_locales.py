@@ -4,8 +4,7 @@ from unittest import mock
 import pytest
 
 import atender_pr
-import despachador as d
-from tests.test_arq_347 import servidor  # noqa: F401
+from tests.test_arq_347 import d, servidor  # noqa: F401 - la misma copia del motor que parchea «servidor»: otros tests lo recargan
 from tests.test_version_tras_fusion import repo, ticket  # noqa: F401
 
 FUSIONAR_REAL = d.fusionar_con_puerta
