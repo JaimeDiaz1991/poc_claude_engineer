@@ -90,6 +90,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import fcntl
+import fnmatch
 import hashlib
 import json
 import math
@@ -97,6 +98,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import statistics
@@ -236,6 +238,7 @@ class Proyecto:
     rutas_riesgo_alto: tuple = ()
     checks: tuple = config_proyecto.CHECKS_POR_DEFECTO
     fusion_automatica: bool = False
+    e2e: object = None
 
     @property
     def worktrees(self) -> Path:                         # raíz dedicada por repositorio
@@ -253,7 +256,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
                                p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto, p.checks,
-                               p.fusion_automatica)
+                               p.fusion_automatica, p.e2e)
             for p in config.proyectos}
 
 
@@ -5007,7 +5010,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
     anotar_estado(t, "verificacion", "verificando la corrección", motivo=t["_motivo_correccion"])
-    verificar_fn(ruta)
+    avisar_e2e(t, verificar_fn(ruta) or "")
     t.pop("_hallazgos_pendientes", None)
     comentar_info(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
                          + (f"\n\nHallazgos rechazados:\n{texto_rechazos}" if texto_rechazos else ""))
@@ -5031,7 +5034,7 @@ def verificar_con_correccion(t: dict, ruta: Path, *, verificar_fn: Optional[Call
         if t.get("vueltas"):
             anotar_estado(t, "verificacion", "verificando la corrección", motivo=t.get("_motivo_correccion"))
         try:
-            return verificar_fn(ruta)
+            return avisar_e2e(t, verificar_fn(ruta) or "")
         except (ErrorLimiteUso, ErrorGuardarrailes):
             raise
         except RuntimeError as e:
@@ -5306,7 +5309,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         if fuera:
             raise RuntimeError("opencode tocó ficheros fuera de los del ticket: " + ", ".join(fuera[:10]))
         anotar_estado(t, "verificacion", "verificando tests y commit")
-        verificar(ruta)
+        avisar_e2e(t, verificar(ruta))
         verificado = True
         version, url_pr = publicar_pr_abierto(t, ruta, rama, datos)
         final = "ok"  # el PR ya existe: un fallo de Jira no debe descartarlo
@@ -5385,13 +5388,130 @@ def ejecutar_tests(ruta: Path) -> None:
         sh(*args, cwd=ruta, timeout=900)
 
 
-def verificar(ruta: Path) -> None:
+# ARQ-243: e2e previos al PR. `*` de fnmatch también cruza carpetas.
+E2E_RUTAS = ("web/*", "*/web/*", "web-pyodide/*", "*/web-pyodide/*", "worker/*", "tokens/*", "*.html", "*.css")
+E2E_TIEMPO_MAX = 900
+_E2E_SPEC = re.compile(r"(^|/)e2e/.+\.(spec|test)\.[cm]?[jt]sx?$")
+_E2E_TESTS_EN_ROJO = re.compile(r"^\s*\d+ failed\b", re.M)
+# Sin navegador no hay prueba aunque Playwright los cuente como fallidos
+_E2E_SIN_NAVEGADOR = re.compile(r"Executable doesn't exist|Host system is missing dependencies")
+_E2E_SIN_ENTORNO = re.compile(r"EADDRINUSE|EPERM.*listen|listen EPERM|is already used|config\.webServer|"
+                              r"command not found|Cannot find (module|package) '@playwright")
+
+
+def config_e2e(ruta: Path) -> Optional[dict]:
+    """Opciones `e2e` del proyecto; sin ellas, el script `test:e2e` de package.json. None: no hay e2e."""
+    proyecto = TODOS_LOS_PROYECTOS.get(ruta.name.split("-")[0])
+    declarado = proyecto.e2e if proyecto else None
+    if declarado is False:
+        return None
+    opciones = dict(declarado or ())
+    if "comando" not in opciones:
+        try:
+            scripts = json.loads((ruta / "package.json").read_text()).get("scripts") or {}
+        except (OSError, ValueError, AttributeError):
+            scripts = {}
+        if "test:e2e" in scripts:
+            opciones["comando"] = "npm run test:e2e"
+        elif declarado is None:
+            return None
+        else:
+            opciones["comando"] = "npx --no-install playwright test"
+    return opciones
+
+
+def seleccionar_e2e(cambiados: list[str], opciones: dict) -> Optional[list[str]]:
+    """None: no cambia la interfaz. []: todos los e2e. Lista: solo esos ficheros.
+    Se acota solo si `cubren` explica TODOS los ficheros de interfaz; ante la duda, todos."""
+    interfaz = [f for f in cambiados if not _E2E_SPEC.search(f) and not f.endswith(".md")
+                and any(fnmatch.fnmatch(f, p) for p in opciones.get("rutas", E2E_RUTAS))]
+    if not interfaz:
+        return None
+    specs = {f for f in cambiados if _E2E_SPEC.search(f)}
+    for fichero in interfaz:
+        cubren = [s for patron, lista in opciones.get("cubren", ()) if fnmatch.fnmatch(fichero, patron) for s in lista]
+        if not cubren:
+            return []
+        specs.update(cubren)
+    return sorted(specs)
+
+
+def correr_e2e(args: list[str], ruta: Path, tiempo_max: int) -> tuple[Optional[int], str]:
+    """(código, salida); código None si se agota el tiempo. La salida va a un fichero y se cierra todo el
+    grupo de procesos: un servidor huérfano no puede dejar colgado al despachador."""
+    entorno = {k: v for k, v in os.environ.items() if k != "JIRA_API_TOKEN"}
+    entorno["CI"] = "1"  # sin reutilizar un servidor ajeno ya levantado (otro worktree)
+    with tempfile.TemporaryFile("w+", errors="replace") as salida:
+        proceso = subprocess.Popen(args, cwd=ruta, env=entorno, stdin=subprocess.DEVNULL, stdout=salida,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        codigo = None
+        try:
+            codigo = proceso.wait(timeout=tiempo_max)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if codigo is None:
+                for senal, espera in ((signal.SIGINT, 10), (signal.SIGKILL, 10)):
+                    try:
+                        os.killpg(proceso.pid, senal)
+                        proceso.wait(timeout=espera)
+                    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+                        pass
+        salida.seek(0)
+        return codigo, salida.read()
+
+
+def ejecutar_e2e(ruta: Path, *, correr: Optional[Callable] = None) -> str:
+    """ARQ-243: e2e relacionados con lo cambiado. Un fallo lanza RuntimeError (vuelta de corrección);
+    devuelve "" si pasan o no tocan, o el motivo por el que no se pudieron ejecutar (aviso ARQ-125)."""
+    opciones = config_e2e(ruta)
+    if opciones is None:
+        return ""
+    cambiados = sh("git", "diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=ruta).splitlines()
+    specs = seleccionar_e2e(cambiados, opciones)
+    if specs is None:
+        return ""
+    specs = [s for s in specs if (ruta / s).is_file() and not s.startswith("-")]  # borrados o mal escritos
+    args = shlex.split(opciones["comando"])
+    if specs:
+        args += (["--"] if args[:2] == ["npm", "run"] else []) + specs
+    tiempo_max = opciones.get("tiempo_max", E2E_TIEMPO_MAX)
+    correr = correr or correr_e2e
+    try:
+        if (ruta / "package-lock.json").exists() and not (ruta / "node_modules").exists():
+            sh("npm", "ci", cwd=ruta, timeout=900)
+        codigo, salida = correr(args, ruta, tiempo_max)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+        return f"no se pudo lanzar `{opciones['comando']}`: {str(e)[:300]}"
+    if codigo == 0:
+        return ""
+    if codigo is None:
+        return f"`{opciones['comando']}` superó el tiempo máximo ({tiempo_max} s)"
+    sin_entorno = _E2E_SIN_NAVEGADOR.search(salida) or (
+        not _E2E_TESTS_EN_ROJO.search(salida) and (codigo == 127 or _E2E_SIN_ENTORNO.search(salida)))
+    if sin_entorno:
+        return f"el entorno no permite ejecutar `{opciones['comando']}` (código {codigo})"
+    raise RuntimeError(f"Falló `{' '.join(args[:4])}` (e2e, código {codigo}):\n{resumir_salida_tests(salida.strip())}")
+
+
+def avisar_e2e(t: dict, motivo: str) -> None:
+    """Aviso de ARQ-125 cuando el despachador no pudo ejecutar los e2e: no cuenta como éxito pleno."""
+    if not motivo or not isinstance(motivo, str) or t.get("_e2e_avisado"):
+        return
+    t["_e2e_avisado"] = t["e2e_sin_ejecutar"] = True
+    log(f"⚠️ {t['clave']}: pruebas e2e SIN EJECUTAR: {motivo}")
+    comentar_info(t["clave"], f"⚠️ Aviso: pruebas e2e SIN EJECUTAR antes del PR (no se marca como éxito): {motivo}")
+
+
+def verificar(ruta: Path) -> str:
+    """Devuelve el motivo por el que los e2e no se pudieron ejecutar ("" si no hay aviso)."""
     exigir_guardarrailes(ruta)
     if sh("git", "status", "--porcelain", cwd=ruta):
         raise RuntimeError("El agente dejó cambios sin commit:\n" + sh("git", "status", "--short", cwd=ruta))
     if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta) == "0":
         raise RuntimeError("El agente no hizo ningún commit en la rama.")
     ejecutar_tests(ruta)
+    return ejecutar_e2e(ruta)
 
 
 TOPE_VALIDACION = 0.40  # $eq por validación

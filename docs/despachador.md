@@ -178,6 +178,15 @@ No se fusiona (espera a una persona): PR sin registro (los anteriores a este cam
 
 **Límite.** `max_pr_abiertos` en `config/despachador.json` (3 por defecto; `null` = sin límite). Con **más** PR que el límite no se coge ningún ticket (tampoco al encadenar ni con opencode) y el latido dice cuáles son y por qué esperan. No cuentan los que solo esperan a una persona ni los que agotaron sus intentos. El estado de cada PR (causa, antigüedad, intentos y de quién depende) queda en `logs/pr-abiertos.json`, para la Oficina.
 
+## E2E antes del PR (ARQ-243)
+
+Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por defecto `web/`, `web-pyodide/`, `worker/`, `tokens/`, `*.html` y `*.css`). Hay e2e si el proyecto declara `e2e` en `config/proyecto.json` o su `package.json` tiene `test:e2e`. Sin cambios de interfaz no se lanzan.
+
+- **Cuáles**: todos, salvo que `cubren` explique cada fichero de interfaz cambiado; entonces solo esos specs y los specs modificados.
+- **Fallan**: es una vuelta de corrección, como cualquier test (máximo 2).
+- **No se pueden ejecutar** (sin navegador, puerto ocupado, el servidor no arranca, tiempo agotado): se sigue con el aviso de ARQ-125, un comentario en el ticket y resultado `aviso_e2e`. El CI del PR sigue siendo la puerta.
+- **Tiempo**: `e2e.tiempo_max` (900 s); al agotarse se cierra el grupo de procesos. Se lanzan con `CI=1`, sin reutilizar un servidor ya levantado.
+
 ## Integrar `main` antes del PR (ARQ-124)
 GitHub no lanza el CI en un PR con conflictos, así que una rama reanudada y desfasada acababa en «El CI no arrancó». Antes de abrir el PR, `integrar_main` fusiona `origin/main` en la rama. Si solo choca `VERSION`, usa la de `main` (justo después se calcula la siguiente). Con otro conflicto aborta y bloquea con los ficheros que chocan. La validación de aceptación es anterior a esta integración: la combinación con `main` la prueba el check `tests` del PR. Si aun así el check no aparece, cierra y reabre el PR una vez por cada espera (cada vuelta del revisor abre una nueva); nunca fusiona sin `tests`. Mientras espera la fusión, si el PR da conflicto (`mergeable=CONFLICTING` o `mergeStateStatus=DIRTY`) en dos sondeos seguidos, bloquea al momento con «PR en conflicto con main», sin esperar a los tiempos máximos (ARQ-145); la limpieza del PR y la rama es la de cualquier fallo de fusión.
 

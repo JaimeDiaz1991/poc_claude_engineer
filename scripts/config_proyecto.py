@@ -44,6 +44,7 @@ class DatosProyecto:
     rutas_riesgo_alto: tuple = ()   # ARQ-96: se suman a las fijas de riesgo.py
     checks: tuple = CHECKS_POR_DEFECTO
     fusion_automatica: bool = False   # ARQ-321: fusiona riesgo medio y alto no reservado
+    e2e: object = None             # ARQ-243: None = detectar; False = no; pares (opción, valor)
 
 
 @dataclass(frozen=True)
@@ -111,10 +112,43 @@ def salidas_publicacion(p: DatosProyecto) -> dict:
     return {"modo": modo, "worker": "", "directorio": "", "carpeta": "", **SECRETOS_CLOUDFLARE, **dict(p.cloudflare)}
 
 
+def _patrones(valor, donde: str) -> tuple:
+    if not isinstance(valor, list) or not valor or not all(isinstance(r, str) and r for r in valor):
+        raise ErrorProyecto(f"{donde}: debe ser una lista no vacía de textos")
+    return tuple(valor)
+
+
+def _e2e(valor, donde: str):
+    """ARQ-243: e2e previos al PR."""
+    if valor is None or valor is False:
+        return valor
+    d = _objeto(valor, donde, ("comando", "rutas", "tiempo_max", "cubren"), ())
+    opciones = []
+    if "comando" in d:
+        comando = _texto(d["comando"], f"{donde}.comando")
+        try:
+            shlex.split(comando)
+        except ValueError as e:
+            raise ErrorProyecto(f"{donde}.comando: comillas sin cerrar") from e
+        opciones.append(("comando", comando))
+    if "rutas" in d:
+        opciones.append(("rutas", _patrones(d["rutas"], f"{donde}.rutas")))
+    if "tiempo_max" in d:
+        if type(d["tiempo_max"]) is not int or d["tiempo_max"] <= 0:
+            raise ErrorProyecto(f"{donde}.tiempo_max: debe ser un entero positivo (segundos)")
+        opciones.append(("tiempo_max", d["tiempo_max"]))
+    if "cubren" in d:
+        if not isinstance(d["cubren"], dict):
+            raise ErrorProyecto(f"{donde}.cubren: debe ser un objeto {{patrón: [specs]}}")
+        opciones.append(("cubren", tuple((patron, _patrones(specs, f"{donde}.cubren.{patron}"))
+                                         for patron, specs in d["cubren"].items())))
+    return tuple(opciones)
+
+
 def _proyecto(valor, donde: str) -> DatosProyecto:
     d = _objeto(valor, donde, ("clave", "repo", "web", "tests", "publicacion", "en_actions", "bloques", "cloudflare", "autonomia",
                         "spec_xs_sin_aprobacion", "preview", "rutas_riesgo_alto", "checks",
-                        "fusion_automatica"), ("clave", "repo"))
+                        "fusion_automatica", "e2e"), ("clave", "repo"))
     rutas = d.get("rutas_riesgo_alto", [])
     if not isinstance(rutas, list) or not all(isinstance(r, str) and r for r in rutas):
         raise ErrorProyecto(f"{donde}.rutas_riesgo_alto: debe ser una lista de patrones")
@@ -165,7 +199,8 @@ def _proyecto(valor, donde: str) -> DatosProyecto:
         raise ErrorProyecto(f"{donde}.preview: exige «web» de la forma https://<worker>.<subdominio>.workers.dev")
     return DatosProyecto(clave, _texto(d["repo"], f"{donde}.repo"), web, tuple(tests), publicacion, en_actions, tuple(bloques),
                          _cloudflare(d.get("cloudflare", {}), f"{donde}.cloudflare"),
-                         autonomia, spec_xs, preview, tuple(rutas), checks, fusion)
+                         autonomia, spec_xs, preview, tuple(rutas), checks, fusion,
+                         _e2e(d.get("e2e"), f"{donde}.e2e"))
 
 
 def validar(datos) -> ConfigProyecto:
