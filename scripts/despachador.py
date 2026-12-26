@@ -5029,17 +5029,91 @@ def verificar_con_correccion(t: dict, ruta: Path, *, verificar_fn: Optional[Call
     verificar_fn = verificar_fn or verificar
     # La verificación de la vuelta la hace este bucle en la iteración siguiente: no se duplica
     corregir_fn = corregir_fn or (lambda *a: corregir_con_programador(*a, verificar_fn=lambda _r: None))
-    for vuelta in range(VUELTAS_REVISOR + 1):
-        if t.get("vueltas"):
-            anotar_estado(t, "verificacion", "verificando la corrección", motivo=t.get("_motivo_correccion"))
-        try:
-            return verificar_fn(ruta)
-        except (ErrorLimiteUso, ErrorGuardarrailes):
-            raise
-        except RuntimeError as e:
-            if vuelta == VUELTAS_REVISOR:
-                raise RuntimeError(f"{e}\n(tras {VUELTAS_REVISOR} vueltas de corrección)") from e
-            corregir_fn(t, ruta, resumen_fallo(e), vuelta + 1, "tests")
+    try:
+        for vuelta in range(VUELTAS_REVISOR + 1):
+            if t.get("vueltas"):
+                anotar_estado(t, "verificacion", "verificando la corrección", motivo=t.get("_motivo_correccion"))
+            try:
+                integrar_antes_de_verificar(t, ruta)
+                return verificar_fn(ruta)
+            except (ErrorLimiteUso, ErrorGuardarrailes, ErrorRed):
+                raise
+            except RuntimeError as e:
+                if vuelta == VUELTAS_REVISOR:
+                    raise RuntimeError(f"{e}\n(tras {VUELTAS_REVISOR} vueltas de corrección)") from e
+                if isinstance(e, ErrorConflicto):
+                    corregir_fn(t, ruta, str(e), vuelta + 1, "integración con main")
+                else:
+                    corregir_fn(t, ruta, resumen_fallo(e), vuelta + 1, "tests")
+    finally:
+        abandonar_conflicto(t, ruta)
+
+
+class ErrorConflicto(RuntimeError):
+    """ARQ-238: integrar main choca; el merge queda a medias para que lo resuelva el programador."""
+
+    def __init__(self, ficheros: list[str]):
+        super().__init__(
+            "Conflicto al integrar origin/main en la rama. Si el merge está a medias en el worktree, no lo abortes. "
+            f"Ficheros en conflicto: {', '.join(ficheros)}. Resuelve los marcadores conservando los cambios de main "
+            "y los del ticket, haz `git add` y `git commit`, y ejecuta los tests.")
+        self.ficheros = ficheros
+
+
+def merge_a_medias(ruta: Path) -> bool:
+    return sh_resultado("git", "rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=ruta)[0] == 0
+
+
+def tiene_marcadores(fichero: Path) -> bool:
+    """Marcadores que deja `git merge origin/main` (no vale cualquier «<<<<<<<» escrito a propósito)."""
+    try:
+        lineas = fichero.read_bytes().splitlines()
+    except OSError:  # borrado al resolver
+        return False
+    return any(x == b"<<<<<<< HEAD" or x == b">>>>>>> origin/main" for x in lineas)
+
+
+def commits_con_marcadores(ruta: Path) -> list[str]:
+    """Ficheros de la rama commiteados con marcadores; no depende de la memoria del proceso."""
+    cambiados = sh_resultado("git", "diff", "--name-only", "-z", "origin/main...HEAD", cwd=ruta)[1]
+    ficheros = [f for f in cambiados.split("\0") if f.strip()]
+    if not ficheros:
+        return []
+    salida = sh_resultado("git", "--literal-pathspecs", "grep", "-l", "-z", "-e", "^<<<<<<< HEAD$",
+                          "-e", "^>>>>>>> origin/main$", "HEAD", "--", *ficheros, cwd=ruta)[1]
+    return [f.removeprefix("HEAD:") for f in salida.split("\0") if f.strip()]
+
+
+def integrar_antes_de_verificar(t: dict, ruta: Path) -> None:
+    """ARQ-238: antes de verificar, la rama contiene origin/main; si choca, lanza ErrorConflicto."""
+    if not (Path(ruta) / ".git").exists():
+        return
+    pendientes = t.get("_conflictos")
+    if pendientes:
+        if merge_a_medias(ruta) or any(tiene_marcadores(Path(ruta) / f) for f in pendientes):
+            raise ErrorConflicto(pendientes)
+        t.pop("_conflictos")
+    marcados = commits_con_marcadores(ruta)
+    if marcados:
+        t["_conflictos"] = marcados
+        raise ErrorConflicto(marcados)
+    if sh("git", "status", "--porcelain", cwd=ruta):
+        return  # cambios sin commit: lo cuenta verificar, sin mezclarlos con el merge
+    try:
+        integrar_main(ruta, dejar_conflicto=True)
+    except ErrorConflicto as e:
+        t["_conflictos"] = e.ficheros
+        raise
+
+
+def abandonar_conflicto(t: dict, ruta: Path) -> None:
+    """Si se sale sin resolver, deshace el merge: los commits quedan para rescatarlos y el reintento
+    vuelve a integrar desde cero (sus hallazgos ya no describen el worktree)."""
+    if not t.pop("_conflictos", None):
+        return
+    t.pop("_hallazgos_pendientes", None)
+    if merge_a_medias(ruta):
+        sh("git", "merge", "--abort", cwd=ruta, check=False)
 
 
 def tope_calibrado(fase: str, defecto: float) -> float:
@@ -5125,11 +5199,12 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
         log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
 
 
-def integrar_main(ruta: Path) -> None:
+def integrar_main(ruta: Path, dejar_conflicto: bool = False) -> None:
     """ARQ-124: antes de abrir el PR, la rama debe contener main (un PR con conflicto no lanza el CI).
     Si ya lo contiene no hace nada; si no, fusiona origin/main. Si solo choca VERSION (número que puso
     un intento anterior) se queda el de main, porque justo después se calcula el siguiente. Con cualquier
-    otro conflicto aborta y lanza RuntimeError: se bloquea sin abrir un PR que nunca tendría CI."""
+    otro conflicto aborta y lanza RuntimeError: se bloquea sin abrir un PR que nunca tendría CI.
+    Con `dejar_conflicto` (ARQ-238) no aborta y lanza ErrorConflicto para que lo resuelva el programador."""
     git_fetch("main", ruta)
     try:
         sh("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=ruta)
@@ -5138,7 +5213,7 @@ def integrar_main(ruta: Path) -> None:
         pass  # main ha avanzado desde que se creó la rama
     try:
         sh("git", "merge", "--no-edit", "origin/main", cwd=ruta)
-        log(f"Integro main en la rama de {ruta.name} antes de publicar.")
+        log(f"Integro main en la rama de {ruta.name}.")
         return
     except RuntimeError as e:
         error = e
@@ -5149,6 +5224,11 @@ def integrar_main(ruta: Path) -> None:
         sh("git", "commit", "--no-edit", cwd=ruta)
         log(f"Integro main en la rama de {ruta.name}: solo chocaba VERSION y uso la de main.")
         return
+    if dejar_conflicto and chocan:
+        if "VERSION" in chocan:
+            sh("git", "checkout", "--theirs", "--", "VERSION", cwd=ruta)
+            sh("git", "add", "VERSION", cwd=ruta)
+        raise ErrorConflicto([f for f in chocan if f != "VERSION"])
     sh("git", "merge", "--abort", cwd=ruta, check=False)
     raise RuntimeError(f"la rama no integra con main (conflicto en {', '.join(chocan) or 'el merge'}): "
                        f"{str(error)[-300:]}") from error
@@ -5308,6 +5388,8 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         if fuera:
             raise RuntimeError("opencode tocó ficheros fuera de los del ticket: " + ", ".join(fuera[:10]))
         anotar_estado(t, "verificacion", "verificando tests y commit")
+        if not sh("git", "status", "--porcelain", cwd=ruta):  # con cambios sueltos, lo cuenta verificar
+            integrar_main(ruta)  # ARQ-238
         verificar(ruta)
         verificado = True
         version, url_pr = publicar_pr_abierto(t, ruta, rama, datos)
@@ -6026,13 +6108,13 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     # ARQ-322: un PR del sistema anterior lleva su VERSION; hay que mirarlo antes de integrar main
     lleva_version = not version_al_fusionar(t["clave"], ruta) or bool(
         sh("git", "diff", "--name-only", "origin/main...HEAD", "--", "VERSION", cwd=ruta).strip())
+    verificar_con_correccion(t, ruta)  # ARQ-238: integra main; un conflicto va al programador
     integrar_main(ruta)
     base = version_en(ruta, "origin/main")
     if lleva_version and base and (ruta / "VERSION").read_text().strip() == base:  # el merge se quedó con la de main
         nueva = subir_version(version_de_partida(ruta, base, rama), t["tipo"])
         (ruta / "VERSION").write_text(nueva + "\n")
         sh("git", "commit", "-am", f"{t['clave']}: versión {nueva}", cwd=ruta)
-    verificar_con_correccion(t, ruta)
     sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
     validador.guardar_reintento(LOGS, t["clave"], {**estado, "corregido": True})
     if lleva_version:
