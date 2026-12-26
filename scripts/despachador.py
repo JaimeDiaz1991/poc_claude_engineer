@@ -2164,7 +2164,22 @@ def esperar_fusion(url_pr: str, cwd: Path, *, ejecutar: Optional[Callable] = Non
                 enlaces = ", ".join(f"{c.get('name')}: {c.get('link') or '(sin enlace)'}" for c in problemas)
                 otros = [c for c in problemas if c.get("name") != CHECK_REVISION]
                 if otros:
-                    raise ErrorCI(f"Falló el CI del PR {url_pr} → {enlaces}")
+                    nota = ""
+                    # ARQ-231: si va a acabar en una persona, la revisión se atiende aunque el CI esté en rojo
+                    if (sin_fusionar or sin_saltos) and CHECK_REVISION in requeridos:
+                        rev_estado, rev_malos = clasificar_checks(checks, (CHECK_REVISION,))
+                        ausente = any(c.get("bucket") == "ausente" for c in rev_malos)
+                        limite = ESPERA_APARICION_CHECKS if ausente else TIEMPO_MAX_FUSION
+                        if rev_estado == "pendiente" and transcurrido <= limite:
+                            dormir(INTERVALO_SONDEO)
+                            continue
+                        datos = _leer_json(*ejecutar("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=cwd),
+                                           "el estado")
+                        if isinstance(datos, dict) and cambios_pedidos(datos):
+                            continue  # la review llegó entre las dos lecturas: el sondeo siguiente la atiende
+                        nota = {"ok": " (revisión sin cambios pedidos)", "fallo": " (la revisión también falló)",
+                                "pendiente": " (la revisión no terminó)"}[rev_estado]
+                    raise ErrorCI(f"Falló el CI del PR {url_pr} → {enlaces}{nota}")
                 rev = problemas[0]  # solo falla revision-claude y no hay review de cambios sobre el head
                 if relanzado and rev.get("startedAt") == inicio_relanzado and rev.get("bucket") == "fail":
                     resultado = "pendiente"  # todavía se ve el intento viejo: esperar al nuevo
@@ -6381,7 +6396,14 @@ def esperar_antes_de_entregar(url_pr: str, ruta: Path, sha: str, base, avisar: O
     auto-merge. Devuelve la línea de estado para el aviso; lanza como esperar_fusion."""
     requeridos = requeridos_antes_de_entregar(url_pr, ruta, base)
     esperar_cabeza(url_pr, ruta, sha)  # tras un push, los checks viejos podrían verse aún en verde
-    fusionado = esperar_fusion(url_pr, ruta, requeridos=requeridos, al_ver_checks=avisar, sin_fusionar=True)
+    vistos: list = []
+
+    def ver(checks: list) -> None:
+        vistos[:] = checks
+        if avisar:
+            avisar(checks)
+
+    fusionado = esperar_fusion(url_pr, ruta, requeridos=requeridos, al_ver_checks=ver, sin_fusionar=True)
     if fusionado:
         return "El PR ya está fusionado."
     datos = _leer_json(*sh_resultado("gh", "pr", "view", url_pr, "--json", CAMPOS_PR, cwd=ruta), "el estado")
@@ -6389,8 +6411,9 @@ def esperar_antes_de_entregar(url_pr: str, ruta: Path, sha: str, base, avisar: O
         # Review vieja que nadie ha levantado (el bot solo comentó, o la pidió una persona): sigue bloqueando
         return ("Checks requeridos en verde.\n⚠️ Falta: GitHub mantiene una petición de cambios (o no pude "
                 "confirmarlo): revísala y apruébala o descártala antes de fusionar.")
-    revision = ("revisión en verde" if CHECK_REVISION in requeridos
-                else "este repo no tiene revisión automática")
+    omitida = any(c.get("name") == CHECK_REVISION and c.get("bucket") == "skipping" for c in vistos)
+    revision = ("este repo no tiene revisión automática" if CHECK_REVISION not in requeridos
+                else "⚠️ Falta: la revisión se omitió" if omitida else "revisión en verde")
     otros = ", ".join(c for c in requeridos if c != CHECK_REVISION)
     return f"✅ Checks requeridos en verde ({otros}); {revision}."
 

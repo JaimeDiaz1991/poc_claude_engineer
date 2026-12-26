@@ -38,7 +38,7 @@ def gh(monkeypatch, tmp_path):
             estado["pide"] |= estado.pop("tardia", set())
             return 0, json.dumps([
                 {"name": "tests", "bucket": estado["tests"], "workflow": d._workflow_de("tests")},
-                {"name": d.CHECK_REVISION, "bucket": "pass",
+                {"name": d.CHECK_REVISION, "bucket": estado["revision"].pop(0) if estado.get("revision") else "pass",
                  "workflow": d._workflow_de(d.CHECK_REVISION)}]), ""
         return 0, "", ""
 
@@ -181,3 +181,34 @@ def test_tope_agotado_a_media_correccion_no_se_entrega(gh, monkeypatch):
     gh["pide"] = {"s0"}
     monkeypatch.setattr(d, "corregir_con_programador", a_medias)
     assert "agotado a medias" in entregar(gh, d.ErrorTope)
+
+
+def test_tests_en_rojo_espera_la_revision_y_atiende_los_cambios(gh, monkeypatch):
+    def checks_con_review_tardia(*args, **kwargs):
+        if args[1:3] == ("pr", "checks") and gh.get("revision") == ["pass"]:
+            gh["pide"] = {"s0"}  # la review llega al terminar su check, con tests ya en rojo
+        return original(*args, **kwargs)
+
+    def corregir(t, ruta, hallazgos, vuelta, origen):
+        gh.update(head="s1", tests="pass", vueltas=vuelta)
+        return "s1"
+
+    original = d.sh_resultado
+    monkeypatch.setattr(d, "sh_resultado", checks_con_review_tardia)
+    monkeypatch.setattr(d, "corregir_con_programador", corregir)
+    gh.update(tests="fail", revision=["pending", "pending", "pass"])
+    aviso = entregar(gh, d.ErrorRevisionHumana)
+    assert gh["vueltas"] == 1 and "revisión en verde" in aviso
+
+
+@pytest.mark.parametrize("modo", ["sin_fusionar", "sin_saltos"])
+def test_ci_en_rojo_no_se_abandona_con_la_revision_pendiente(gh, modo):
+    gh.update(tests="fail", revision=["pending", "pending", "pass"])
+    with pytest.raises(d.ErrorCI, match="revisión sin cambios pedidos"):
+        d.esperar_fusion(URL, gh["ruta"], requeridos=("tests", d.CHECK_REVISION), **{modo: True})
+    assert gh["revision"] == []
+
+
+def test_revision_omitida_no_se_anuncia_en_verde(gh):
+    gh["revision"] = ["skipping"] * 3
+    assert "la revisión se omitió" in entregar(gh, d.ErrorRevisionHumana)
