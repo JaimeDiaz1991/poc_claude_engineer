@@ -181,6 +181,19 @@ No se fusiona (espera a una persona): PR sin registro (los anteriores a este cam
 
 **Límite.** `max_pr_abiertos` en `config/despachador.json` (3 por defecto; `null` = sin límite). Con **más** PR que el límite no se coge ningún ticket (tampoco al encadenar ni con opencode) y el latido dice cuáles son y por qué esperan. No cuentan los que solo esperan a una persona ni los que agotaron sus intentos. El estado de cada PR (causa, antigüedad, intentos y de quién depende) queda en `logs/pr-abiertos.json`, para la Oficina.
 
+## Modo «auto» y veto a Claude (ARQ-291)
+
+`auto` en `logs/motor`, en `DESPACHADOR_MOTOR` o con el radio «Auto» del panel «Control» de la Oficina hace que en cada ticket (también al encadenar) se use el primer motor disponible de `motores_auto` (`config/despachador.json`; por defecto `["claude", "opencode"]`, admite `codex`, que no va por defecto hasta que ARQ-288 demuestre un canario correcto).
+
+- Un motor queda fuera si está vetado, en pausa por límite de uso, no pasa el preflight o no tiene ningún ticket que admita su contrato (tallas y prioridades; no se exige `motor-opencode`). Claude respeta además su presupuesto. Si no queda ninguno no se reclama nada y el latido dice por qué.
+- El log («Motor: X (auto)») y `logs/consumo.jsonl` registran el motor real.
+- **Ticket empezado**: su motor queda en `logs/motor-ticket/CLAVE` hasta que termina (y, sin ese fichero, se deduce de `logs/consumo.jsonl`, también tras un fallo); si se suelta por límite, veto o red, solo lo retoma ese motor (aunque Claude esté vetado, espera).
+- **Pausas**: `logs/pausa-hasta` es la de Claude; un límite de otro motor en `auto` se anota en `logs/pausa-hasta-<motor>` y no pausa a Claude.
+- **Veto**: el botón «Vetar Claude» del panel «Control» crea `logs/veto-claude`; solo una persona lo quita (con confirmación). Mientras exista, el despachador no lanza Claude para construir, validar, corregir ni en la retrospectiva (con motor `claude` solo avanza la alternativa `motor-opencode`). Un veto puesto durante la vuelta de correcciones de una review deja el PR abierto, igual que el límite de uso: el reintento bloquea hasta resolverlo a mano. Un veto antes de validar contra la preview deja el PR para revisión humana. Un ticket ligado a un motor que ya no está en `motores_auto` espera: añade ese motor a la lista o vuelve a un modo manual. Borrar `logs/motor-ticket/CLAVE` no basta, porque el motor también se deduce de `logs/consumo.jsonl`. No cubre la revisión de PR en GitHub Actions (`revision-claude`) ni la evaluación manual (`scripts/evaluar_factoria.py`).
+- **PR abiertos**: en `auto`, al poner al día un PR (o corregirlo) se usa el motor con el que se empezó el ticket (`logs/motor-ticket/` o `logs/consumo.jsonl`); si está fuera, el PR espera.
+- El enrutado por coste (ARQ-253) solo elige entre motores disponibles de `motores_auto`; un motor frenado por gasto perdido (ARQ-254) se prueba el último.
+- El tope por ticket, la validación, la puerta de riesgo y el CI no cambian.
+
 ## Integrar `main` antes del PR (ARQ-124)
 **Antes de verificar (ARQ-238).** Al empezar la verificación (y en cada vuelta) el despachador fusiona `origin/main` en la rama. Si choca, deja el merge a medias y lo pasa al programador como vuelta de corrección, con el mismo máximo de vueltas y tope de gasto, y repite los tests; si sigue sin resolver, aborta el merge y bloquea con los commits rescatados. En el camino solo-opencode no hay vueltas de corrección: un conflicto bloquea.
 
