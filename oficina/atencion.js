@@ -27,7 +27,17 @@ function tipoDe(x){
 function incidencia(x,esperas){
  const motivo=(x.motivo||"").replace(/^(?:⛔|⚠️?)\s*/,"").trim(),[icono,tipo,gravedad]=tipoDe(x);
  return `<li data-key="${esc(x.clave)}">${abrir(x.clave)} <span aria-hidden="true">${icono}</span> <strong>${tipo}</strong> · ${gravedad}
-  <span class="mut">· ${esc(antig(x.desde)||"Antigüedad desconocida")}</span><br>${esc(motivo||"Motivo no disponible")}${dependencia(x.clave,esperas)}</li>`;
+  <span class="mut">· ${esc(antig(x.desde)||"Antigüedad desconocida")}</span><br>${esc(motivo||"Motivo no disponible")}${dependencia(x.clave,esperas)}${botonBloqueo(x)}</li>`;
+}
+// ARQ-341: el aviso se resuelve aquí; si no se puede, dice por qué.
+function botonBloqueo(x){
+ const k=esc(x.clave);
+ if(x.accion==="relanzar")return `<br><button type="button" class="resolver" data-relanzar="${k}">Relanzar publicación ${k}</button>`;
+ if(x.sin_reintento)return `<br><span class="mut">No se puede reintentar. ${esc(x.sin_reintento)}</span>`;
+ if(x.accion!=="reintentar")return"";
+ return `<br><span class="mut">Intentos hasta ahora: ${x.intentos??"sin dato"}${x.pr_abierta?" · Tiene un PR abierto: se continuará ese PR":""}</span>
+  <br><label class="indicacion">Indicación para el agente de ${k} (opcional) <input type="text" maxlength="1000" data-indicacion="${k}"></label>
+  <button type="button" class="resolver" data-reintentar="${k}">Reintentar ${k}</button>`;
 }
 function dependencia(clave,esperas){
  const m=esperas.get(clave);return m?`<br><span aria-hidden="true">⏳</span> <span class="mut">Además ${esc(m)}</span>`:"";
@@ -84,4 +94,15 @@ $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data
   const conFoco=document.activeElement===b;huella="";await cargar();
   // el botón se apaga o desaparece si el PR ya no está listo: el foco no se pierde
   if(conFoco&&(b.disabled||!b.isConnected))($("grupo-humanos")||$("prevision-atencion")).focus({preventScroll:true});
+  return !!(r&&r.ok)})});
+$("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-reintentar],button[data-relanzar]");if(!b||b.dataset.estado==="pendiente")return;
+ const clave=b.dataset.reintentar||b.dataset.relanzar,ruta=b.dataset.reintentar?"/reintentar":"/relanzar",cuerpo={clave};
+ const nota=b.dataset.reintentar&&b.parentElement.querySelector("input[data-indicacion]")?.value.trim();
+ if(nota)cuerpo.indicacion=nota;
+ if(!b.dataset.reintentar)avisar("Confirma en la ventana que se abre en el Mac (60 segundos)");
+ accion(b,async()=>{
+  let r=null,d={};try{r=await enviar(ruta,cuerpo);d=await r.json()}catch(e){}
+  avisar(d.mensaje||d.error||(r?"No se pudo completar ("+r.status+")":"No llego al servidor de la oficina: comprueba Jira y GitHub"));
+  const conFoco=document.activeElement===b;huella="";await cargar();
+  if(conFoco&&!b.isConnected)$("prevision-atencion").focus({preventScroll:true});
   return !!(r&&r.ok)})});

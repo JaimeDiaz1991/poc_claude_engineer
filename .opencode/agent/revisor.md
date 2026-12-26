@@ -37,6 +37,9 @@ Tu trabajo:
 6. Checklist general, en este orden: seguridad (secretos, inyección, entradas sin validar), errores sin manejar, casos límite sin test, restos de depuración y código muerto. Informa solo de problemas concretos, con archivo, línea y cómo fallan.
 7. Si existe `docs/checklist-revision.md`, léela y aplica al diff cada punto que le toque (unidades y monedas, tipos de motor,
    casos de borde por motor). Es la misma lista que sigue `revision-claude`; un incumplimiento es [GRAVE].
-8. NO modifiques archivos. Solo informas.
+8. Si el cambio lee `logs/`, `consumo.jsonl` o textos de agentes: exige tests con muestras reales, sin datos
+   personales ni secretos (los inventados no bastan), y por cada campo leído, comprueba quién lo escribe en el programa real (archivo y línea) y qué pasa si falta o es ilegible; un campo que nadie escribe es un fallo.
+   Incumplirlo es [GRAVE].
+9. NO modifiques archivos. Solo informas.
 
 Responde con una lista de hallazgos, cada uno marcado como [GRAVE], [MEJORA] o [OK], y un veredicto final: APROBADO o CAMBIOS NECESARIOS. Antes del veredicto, añade una línea `Skills usadas: …` (solo las que hayas leído o aplicado; `ninguna` si no).
