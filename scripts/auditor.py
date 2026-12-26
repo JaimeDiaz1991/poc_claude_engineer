@@ -33,16 +33,25 @@ def informe(registro: dict, tallas: Iterable, esperadas: Iterable[str] = ()) -> 
     if ausentes:
         faltan.append(f"el registro de {len(ausentes)} ejecuciones de este cierre")
 
+    # En EUR con los factores congelados al reclamar; los registros sin ellos se comparan en $eq
+    factores = costes.factores_de(registro, None)
+    previsto_eur = presupuesto.get("previsto_eur")
+    en_eur = bool(factores and previsto_eur is not None)
+    unidad = "EUR" if en_eur else "$eq"
+    estimado = previsto_eur if en_eur else previsto
+    real = costes.a_eur(t["usd"], factores) if en_eur else t["usd"]
+
     lineas = ["📊 Auditoría de coste (ARQ-104)",
-              (f"Previsto: {previsto:.2f} $eq (talla {presupuesto.get('talla')})" if previsto
+              (f"Previsto: {estimado:.2f} {unidad} (talla {presupuesto.get('talla')})" if previsto
                else "Previsto: sin dato")]
     hay_coste = t["ejecuciones"] > t["sin_dato"]
-    lineas.append(f"Real: {t['usd']:.2f} $eq en {t['ejecuciones']} ejecuciones"
+    lineas.append(f"Real: {real:.2f} {unidad} en {t['ejecuciones']} ejecuciones"
                   + (" (parcial)" if faltan else "") if hay_coste else "Real: sin dato")
     if faltan:
         lineas.append(f"Valoración: no concluyente. Falta {'; '.join(faltan)}.")
         return "\n".join(lineas)
 
+    lineas.append(f"Diferencia: {real - estimado:+.2f} {unidad}")
     razon = t["usd"] / previsto
     if BAJA <= razon <= ALZA:
         lineas.append(f"Valoración: sin desviación relevante ({razon:.2f}x lo previsto).")

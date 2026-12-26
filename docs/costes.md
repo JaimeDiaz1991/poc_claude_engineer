@@ -84,7 +84,7 @@ El contrato de métricas ya existe: es el evento del [libro de gasto](ritmo-y-pr
 
 ## Auditoría al cerrar (ARQ-104)
 
-En cada cierre suyo, el despachador comenta en el ticket el coste previsto al reclamarlo frente al total real (`scripts/auditor.py`). Es relevante si el real supera 1,5 veces lo previsto o no llega a la mitad. Solo propone otra talla si hubo una única ejecución correcta; nunca cambia tallas ni presupuestos. Si falta la previsión o algún coste, lo dice y no concluye. Los cierres interactivos no se auditan.
+En cada cierre suyo, el despachador comenta en el ticket el coste previsto al reclamarlo frente al total real (`scripts/auditor.py`), en EUR (con los factores del presupuesto) y con la diferencia. Es relevante si el real supera 1,5 veces lo previsto o no llega a la mitad. Solo propone otra talla si hubo una única ejecución correcta; nunca cambia tallas ni presupuestos. Si falta la previsión o algún coste, lo dice y no concluye. Los cierres interactivos no se auditan.
 
 ## Modelo económico
 

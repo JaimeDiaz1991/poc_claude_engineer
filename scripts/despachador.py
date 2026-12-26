@@ -5229,7 +5229,7 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
         version = t.get("version", version)
         cerrar_en_jira(t, version, url_pr)
-        auditar_cierre(t)
+        auditar_cierre(t, t.get("log_agente"))
     except (ErrorPublicacion, ErrorVersionPendiente):
         raise
     except Exception as error:
@@ -5304,7 +5304,11 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         t["rama"] = rama
         anotar_estado(t, "agente", "agente opencode trabajando", TIEMPO_MAX_AGENTE)
         proponer_division(t)
-        datos = lanzar_agente(t, ruta, resultado, log_agente)
+        t["log_agente"] = log_agente
+        try:
+            datos = lanzar_agente(t, ruta, resultado, log_agente)
+        finally:  # ARQ-104: sin registrarla, la auditoría daría por completo un coste parcial
+            anotar_coste_real(t, log_agente)
         cambiados = sh("git", "diff", "--name-only", "origin/main..HEAD", cwd=ruta).split()
         fuera = fuera_de_ficheros(cambiados, ficheros_permitidos(t["descripcion"]))
         if fuera:

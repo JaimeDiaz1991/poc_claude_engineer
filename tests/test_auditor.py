@@ -31,6 +31,14 @@ def test_reintentos_no_atribuyen_a_la_talla():
     assert "1.10 $eq en 2 ejecuciones" in texto and "no basta" in texto and "Propuesta:" not in texto
 
 
+def test_diferencia_en_eur():
+    reg = registro(0.4, 0.8, previsto=1.0)
+    reg["presupuesto"].update(previsto_eur=1.0, factores={"pro_eur_mes": 52 / 12, "iva": 0.0,
+                                                          "capacidad_semanal": 1.0})
+    texto = auditor.informe(reg, TALLAS)
+    assert "Previsto: 1.00 EUR" in texto and "Real: 1.20 EUR" in texto and "Diferencia: +0.20 EUR" in texto
+
+
 def test_datos_incompletos():
     for reg, esperadas in ((registro(0.9, previsto=None), []), (registro(0.9, None), []),
                            (registro(0.9), ["otro"]), (registro(), [])):
