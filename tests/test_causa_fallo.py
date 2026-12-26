@@ -63,6 +63,18 @@ class CausaDeFallo(unittest.TestCase):
                 d.anotar_resultado({"clave": "ARQ-1", "inicio": "i"}, "fallo", False, [], "conflicto")
                 self.assertEqual(d.leer_consumo(consumo)[0]["causa_fallo"], "conflicto")
 
+    def test_campo_e2e(self):
+        texto = {"resumen": "Escribí tests e2e sin ejecutar."}
+        for declarado, esperado in (("sin_ejecutar", True), ("ejecutados", False), ("no_aplica", False)):
+            with self.subTest(declarado=declarado):
+                self.assertEqual(d.e2e_sin_ejecutar({**texto, "e2e": declarado}), esperado)
+        self.assertTrue(d.e2e_sin_ejecutar({"e2e": "sin_ejecutar", "resumen": "Todo correcto."}))
+        # Sin el campo (o con un valor desconocido) se lee el texto como hasta ahora
+        for extra in ({}, {"e2e": "otro"}, {"e2e": None}):
+            with self.subTest(extra=extra):
+                self.assertTrue(d.e2e_sin_ejecutar({**texto, **extra}))
+                self.assertFalse(d.e2e_sin_ejecutar({"resumen": "Todo en verde.", **extra}))
+
     def test_e2e_sin_ejecutar(self):
         self.assertTrue(d.e2e_sin_ejecutar({"tests": [{"name": "e2e login", "status": "not_run"}]}))
         self.assertTrue(d.e2e_sin_ejecutar({"resumen": "Escribí tests e2e sin ejecutar."}))

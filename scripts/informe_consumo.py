@@ -6,7 +6,7 @@ autocontenido (CSS y SVG inline, sin URLs externas ni JS). Solo vale en local: A
 Las funciones del núcleo son puras: reciben los datos por parámetro. Un ticket sin talla o sin coste
 va a `sin_dato`, nunca se cuenta como 0.
 
-  informe_consumo.py [--por motor|fase|departamento|cubo] [--semana-pasada] [--logs DIR] [--json] [--html [RUTA]] [--alertas]
+  informe_consumo.py [--por motor|fase|departamento|cubo] [--semana-pasada] [--logs DIR] [--json] [--html [RUTA]] [--alertas] [--epicas]
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ import gasto
 import cuadre
 import costes  # noqa: E402
 import metricas_factoria  # noqa: E402
+import presupuesto_epicas  # noqa: E402
 
 UMBRALES = (80, 100)  # % del presupuesto semanal en que se avisa
 FALLOS_SEGUIDOS = 3   # nº de ejecuciones seguidas fallidas que disparan una notificación
@@ -258,6 +259,9 @@ def informe(registros: list, config: config_despachador.Config, ahora: dt.dateti
     }
 
 
+TITULO_EPICAS = "Presupuesto por épica (desviación positiva = gasto por encima)"
+
+
 def _pct(x) -> str:
     return "-" if x is None else f"{x:.0f} %"
 
@@ -299,6 +303,13 @@ def a_texto(inf: dict) -> str:
     l.append("⚠️ e2e sin ejecutar: " + (", ".join(inf.get("avisos_e2e", [])) or "ninguno"))
     l.append("Sin dato: " + (", ".join(inf["sin_dato"]) or "ninguno"))
     l.append("Factoría: " + ", ".join(f"{k}={v}" for k, v in inf.get("factoria", {}).items()))
+    if "por_epica" in inf:
+        l.append(TITULO_EPICAS + ":")
+        if inf["por_epica"] is None:
+            l.append("  no disponible (fallo al leer Jira)")
+        else:
+            filas = presupuesto_epicas.filas(inf["por_epica"])
+            l += [" | ".join(f) for f in [presupuesto_epicas.COLUMNAS, *filas]] if filas else ["  (nada)"]
     for titulo, columnas, filas in _tablas(inf):
         l.extend([titulo, " | ".join(columnas), *(" | ".join(f) for f in filas)])
     return "\n".join(l)
@@ -361,6 +372,10 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
          _tabla(["Ticket"], [(c,) for c in inf["sin_dato"]]) if inf["sin_dato"] else "<p>Ninguno.</p>"),
     ]
     sec[:0] = [(titulo, "", _tabla(columnas, filas)) for titulo, columnas, filas in _tablas(inf)]
+    if "por_epica" in inf:
+        g = inf["por_epica"]
+        sec.insert(0, (TITULO_EPICAS, "", "<p>No disponible (fallo al leer Jira).</p>" if g is None
+                       else _tabla(presupuesto_epicas.COLUMNAS, presupuesto_epicas.filas(g))))
     cuerpo = "".join(f"<section><h2>{e(t)}</h2>{g}{tb}</section>" for t, g, tb in sec)
     return ("<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -383,7 +398,8 @@ def a_html(inf: dict, factores: costes.Factores, cabecera: str = "") -> str:
 
 
 # --- CLI -----------------------------------------------------------------------------------
-def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> int:
+def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None,
+         api: Optional[Callable] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--semana-pasada", action="store_true")
     ap.add_argument("--por", choices=auditoria_gasto.DIMENSIONES)
@@ -391,6 +407,7 @@ def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> in
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--html", nargs="?", const="", metavar="RUTA")
     ap.add_argument("--alertas", action="store_true")
+    ap.add_argument("--epicas", action="store_true")
     a = ap.parse_args(argv)
     d = _despachador()
     logs = a.logs or d.LOGS
@@ -408,6 +425,13 @@ def main(argv: Optional[list] = None, ahora: Optional[dt.datetime] = None) -> in
     inf = informe(registros, config, ahora, factores, estados_de_logs(logs), a.semana_pasada)
     if a.por:
         inf["auditoria"] = auditoria(logs, ahora - dt.timedelta(weeks=int(a.semana_pasada)), a.por)
+    if a.epicas:
+        try:
+            inf["por_epica"] = presupuesto_epicas.calcular(inf["por_ticket"], factores,
+                                                           api or presupuesto_epicas.api_real(d))
+        except Exception as e:  # el informe de consumo sale igualmente
+            inf["por_epica"] = None
+            print(f"aviso: sin presupuesto por épica ({type(e).__name__})", file=sys.stderr)
     if a.html is not None:
         ruta = Path(a.html) if a.html else logs / "informe-semanal.html"
         ruta.parent.mkdir(parents=True, exist_ok=True)

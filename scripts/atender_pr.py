@@ -206,11 +206,11 @@ def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
                 break
         rojo = False
         if status and anterior != shas[0]:
-            if status.get("state") in ("failure", "error"):
+            if status.get("state") in ("failure", "error", "pending"):  # ARQ-237: pending = «sin comprobar»
                 estados = {v: k for k, v in validador.ESTADOS_GITHUB.items()}
                 validador.publicar_status(lambda *a: d.sh(*a, cwd=proyecto.repo), d.repo_de_url_pr(url), shas[0],
                                           estados[status["state"]], status.get("description") or "")
-                d.log(f"{pr['clave']}: {validador.CONTEXTO} en rojo en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
+                d.log(f"{pr['clave']}: {validador.CONTEXTO} sin superar en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
                 rojo = True
             else:
                 d.log(f"{pr['clave']}: {validador.CONTEXTO} estaba en verde en {anterior[:8]}; no lo copio a "
@@ -613,9 +613,7 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
                 requeridos = tuple(dict.fromkeys((*requeridos, d.CHECK_REVISION)))
 
             def revalidar(nuevo: str) -> None:
-                if "validacion" in t:
-                    d.validar_contra_preview(t, ruta, url, nuevo)
-                    d.publicar_validacion(t, ruta, rama, url, nuevo)
+                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo)
 
             # con_permiso: un fallo deja el PR abierto; nunca lo cierra ni borra la rama
             sha_merge = d.fusionar_con_version_propia(
@@ -636,6 +634,7 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
             nueva = t.get("version") or (ruta / "VERSION").read_text().strip()
             d._publicar_lo_fusionado(t, ruta, rama, nueva, url, sha_merge)
             d.cerrar_en_jira(t, t.get("version", nueva), url)
+            d.auditar_cierre(t)
             try:
                 d.jira("issue", "edit", clave, "--label", f"-{d.ETIQUETA_BLOQUEO}", "--no-input")
             except Exception as e:
