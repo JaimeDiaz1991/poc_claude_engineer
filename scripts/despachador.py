@@ -1757,8 +1757,9 @@ def _pr_de_version(repo: Path, rama: str) -> str:
 
 def _fallo_por_cuota(url: str, cwd: Path) -> bool:
     """¿`revision-claude` está en rojo porque Claude no tenía cuota? Se lee el log del run."""
-    checks = _leer_json(*sh_resultado("gh", "pr", "checks", url, "--json", "name,bucket,link", cwd=cwd), "checks")
-    rojos = [c for c in checks if c.get("bucket") in ("fail", "cancel")] if isinstance(checks, list) else []
+    checks = _leer_json(*sh_resultado("gh", "pr", "checks", url, "--json", "name,bucket,workflow,link", cwd=cwd), "checks")
+    rojos = [c for c in checks if c.get("bucket") in ("fail", "cancel")
+             and not es_revision_anidada(c)] if isinstance(checks, list) else []
     if [c.get("name") for c in rojos] != [CHECK_REVISION] or not id_de_run(rojos[0].get("link", "")):
         return False  # con otro check en rojo no es (solo) falta de cuota: cuenta para el tope
     codigo, salida, _ = sh_resultado("gh", "run", "view", id_de_run(rojos[0]["link"]), "--log", cwd=cwd)
@@ -1962,6 +1963,12 @@ def _workflow_de(nombre: str) -> Optional[str]:
     return WORKFLOW_DE_CHECK.get(nombre)
 
 
+def es_revision_anidada(check: dict) -> bool:
+    """El job llamado del reutilizable (ARQ-255): lo representa la puerta `revision-claude`, no es otro rojo."""
+    return (check.get("workflow") == _workflow_de(CHECK_REVISION)
+            and str(check.get("name")).endswith(f" / {CHECK_REVISION}"))
+
+
 def clasificar_checks(checks: list[dict], requeridos=CHECKS_REQUERIDOS) -> tuple[str, list[dict]]:
     """Devuelve ("ok" | "fallo" | "pendiente", checks problemáticos). Solo cuentan los requeridos,
     y solo si vienen de su workflow (un check homónimo de otro workflow no cuenta; ver WORKFLOW_DE_CHECK).
@@ -1969,18 +1976,24 @@ def clasificar_checks(checks: list[dict], requeridos=CHECKS_REQUERIDOS) -> tuple
     Si un requerido aparece varias veces (re-run), manda el más reciente.
     `revision-claude` cancelado (p. ej. por una concurrencia al hacer push) es PENDIENTE, no fallo:
     se relanza solo. Para el resto, `cancel` cuenta como fallo.
+
+    ARQ-255: quien llama al workflow reutilizable tiene «<job> / revision-claude» y un job puerta
+    `revision-claude` que GitHub no crea hasta que termina el primero: mientras tanto es PENDIENTE
+    (no «ausente», que reabriría el PR), igual que una puerta roja por una revisión cancelada o en curso.
     """
     fallos, pendientes = [], []
     for nombre in requeridos:
         workflow = _workflow_de(nombre)
         propios = [c for c in checks if c.get("name") == nombre
                    and (workflow is None or c.get("workflow") == workflow)]
+        anidados = [c for c in checks if nombre == CHECK_REVISION and es_revision_anidada(c)]
         if not propios:
-            pendientes.append({"name": nombre, "bucket": "ausente", "link": ""})
+            pendientes.append({"name": nombre, "bucket": "pending" if anidados else "ausente", "link": ""})
             continue
         ultimo = max(propios, key=_inicio_check)
         bucket = ultimo.get("bucket")
-        if bucket == "cancel" and nombre == CHECK_REVISION:
+        en_curso = bool(anidados) and max(anidados, key=_inicio_check).get("bucket") in ("pending", "cancel")
+        if nombre == CHECK_REVISION and (bucket == "cancel" or (bucket == "fail" and en_curso)):
             pendientes.append(ultimo)
         elif bucket in ("fail", "cancel"):
             fallos.append(ultimo)

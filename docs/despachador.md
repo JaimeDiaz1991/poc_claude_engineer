@@ -284,6 +284,8 @@ Cuando `revision-claude` detecta únicamente el HTTP 429 temprano de cuota, veri
 
 Todo ticket que se bloquea (también el refinado) deja una retrospectiva en Jira: ver `docs/lecciones.md`.
 
+**Revisión reutilizable (ARQ-255).** En los proyectos que llaman al workflow de ARQ, el check `revision-claude` es un job puerta que GitHub no crea hasta que termina `revision / revision-claude`. Mientras tanto el despachador lo da por pendiente (no por ausente, que reabriría el PR); una puerta en rojo con la revisión cancelada o en curso también es pendiente.
+
 ## Vigía de atascos (ARQ-130 y ARQ-131)
 
 `scripts/vigia.py` es un módulo puro (sin red ni IA) sobre el grafo de bloqueos. El despachador lo ejecuta al inicio de cada pasada (ARQ-132, ver `adr/ADR-132-vigia-en-despachador.md`).

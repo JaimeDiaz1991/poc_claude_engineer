@@ -68,7 +68,8 @@ def test_api_caida_no_exime(tmp_path, monkeypatch):
 def test_el_workflow_usa_el_comprobador_de_la_base():
     texto = (Path(__file__).resolve().parents[1] / ".github/workflows/revision-claude.yml").read_text()
     assert "python3 -E -s .base-exencion/scripts/pr_solo_version.py" in texto
-    assert "ref: ${{ github.event.pull_request.base.sha }}\n          path: .base-exencion" in texto
+    assert ("ref: ${{ inputs.repo_motor && inputs.ref_motor || github.event.pull_request.base.sha }}"
+            "\n          path: .base-exencion") in texto
     assert texto.count("steps.exencion.outputs.exento != 'true'") == 4
 
 

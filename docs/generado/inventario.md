@@ -101,7 +101,7 @@ Fuente: [`.github/workflows`](../../.github/workflows)
 | [`dependabot-automerge.yml`](../../.github/workflows/dependabot-automerge.yml) | Dependabot auto-merge | `pull_request` |
 | [`despachador.yml`](../../.github/workflows/despachador.yml) | Despachador | `schedule`, `workflow_dispatch` |
 | [`publicar.yml`](../../.github/workflows/publicar.yml) | Publicar | `push`, `workflow_dispatch` |
-| [`revision-claude.yml`](../../.github/workflows/revision-claude.yml) | Revisión Claude | `pull_request` |
+| [`revision-claude.yml`](../../.github/workflows/revision-claude.yml) | Revisión Claude | `pull_request`, `workflow_call` |
 
 ## Proyectos consumidores
 

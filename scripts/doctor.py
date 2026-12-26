@@ -96,6 +96,18 @@ def comprobar_publicacion(p, repo: Path, run) -> tuple:
     return nombre, not faltan, "; ".join(f"gh secret set {s} --env produccion" for s in faltan)
 
 
+def copias_revision(repo: Path) -> list:
+    """Workflows del repo que copian la lógica de revisión en vez de llamar al de ARQ (ARQ-255)."""
+    if (repo / "scripts" / "despachador.py").is_file():
+        return []  # el repo del motor es el dueño del original
+    copias = []
+    for f in sorted((repo / ".github" / "workflows").glob("*.y*ml")):
+        texto = f.read_text(encoding="utf-8", errors="replace")
+        if "CAMBIOS_NECESARIOS" in texto:
+            copias.append(f.name)
+    return copias
+
+
 def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.environ,
               plataforma=sys.platform, raiz: Path = config_proyecto.RAIZ) -> list:
     """Lista de (nombre, ok, arreglo)."""
@@ -147,6 +159,9 @@ def comprobar(config, proyectos, *, run=ejecutar, pedir=pedir_json, env=os.envir
             res.append((f"{p.clave}: ruleset con check «validacion-aceptacion»", "validacion-aceptacion" in exigidos,
                         "Settings → Rules: añade el check «validacion-aceptacion» a la ruleset de main"
                         if codigo == 0 else "no se pudo consultar con gh: revisa gh auth status"))
+        for copia in copias_revision(repo):
+            res.append((f"{p.clave}: copia local de la revisión ({copia})", False,
+                        "llama al workflow reutilizable de ARQ (docs/adoptar-en-un-proyecto.md)"))
         nombre, ok, arreglo = comprobar_publicacion(p, repo, run)
         res.append((f"{p.clave}: {nombre}", ok, arreglo))
 
