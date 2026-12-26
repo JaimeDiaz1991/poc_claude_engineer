@@ -99,6 +99,7 @@ Un proyecto nuevo es un repo donde trabajarán los agentes, así que `POST /proy
 
 - **Entrada mínima**: solo desde esta máquina, con `X-Oficina` y exactamente `clave` y `repo`; un campo de más es un 400. Autonomía y fusión automática no se pueden pedir ni escribir en `logs/proyectos-locales.json`: las fija el código.
 - **Confirmación en el Mac**: el diálogo enseña clave, nombre en Jira, ruta resuelta y publicación. Después se vuelve a validar todo, y si algo cambió no se guarda.
-- **Nace sin marcar**: añadir no es atender. Hace falta marcarlo aparte; borrar o romper `logs/proyectos` no lo activa.
+- **Nace sin marcar**: añadir no es atender. Hace falta marcarlo aparte; borrar o romper `logs/proyectos` no lo activa. Sin marcar, la Oficina rechaza con 409 toda acción sobre sus tickets antes de preguntar, anotar o escribir en Jira.
+- **Siempre fusiona una persona**: `fusionar_con_puerta` rechaza los PR de estos proyectos, sin mirar motor, riesgo ni etiquetas. No depende solo de la autonomía 1.
 - **Nada fuera de `logs`**: no hace commit ni push ni toca GitHub o Jira.
 - **Límite conocido**: un proceso del propio Mac puede escribir en `logs` sin pasar por aquí, y marcar un proyecto (`POST /proyectos`) no pide confirmación. Ni así obtiene más autonomía que la 1.

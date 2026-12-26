@@ -91,6 +91,6 @@ En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ej
 ## Límites conocidos
 
 - **No hay relevo general entre motores.** Claude y opencode comparten el registro de checkpoints, así que un ticket marcado puede pasar de uno a otro (lo cubre un test; no hay un caso real registrado). Codex no puede retomar un trabajo a medias, y ningún motor sustituye a otro por decisión propia. Pendiente en ARQ-206.
-- **La vía automática de opencode no pasa por el validador ni por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero nadie comprueba los criterios de aceptación aparte ni clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
+- **La vía automática de opencode no pasa por el validador ni, salvo con `fusion_automatica` o en un proyecto añadido desde la Oficina, por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero nadie comprueba los criterios de aceptación aparte ni clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
 - **Un checkpoint parcial de Codex exige recuperación manual**: su turno es único y solo se confirma al final.
 - **En GitHub Actions no hay continuidad**: `logs/` desaparece con cada ejecución.

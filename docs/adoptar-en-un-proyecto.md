@@ -25,7 +25,8 @@ Todo se ejecuta desde la raíz del repo del motor (no desde un worktree: las rut
    Usa `--test` y `--publicacion` solo si quieres otra cosa. Nunca sobrescribe ficheros. Si la clave ya está configurada, no cambia la entrada.
 4. **Revisa el contrato de tu repo** (lo que `init` no toca porque ya existe):
    - `VERSION` en la raíz.
-   - `.github/workflows/ci.yml` con un job llamado `tests`.
+   - `.github/workflows/ci.yml` con `name: Tests` (tal cual) y un job llamado `tests`. El despachador ignora un check
+     `tests` de un workflow con otro nombre y el PR se queda esperando. `doctor` comprueba los dos nombres.
    - `MISSION.md` para las reglas de dominio. Los roles y prompts neutrales los aporta el runtime de la factoría;
      `init` no los copia al producto. Ver [config-proyecto](config-proyecto.md).
 5. **Haz los pasos manuales** que imprime `init` y que te falten.

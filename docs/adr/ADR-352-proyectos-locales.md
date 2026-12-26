@@ -14,6 +14,9 @@ donde ya viven otros ajustes locales (ADR-197). Sin `logs/proyectos`, o si no es
 - Un fichero roto se ignora entero, con aviso. No para la factoría ni se sobrescribe.
 - **Un proyecto local solo se atiende si `logs/proyectos` lo nombra.** «Todos», por defecto o por fichero no válido,
   significa «todos los versionados».
+- **El despachador nunca fusiona un PR de un proyecto local**, sea cual sea el motor o la vía, incluido el PR que solo sube
+  `VERSION`. Lo impide `fusionar_con_puerta`, la única función del despachador que fusiona o activa el auto-merge.
+- La Oficina no actúa sobre los tickets de un local sin marcar (409); la marca se lee en cada petición.
 - Tras el alta, la Oficina se reinicia con el mecanismo que ya tiene, en vez de cambiar su configuración en memoria.
 
 ## Alternativas descartadas
@@ -24,6 +27,10 @@ donde ya viven otros ajustes locales (ADR-197). Sin `logs/proyectos`, o si no es
 
 ## Consecuencias
 - El alta es una sola escritura y no hay un instante en que se despache el proyecto sin marcarlo.
+- Si el fichero local se rompe con un local marcado, su clave pasa a ser desconocida: `logs/proyectos` deja de ser válido
+  y se atienden **todos** los versionados, también los que estaban desmarcados, hasta arreglar el fichero o guardar otra
+  selección. Es la política de siempre con una selección no válida (ARQ-221); aquí no se cambia.
+- Con `publicar.yml`, una persona fusiona dos PR por ticket: el del cambio y el de versión.
 - El alta es de cada máquina: GitHub Actions, la documentación generada y los tests no la ven.
 - Al pasar un proyecto local a `config/proyecto.json` deja de ser local y entra en «todos».
 - Un runtime anterior a este cambio no conoce los locales: si `logs/proyectos` los nombra, lo da por no válido y atiende
