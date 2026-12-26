@@ -136,6 +136,7 @@ def paso_de_linea(msg: str, clave: str) -> Optional[str]:
 
 
 RE_MOTOR = re.compile(r"Motor: ([a-z]+) \((?:logs/motor|auto)\)")  # la escribe cada pasada tras tomar el cerrojo
+RE_MODELO_CODEX = re.compile(r"Codex: modelo ([\w.-]+), esfuerzo ")  # ARQ-309: la escribe cada turno de Codex
 
 
 def _fin_de_viaje(msg: str, clave: str) -> bool:
@@ -168,6 +169,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
         elif activo and _fin_de_viaje(msg, activo["clave"]):
             activo = None
         elif activo:
+            if m := RE_MODELO_CODEX.match(msg):
+                activo["modelo"] = m.group(1)
             if msg.startswith(f"Validando {activo['clave']} "):  # otro agente, aunque la fase siga en ci
                 activo["gastando"] = True
             elif fase_de_linea(msg, activo["clave"]) in ("ci", "deploy"):
@@ -184,7 +187,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
     if activo and (ultimo["ts"] - activo["desde"]).total_seconds() < 3600 + INTERVALO:
         res.update(modo="trabajando", ticket=activo["clave"], fase=activo["fase"], motivo="Agente trabajando en el ticket",
                    inicio=activo["inicio"], correcciones=activo["correcciones"], gastando=activo["gastando"],
-                   motor=activo["motor"], paso=activo["paso"], paso_desde=activo["paso_desde"])
+                   motor=activo["motor"], paso=activo["paso"], paso_desde=activo["paso_desde"],
+                   modelo=activo.get("modelo"))
         return res
     # Último mensaje de «pasada» (ignora las líneas «Salto …», que son ruido de cada pasada).
     for e in reversed(eventos):
@@ -914,7 +918,7 @@ def viaje(d: dict, tickets: list[dict], registros: list[dict], integro: bool) ->
         "paso_desde": desde.isoformat(timespec="seconds") if en_curso and desde else None,
         "limite_min": motor_cola.TIEMPO_MAX_AGENTE // 60 if en_curso and d.get("gastando") else None,
         "motor": motor if motor in MOTORES else None,
-        "modelo": str(ultimo_propio["modelo"])[:40] if ultimo_propio.get("modelo") else None,
+        "modelo": str(modelo)[:40] if (modelo := (en_curso and d.get("modelo")) or ultimo_propio.get("modelo")) else None,
     }
 
 

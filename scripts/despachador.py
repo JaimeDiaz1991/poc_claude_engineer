@@ -1232,6 +1232,16 @@ def claude_de_fase(fase: str) -> tuple[str, Optional[str], list[str]]:
     return ajuste.get("modelo") or MODELO_AGENTE, ajuste.get("esfuerzo") if flags else None, flags
 
 
+def ajuste_codex(fase: str, talla: str) -> dict:
+    """ARQ-309: modelo y esfuerzo de Codex (vacío = los de la configuración personal). Refinado y validación
+    van por fase; la corrección parte de la talla y la fase pisa lo que defina."""
+    codex = cargar_config().codex
+    de_fase = codex.get("fases", {}).get(fase, {})
+    if fase in ("refinado", "validacion"):
+        return dict(de_fase)
+    return {**codex.get("tallas", {}).get(talla.lower(), {}), **de_fase}
+
+
 def agentes_ajustados(ruta: Path, ajuste: dict) -> dict:
     """JSON para --agents desde las definiciones confiables de la factoría, no del producto."""
     agentes = {}
@@ -4628,8 +4638,8 @@ def presupuesto_efectivo_motor(motor: str, presupuesto_usd: Optional[float]) -> 
     return min(float(presupuesto_usd), CodexAppServerAdapter.PRESUPUESTO_MAXIMO_USD)
 
 
-def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None,
-                           presupuesto_usd: Optional[float] = None) -> contrato_motores.ContratoMotor:
+def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None, presupuesto_usd: Optional[float] = None,
+                           refinar: bool = False) -> contrato_motores.ContratoMotor:
     contrato = contrato_motores.preflight(motor, talla=talla, presupuesto_usd=presupuesto_usd)
     if motor == "codex":
         presupuesto_usd = presupuesto_efectivo_motor(motor, presupuesto_usd)
@@ -4637,8 +4647,13 @@ def preflight_ticket_motor(motor: str, *, talla: Optional[str] = None,
     adaptador = ADAPTADORES_EJECUCION.get(contrato.adaptador)
     if adaptador is None:
         raise contrato_motores.ErrorPreflightMotor(f"El adaptador de ejecución de {motor} aún no está implementado")
+    ajustes = []
+    if motor == "codex" and talla:  # ARQ-309: todo lo que este ticket puede llegar a lanzar
+        fases = ("refinado",) if refinar else ("completa", "correccion", "validacion")
+        ajustes = [ajuste_codex(f, talla) for f in fases]  # {} = esa fase usa el modelo personal
     return contrato_motores.preflight(motor, talla=talla, presupuesto_usd=presupuesto_usd,
-                                      diagnostico=adaptador.diagnosticar())
+                                      diagnostico=adaptador.diagnosticar(tuple(ajustes)) if any(ajustes)
+                                      else adaptador.diagnosticar())
 
 
 def tokens_de_codex(uso) -> dict:
@@ -4672,7 +4687,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                 "log_agente": log_agente, "resultado": resultado, "fase": fase,
                 "vuelta": vuelta, "origen": origen}
     if motor == "codex":
-        contexto.update({"rol": "programador", "cwd": str(ruta), "avisar": log})
+        contexto.update({"rol": "programador", "cwd": str(ruta), "avisar": log, "anotar_modelo": log,
+                         **ajuste_codex(fase, talla.nombre)})
     normalizado = adaptador.ejecutar(
         roles=contrato.roles, prompt=prompt, presupuesto_usd=tope,
         contexto=contexto,
@@ -4710,6 +4726,8 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
     if motor == "codex":
         registro["version_cli"] = metadatos.get("version_cli")
         registro["modelo"] = modelo
+        if metadatos.get("esfuerzo"):
+            registro["esfuerzo"] = metadatos["esfuerzo"]
         if factor_tope:
             registro["factor_tope"] = factor_tope
     if registro["motor"] == "claude":
@@ -5868,12 +5886,15 @@ def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Pat
     tope = presupuesto_efectivo_motor("codex", TOPE_VALIDACION)
     r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
         roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
-        contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado})
+        contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado, "avisar": log, "anotar_modelo": log,
+                  **ajuste_codex("validacion", "")})
     version = (r.metadatos or {}).get("version_cli")
     if medida is not None:
         metadatos = r.metadatos or {}
         medida.update({"modelo": metadatos.get("modelo"), "factor_tope": metadatos.get("factor_tope"),
                        "tokens": tokens_de_codex(r.uso)})
+        if metadatos.get("esfuerzo"):
+            medida["esfuerzo"] = metadatos["esfuerzo"]
     log_agente.write_text(json.dumps({"estado": r.estado, "coste_usd": r.coste_usd, "error": r.error,
                                       "version_cli": version, "salida": dict(r.salida or {})},
                                      ensure_ascii=False), encoding="utf-8")
@@ -6039,12 +6060,13 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
         limite = salida_json.get("api_error") == "usage_limit_reached"
         if con_codex and "version_cli" in salida_json:
             registro["version_cli"] = salida_json["version_cli"]
-        de_codex = {k: medida[k] for k in ("modelo", "factor_tope") if medida.get(k)}
+        de_codex = {k: medida[k] for k in ("modelo", "factor_tope", "esfuerzo") if medida.get(k)}
         anotar_consumo(CONSUMO, {**registro, **de_codex, **de_claude, "validacion": estado, "limite": limite,
                                  "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
         _apuntar_gasto(t, lambda: {
             "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
-            "modelo": de_claude.get("modelo") or medida.get("modelo"), "esfuerzo": de_claude.get("esfuerzo"),
+            "modelo": de_claude.get("modelo") or medida.get("modelo"),
+            "esfuerzo": de_claude.get("esfuerzo") or medida.get("esfuerzo"),
             "tokens": gasto.tokens_de_claude(salida_json) if motor == "claude" else medida.get("tokens"),
             "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
             "unidad": unidad,
@@ -8469,7 +8491,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     motor = t.get("motor") or motor_de(os.environ)
     falta_aprobacion(t)  # marca el ticket de seguridad antes del primer comentario
     try:
-        preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope)
+        preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope,
+                               **({"refinar": True} if t.get("refinar") else {}))
     except (contrato_motores.ErrorPreflightMotor, KeyError) as e:
         log(f"Preflight de {motor} falló; no reclamo ni ejecuto {t['clave']}: {e}")
         _marca("espera", f"Preflight de {motor}: {e}", t["clave"])

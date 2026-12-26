@@ -15,6 +15,11 @@ from typing import Mapping, Optional
 
 import motores
 
+try:  # importado como scripts.config_despachador o con scripts/ en sys.path
+    from . import gasto
+except ImportError:
+    import gasto
+
 DIAS = {"lun": 0, "mar": 1, "mie": 2, "jue": 3, "vie": 4, "sab": 5, "dom": 6}
 NOMBRES_DIAS = ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo")
 
@@ -36,10 +41,13 @@ CLAVES = ("motores_auto", "plan", "presupuestos", "reinicio", "descanso_minutos"
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
           "nitro_horas", "max_pr_abiertos", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
           "enrutado_coste", "freno_gasto_perdido", "topes_fases",
-          "cache_ttl", "cache_ttl_fases", "fases")
+          "cache_ttl", "cache_ttl_fases", "fases", "codex")
 CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
 FASES_CACHE_TTL = ("validacion", "correccion", "retrospectiva")
 FASES_CLAUDE = ("refinado", "validacion", "correccion", "retrospectiva")  # ARQ-316
+CLAVES_CODEX = ("tallas", "fases")  # ARQ-309
+FASES_CODEX = ("refinado", "validacion", "correccion")
+ESFUERZO_CODEX = re.compile(r"[a-z]+")  # cuáles admite cada modelo lo dice `model/list` en el preflight
 ESQUEMAS_AGENTES = ("tres_agentes", "constructor")
 CLAVES_TOPE_DIARIO = ("total", "por_proyecto")
 CLAVES_REINTENTOS = ("max", "espera_base_s", "factor")
@@ -110,6 +118,7 @@ class Config:
     cache_ttl_fases: dict = field(default_factory=dict)
     fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
     motores_auto: tuple = ("claude", "opencode")  # ARQ-291: orden de preferencia del motor «auto»
+    codex: dict = field(default_factory=dict)  # ARQ-309: {"tallas": …, "fases": …} de Codex
 
 
 def _objeto(valor, donde: str, claves=None) -> dict:
@@ -248,6 +257,29 @@ def _modelo_esfuerzo(valor, donde: str) -> dict:
     if "esfuerzo" in r and r["esfuerzo"] not in ESFUERZOS:
         raise ErrorConfig(f"{donde}.esfuerzo: {r['esfuerzo']!r} no admitido ({', '.join(ESFUERZOS)})")
     return r
+
+
+def _codex(valor, donde: str) -> dict:
+    """ARQ-309: modelo y esfuerzo de Codex por talla y fase; devuelve solo lo que tiene valor."""
+    datos = _objeto(valor, donde, CLAVES_CODEX)
+    salida, tarifas = {}, None
+    for seccion, nombres in (("tallas", TALLAS_AJUSTES), ("fases", FASES_CODEX)):
+        for nombre, ajuste in _objeto(datos.get(seccion, {}), f"{donde}.{seccion}", nombres).items():
+            aqui = f"{donde}.{seccion}.{nombre}"
+            r = {k: v for k, v in _objeto(ajuste, aqui, CLAVES_ROL).items() if v is not None}
+            if "esfuerzo" in r and (not isinstance(r["esfuerzo"], str) or not ESFUERZO_CODEX.fullmatch(r["esfuerzo"])):
+                raise ErrorConfig(f"{aqui}.esfuerzo: {r['esfuerzo']!r} no admitido (una palabra como low, medium o high)")
+            if "modelo" in r:
+                if not isinstance(r["modelo"], str) or not r["modelo"].strip():
+                    raise ErrorConfig(f"{aqui}.modelo: usa el nombre del modelo o null, no {r['modelo']!r}")
+                try:
+                    tarifas = tarifas or gasto.cargar_tarifas()
+                    gasto.modelo_codex(tarifas, r["modelo"])
+                except (OSError, ValueError) as e:
+                    raise ErrorConfig(f"{aqui}.modelo: {e}") from e
+            if r:
+                salida.setdefault(seccion, {})[nombre] = r
+    return salida
 
 
 def _tallas(valor, donde: str) -> dict:
@@ -451,6 +483,8 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         fase: _modelo_esfuerzo(v, f"{ruta}: fases.{fase}")
         for fase, v in _objeto(datos.get("fases", {}), f"{ruta}: fases", FASES_CLAUDE).items()}
 
+    codex = _codex(datos.get("codex", {}), f"{ruta}: codex")
+
     dia_explicito = "dia" in presupuestos
     for clave, variable in VARIABLES.items():
         texto = (env.get(variable) or "").strip()
@@ -470,5 +504,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
-                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr, fases={k: v for k, v in fases.items() if v}, motores_auto=tuple(motores_auto),
+                  cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr, fases={k: v for k, v in fases.items() if v}, motores_auto=tuple(motores_auto), codex=codex,
                   **reservas_codex)

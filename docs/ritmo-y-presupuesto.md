@@ -132,6 +132,34 @@ El informe muestra también los intentos por ticket de la ventana (ARQ-259; en t
 - **Codex y opencode** no usan esta sección.
 - **Cómo medirlo**: cambiar una sola fase y lanzar `python3 scripts/evaluar_factoria.py --fase validacion` (con las opciones habituales). Los tickets dorados se ejecutan con el modelo y esfuerzo de esa fase, no con su prompt: comparan valores, no reproducen la fase. Lo que la fase deje en `null` cae en `sonnet` sin esfuerzo, no en el ajuste de la talla del dorado. `--fase` exige `--real`.
 
+## Modelo y esfuerzo de Codex (ARQ-309)
+
+La sección `codex` de `config/despachador.json` elige modelo y esfuerzo de Codex sin depender de tu configuración personal. Va vacía (`null`) y así Codex usa lo que tengas en tu sesión, como hasta ahora. No cambia nada de Claude.
+
+```json
+"codex": {
+  "tallas": {"xs": {"modelo": "gpt-6-luna", "esfuerzo": "high"}},
+  "fases": {"validacion": {"modelo": "gpt-6.2-sol", "esfuerzo": "medium"}}
+}
+```
+
+- `tallas` (`xs`, `s`, `m`, `l`) se aplica a la ejecución del ticket. `refinado` y `validacion` van solo por `fases`. La corrección usa lo de la talla y `fases.correccion` pisa lo que defina.
+- El valor configurado se envía por el protocolo (`thread/start` y `turn/start`) y gana al personal.
+- Un modelo sin precio completo en `config/tarifas.json` es un error de configuración.
+- El preflight pregunta a `model/list` (no inicia ningún turno) si el modelo existe y admite el esfuerzo. Si no, el ticket no se reclama y el mensaje dice qué opciones hay.
+- El consumo y el libro de gasto guardan el modelo del hilo y el esfuerzo enviado (o el que informe Codex). La Oficina muestra el modelo del ticket en curso.
+
+**Propuesta sin medir** (se confirma o cambia con el canario de Codex, ARQ-310):
+
+| Trabajo | Modelo | Esfuerzo | Créditos por millón, entrada / salida |
+|---|---|---|---|
+| Refinado y XS | `gpt-6-luna` | `high` | 2,5 / 12,5 |
+| S | `gpt-6.1-terra` | `medium` | 25 / 125 |
+| M y validación | `gpt-6.2-sol` | `medium` | 50 / 250 |
+| Corrección | el de la talla del ticket | el mismo | según modelo |
+
+L queda sin propuesta. Fuera de ella: Astra 6.3 (200 / 1.000) y el modo rápido, por el gasto de cuota. Créditos según las páginas oficiales de [precios](https://learn.chatgpt.com/docs/pricing.md) (copia del 23/12/2026); usos según [modelos](https://learn.chatgpt.com/docs/models.md).
+
 ## Duración de la caché de prompts (ARQ-315)
 
 `config/despachador.json` permite elegir cuánto dura la caché del agente principal de Claude: `null` (por defecto, no se toca nada), `"5m"` o `"1h"`. Cualquier otro valor se rechaza al cargar la configuración.
