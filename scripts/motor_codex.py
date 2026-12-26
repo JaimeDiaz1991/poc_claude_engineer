@@ -435,6 +435,15 @@ def carpeta_temporal(cwd: Path) -> Iterator[Path]:
         _borrar_temporal(ruta)
 
 
+def _comprobar_catalogo(modelo: str, esfuerzo: str | None, catalogo: Mapping[str, list[str]]) -> None:
+    """ARQ-309: el modelo existe y admite el esfuerzo; si no, el error dice qué opciones hay."""
+    if modelo not in catalogo:
+        raise GuardError(f"Codex no ofrece el modelo «{modelo}»; hay: {', '.join(sorted(catalogo)) or 'ninguno'}")
+    if esfuerzo and esfuerzo not in catalogo[modelo]:
+        raise GuardError(f"el modelo «{modelo}» no admite el esfuerzo «{esfuerzo}»; "
+                         f"admite: {', '.join(catalogo[modelo]) or 'ninguno'}")
+
+
 class CodexAppServerAdapter(AdaptadorMotor):
     """Ejecuta un turno de rol, registra su uso y exige acuse de interrupción."""
 
@@ -467,8 +476,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
         avisar_version_no_probada(version)
         return version
 
-    def diagnosticar(self) -> DiagnosticoMotor:
-        """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno."""
+    def diagnosticar(self, ajustes: tuple[Mapping[str, str], ...] = ()) -> DiagnosticoMotor:
+        """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno.
+        `ajustes` (ARQ-309): cada {modelo, esfuerzo} configurado se contrasta con `model/list`."""
         if not self._binary_exists():
             return DiagnosticoMotor(False, "No se encuentra el ejecutable codex")
         if not self._cwd.is_dir():
@@ -479,8 +489,23 @@ class CodexAppServerAdapter(AdaptadorMotor):
             proceso = self._arrancar()
             probe = self._probe_factory(proceso)
             policy = sandbox_policy_for(self._cwd)
-            probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy)
+            catalogo: dict[str, list[str]] = {}
+
+            def comprobar() -> None:
+                catalogo.update(probe.list_models())
+                for ajuste in ajustes:
+                    if ajuste.get("modelo"):
+                        _comprobar_catalogo(ajuste["modelo"], ajuste.get("esfuerzo"), catalogo)
+                        self._precios_de(ajuste["modelo"])
+
+            opciones: dict[str, object] = {"antes_del_hilo": comprobar} if ajustes else {}
+            if ajustes and all(ajuste.get("modelo") for ajuste in ajustes):
+                opciones["model"] = ajustes[0]["modelo"]  # nada usa el personal: no se le exige precio
+            probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy, **opciones)
             modelo, _, _ = self._modelo_del_hilo(probe)
+            for ajuste in ajustes:  # sin modelo propio, el esfuerzo va con el de la configuración personal
+                if ajuste.get("esfuerzo") and not ajuste.get("modelo"):
+                    _comprobar_catalogo(modelo, ajuste.get("esfuerzo"), catalogo)
             avisos = "".join(f"; {aviso}" for aviso in probe.avisos)
             return DiagnosticoMotor(True, f"app-server listo; codex-cli {version}; modelo={modelo}; "
                                     f"model_context_window={CONTEXT_WINDOW}{avisos}")
@@ -508,6 +533,10 @@ class CodexAppServerAdapter(AdaptadorMotor):
         modelo = getattr(probe, "model", None)
         if not isinstance(modelo, str) or not modelo.strip():
             raise GuardError("thread/start no dijo qué modelo usa Codex")
+        precios, factor = self._precios_de(modelo)
+        return modelo, precios, factor
+
+    def _precios_de(self, modelo: str) -> tuple[dict, Decimal]:
         try:
             precios, tope = gasto.modelo_codex(self._tarifas(), modelo)
         except (OSError, ValueError) as exc:
@@ -516,7 +545,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
         if tope <= reserva:
             raise GuardError(f"tope_usd {tope} del modelo de Codex «{modelo}» no cubre la reserva en curso "
                              f"({reserva} $); súbelo en config/tarifas.json")
-        return modelo, precios, tope / CAP
+        return precios, tope / CAP
 
     @staticmethod
     def _cap(presupuesto_usd: float | None) -> Decimal:
@@ -583,12 +612,20 @@ class CodexAppServerAdapter(AdaptadorMotor):
             web_search = web_search_para(contexto)
             proceso = self._arrancar(tmpdir, web_search)
             probe = self._probe_factory(proceso)
-            thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search)
+            pedido, esfuerzo = contexto.get("modelo"), contexto.get("esfuerzo")  # ARQ-309
+            thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search,
+                                                       **({"model": pedido} if pedido else {}))
             avisar = contexto.get("avisar")
             for aviso in probe.avisos:
                 avisar(aviso) if callable(avisar) else print(aviso, file=sys.stderr)
             modelo, precios, factor = self._modelo_del_hilo(probe)
-            metadatos = {"modelo": modelo, "factor_tope": float(factor)}
+            if pedido and modelo != pedido:
+                raise GuardError(f"Codex abrió el hilo con «{modelo}» y no con el modelo configurado «{pedido}»")
+            usado = esfuerzo or getattr(probe, "effort", None)
+            metadatos = {"modelo": modelo, "factor_tope": float(factor), "esfuerzo": usado}
+            anotar = contexto.get("anotar_modelo")
+            if callable(anotar):  # la Oficina lee esta línea del log
+                anotar(f"Codex: modelo {modelo}, esfuerzo {usado or 'sin dato'}")
             guard = BudgetGuard(precios, cap * factor)
             fase = str(contexto.get("fase") or "completa")
             ruta_resultado = contexto.get("resultado")
@@ -602,7 +639,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
                             "para incluir el resumen con tests, pass y fail.")
             salida = probe.execute_bounded_turn(thread_id, prompt_codex, guard,
                                                 sandbox_policy=policy, cwd=str(cwd),
-                                                output_schema=output_schema_for(fase))
+                                                output_schema=output_schema_for(fase),
+                                                **{k: v for k, v in (("model", pedido), ("effort", esfuerzo)) if v})
             respuesta_cruda = salida["output"]
             if not respuesta_cruda.strip():
                 raise GuardError("Codex completó el turno sin salida de agente")
