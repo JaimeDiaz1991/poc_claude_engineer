@@ -70,7 +70,7 @@ def transiciones_jira(sitio: str, clave: str, login: str, token: str, pedir) -> 
 def _leer_ci(repo: Path) -> str:
     """Texto de ci.yml; vacío si no está o no se puede leer."""
     try:
-        return (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        return (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8-sig")
     except (OSError, ValueError):
         return ""
 
@@ -82,11 +82,15 @@ def _valor(texto: str) -> str:
 
 
 def ci_valido(texto: str) -> bool:
-    """¿El workflow se llama «Tests» y tiene un job cuyo check es «tests»? Lo que exige `clasificar_checks`."""
+    """¿El workflow se llama «Tests», corre en los PR y tiene un job cuyo check es «tests»? Lo que exige
+    `clasificar_checks`. Con matrix el check es «tests (…)» y con un workflow reutilizado «tests / …»: no valen."""
     lineas = [x for x in texto.splitlines() if x.strip() and not x.lstrip().startswith("#")]
     if WORKFLOW_CI not in [_valor(x[5:]) for x in lineas if x.startswith("name:")]:
         return False
-    checks, dentro, sangria, sangria_job = [], False, 0, 0
+    disparadores = re.search(r"""^["']?on["']?:(.*(?:\n[ \t-].*)*)""", "\n".join(lineas), re.M)
+    if not disparadores or not re.search(r"\bpull_request\b", re.sub(r"\s#.*", "", disparadores[1])):
+        return False
+    checks, dentro, sangria, sangria_job, campo = [], False, 0, 0, ""
     for linea in lineas:
         margen = len(linea) - len(linea.lstrip())
         if margen == 0:
@@ -97,11 +101,15 @@ def ci_valido(texto: str) -> bool:
         sangria = sangria or margen  # la del primer job
         if margen == sangria:
             checks.append(_valor(linea.split(":", 1)[0]))
-            sangria_job = 0
+            sangria_job, campo = 0, ""
             continue
         sangria_job = sangria_job or margen
-        if margen == sangria_job and checks and linea.lstrip().startswith("name:"):
-            checks[-1] = _valor(linea.lstrip()[5:])  # con «name», el check se llama así y no como el job
+        if margen == sangria_job:
+            campo = linea.split(":", 1)[0].strip()
+            if campo == "name" and checks[-1] is not None:
+                checks[-1] = _valor(linea.lstrip()[5:])  # con «name», el check se llama así y no como el job
+        if campo == "uses" or (campo == "strategy" and re.search(r"\bmatrix\s*:", linea)):
+            checks[-1] = None
     return "tests" in checks
 
 
@@ -166,7 +174,8 @@ def comprobar_proyecto(sitio: str, p, login: str, token: str, *, run=ejecutar, p
     con_init = "créalo con scripts/init-proyecto.py"
     res.append((f"{p.clave}: VERSION", (repo / "VERSION").is_file(),
                 "crea en la raíz un fichero VERSION con «0.1.0» y súbelo a main" if p.local else con_init))
-    contrato = f"«name: {WORKFLOW_CI}» (tal cual) y un job «tests» que ejecute las pruebas; el despachador no cuenta otro"
+    contrato = (f"«name: {WORKFLOW_CI}» (tal cual), que corra en pull_request, y un job «tests» que ejecute las pruebas, "
+                "sin matrix (si la usas, añade un job final «tests» con needs); el despachador no cuenta otro")
     if (repo / ".github/workflows/ci.yml").exists():  # init no sobrescribe: hay que corregirlo a mano
         arreglo = f"en .github/workflows/ci.yml pon {contrato}. Súbelo a main"
     else:

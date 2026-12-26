@@ -168,7 +168,7 @@ En «Control» → «Añadir proyecto», escribe la clave de Jira y la carpeta d
 
 El proyecto sale en la lista **sin marcar**: no se atiende ninguno de sus tickets hasta que lo marques. «Atender todos» tampoco lo marca. Mientras tanto, fusionar, reintentar, relanzar, confirmar talla, aprobar spec y decidir en sus tickets responden «CLAVE no está marcado: márcalo antes en Control». Antes de marcarlo, abre «Qué falta en CLAVE»: repo, `VERSION`, CI, ruleset, transiciones de Jira y publicación, con el arreglo de cada uno (lo mismo que `python3 scripts/doctor.py --clave CLAVE`). El resultado vale un minuto; «Volver a comprobar» lo repite pasado ese tiempo. Para leer las transiciones hace falta al menos un ticket en el proyecto.
 
-El CI vale si `.github/workflows/ci.yml` se llama exactamente `name: Tests` y tiene un job `tests`: el despachador no cuenta otro check.
+El CI vale si `.github/workflows/ci.yml` se llama exactamente `name: Tests`, corre en `pull_request` y tiene un job `tests` propio, sin `matrix` ni `uses`: el despachador no cuenta otro check. Con `matrix`, añade un job final `tests` con `needs`.
 
 Solo vale en este Mac y con autonomía 1: el despachador abre los PR y **siempre los fusiona una persona**, también el que sube `VERSION` si el repo tiene `publicar.yml` (ese, en GitHub). El alta no hace commit ni push ni cambia nada en GitHub o Jira. Cada intento queda en `logs/acciones-humanas.jsonl`. Formato del fichero y cómo pasar el proyecto a la configuración común: [config-proyecto](config-proyecto.md#proyectos-añadidos-en-una-máquina-arq-352).
 

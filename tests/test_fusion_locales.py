@@ -118,3 +118,25 @@ def test_via_pr_de_version_espera_a_una_persona_y_luego_sigue(servidor, monkeypa
     assert servidor.repo.version() == "1.0.0"
     servidor.repo.squash(*servidor.repo.prs[0])  # la persona lo fusiona
     assert d.asignar_version(t, servidor.repo.ruta, servidor.sha)[0] == "1.1.0"
+
+
+def test_via_pr_de_version_avisa_del_pr_nuevo_y_olvida_los_fallos_sueltos(servidor, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(d, "fusionar_con_puerta", FUSIONAR_REAL)
+    monkeypatch.setattr(d, "TODOS_LOS_PROYECTOS", {"THERMO": _local(servidor.repo.ruta)})
+    t, url = {**ticket(1), "clave": "THERMO-1"}, ["https://x/pull/1"]
+    ruta = d._ruta_espera_version("THERMO-1", servidor.sha)
+
+    def pasada():
+        with pytest.raises(d.ErrorVersionPendiente) as error:
+            d.asignar_version(t, servidor.repo.ruta, servidor.sha)
+        if avisar := error.value.avisar:
+            error.value.confirmar_aviso()
+        return avisar
+
+    assert pasada()
+    servidor.abierto = True
+    monkeypatch.setattr(d, "_pr_de_version", lambda *a: url[0])
+    d._guardar_espera(ruta, {**d._leer_espera(ruta), "fallos": d.TOPE_FALLOS_VERSION - 1})
+    assert not pasada() and d._leer_espera(ruta)["fallos"] == 0
+    url[0] = "https://x/pull/2"  # cerraron el primero y se abrió otro
+    assert pasada() and not pasada()

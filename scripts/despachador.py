@@ -1928,9 +1928,10 @@ def asignar_version(t: dict, repo: Path, sha_merge: str) -> tuple[str, str]:
                     continue
                 sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
             except ErrorRevisionHumana as e:  # ARQ-352: proyecto local; esperar a la persona no es un fallo
-                estado.update(url=url, motivo=str(e), persona=True)
+                avisar = not estado.get("avisado") or estado.get("url") != url  # otro PR: el aviso viejo no sirve
+                estado.update(url=url, motivo=str(e), persona=True, fallos=0, sin_cuota=0, avisado=not avisar)
                 _guardar_espera(ruta_estado, estado)
-                raise ErrorVersionPendiente(clave, sha_merge, estado, avisar=not estado.get("avisado")) from e
+                raise ErrorVersionPendiente(clave, sha_merge, estado, avisar=avisar) from e
             except Exception as e:
                 sin_cuota = bool(url) and _fallo_por_cuota(url, repo)
                 estado.update(url=url or estado.get("url", ""), motivo=str(e)[:500],
