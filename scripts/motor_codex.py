@@ -110,6 +110,7 @@ def output_schema_for(fase: str) -> dict[str, object]:
                  "plan": {"type": "string"}, "resumen": {"type": "string"},
                  "veredicto": {"type": "string", "enum": ["APROBADO", "BLOQUEADO"]},
                  "hallazgos": {"type": "string"},
+                 "e2e": {"type": "string", "enum": ["ejecutados", "sin_ejecutar", "no_aplica"]},
                  "skills": {"type": "array", "items": {"type": "string"}},
                  "tests": {"type": "array", "items": {
                      "type": "object", "properties": {
