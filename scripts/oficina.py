@@ -4,7 +4,7 @@
     python3 scripts/oficina.py            # http://127.0.0.1:8765
     python3 scripts/oficina.py --puerto 9000
 
-Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
+Lee (solo lectura): tickets de Jira (jira-cli, todos los proyectos), `logs/despachador.log`
 y `logs/pausa-hasta`. Sirve `oficina/` (lista cerrada), `/estado.json` y `/ritmo-entregas.json`
 (ARQ-324, con caché en `logs/entregas-cache.json`). En logs solo escribe ficheros
 señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`).
@@ -16,6 +16,9 @@ siguiente pasada (ARQ-182): escribe o borra `logs/motor`.
 `POST /enfoque` con `{"enfoque": ["innovacion"]}` (solo desde esta máquina) limita Claude a tickets con esas
 etiquetas: escribe `logs/enfoque` («todos» si va vacío). `POST /proyectos` con `{"proyectos": ["ARQ"]}` (solo desde esta máquina) limita los proyectos que atiende el
 despachador (ARQ-221): escribe `logs/proyectos`; lista vacía o «todos» lo borra.
+`POST /proyectos/alta` con `{"clave": "ABC", "repo": "/ruta"}` (solo desde esta máquina, y con confirmación en el Mac)
+añade un proyecto a `logs/proyectos-locales.json` sin marcarlo y relanza el servidor (ARQ-352).
+`GET /proyectos/CLAVE/pendiente.json` dice qué le falta a uno de esos proyectos.
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acciones_oficina  # noqa: E402
+import alta_proyecto  # noqa: E402
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
@@ -83,11 +87,11 @@ PAGINA = RAIZ / "oficina" / "index.html"
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
-PROYECTOS = config_proyecto.cargar().claves
+PROYECTOS = motor_cola.CONFIG_PROYECTO.claves  # con los añadidos en esta máquina (ARQ-352)
 INTERVALO = 600  # segundos: StartInterval de despachador.plist
 MAX_FINALIZADAS = 4
 
@@ -461,7 +465,7 @@ class LoteJira(list):
 
 
 def leer_tickets() -> list[dict]:
-    env, tickets = _entorno_jira(), LoteJira()
+    env, tickets, sin_marcar = _entorno_jira(), LoteJira(), locales_sin_marcar()
     for p in PROYECTOS:
         try:
             abiertos = _lista_jira(p, False, env)
@@ -470,7 +474,7 @@ def leer_tickets() -> list[dict]:
                 tickets.incompleto = True
             tickets += parsear_tickets(_lista_jira(p, True, env))
         except (subprocess.SubprocessError, ValueError, OSError):
-            tickets.incompleto = True
+            tickets.incompleto = tickets.incompleto or p not in sin_marcar  # no se atiende: no frena la previsión
     return tickets
 
 
@@ -503,7 +507,8 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
-                     motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False) -> dict:
+                     motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
+                     sin_marcar=()) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
@@ -516,6 +521,9 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     consultados = 0
     for t in orden:
         etiquetas = t["etiquetas"]
+        if t["clave"].rsplit("-", 1)[0] in sin_marcar:  # ARQ-352: el despachador ni lo consulta
+            esperando.append({"clave": t["clave"], "motivo": "proyecto sin marcar en Control"})
+            continue
         motivo = motivo_no_elegible(t, tickets)
         if d.talla_de(etiquetas) and not t["bloqueado"]:
             consultados += 1
@@ -590,7 +598,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
             pausa = f"Codex no disponible: {detalle}"
         return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
                                 motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
-                                limite=limite, ollama=ollama)
+                                limite=limite, ollama=ollama, sin_marcar=locales_sin_marcar())
     except (OSError, ValueError, KeyError, TypeError):
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
@@ -602,8 +610,10 @@ _urls_pr: dict = {}  # ARQ-278: URL de cada PR abierta, para el detalle del tick
 
 
 def _repos_proyectos() -> list:
-    """ARQ-280: cada proyecto de config/proyecto.json tiene su repo; sus PR están ahí, no en RAIZ."""
-    return [p.repo for p in motor_cola.TODOS_LOS_PROYECTOS.values()]
+    """ARQ-280: cada proyecto tiene su repo; sus PR están ahí, no en RAIZ. Un local sin marcar no cuenta: si gh
+    falla en él, no se sabría nada de los demás (ARQ-352)."""
+    sin_marcar = locales_sin_marcar()
+    return [p.repo for k, p in motor_cola.TODOS_LOS_PROYECTOS.items() if k not in sin_marcar]
 
 
 def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
@@ -621,7 +631,7 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
                 return None
             for pr in json.loads(r.stdout or "[]"):
                 for texto in (pr.get("headRefName") or "", pr.get("title") or ""):
-                    m = re.search(r"\b([A-Z]+-\d+)\b", texto)
+                    m = RE_CLAVE.search(texto)
                     if m:
                         claves.add(m.group(1))
                         if pr.get("url"):
@@ -937,7 +947,7 @@ def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
     if not ticket:
         return None
     ejecutar = ejecutar or partial(motor_cola.sh_resultado, timeout=8)
-    proyecto = motor_cola.PROYECTOS.get(ticket.rsplit("-", 1)[0])
+    proyecto = motor_cola.TODOS_LOS_PROYECTOS.get(ticket.rsplit("-", 1)[0])
     base = {"ticket": ticket, "estado": "desconocido", "url": ""}
     if proyecto is None:
         return base
@@ -1014,7 +1024,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
             consumo, freno = leer_consumo()
             lote = leer_tickets()
             proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
-            rojos = {k for k, proyecto in motor_cola.PROYECTOS.items()
+            rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
                      if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
             _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
                           incompleto=getattr(lote, "incompleto", False))
@@ -1365,8 +1375,17 @@ def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
 
 
 def claves_proyectos() -> list[str]:
-    """Claves de config/proyecto.json (las que puede atender el despachador)."""
+    """Las que puede atender el despachador: config/proyecto.json y, al final, las añadidas en esta máquina."""
     return list(motor_cola.TODOS_LOS_PROYECTOS)
+
+
+def claves_locales() -> list[str]:
+    """ARQ-352: las de logs/proyectos-locales.json."""
+    return [k for k, p in motor_cola.TODOS_LOS_PROYECTOS.items() if getattr(p, "local", False)]
+
+
+def locales_sin_marcar() -> set[str]:
+    return set(claves_locales()) - set(leer_proyectos()["activos"])
 
 
 def leer_proyectos(ruta: Optional[Path] = None) -> dict:
@@ -1375,8 +1394,9 @@ def leer_proyectos(ruta: Optional[Path] = None) -> dict:
     El DESPACHADOR_PROYECTOS del entorno de la oficina no se mira: no es el del despachador.
     """
     ruta = PROYECTOS_FICHERO if ruta is None else ruta
-    todos = claves_proyectos()
-    res = {"disponibles": todos, "activos": todos, "origen": "todos", "valido": True}
+    todos, locales = claves_proyectos(), claves_locales()
+    res = {"disponibles": todos, "activos": [c for c in todos if c not in locales], "locales": locales,
+           "aviso": motor_cola.AVISO_LOCALES, "origen": "todos", "valido": True}
     try:
         texto = ruta.read_text()
     except (OSError, UnicodeDecodeError):
@@ -1390,8 +1410,10 @@ def leer_proyectos(ruta: Optional[Path] = None) -> dict:
 
 
 def cambiar_proyectos(proyectos, ruta: Optional[Path] = None) -> list[str]:
-    """Escribe logs/proyectos; lista vacía, «todos» o todas las claves lo borran. Solo claves de config."""
+    """Escribe logs/proyectos; lista vacía, «todos» o exactamente los versionados lo borran. Un proyecto local solo
+    se atiende si el fichero lo nombra, así que marcarlos todos también se escribe (ARQ-352)."""
     todos = claves_proyectos()
+    versionados = [c for c in todos if c not in claves_locales()]
     if proyectos == "todos":
         proyectos = []
     if not isinstance(proyectos, list) or not all(isinstance(c, str) for c in proyectos):
@@ -1400,9 +1422,9 @@ def cambiar_proyectos(proyectos, ruta: Optional[Path] = None) -> list[str]:
     if len(claves) > len(todos) or any(c not in todos for c in claves):
         raise ValueError("proyecto desconocido")
     ruta = PROYECTOS_FICHERO if ruta is None else ruta
-    if not claves or set(claves) == set(todos):  # el defecto: sin fichero
+    if not claves or set(claves) == set(versionados):  # el defecto: sin fichero
         ruta.unlink(missing_ok=True)
-        return todos
+        return versionados
     ruta.parent.mkdir(parents=True, exist_ok=True)
     tmp = ruta.with_name(ruta.name + ".tmp")
     tmp.write_text("\n".join(claves) + "\n")
@@ -1844,6 +1866,14 @@ def reiniciar() -> None:
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
+def reiniciar_al_acabar() -> None:
+    """Tras un alta: si justo ha empezado otra acción, espera a que termine para no dejarla a medias."""
+    if acciones_oficina.ocupada():
+        threading.Timer(1, reiniciar_al_acabar).start()
+    else:
+        reiniciar()
+
+
 class Servidor(ThreadingHTTPServer):
     """La página pide unos 20 ficheros a la vez; con la cola de 5 por defecto se cortan conexiones."""
     request_queue_size = 128
@@ -1856,7 +1886,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/reintentar", "/relanzar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/proyectos/alta", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/reintentar", "/relanzar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1874,6 +1904,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/proyectos":
             self._proyectos()
+            return
+        if ruta == "/proyectos/alta":
+            self._alta_proyecto()
             return
         if ruta == "/enfoque":
             self._enfoque()
@@ -1942,7 +1975,7 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
             d = json.loads(self.rfile.read(largo))
             clave, talla = d["clave"], d["talla"]
-            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z]+-\d+", clave)
+            if not (isinstance(clave, str) and RE_CLAVE.fullmatch(clave)
                     and clave.split("-")[0] in PROYECTOS and talla in TALLAS_CONFIRMABLES):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
@@ -2154,6 +2187,37 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _alta_proyecto(self) -> None:
+        """ARQ-352. Cuerpo {"clave": "ABC", "repo": "/ruta"} y nada más. Espera al diálogo del Mac."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO_ACCION:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            if not isinstance(d, dict) or set(d) != {"clave", "repo"} or not all(isinstance(v, str) for v in d.values()):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        status, res = alta_proyecto.alta(d["clave"], d["repo"], motor_cola.LOGS, ACCIONES, env=_entorno_jira())
+        try:
+            self._json(status, res)
+            self.wfile.flush()
+        finally:  # aunque la página ya no escuche: la configuración solo se lee al arrancar
+            if status == 200:
+                threading.Timer(0.3, reiniciar_al_acabar).start()
+
+    def _pendiente(self, clave: str) -> None:
+        """ARQ-352: qué le falta a un proyecto local. gh y Jira tardan, pero solo esperan quienes lo piden."""
+        p = next((p for p in motor_cola.CONFIG_PROYECTO.proyectos if p.clave == clave and p.local), None)
+        if p is None:
+            self.send_error(404)
+            return
+        try:
+            self._json(200, alta_proyecto.pendiente(p, motor_cola.JIRA, env=_entorno_jira()))
+        except acciones_oficina.Rechazo as e:
+            self._json(e.estado, {"error": str(e)})
+
     def _enfoque(self) -> None:
         """Cuerpo JSON {"enfoque": ["innovacion", ...]}; vacío = sin enfoque. Departamento desconocido: 400."""
         try:
@@ -2250,6 +2314,9 @@ class Manejador(BaseHTTPRequestHandler):
                 self._json(200, acciones_oficina.leer_spec(m.group(1), _api_jira))
             except acciones_oficina.Rechazo as e:
                 self._json(e.estado, {"error": str(e)})
+            return
+        if m := re.fullmatch(r"/proyectos/([A-Z][A-Z0-9]{1,19})/pendiente\.json", ruta):
+            self._pendiente(m.group(1))
             return
         if ruta == "/estado.json":
             datos = estado()

@@ -349,3 +349,88 @@ def test_aprobar_y_fusionar_un_pr_en_espera(tmp_path, monkeypatch, oficina_en_ma
         assert not navegador.errores
     finally:
         navegador.cerrar()
+
+
+def test_anadir_un_proyecto_y_ver_que_le_falta(tmp_path, monkeypatch, oficina_en_marcha):
+    """ARQ-352: formulario con el teclado y en 320 px, error a la vista, casilla sin marcar y chip."""
+    url, _ = oficina_en_marcha
+    fijo = _estado("dormido")
+    proyectos = {"disponibles": ["ARQ", "BOLO"], "activos": ["ARQ", "BOLO"], "locales": [], "aviso": "",
+                 "origen": "todos", "valido": True}
+    fijo["despachador"]["proyectos"] = proyectos
+    monkeypatch.setattr(oficina, "estado", lambda: json.loads(json.dumps(fijo)))
+    navegador = Navegador(tmp_path / "perfil")
+
+    def tecla(key, codigo, **extra):
+        for tipo in ("keyDown", "keyUp"):
+            navegador.orden("Input.dispatchKeyEvent", type=tipo, key=key, code=key, windowsVirtualKeyCode=codigo, **extra)
+    try:
+        navegador.orden("Emulation.setDeviceMetricsOverride", width=320, height=900, deviceScaleFactor=1, mobile=False)
+        navegador.orden("Page.navigate", url=url)
+        navegador.espera("document.querySelectorAll('#proyectos-casillas input').length === 2")
+        navegador.js("""window.altas = []; window.listas = []; window.responder = null; window.pendientes = 0;
+            const real = window.fetch;
+            window.fetch = (u, o) => {
+                if (u === '/proyectos/alta') { altas.push(o.body);
+                    return new Promise(r => { responder = (n, d) => r(new Response(JSON.stringify(d), {status: n})) }) }
+                if (u === '/proyectos') listas.push(o.body);
+                if (u === '/proyectos/THERMO/pendiente.json') { pendientes++;
+                    return Promise.resolve(new Response(JSON.stringify({clave: 'THERMO', comprobado: '2026-12-26T10:00:00+01:00',
+                        comprobaciones: [{nombre: 'VERSION', ok: false, arreglo: 'crea <b>VERSION</b>'},
+                                         {nombre: 'publicación (ninguna)', ok: true, arreglo: ''}]}))) }
+                return real(u, o) };
+            document.getElementById('abrir-control').click(); document.getElementById('alta-clave').focus()""")
+        assert navegador.js("[...document.querySelectorAll('#alta input')].every(i => i.labels.length === 1)")
+        tecla("Enter", 13, text="\r")  # vacío: lo para el navegador
+        assert navegador.js("altas") == []
+        navegador.orden("Input.insertText", text="thermo")
+        tecla("Tab", 9)
+        assert navegador.js("document.activeElement.id") == "alta-repo"
+        navegador.orden("Input.insertText", text="~/thermo")
+        assert navegador.js("document.getElementById('control').scrollWidth <= document.getElementById('control').clientWidth")
+        tecla("Enter", 13, text="\r")
+        tecla("Enter", 13, text="\r")  # el segundo no repite el envío
+        assert [json.loads(a) for a in navegador.js("altas")] == [{"clave": "THERMO", "repo": "~/thermo"}]
+        assert "ventana que se abre en el Mac" in navegador.js("document.getElementById('alta-estado').textContent")
+
+        navegador.js("responder(409, {error: 'No existe la carpeta <b>x</b>'})")
+        navegador.espera("document.getElementById('alta-anadir').dataset.estado === 'error'")
+        assert navegador.js("document.getElementById('alta-estado').textContent") == "No existe la carpeta <b>x</b>"
+        assert navegador.js("document.getElementById('alta-repo').value") == "~/thermo"
+
+        tecla("Enter", 13, text="\r")
+        navegador.espera("altas.length === 2")
+        proyectos.update(disponibles=["ARQ", "BOLO", "THERMO"], locales=["THERMO"])
+        navegador.js("responder(200, {mensaje: 'THERMO añadido, sin marcar'})")
+        navegador.espera("document.getElementById('alta-estado').textContent === 'THERMO añadido, sin marcar'")
+        casillas = "[...document.querySelectorAll('#proyectos-casillas input')].map(i => i.checked)"
+        assert navegador.js(casillas) == [True, True, False]
+        assert navegador.js("document.querySelector('.chip-proyectos')") is None
+        navegador.espera("document.getElementById('falta-THERMO').textContent.includes('crea <b>VERSION</b>')")
+        assert navegador.js("document.getElementById('control').scrollWidth <= document.getElementById('control').clientWidth")
+        if carpeta := os.environ.get("OFICINA_CAPTURAS"):  # solo para mirar la página a mano
+            import base64
+            navegador.js("document.getElementById('proyectos').scrollIntoView()")
+            datos = navegador.orden("Page.captureScreenshot", format="png")["data"]
+            (Path(carpeta) / "alta.png").write_bytes(base64.b64decode(datos))
+        navegador.js("document.querySelector('[data-comprobar=THERMO]').focus()")
+        tecla("Enter", 13, text="\r")
+        navegador.espera("pendientes === 2")
+        navegador.js("cargar()")
+        assert navegador.js("document.getElementById('falta-THERMO').open && document.activeElement.dataset.comprobar") == "THERMO"
+
+        # «Atender todos» recupera los de siempre y no activa el local
+        proyectos.update(activos=["ARQ"], origen="logs/proyectos")
+        navegador.js("cargar()")
+        assert navegador.js("document.querySelector('.chip-proyectos').textContent").startswith("Solo ARQ")
+        navegador.js("document.querySelector('[data-chip=proyectos]').click()")
+        navegador.espera("listas.length === 1")
+        assert json.loads(navegador.js("listas[0]")) == {"proyectos": ["ARQ", "BOLO"]}
+        proyectos.update(activos=["ARQ", "THERMO"])
+        navegador.js("cargar()")
+        navegador.js("document.querySelector('[data-chip=proyectos]').click()")
+        navegador.espera("listas.length === 2")
+        assert json.loads(navegador.js("listas[1]")) == {"proyectos": ["ARQ", "BOLO", "THERMO"]}
+        assert [e for e in navegador.errores if "409" not in str(e)] == []
+    finally:
+        navegador.cerrar()

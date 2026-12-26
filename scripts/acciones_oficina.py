@@ -13,6 +13,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -34,7 +35,7 @@ MAX_NOTA = 500
 ETIQUETA_DECISION, ETIQUETA_DECIDIDO = "decision", "decidido"
 # El texto llega como argumento (argv): nunca se compone AppleScript con datos del PR.
 def _dialogo(boton: str) -> str:
-    """AppleScript del diálogo; `boton` es siempre un literal de este módulo."""
+    """AppleScript del diálogo; `boton` es siempre un literal del código."""
     return f"""on run argv
   try
     activate
@@ -198,7 +199,7 @@ def confirmar(titulo: str, mensaje: str, ejecutar: Callable, boton: str = BOTON,
         codigo, salida, _ = ejecutar("osascript", "-e", _dialogo(boton), mensaje, titulo, timeout=ESPERA_DIALOGO + 15)
     except OSError as e:
         raise Rechazo(f"No se pudo abrir la confirmación en el Mac; no se ha {hecho}", 503) from e
-    return codigo == 0 and salida.strip() == boton
+    return codigo == 0 and unicodedata.normalize("NFC", salida.strip()) == boton  # «Añadir» lleva eñe
 
 
 def _localizar(proyecto, clave: str, numero: int, ejecutar: Callable) -> tuple[str, int]:

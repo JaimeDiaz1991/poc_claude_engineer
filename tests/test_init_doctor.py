@@ -132,3 +132,37 @@ def test_doctor_dice_si_el_guardian_esta_cargado(tmp_path, cargado):
     res = doctor.comprobar(cfg, cfg.proyectos, run=run, pedir=lambda *a: {}, env={},
                            plataforma="darwin", raiz=motor)
     assert {n: ok for n, ok, _ in res}["launchd (guardián)"] is cargado
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_doctor_comprueba_el_ci_y_a_un_local_no_le_remite_a_init(tmp_path, local):
+    """ARQ-352: init-proyecto.py escribe en config/proyecto.json, así que no arregla un proyecto local."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    p = config_proyecto.DatosProyecto("THERMO", str(repo), publicacion="ninguna", local=local)
+
+    def faltan():
+        res = doctor.comprobar_proyecto(SITIO, p, "", "", run=lambda orden, cwd=None: (1, ""), env={})
+        return {n: a for n, ok, a in res if not ok}
+
+    ci, version = "THERMO: CI (.github/workflows/ci.yml)", "THERMO: VERSION"
+    assert {ci, version} <= set(faltan())
+    assert all(("init-proyecto" in faltan()[n]) is not local for n in (ci, version))
+    (repo / "VERSION").write_text("0.1.0")
+    (repo / ".github/workflows").mkdir(parents=True)
+    (repo / ".github/workflows/ci.yml").write_text("jobs: {}")
+    assert not {ci, version} & set(faltan())
+    p = dataclasses.replace(p, repo=str(tmp_path / "no"))
+    assert ("proyectos-locales.json" in faltan()["THERMO: repo"]) is local
+
+
+def test_doctor_conoce_los_proyectos_locales(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DESPACHADOR_LOGS", str(tmp_path))
+    config_proyecto.guardar_local(tmp_path, "THERMO", str(tmp_path), "ninguna")
+    vistos = []
+    monkeypatch.setattr(doctor, "comprobar", lambda config, proyectos: vistos.extend(proyectos) or [])
+    assert doctor.main(["--clave", "THERMO"]) == 0
+    assert [p.clave for p in vistos] == ["THERMO"]
+    (tmp_path / config_proyecto.FICHERO_LOCALES).write_text("{roto")
+    assert doctor.main(["--clave", "THERMO"]) == 1
+    assert "Aviso" in capsys.readouterr().out
