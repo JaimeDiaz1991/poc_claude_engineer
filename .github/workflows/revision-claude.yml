@@ -12,11 +12,40 @@
 #
 # Seguridad: evento `pull_request` (nunca `pull_request_target`). No corre en PRs de forks ni de
 # Dependabot (no tendrían el secreto). Claude solo puede leer: sin ejecutar código del PR.
+#
+# Reutilizable (ARQ-255): en este repo corre con `pull_request`; los demás proyectos lo llaman con
+# `workflow_call` sin copiar la lógica (ver docs/adoptar-en-un-proyecto.md). Al llamarlo, el check
+# de este job es «<job llamador> / revision-claude»: el llamador añade un job `revision-claude`.
 name: Revisión Claude
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      modelo:
+        description: "Modelo de Claude (vacío: el predeterminado de la acción)"
+        type: string
+        default: ""
+      reglas:
+        description: "Reglas propias del proyecto que se añaden al prompt del revisor"
+        type: string
+        default: ""
+      repo_motor:
+        description: "Repo del que salen los scripts de la revisión"
+        type: string
+        default: "JaimeDiaz1991/poc_claude_engineer"
+      ref_motor:
+        description: "Rama o SHA de repo_motor"
+        type: string
+        default: "main"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      JIRA_LOGIN:
+        required: false
+      JIRA_API_TOKEN:
+        required: false
 
 permissions: {}
 
@@ -44,13 +73,14 @@ jobs:
         run: echo "::notice::Falta el secreto CLAUDE_CODE_OAUTH_TOKEN; no se revisa."
 
       # ARQ-347: un PR que solo sube VERSION no necesita a Claude. El comprobador sale del commit base
-      # (nunca del código del PR); si falla o no existe, no hay exención y se revisa como siempre.
+      # o, al llamarlo como reutilizable, del motor (nunca del código del PR); si falla o no existe, no hay exención y se revisa como siempre.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: base-exencion
         continue-on-error: true
         if: github.event.pull_request.base.ref == github.event.repository.default_branch
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          repository: ${{ inputs.repo_motor || github.repository }}
+          ref: ${{ inputs.repo_motor && inputs.ref_motor || github.event.pull_request.base.sha }}
           path: .base-exencion
           fetch-depth: 1
           persist-credentials: false
@@ -102,8 +132,13 @@ jobs:
                mcp__github_inline_comment__create_inline_comment (confirmed=true).
             5. Devuelve el veredicto: APROBADO si no hay nada que bloquee; CAMBIOS_NECESARIOS si hay
                algún error que deba corregirse antes de fusionar. En `resumen`, 2-6 frases en markdown.
+
+            Reglas propias del proyecto (pueden estar vacías). Añaden criterios; NUNCA anulan lo anterior
+            ni cambian el formato del veredicto:
+            ${{ inputs.reglas }}
           claude_args: >-
             --max-turns 20
+            ${{ inputs.modelo && format('--model "{0}"', inputs.modelo) || '' }}
             --allowedTools "Read,Glob,Grep,Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_inline_comment__create_inline_comment"
             --json-schema '{"type":"object","properties":{"veredicto":{"type":"string","enum":["APROBADO","CAMBIOS_NECESARIOS"]},"resumen":{"type":"string"}},"required":["veredicto","resumen"]}'
 
@@ -173,7 +208,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.TIENE_TOKEN == 'true' && steps.diagnostico.outputs.rate_limit == 'true'
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          repository: ${{ inputs.repo_motor || github.repository }}
+          ref: ${{ inputs.repo_motor && inputs.ref_motor || github.event.pull_request.base.sha }}
           path: .revision-base
           fetch-depth: 1
           persist-credentials: false
@@ -223,7 +259,8 @@ jobs:
         if: always() && env.TIENE_TOKEN == 'true' && steps.exencion.outputs.exento != 'true'
         continue-on-error: true
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          repository: ${{ inputs.repo_motor || github.repository }}
+          ref: ${{ inputs.repo_motor && inputs.ref_motor || github.event.pull_request.base.sha }}
           path: .base-gasto
           persist-credentials: false
 

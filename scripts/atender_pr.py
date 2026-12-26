@@ -57,7 +57,7 @@ def rojos_de(d, checks: list[dict], requeridos) -> list[dict]:
     rojos = {c["name"]: c for c in problemas} if estado == "fallo" else {}
     ultimos = {(c.get("name"), c.get("workflow")): c for c in sorted(checks, key=d._inicio_check)}
     for (nombre, _), c in ultimos.items():
-        if nombre not in requeridos and c.get("bucket") == "fail":
+        if nombre not in requeridos and c.get("bucket") == "fail" and not d.es_revision_anidada(c):
             rojos[nombre] = c
     return list(rojos.values())
 

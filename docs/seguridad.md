@@ -34,6 +34,10 @@ Es la única excepción a la revisión de Claude. `revision-claude.yml` ejecuta 
 
 Solo se usa ante el 429 temprano de cuota de Claude. El workflow ejecuta el verificador descargado del commit base y consulta comentarios por API; nunca ejecuta código del PR. Exige que el login del autor sea el propietario del repositorio, que la marca incluya la cabeza actual y que haya un único veredicto `APROBADO`. Un comentario ausente, ajeno, obsoleto o con `CAMBIOS NECESARIOS` mantiene `revision-claude` en rojo. El despachador añade la marca al PR y la auto-fusión sigue supeditada a los checks requeridos.
 
+### Workflow reutilizable de revisión (ARQ-255)
+
+Los proyectos llaman a `revision-claude.yml` de ARQ (`workflow_call`) en vez de copiarlo; ver [adoptar en un proyecto](adoptar-en-un-proyecto.md). Llamado desde fuera, los scripts del fallback y del gasto salen de `main` de ARQ (protegida por su ruleset), nunca del PR revisado. Quien llama con `@main` confía en esa rama con sus secretos; para fijar una versión, usa un SHA en `uses` y en `ref_motor`. El check requerido `revision-claude` lo da un job puerta del llamador que exige `success` en la revisión.
+
 ### Puesta en marcha de la puerta (orden)
 
 1. Ajustes del repo: solo *squash*, **Allow auto-merge** y borrar la rama al fusionar (`gh repo edit --enable-auto-merge --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge`).
