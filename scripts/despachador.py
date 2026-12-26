@@ -126,6 +126,7 @@ import retrospectiva  # noqa: E402
 import freno_gasto  # noqa: E402
 import estimar_coste  # noqa: E402
 import estimar_talla  # noqa: E402
+import auditor  # noqa: E402
 import costes  # noqa: E402
 import gasto  # noqa: E402
 import horarios  # noqa: E402
@@ -3621,7 +3622,7 @@ def _release_si_falta(version: str, sha: str, cwd: Path, ejecutar: Callable) -> 
 
 
 def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fetch=None, mover=None,
-                         etiquetar=None, comentar_fn=None, cerrar=None, asignar=None) -> list[str]:
+                         etiquetar=None, comentar_fn=None, cerrar=None, asignar=None, auditar=None) -> list[str]:
     """ARQ-261: un ticket «En revisión» cuyo PR se fusionó a mano pasa a «Finalizada» (con autonomía 1,
     además se etiqueta y publica la release); si se cerró sin fusionar, vuelve a «Por hacer» bloqueado.
     También cierra un ticket «bloqueado» devuelto a «Por hacer» si su PR se fusionó después.
@@ -3637,6 +3638,7 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
     comentar_fn = comentar_fn or comentar
     cerrar = cerrar or cerrar_en_jira
     asignar = asignar or asignar_version
+    auditar = auditar or auditar_cierre
     hechos: list[str] = []
     try:
         issues = buscar()
@@ -3706,6 +3708,7 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
             if p.autonomia == 1 and p.publicacion != "actions" and not publica_en_actions(p.repo):
                 _release_si_falta(version, sha, p.repo, ejecutar)
             cerrar(t, version, url)
+            auditar(t)
             log(f"{t['clave']}: PR fusionado; ticket finalizado en v{version}.")
             hechos.append(t["clave"])
         except ErrorVersionPendiente as e:
@@ -5529,6 +5532,7 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         _publicar_lo_fusionado(t, ruta, rama, version, url_pr, sha_merge)
         version = t.get("version", version)
         cerrar_en_jira(t, version, url_pr)
+        auditar_cierre(t, t.get("log_agente"))
     except (ErrorPublicacion, ErrorVersionPendiente):
         raise
     except Exception as error:
@@ -5603,7 +5607,11 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         t["rama"] = rama
         anotar_estado(t, "agente", "agente opencode trabajando", TIEMPO_MAX_AGENTE)
         proponer_division(t)
-        datos = lanzar_agente(t, ruta, resultado, log_agente)
+        t["log_agente"] = log_agente
+        try:
+            datos = lanzar_agente(t, ruta, resultado, log_agente)
+        finally:  # ARQ-104: sin registrarla, la auditoría daría por completo un coste parcial
+            anotar_coste_real(t, log_agente)
         cambiados = sh("git", "diff", "--name-only", "origin/main..HEAD", cwd=ruta).split()
         fuera = fuera_de_ficheros(cambiados, ficheros_permitidos(t["descripcion"]))
         if fuera:
@@ -7329,6 +7337,19 @@ def anotar_coste_real(t: dict, log_agente: Path) -> None:
         log(f"No pude anotar el coste de {t['clave']}: {e}")
 
 
+def auditar_cierre(t: dict, log_agente: Optional[Path] = None) -> None:
+    """ARQ-104: comenta previsto frente a real. Llamar después de registrar el último coste.
+    Es informativo: nunca puede cambiar el resultado del cierre."""
+    try:
+        esperadas = []
+        if log_agente is not None:
+            esperadas = [p.stem for p in [log_agente, *t.get("logs_extra", [])] if p.exists()]
+        auditor.auditar(t["clave"], api, tallas=TALLAS.values(), comentar=comentar_info,
+                        esperadas=esperadas, log=log)
+    except Exception as e:
+        log(f"No pude auditar el coste de {t.get('clave')}: {e}")
+
+
 # Mensajes que escribe el propio despachador: se mira cómo EMPIEZAN. Buscar palabras sueltas en todo el texto
 # confunde, porque detrás va lo que dijo el agente o la salida de los tests.
 CAUSAS_POR_MENSAJE = tuple((re.compile(patron, re.I), causa) for patron, causa in (
@@ -8547,6 +8568,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             ruta_motor_ticket(t["clave"]).unlink(missing_ok=True)
         anotar_resultado(t, final, verificado, registros, causa)
         anotar_coste_real(t, log_agente)
+        if final == "ok" and not t.get("revision_humana"):
+            auditar_cierre(t, log_agente)
         if final == "fallo":
             cortar_reintentos(t)
         if final == "fallo" and causa != "red" and not t.get("devuelto_motor") \
