@@ -1927,6 +1927,10 @@ def asignar_version(t: dict, repo: Path, sha_merge: str) -> tuple[str, str]:
                     log(f"{e}: recalculo la versión en el mismo PR de {clave}.")
                     continue
                 sh("git", "push", "origin", "--delete", rama, cwd=wt, check=False)
+            except ErrorRevisionHumana as e:  # ARQ-352: proyecto local; esperar a la persona no es un fallo
+                estado.update(url=url, motivo=str(e), persona=True)
+                _guardar_espera(ruta_estado, estado)
+                raise ErrorVersionPendiente(clave, sha_merge, estado, avisar=not estado.get("avisado")) from e
             except Exception as e:
                 sin_cuota = bool(url) and _fallo_por_cuota(url, repo)
                 estado.update(url=url or estado.get("url", ""), motivo=str(e)[:500],
@@ -2330,6 +2334,15 @@ def esperar_cabeza(url_pr: str, cwd: Path, sha_head: str, dormir: Optional[Calla
         _dormir(3)
 
 
+def exigir_persona_si_local(rama: str, url_pr: str) -> None:
+    """ARQ-352: los PR de un proyecto añadido desde la Oficina, también el de versión, los fusiona una persona."""
+    m = re.match(r"(?:version/)?([A-Z][A-Z0-9]*)-\d+", rama)
+    proyecto = TODOS_LOS_PROYECTOS.get(m.group(1)) if m else None
+    if getattr(proyecto, "local", False):
+        raise ErrorRevisionHumana(f"👤 {proyecto.clave} se añadió desde la Oficina: sus PR los fusiona siempre una "
+                                  f"persona. PR: {url_pr}")
+
+
 def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
                         dormir: Optional[Callable] = None, reloj: Optional[Callable] = None,
                         avisar_preview: Optional[Callable] = None,
@@ -2353,6 +2366,8 @@ def fusionar_con_puerta(url_pr: str, cwd: Path, sha_head: str, rama: str, *,
     dismiss_stale_reviews_on_push y de que la review CHANGES_REQUESTED vieja siga bloqueando. Si se activara,
     GitHub fusionaría el commit nuevo con `tests` en verde sin esperar a revision-claude (se avisa en el log).
     """
+    exigir_persona_si_local(rama, url_pr)  # única función que fusiona o activa el auto-merge
+
     def ejecutar(*args, **kw):
         return sh_resultado(*args, **kw)  # se resuelve en cada llamada (los tests lo parchean)
 
@@ -5540,7 +5555,8 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
            revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen), cwd=ruta)
 
     proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
-    if proyecto and proyecto.fusion_automatica:  # ARQ-321: lo reservado espera también por esta vía
+    # ARQ-321: lo reservado espera también por esta vía; ARQ-352: y un proyecto local, siempre
+    if proyecto and (proyecto.fusion_automatica or proyecto.local):
         t["veredicto"] = t["revision_local"][0]
         puerta_de_riesgo(t, ruta, rama, url_pr)
     try:
@@ -6554,6 +6570,8 @@ class ErrorVersionPendiente(ErrorRevisionHumana):
         if estado.get("fallos", 0) >= TOPE_FALLOS_VERSION:
             texto = (f"👤 La versión de {sha_merge[:12]} ha fallado {estado['fallos']} veces: no se reintenta más. "
                      f"Fusiona el PR a mano o resuelve el fallo y borra {self.ruta.name} de logs/versiones.")
+        elif estado.get("persona"):
+            texto = f"👤 La versión de {sha_merge[:12]} espera a una persona: fusiona el PR y el ticket se cerrará solo."
         elif estado.get("sin_cuota"):
             texto = f"⏳ La versión de {sha_merge[:12]} espera cuota de Claude; el PR sigue abierto."
         else:
