@@ -124,6 +124,7 @@ import traza as traza_ticket  # noqa: E402
 import config_proyecto  # noqa: E402
 import retrospectiva  # noqa: E402
 import freno_gasto  # noqa: E402
+import estimar_coste  # noqa: E402
 import estimar_talla  # noqa: E402
 import costes  # noqa: E402
 import gasto  # noqa: E402
@@ -4800,6 +4801,15 @@ NORMA_CHECKPOINTS = (
 )
 
 
+def prevision_coste(t: dict) -> str:
+    """Previsión por comparables para la planificación (ARQ-103). Informativa: un fallo no detiene nada."""
+    try:
+        return estimar_coste.informe(t["clave"], f"{t.get('resumen') or ''}\n{t.get('descripcion') or ''}", LOGS)
+    except Exception as exc:
+        log(f"No se pudo calcular la previsión de coste de {t.get('clave')}: {exc}")
+        return f"{estimar_coste.TITULO}\n- Talla, coste y rango: sin evidencia (no se pudo leer el histórico)"
+
+
 def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                    plantilla_path: Optional[Path] = None) -> dict:
     t["preparando"] = True
@@ -4902,6 +4912,11 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
+    prevision = prevision_coste(t)
+    if "- Comparables (" in prevision:  # sin parecidos no hay nada que aportar al plan
+        prompt += ("\n\n## Previsión para la planificación (informativa)\n"
+                   "Tenla en cuenta al planificar; el despachador la adjunta al plan, así que no la copies. "
+                   f"No cambia tu talla ni tu tope.\n{prevision}\n")
     if not es_codex:
         prompt += normas_de_consumo(talla, t.get("etiquetas"), ajuste.get("contexto"), ajuste, t["clave"])
     if estado_claude:
@@ -4943,7 +4958,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         log(f"⚠️ {t['clave']}: el agente declara tests e2e sin ejecutar")
         aviso = (aviso + "; " if aviso else "") + "hay pruebas e2e escritas SIN EJECUTAR (no se marca como éxito)"
     if datos.get("plan"):
-        comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}")
+        comentar_info(t["clave"], f"📋 Plan del equipo de agentes:\n\n{texto_de_tercero_para_pr(str(datos['plan']), MAX_RESUMEN_PR)}"
+                                  f"\n\n{prevision}")
     comentar_info(t["clave"], f"🤖 Resultado del equipo de agentes ({talla.nombre}, "
                          f"{coste:.2f} $eq{costes.texto_coste(coste, talla, t.get('factores_coste'))}):\n\n{datos.get('resumen', '')}\n\n"
                          f"Veredicto del revisor: {datos.get('veredicto', '-')}\n\n"
