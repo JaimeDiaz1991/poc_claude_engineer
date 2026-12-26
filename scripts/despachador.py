@@ -6876,11 +6876,16 @@ _NO_ES_AVISO = re.compile(r"^\W*si\b|sin cambios|no aplica", re.I)
 
 
 def e2e_sin_ejecutar(datos: dict) -> bool:
-    """ARQ-125: el agente declara pruebas e2e escritas pero sin ejecutar (tests not_run o en el resumen)."""
+    """ARQ-125: el agente declara pruebas e2e escritas pero sin ejecutar (tests not_run, campo `e2e` o resumen).
+
+    ARQ-240: el campo `e2e` manda sobre el resumen; si falta o no es un valor conocido, se lee el texto."""
     for prueba in datos.get("tests") or []:
         if isinstance(prueba, dict) and _E2E.search(str(prueba.get("name", ""))) \
                 and prueba.get("status") == "not_run":
             return True
+    declarado = datos.get("e2e")
+    if declarado in ("ejecutados", "sin_ejecutar", "no_aplica"):
+        return declarado == "sin_ejecutar"
     # Frase a frase: «e2e correctos; no se ejecutó Lighthouse» habla de dos cosas distintas
     for frase in re.split(r"[.;:]\s|\n", str(datos.get("resumen") or "")):
         e2e = _E2E.search(frase)
