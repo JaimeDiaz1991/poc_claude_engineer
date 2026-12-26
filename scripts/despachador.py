@@ -1515,10 +1515,20 @@ def git_fetch(remote_ref: str, cwd: Path, config=None) -> str:
                           esperas, operacion="git fetch")
 
 
+def es_sensible(clave: str) -> bool:
+    """La marca en memoria no llega a otras pasadas (PR abiertos, reintentos): si falta, se miran las etiquetas.
+    Si Jira no responde, la excepción sube y no se publica nada."""
+    if clave not in CLAVES_SENSIBLES:
+        datos = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "labels"})
+        if ETIQUETA_SEGURIDAD in (((datos or {}).get("fields") or {}).get("labels") or []):
+            CLAVES_SENSIBLES.add(clave)
+    return clave in CLAVES_SENSIBLES
+
+
 def comentar(clave: str, texto: str, publico: bool = False) -> None:
     """Comenta por la API REST (la CLI se cuelga a veces); con reintentos. En un ticket de seguridad solo sale
     el texto marcado como «publico»; el resto se sustituye por un aviso sin detalle (ARQ-242)."""
-    if clave in CLAVES_SENSIBLES and not publico:
+    if not publico and es_sensible(clave):
         texto = AVISO_SENSIBLE
     cuerpo = {"body": {"type": "doc", "version": 1, "content": [
         {"type": "paragraph", "content": [{"type": "text", "text": parrafo}]} if parrafo else

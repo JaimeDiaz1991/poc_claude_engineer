@@ -366,7 +366,7 @@ Un ticket con la etiqueta `seguridad` no sale del Mac sin una persona. Al termin
 
 Para aprobarlo: revisa la rama, añade la etiqueta `seguridad-aprobada` y quita `manual`. El siguiente intento parte del commit guardado (`logs/tope/CLAVE-N.json`), no relanza al agente, repite verificación y validación, y publica por el camino normal.
 
-- Los comentarios de Jira de estos tickets se sustituyen por un aviso sin detalle (también después de aprobar); solo salen el aviso de espera y el de publicado. El detalle está en `logs/`.
+- Los comentarios de Jira de estos tickets se sustituyen por un aviso sin detalle (también después de aprobar); solo salen el aviso de espera y el de publicado. El detalle está en `logs/`. Vale en cualquier pasada: antes de comentar se miran las etiquetas, y si Jira no deja leerlas no se comenta.
 - No hay retrospectiva (sus lecciones acaban en un PR público), no se refinan (sin criterios quedan en `manual`) y opencode no los coge.
 - Con un PR ya abierto y sin aprobación, el despachador no lo continúa. La puesta al día de PR abiertos (ARQ-336) no mira esta etiqueta: ese código ya es público.
 - El texto del ticket en Jira no se toca, y el PR que se abre tras aprobar lleva la descripción y el resumen como cualquier otro: revísalos antes de aprobar.

@@ -9,6 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_atender_pr import d, escribir, git
 from test_tope_agotado import m, ticket  # noqa: F401
 
+atender_pr = d.atender_pr
+
 COMENTAR, COMENTAR_INFO = d.comentar, d.comentar_info  # Mundo los simula
 SECRETO = "la puerta X se salta con Y"
 RAMA = "ARQ-1-algo"
@@ -123,3 +125,22 @@ def test_un_fallo_de_un_ticket_de_seguridad_no_cuenta_el_detalle(escena, monkeyp
     escena.procesar()
     assert escena.publicados == []
     assert escena.comentarios and SECRETO not in "\n".join(escena.comentarios)
+
+
+def test_un_proceso_nuevo_tampoco_cuenta_el_detalle_del_pr_agotado(escena):
+    atender_pr._avisar_agotado(d, {}, {"clave": "ARQ-1", "url": "https://github.com/o/r/pull/9"}, SECRETO)
+    assert escena.comentarios == [d.AVISO_SENSIBLE]
+
+
+def test_sin_poder_leer_las_etiquetas_no_se_comenta(escena, monkeypatch):
+    enviados = []
+
+    def api(metodo, *a, **k):
+        if metodo == "GET":
+            raise RuntimeError("Jira caído")
+        enviados.append(a)
+
+    monkeypatch.setattr(d, "api", api)
+    d.comentar_info("ARQ-1", SECRETO)
+    assert enviados == []
+
