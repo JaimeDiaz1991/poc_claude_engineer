@@ -13,6 +13,8 @@ import json
 import re
 import threading
 import time
+import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -34,7 +36,7 @@ MAX_NOTA = 500
 ETIQUETA_DECISION, ETIQUETA_DECIDIDO = "decision", "decidido"
 # El texto llega como argumento (argv): nunca se compone AppleScript con datos del PR.
 def _dialogo(boton: str) -> str:
-    """AppleScript del diálogo; `boton` es siempre un literal de este módulo."""
+    """AppleScript del diálogo; `boton` es siempre un literal del código."""
     return f"""on run argv
   try
     activate
@@ -198,7 +200,7 @@ def confirmar(titulo: str, mensaje: str, ejecutar: Callable, boton: str = BOTON,
         codigo, salida, _ = ejecutar("osascript", "-e", _dialogo(boton), mensaje, titulo, timeout=ESPERA_DIALOGO + 15)
     except OSError as e:
         raise Rechazo(f"No se pudo abrir la confirmación en el Mac; no se ha {hecho}", 503) from e
-    return codigo == 0 and salida.strip() == boton
+    return codigo == 0 and unicodedata.normalize("NFC", salida.strip()) == boton  # «Añadir» lleva eñe
 
 
 def _localizar(proyecto, clave: str, numero: int, ejecutar: Callable) -> tuple[str, int]:
@@ -253,6 +255,15 @@ def ocupada() -> str:
     return _en_curso if _accion.locked() else ""
 
 
+@contextmanager
+def sin_acciones(motivo: str):
+    """Espera a la acción en curso y no deja empezar otra mientras dure el bloque."""
+    global _en_curso
+    with _accion:
+        _en_curso = motivo
+        yield
+
+
 def _anotar(registro: Path, datos: dict, resultado: str) -> None:
     registro.parent.mkdir(parents=True, exist_ok=True)
     with registro.open("a", encoding="utf-8") as libro:
@@ -269,23 +280,25 @@ def _registrada(registro: Path, datos: dict, en_curso: str, hacer: Callable, hec
     except OSError:
         return 500, {"error": f"No se puede escribir el registro de acciones; {negado}"}
     estado, mensaje, resultado = 500, fallo, "error"
+    tomado = _accion.acquire(blocking=False)
     try:
-        if not _accion.acquire(blocking=False):
-            raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): contesta a su ventana en el Mac")
         try:
+            if not tomado:
+                raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): contesta a su ventana en el Mac")
             _en_curso = en_curso
             hacer()
-        finally:
+            estado, mensaje, resultado = 200, mensaje_ok, hecho
+        except Rechazo as e:
+            estado, mensaje, resultado = e.estado, str(e), f"{negado}: {e}"
+        except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
+            pass
+        try:
+            _anotar(registro, datos, resultado)
+        except OSError:
+            mensaje += ". No se pudo anotar el resultado en el registro"
+    finally:
+        if tomado:  # al final: un reinicio no puede colarse antes de anotar el resultado
             _accion.release()
-        estado, mensaje, resultado = 200, mensaje_ok, hecho
-    except Rechazo as e:
-        estado, mensaje, resultado = e.estado, str(e), f"{negado}: {e}"
-    except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
-        pass
-    try:
-        _anotar(registro, datos, resultado)
-    except OSError:
-        mensaje += ". No se pudo anotar el resultado en el registro"
     return estado, {"mensaje": mensaje} if estado == 200 else {"error": mensaje}
 
 
@@ -656,22 +669,24 @@ def _accion_de_ticket(accion: str, clave: str, registro: Path, extra: dict, hace
     except OSError:
         return 500, {"error": "No se puede escribir el registro de acciones; no se ha hecho nada"}
     estado, mensaje, resultado = 500, "Algo falló: comprueba Jira y GitHub", "error"
+    tomado = _accion.acquire(blocking=False)
     try:
-        if not _accion.acquire(blocking=False):
-            raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): espera a que termine")
         try:
+            if not tomado:
+                raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): espera a que termine")
             _en_curso = f"{clave}, {accion}"
             estado, mensaje, resultado = 200, hacer(), "hecho"
-        finally:
+        except Rechazo as e:
+            estado, mensaje, resultado = e.estado, str(e), f"rechazado: {e}"
+        except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
+            pass
+        try:
+            anotar(resultado)
+        except OSError:
+            mensaje += ". No se pudo anotar el resultado en el registro"
+    finally:
+        if tomado:
             _accion.release()
-    except Rechazo as e:
-        estado, mensaje, resultado = e.estado, str(e), f"rechazado: {e}"
-    except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
-        pass
-    try:
-        anotar(resultado)
-    except OSError:
-        mensaje += ". No se pudo anotar el resultado en el registro"
     return estado, {"mensaje": mensaje} if estado == 200 else {"error": mensaje}
 
 

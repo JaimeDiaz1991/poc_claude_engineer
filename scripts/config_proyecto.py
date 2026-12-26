@@ -6,10 +6,11 @@ Sin dependencias. Como CLI (para los workflows): `python3 scripts/config_proyect
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -22,6 +23,10 @@ AUTONOMIA_POR_DEFECTO = 1
 TESTS_POR_DEFECTO = ("python3 -m pytest -q", "npm test")
 CHECKS_POR_DEFECTO = ("tests",)
 VERSION_ESQUEMA = 1
+# ARQ-352: proyectos dados de alta desde la Oficina, solo en esta máquina (docs/adr/ADR-352-proyectos-locales.md)
+FICHERO_LOCALES = "proyectos-locales.json"
+PUBLICACIONES_LOCALES = ("auto", "ninguna")
+MAX_CLAVE_LOCAL = 20               # la Oficina no admite claves de ticket más largas
 
 
 class ErrorProyecto(ValueError):
@@ -44,6 +49,7 @@ class DatosProyecto:
     rutas_riesgo_alto: tuple = ()   # ARQ-96: se suman a las fijas de riesgo.py
     checks: tuple = CHECKS_POR_DEFECTO
     fusion_automatica: bool = False   # ARQ-321: fusiona riesgo medio y alto no reservado
+    local: bool = False            # ARQ-352: viene de logs/proyectos-locales.json; no se admite en el JSON
 
 
 @dataclass(frozen=True)
@@ -193,6 +199,82 @@ def cargar(ruta: Path = RUTA) -> ConfigProyecto:
     except (OSError, ValueError) as e:
         raise ErrorProyecto(f"{ruta}: no se puede leer como JSON ({e})") from e
     return validar(datos)
+
+
+def ruta_logs(env=os.environ) -> Path:
+    return Path(env.get("DESPACHADOR_LOGS") or RAIZ / "logs")
+
+
+def _local(valor, donde: str) -> DatosProyecto:
+    """Solo clave, repo y publicación: la autonomía y la fusión automática las fija el código."""
+    d = _objeto(valor, donde, ("clave", "repo", "publicacion"), ("clave", "repo", "publicacion"))
+    p = _proyecto(d, donde)
+    if len(p.clave) > MAX_CLAVE_LOCAL:
+        raise ErrorProyecto(f"{donde}.clave: máximo {MAX_CLAVE_LOCAL} caracteres")
+    if not Path(p.repo).is_absolute():
+        raise ErrorProyecto(f"{donde}.repo: debe ser una ruta absoluta")
+    if p.publicacion not in PUBLICACIONES_LOCALES:
+        raise ErrorProyecto(f"{donde}.publicacion: debe ser una de {', '.join(PUBLICACIONES_LOCALES)}")
+    return replace(p, autonomia=AUTONOMIA_POR_DEFECTO, fusion_automatica=False, local=True)
+
+
+def _validar_locales(datos) -> list:
+    raiz = _objeto(datos, FICHERO_LOCALES, ("schema_version", "proyectos"), ("schema_version", "proyectos"))
+    if type(raiz["schema_version"]) is not int or raiz["schema_version"] != VERSION_ESQUEMA:
+        raise ErrorProyecto(f"{FICHERO_LOCALES}.schema_version: soportada: {VERSION_ESQUEMA}")
+    if not isinstance(raiz["proyectos"], list):
+        raise ErrorProyecto(f"{FICHERO_LOCALES}.proyectos: debe ser una lista")
+    locales = [_local(p, f"{FICHERO_LOCALES}.proyectos[{i}]") for i, p in enumerate(raiz["proyectos"])]
+    if len({p.clave for p in locales}) != len(locales):
+        raise ErrorProyecto(f"{FICHERO_LOCALES}: hay claves repetidas")
+    return locales
+
+
+def leer_locales(logs: Path) -> list:
+    """Proyectos de logs/proyectos-locales.json; ErrorProyecto si el fichero está roto."""
+    try:
+        datos = json.loads((Path(logs) / FICHERO_LOCALES).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError) as e:
+        raise ErrorProyecto(f"{FICHERO_LOCALES}: no se puede leer como JSON ({type(e).__name__})") from e
+    return _validar_locales(datos)
+
+
+def cargar_con_locales(logs: Path, ruta: Path = RUTA) -> tuple:
+    """(configuración con los locales al final, aviso). Un fichero local roto se ignora entero: nunca lanza por él."""
+    config = cargar(ruta)
+    try:
+        locales = leer_locales(logs)
+    except ErrorProyecto as e:
+        return config, f"no se atienden los proyectos añadidos en esta máquina: {e}"
+    repetidas = [p.clave for p in locales if p.clave in config.claves]
+    aviso = (f"{FICHERO_LOCALES}: {', '.join(repetidas)} ya está en config/proyecto.json, que es la que vale"
+             if repetidas else "")
+    nuevos = tuple(p for p in locales if p.clave not in config.claves)
+    return replace(config, proyectos=config.proyectos + nuevos), aviso
+
+
+def guardar_local(logs: Path, clave: str, repo: str, publicacion: str) -> None:
+    """Añade un proyecto al fichero local de forma atómica. Si el que hay está roto, lanza y no lo pisa."""
+    entradas = [{"clave": p.clave, "repo": p.repo, "publicacion": p.publicacion} for p in leer_locales(logs)]
+    datos = {"schema_version": VERSION_ESQUEMA,
+             "proyectos": [*entradas, {"clave": clave, "repo": repo, "publicacion": publicacion}]}
+    _validar_locales(datos)
+    ruta = Path(logs) / FICHERO_LOCALES
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_name(ruta.name + ".tmp")
+    tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, ruta)
+
+
+def tiene_despliegue(repo: Path) -> bool:
+    """¿Hay algo que el modo auto pueda detectar? Sin ello intentaría ejecutar un script que no existe."""
+    if any((repo / f).exists() for f in (".github/workflows/publicar.yml", "scripts/publish.sh",
+                                         "scripts/publicar.sh")):
+        return True
+    ci = repo / ".github" / "workflows" / "ci.yml"
+    return ci.exists() and bool(re.search(r"^  deploy:", ci.read_text(encoding="utf-8"), re.M))
 
 
 if __name__ == "__main__":

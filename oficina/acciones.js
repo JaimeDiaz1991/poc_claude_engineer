@@ -24,11 +24,13 @@ const ponerNitro=activo=>accion($("nitro"),()=>ordenar("/nitro",{activo},activo?
 $("nitro").onclick=()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
  if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. También ignora el tope de tickets. Puede quedar activo sin caducidad. ¿Activarlo?"))return;
  ponerNitro(activo)};
+const versionados=p=>p.disponibles.filter(k=>!(p.locales||[]).includes(k)); // los añadidos en este Mac solo se atienden si se marcan (ARQ-352)
 function pintarProyectos(p){if(!p)return;
+ pintarLocales();
  const c=$("proyectos-casillas");if($("proyectos").dataset.estado==="pendiente")return; // no pisar lo que se está enviando
 
  poner(c,p.disponibles.map(k=>`<label data-key="${esc(k)}" style="margin-right:12px"><input type="checkbox" class="proy" value="${esc(k)}"${p.activos.includes(k)?" checked":""}> ${esc(k)}</label>`).join(""));
- texto($("proyectos-aviso"),"Activos: "+p.activos.join(", ")+(p.origen==="logs/proyectos"?" (elegidos aquí)":" (todos)")+(p.valido?"":". logs/proyectos no es válido: el despachador atiende todos")+". El cambio se aplica en el siguiente ciclo.")}
+ texto($("proyectos-aviso"),"Activos: "+p.activos.join(", ")+(p.origen==="logs/proyectos"?" (elegidos aquí)":((p.locales||[]).length?" (los de siempre)":" (todos)"))+(p.valido?"":". logs/proyectos no es válido: el despachador atiende "+versionados(p).join(", "))+(p.aviso?". Aviso: "+p.aviso:"")+". El cambio se aplica en el siguiente ciclo.")}
 function pintarEnfoque(p){if(!p)return;
  const c=$("enfoque-casillas");if($("enfoque").dataset.estado==="pendiente")return; // no pisar lo que se está enviando
 
@@ -81,7 +83,7 @@ function chipsDe(ds){const c=[],p=ds.proyectos,en=ds.enfoque,mo=ds.motor||"claud
  if(ds.veto_claude)c.push(["veto","Claude vetado","Quitar veto"]);
  if(ds.nitro){const s=ds.nitro_restante;c.push(["nitro","Nitro, "+(s===null?"sin caducidad":s===undefined?"tiempo restante sin dato":"quedan "+Math.max(1,Math.ceil(s/60))+" min"),"Desactivar"])}
  if(mo!=="claude")c.push(["motor","Motor "+(NOMBRE_MOTOR[mo]||mo)+(mo==="auto"&&ds.motor_trabajando?" ("+(NOMBRE_MOTOR[ds.motor_trabajando]||ds.motor_trabajando)+")":""),"Volver a Claude"]);
- if(p&&p.activos.length<p.disponibles.length)c.push(["proyectos","Solo "+p.activos.join(", "),"Atender todos"]);
+ if(p&&versionados(p).some(k=>!p.activos.includes(k)))c.push(["proyectos","Solo "+p.activos.join(", "),"Atender todos"]);
  if(en&&en.activos.length)c.push(["enfoque","Enfoque en "+en.activos.join(", "),"Quitar enfoque"]);
  if(ds.sin_tope_diario)c.push(["tope","Sin tope diario","Reactivar tope"]);
  if(fr.length)c.push(["franjas",fr.length>1?fr.length+" franjas horarias":"Horario limitado","Cambiar"]);
@@ -95,7 +97,7 @@ function pintarChips(ds){
  // quitado el chip que tenía el foco, pasa al siguiente o a «Control»
  if(tenia&&!$("chips").contains(document.activeElement))($("chips").querySelector("button")||$("abrir-control")).focus({preventScroll:true})}
 const QUITAR={pausa:()=>$("reanudar").click(),nitro:()=>ponerNitro(false),veto:()=>$("vetoclaude").click(),motor:()=>pedirMotor("claude"),
- proyectos:b=>accion(b,()=>ordenar("/proyectos",{proyectos:S.despachador.proyectos.disponibles},"Se atienden todos los proyectos","No se pudieron cambiar los proyectos")),
+ proyectos:b=>accion(b,()=>ordenar("/proyectos",{proyectos:[...new Set([...versionados(S.despachador.proyectos),...S.despachador.proyectos.activos])]},"Se atienden todos los proyectos","No se pudieron cambiar los proyectos")),
  enfoque:b=>accion(b,()=>ordenar("/enfoque",{enfoque:[]},"Enfoque quitado, desde el siguiente ciclo","No se pudo quitar el enfoque")),
  tope:b=>ajustarHoy(b,{ignorar:false}),franjas:()=>$("abrir-control").click()};
 $("chips").onclick=e=>{const b=e.target.closest("button[data-chip]");if(b)QUITAR[b.dataset.chip](b)};
