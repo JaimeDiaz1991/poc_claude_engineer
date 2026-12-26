@@ -16,6 +16,7 @@
     "correccion": {"modelo": null, "esfuerzo": null},
     "retrospectiva": {"modelo": null, "esfuerzo": null}
   },
+  "motores_auto": ["claude", "opencode"],
   "nitro_horas": null,
   "max_pr_abiertos": 3,
   "tope_diario": {"total": 12, "por_proyecto": {}},

@@ -50,6 +50,7 @@ from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
 import ritmo_entregas  # noqa: E402
+import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
@@ -63,6 +64,7 @@ NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
 ENFOQUE_FICHERO = RAIZ / "logs" / "enfoque"  # misma señal que scripts/despachador.py
 PROYECTOS_FICHERO = RAIZ / "logs" / "proyectos"  # ARQ-221: misma señal que scripts/despachador.py
+VETO_CLAUDE = RAIZ / "logs" / "veto-claude"  # ARQ-291: solo lo quita una persona desde aquí
 MOTORES = motor_cola.MOTORES  # catálogo y lista blanca del contrato compartido
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
@@ -75,6 +77,7 @@ SERVICIO = "dev.agentes-lab.despachador"
 LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
+MAX_CUERPO_ACCION = 8192  # ARQ-341: cabe la indicación (1000 caracteres, también escapados)
 PAGINA = RAIZ / "oficina" / "index.html"
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
@@ -132,7 +135,7 @@ def paso_de_linea(msg: str, clave: str) -> Optional[str]:
         fase_de_linea(msg, clave))
 
 
-RE_MOTOR = re.compile(r"Motor: ([a-z]+) \(logs/motor\)")  # la escribe cada pasada tras tomar el cerrojo
+RE_MOTOR = re.compile(r"Motor: ([a-z]+) \((?:logs/motor|auto)\)")  # la escribe cada pasada tras tomar el cerrojo
 
 
 def _fin_de_viaje(msg: str, clave: str) -> bool:
@@ -391,6 +394,44 @@ def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS,
     return datos[:limite]
 
 
+def _leer_jira_rest(ruta: str, env: dict) -> dict:
+    texto = motor_cola.leer_config_jira(env)
+    m = re.search(r"^server:\s*(\S+)", texto or "", re.M)
+    if not m:
+        raise ValueError("Falta server en el config de jira-cli")
+    auth = base64.b64encode(f"{motor_cola.resolver_login(env, texto)}:{env.get('JIRA_API_TOKEN', '')}".encode())
+    req = urllib.request.Request(m.group(1).rstrip("/") + ruta, headers={
+        "Authorization": f"Basic {auth.decode()}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+class JiraOficina:
+    """ARQ-341: lo que las acciones leen y escriben en Jira, siempre recién consultado."""
+
+    def ticket(self, clave: str) -> tuple[dict, list[dict]]:
+        env = _entorno_jira()
+        t = parsear_tickets(_buscar_jira(f"key = {clave}", env, limite=1))[0]
+        citadas = [k for k in t["citadas"] if k.split("-")[0] in PROYECTOS]
+        otros = parsear_tickets(_buscar_jira(f"key in ({','.join(citadas)})", env), len(citadas)) if citadas else []
+        return t, [t, *otros]
+
+    def comentarios(self, clave: str) -> list[str]:
+        datos = _leer_jira_rest(f"/rest/api/3/issue/{clave}/comment?orderBy=-created&maxResults=100",
+                                _entorno_jira())
+        return [_texto(c.get("body")) for c in datos.get("comments") or []]
+
+    def _escribir(self, *orden: str) -> None:
+        subprocess.run(["jira", "issue", *orden, "--no-input"], capture_output=True, text=True, timeout=60,
+                       env=_entorno_jira(), check=True)
+
+    def comentar(self, clave: str, texto: str) -> None:
+        self._escribir("comment", "add", clave, texto)
+
+    def desbloquear(self, clave: str) -> None:
+        self._escribir("edit", clave, "--label", "-bloqueado")
+
+
 def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
     if not hechas:
         return _buscar_jira(f"project = {p} AND statusCategory != Done ORDER BY created DESC", env)
@@ -526,6 +567,11 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
+        if motor == "auto":  # la previsión usa el motor que tocaría ahora
+            hasta_claude = d.leer_pausa(PAUSA)
+            sin_claude = VETO_CLAUDE.exists() or bool(hasta_claude and ahora < hasta_claude)
+            libres = [m for m in config.motores_auto if not (m == "claude" and sin_claude)]
+            motor = libres[0] if libres else "claude"
         pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
         hasta = d.leer_pausa(PAUSA)
         limite = f"Límite de Claude hasta {hasta:%Y-%m-%d %H:%M}" if hasta and hasta > ahora else ""
@@ -583,6 +629,17 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
     return claves
 
 
+def _accion_de_bloqueo(t: dict, tickets: list[dict], con_pr: Optional[set]) -> dict:
+    """ARQ-341: qué botón lleva el aviso («reintentar» o «relanzar») o por qué no lleva ninguno."""
+    if t["estado"] == "en_curso" and acciones_oficina.publicacion_fallida(t.get("motivo_bloqueo")):
+        return {"accion": "relanzar"}
+    if t["estado"] != "por_hacer":
+        return {}
+    if porque := acciones_oficina.motivo_sin_reintento(t, tickets):
+        return {"sin_reintento": porque}
+    return {"accion": "reintentar", "pr_abierta": t["clave"] in (con_pr or ())}
+
+
 def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
     # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
@@ -591,7 +648,8 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     espera = [t for t in vivos if {"manual", "aplazado"} & set(t.get("etiquetas") or [])]
     vivos = [t for t in vivos if t not in espera]
     bloq = [{"clave": t["clave"], "resumen": t["resumen"], "motivo": t.get("motivo_bloqueo", ""),
-             "desde": t.get("bloqueado_desde", "")} for t in vivos if t["bloqueado"]]
+             "desde": t.get("bloqueado_desde", ""), **_accion_de_bloqueo(t, tickets, con_pr)}
+            for t in vivos if t["bloqueado"]]
     tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
               for t in vivos if t.get("talla_propuesta")]
     xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos
@@ -634,6 +692,10 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
 def _atencion_con_pr(tickets: list[dict]) -> dict:
     """ARQ-339: la bandeja, con la situación en GitHub de cada PR que espera a una persona."""
     a = atencion(tickets, claves_con_pr_abierta())
+    registros = leer_consumo_seguro(CONSUMO)[0]
+    for x in a["bloqueados"]:
+        if x.get("accion") == "reintentar":
+            x["intentos"] = sum(r.get("clave") == x["clave"] for r in registros)
     prs = acciones_oficina.situacion({x["clave"] for x in a["humanos"]})
     for x in a["humanos"]:
         x["pr"] = prs[x["clave"]]
@@ -978,7 +1040,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
                         "nitro": nitro != 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
+                        "motor": motor, "ollama": ollama, "codex": codex,
+                        "veto_claude": VETO_CLAUDE.exists(),
+                        "motor_trabajando": leer_motor_trabajando() if d["modo"] == "trabajando" else None, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(registros_consumo),
@@ -990,6 +1054,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
+        "runtime": runtime_descartado.leer(motor_cola.LOGS),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
         "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
@@ -1260,12 +1325,30 @@ def leer_motor(ruta: Optional[Path] = None) -> str:
         return "claude"
     if not motor:
         return "claude"
-    return motor if motor in MOTORES else "invalido"
+    return motor if motor in (*MOTORES, "auto") else "invalido"
+
+
+def leer_motor_trabajando(ruta: Optional[Path] = None) -> Optional[str]:
+    """Motor real del ticket en curso (lo escribe el despachador)."""
+    try:
+        motor = (ruta or MOTOR.with_name("motor-trabajando")).read_text().strip()
+    except OSError:
+        return None
+    return motor if motor in MOTORES else None
+
+
+def cambiar_veto_claude(activo: bool, ruta: Optional[Path] = None) -> None:
+    ruta = VETO_CLAUDE if ruta is None else ruta
+    if not activo:
+        ruta.unlink(missing_ok=True)
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.touch()
 
 
 def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
     """Escribe (opencode) o borra (claude) logs/motor. Solo valores de la lista blanca."""
-    if not isinstance(motor, str) or motor not in MOTORES:
+    if not isinstance(motor, str) or motor not in (*MOTORES, "auto"):
         raise ValueError(f"motor desconocido: {motor!r}")
     ruta = MOTOR if ruta is None else ruta
     if motor == "claude":  # es el defecto: sin fichero
@@ -1769,7 +1852,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/reintentar", "/relanzar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1781,6 +1864,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/motor":
             self._motor()
+            return
+        if ruta == "/veto-claude":
+            self._veto_claude()
             return
         if ruta == "/proyectos":
             self._proyectos()
@@ -1802,6 +1888,9 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/fusionar":
             self._fusionar()
+            return
+        if ruta in ("/reintentar", "/relanzar"):
+            self._accion_de_ticket(ruta[1:])
             return
         if ruta in ("/spec", "/decidir"):
             self._responder_persona(ruta)
@@ -1888,6 +1977,37 @@ class Manejador(BaseHTTPRequestHandler):
         status, res = acciones_oficina.fusionar(clave, numero, commit, ACCIONES)
         if status == 200:
             _prs_abiertas.update(t=0.0, claves=None)  # el PR deja de estar «a la espera» en la siguiente consulta
+        cuerpo = json.dumps(res).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _accion_de_ticket(self, accion: str) -> None:
+        """ARQ-341. Cuerpo {"clave": "ARQ-12"} (y "indicacion" al reintentar): un ticket por petición."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO_ACCION:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            opcionales = {"indicacion"} if accion == "reintentar" else set()
+            if not isinstance(d, dict) or not {"clave"} <= set(d) <= {"clave"} | opcionales:
+                raise ValueError
+            clave, indicacion = d["clave"], d.get("indicacion", "")
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
+                    and clave.rsplit("-", 1)[0] in motor_cola.TODOS_LOS_PROYECTOS
+                    and isinstance(indicacion, str) and len(indicacion) <= acciones_oficina.MAX_INDICACION):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        if accion == "reintentar":
+            status, res = acciones_oficina.reintentar(clave, indicacion, ACCIONES, JiraOficina())
+        else:
+            status, res = acciones_oficina.relanzar(clave, ACCIONES, JiraOficina())
+        if status == 200:
+            _cache["t"] = 0  # fuerza releer Jira en el próximo estado
         cuerpo = json.dumps(res).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -1990,6 +2110,26 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _veto_claude(self) -> None:
+        """ARQ-291: veto manual a Claude, cuerpo JSON {"activo": bool}."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict) or not isinstance(datos.get("activo"), bool):
+                raise ValueError
+        except ValueError:  # incluye JSON roto y UnicodeDecodeError
+            self.send_error(400)
+            return
+        cambiar_veto_claude(datos["activo"])
+        cuerpo = json.dumps({"veto_claude": datos["activo"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
     def _proyectos(self) -> None:
         """Cuerpo JSON {"proyectos": ["ARQ", ...]}; vacío o «todos» = todos. Clave desconocida: 400."""
         try:
@@ -2061,7 +2201,7 @@ class Manejador(BaseHTTPRequestHandler):
             if not 0 < largo <= MAX_CUERPO:
                 raise ValueError
             datos = json.loads(self.rfile.read(largo))
-            if not isinstance(datos, dict) or datos.get("motor") not in MOTORES:
+            if not isinstance(datos, dict) or datos.get("motor") not in (*MOTORES, "auto"):
                 raise ValueError
         except (ValueError, TypeError):  # incluye JSON roto, UnicodeDecodeError y valores no hashables
             self.send_error(400)

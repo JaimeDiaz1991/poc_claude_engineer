@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import despachador as motor
+import resolutor
 from riesgo import ETIQUETA_HUMANO
 
 CAMPOS = ("number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,labels,mergeable,mergeStateStatus,"
@@ -24,6 +25,11 @@ CAMPOS = ("number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,isC
 CADUCIDAD = 60          # segundos que vale lo consultado en GitHub
 ESPERA_DIALOGO = 60     # sin respuesta en este tiempo es que no
 BOTON = "Fusionar"
+BOTON_RELANZAR = "Relanzar"
+MARCA_PUBLICACION = "⚠️ El código ya está en main"  # lo escribe despachador.bloquear
+MARCA_INDICACION = "🧑 Indicación para el agente (desde la Oficina):"
+MAX_INDICACION = 1000
+RUN_FALLIDO = {"failure", "cancelled", "timed_out", "startup_failure"}
 MAX_NOTA = 500
 ETIQUETA_DECISION, ETIQUETA_DECIDIDO = "decision", "decidido"
 # El texto llega como argumento (argv): nunca se compone AppleScript con datos del PR.
@@ -185,12 +191,13 @@ def situacion(claves: set, proyectos: Optional[dict] = None, ejecutar: Optional[
     return {k: datos.get(k) for k in claves}
 
 
-def confirmar(titulo: str, mensaje: str, ejecutar: Callable, boton: str = BOTON) -> bool:
+def confirmar(titulo: str, mensaje: str, ejecutar: Callable, boton: str = BOTON,
+              hecho: str = "hecho nada") -> bool:
     """Diálogo nativo de macOS. Cancelar, cerrar, no contestar o no poder abrirlo es que no."""
     try:
         codigo, salida, _ = ejecutar("osascript", "-e", _dialogo(boton), mensaje, titulo, timeout=ESPERA_DIALOGO + 15)
     except OSError as e:
-        raise Rechazo("No se pudo abrir la confirmación en el Mac; no se ha hecho nada", 503) from e
+        raise Rechazo(f"No se pudo abrir la confirmación en el Mac; no se ha {hecho}", 503) from e
     return codigo == 0 and salida.strip() == boton
 
 
@@ -484,3 +491,205 @@ def decidir(clave: str, opcion: int, huella: str, nota: str, registro: Path, api
     return _registrada(registro, datos, f"{clave}, decisión", hacer, "decidido",
                        f"Decisión de {clave} anotada en Jira", "no decidido",
                        "Algo falló: comprueba el ticket en Jira")
+
+
+# --- ARQ-341: reintentar un ticket bloqueado y relanzar una publicación fallida ---
+def publicacion_fallida(motivo: str) -> bool:
+    return str(motivo or "").startswith(MARCA_PUBLICACION)
+
+
+def motivo_sin_reintento(t: dict, todos: list[dict]) -> str:
+    """Por qué no se ofrece «Reintentar» (vacío: se puede). `t` es un ticket de oficina.parsear_tickets."""
+    etiquetas = t.get("etiquetas") or []
+    if t.get("estado") != "por_hacer":
+        return "El ticket no está en «Tareas por hacer»"
+    if "bloqueado" not in etiquetas:
+        return "El ticket ya no está bloqueado"
+    if t.get("epica"):
+        return "Es una épica: no se despacha"
+    if publicacion_fallida(t.get("motivo_bloqueo")):
+        return "El código ya está en main: no vuelve a la cola"
+    intocables = sorted(set(etiquetas) & resolutor.ETIQUETAS_INTOCABLES)
+    if intocables:
+        porque = {"manual": "lo hace una persona", "atasco": "está en un ciclo de bloqueos (despachador.py --atascos)",
+                  "aplazado": "está en pausa", "revision-humana": "tiene un PR esperando a una persona",
+                  "arregla-motor": "es un arreglo del motor"}
+        return "; ".join(f"Lleva «{e}»: {porque.get(e, 'no se toca')}" for e in intocables)
+    import oficina  # aquí: oficina importa este módulo
+    resto = {**t, "etiquetas": [e for e in etiquetas if e != "bloqueado"]}
+    motivo = oficina.motivo_no_elegible(resto, todos)
+    return f"El despachador no lo cogería: {motivo}" if motivo else ""
+
+
+def _rama_y_pr(proyecto, clave: str, ejecutar: Callable) -> str:
+    """URL del PR abierto que se continuará («» si no hay rastro). Una rama sin PR volvería a bloquearlo."""
+    codigo, salida, _ = ejecutar("git", "ls-remote", "--heads", "origin", f"refs/heads/{clave}-*",
+                                 cwd=proyecto.repo, timeout=30)
+    if codigo != 0:
+        raise Rechazo("No se pudo comprobar si queda una rama remota", 502)
+    ramas = [linea.split("refs/heads/", 1)[1] for linea in salida.splitlines() if "refs/heads/" in linea]
+    abiertos = _gh(ejecutar, proyecto.repo, "pr", "list", "--state", "open", "--limit", "200",
+                   "--json", "url,headRefName,isCrossRepository")
+    suyos = {x["headRefName"]: x["url"] for x in abiertos
+             if str(x.get("headRefName")).startswith(clave + "-") and not x.get("isCrossRepository")}
+    sueltas = [r for r in ramas if r not in suyos]
+    if sueltas:
+        raise Rechazo(f"Queda la rama remota {_limpio(sueltas[0])} sin PR abierto y el despachador volvería a "
+                      "bloquear el ticket. Revísala y bórrala a mano antes de reintentar")
+    return next(iter(suyos.values()), "")
+
+
+def _reintentar(proyecto, clave: str, indicacion: str, jira, ejecutar: Callable) -> str:
+    url_pr = _rama_y_pr(proyecto, clave, ejecutar)
+    ticket, todos = jira.ticket(clave)  # justo antes de escribir: doble clic o ya cogido
+    if motivo := motivo_sin_reintento(ticket, todos):
+        raise Rechazo(motivo)
+    if indicacion:
+        try:
+            jira.comentar(clave, f"{MARCA_INDICACION} {indicacion}")
+        except Exception as e:  # noqa: BLE001
+            raise Rechazo("No se pudo dejar el comentario en Jira; no se ha quitado «bloqueado»", 502) from e
+    try:
+        jira.desbloquear(clave)
+    except Exception as e:  # noqa: BLE001
+        raise Rechazo("Jira no dejó quitar «bloqueado»" + (" (el comentario sí ha quedado)" if indicacion else ""),
+                      502) from e
+    return f"{clave} vuelve a la cola" + (f". Se continuará el PR abierto: {url_pr}" if url_pr else "")
+
+
+def _run_citado(comentarios: list[str]) -> tuple[str, str]:
+    """(repo, id) del run del último aviso de publicación fallida. `comentarios`: del más nuevo al más antiguo."""
+    aviso = next((c.strip() for c in comentarios if c.strip().startswith(MARCA_PUBLICACION)), "")
+    m = re.search(r"https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/([0-9]+)", aviso)
+    if not m:
+        raise Rechazo("El aviso de publicación no cita ningún run de Actions: relánzala a mano")
+    return m.group(1), m.group(2)
+
+
+def _workflow_publicacion(proyecto) -> str:
+    """El mismo que usa el despachador: publicar.yml o, si no lo hay, ci.yml con job deploy."""
+    ruta = Path(proyecto.repo)
+    if not motor.publica_en_actions(ruta) and motor.tiene_job_deploy(ruta):
+        return motor.ARCHIVO_CI
+    return motor.WORKFLOW_PUBLICAR
+
+
+def _run(proyecto, repo: str, ident: str, ejecutar: Callable) -> dict:
+    run = _gh(ejecutar, proyecto.repo, "api", f"repos/{repo}/actions/runs/{ident}")
+    if not isinstance(run, dict) or str(run.get("id")) != ident:
+        raise Rechazo("GitHub no encuentra ese run")
+    workflow = _workflow_publicacion(proyecto)
+    if str(run.get("path", "")).split("@")[0] != f".github/workflows/{workflow}":
+        raise Rechazo("El run no es del workflow de publicar")
+    if workflow == motor.ARCHIVO_CI and run.get("event") != "push":  # solo el push de main despliega
+        raise Rechazo("El run no es de un push a main: no publica")
+    if run.get("head_branch") != "main" or (run.get("head_repository") or {}).get("full_name") != repo:
+        raise Rechazo("El run no es de la rama main de ese repositorio")
+    return run
+
+
+def _exigir_fallido(run: dict) -> None:
+    if run.get("status") != "completed":
+        raise Rechazo("El run ya está en marcha")
+    if run.get("conclusion") not in RUN_FALLIDO:
+        raise Rechazo("El run no está fallido: comprueba la publicación y cierra el ticket a mano")
+
+
+def _ticket_publicacion(clave: str, jira) -> tuple[str, str]:
+    ticket, _ = jira.ticket(clave)
+    if ticket.get("estado") != "en_curso" or "bloqueado" not in (ticket.get("etiquetas") or []):
+        raise Rechazo("El ticket ya no está «En curso» con «bloqueado»")
+    return _run_citado(jira.comentarios(clave))
+
+
+def _relanzar(proyecto, clave: str, jira, ejecutar: Callable, anotado: dict) -> str:
+    repo, ident = _ticket_publicacion(clave, jira)
+    propio = _gh(ejecutar, proyecto.repo, "repo", "view", "--json", "nameWithOwner").get("nameWithOwner")
+    if repo != propio:
+        raise Rechazo("El run citado no es del repositorio del ticket")
+    run = _run(proyecto, repo, ident, ejecutar)
+    _exigir_fallido(run)
+    aviso = ""
+    workflow = _workflow_publicacion(proyecto)
+    solo_push = "&event=push" if workflow == motor.ARCHIVO_CI else ""
+    lista = _gh(ejecutar, proyecto.repo, "api",
+                f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main{solo_push}&per_page=1")
+    ultimo = str(((lista or {}).get("workflow_runs") or [{}])[0].get("id") or "")
+    if not ultimo:
+        raise Rechazo("No se pudieron consultar los runs de publicación", 502)
+    if ultimo != ident:  # relanzar el citado publicaría una versión vieja
+        aviso = f"main ha avanzado desde el run citado ({ident}): se relanzará el más reciente.\n"
+        ident = ultimo
+        run = _run(proyecto, repo, ident, ejecutar)
+        _exigir_fallido(run)
+    else:
+        punta = _gh(ejecutar, proyecto.repo, "api", f"repos/{repo}/commits/main")
+        if (punta or {}).get("sha") != run.get("head_sha"):
+            aviso = "Aviso: main tiene commits posteriores a este run; publicará la versión de ese commit.\n"
+    anotado["run"] = ident
+    mensaje = (f"Proyecto {proyecto.clave}: ¿relanzar la publicación en producción?\n\nTicket: {clave}\n"
+               f"Run: {ident}\nCommit: {_limpio(run.get('head_sha'), 40)[:7]}\n{aviso}\n"
+               "Si no has pulsado tú el botón de la Oficina, cancela.")
+    if not confirmar("Oficina de agentes", mensaje, ejecutar, BOTON_RELANZAR, "relanzado"):
+        raise Rechazo("Sin confirmar en el Mac: no se ha relanzado")
+    _ticket_publicacion(clave, jira)  # pudo cambiar con el diálogo abierto
+    _exigir_fallido(_run(proyecto, repo, ident, ejecutar))
+    codigo, _, _ = ejecutar("gh", "run", "rerun", ident, "--failed", cwd=proyecto.repo, timeout=60)
+    if codigo != 0:
+        raise Rechazo("GitHub no confirmó el relanzamiento: compruébalo en Actions", 502)
+    return f"Publicación relanzada (run {ident}). Cuando termine bien, cierra {clave} a mano"
+
+
+def _accion_de_ticket(accion: str, clave: str, registro: Path, extra: dict, hacer: Callable) -> tuple[int, dict]:
+    """Una sola acción a la vez, con inicio y resultado en `registro`."""
+    global _en_curso
+
+    def anotar(resultado: str) -> None:
+        registro.parent.mkdir(parents=True, exist_ok=True)
+        with registro.open("a", encoding="utf-8") as libro:
+            libro.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                                    "accion": accion, "clave": clave, **extra, "resultado": resultado},
+                                   ensure_ascii=False) + "\n")
+
+    try:
+        anotar("iniciado")
+    except OSError:
+        return 500, {"error": "No se puede escribir el registro de acciones; no se ha hecho nada"}
+    estado, mensaje, resultado = 500, "Algo falló: comprueba Jira y GitHub", "error"
+    try:
+        if not _accion.acquire(blocking=False):
+            raise Rechazo(f"Ya hay una acción en curso ({_en_curso}): espera a que termine")
+        try:
+            _en_curso = f"{clave}, {accion}"
+            estado, mensaje, resultado = 200, hacer(), "hecho"
+        finally:
+            _accion.release()
+    except Rechazo as e:
+        estado, mensaje, resultado = e.estado, str(e), f"rechazado: {e}"
+    except Exception:  # noqa: BLE001 - lo inesperado también queda en el registro y se responde
+        pass
+    try:
+        anotar(resultado)
+    except OSError:
+        mensaje += ". No se pudo anotar el resultado en el registro"
+    return estado, {"mensaje": mensaje} if estado == 200 else {"error": mensaje}
+
+
+def _proyecto(clave: str, proyectos: Optional[dict]):
+    return (motor.TODOS_LOS_PROYECTOS if proyectos is None else proyectos)[clave.rsplit("-", 1)[0]]
+
+
+def reintentar(clave: str, indicacion: str, registro: Path, jira, proyectos: Optional[dict] = None,
+               ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
+    """Quita «bloqueado» de un ticket en «Tareas por hacer», dejando antes la indicación si la hay."""
+    proyecto, indicacion = _proyecto(clave, proyectos), _limpio(indicacion, MAX_INDICACION)
+    return _accion_de_ticket("reintentar", clave, registro, {"indicacion": bool(indicacion)},
+                       lambda: _reintentar(proyecto, clave, indicacion, jira, ejecutar or motor.sh_resultado))
+
+
+def relanzar(clave: str, registro: Path, jira, proyectos: Optional[dict] = None,
+             ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
+    """`gh run rerun --failed` de la publicación fallida, con confirmación en el Mac. No toca Jira."""
+    proyecto, anotado = _proyecto(clave, proyectos), {}
+    return _accion_de_ticket("relanzar", clave, registro, anotado,
+                       lambda: _relanzar(proyecto, clave, jira, ejecutar or motor.sh_resultado, anotado))
