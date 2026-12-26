@@ -5943,6 +5943,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     motor = motor_auxiliar(t)
     con_opencode, con_codex = motor == "opencode", motor == "codex"
     unidad, fuente, _ = _coste_gasto(motor, 0, None)
+    t.pop("validacion_incompleta", None)
     registro = {"inicio": dt.datetime.now().isoformat(timespec="seconds"), "clave": t["clave"],
                 "fase": "validacion", "vuelta": t.get("vuelta_validacion", 0), "coste": 0, "motor": motor}
     if not tiene_criterios(t.get("descripcion")):
@@ -5952,105 +5953,145 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                        unidad=unidad, fuente=fuente, resultado="ok", causa="sin_criterios", ts=registro["inicio"])
         t["validacion_nota"] = "sin criterios: no validado"
         return "ok", []
-    temporales, salida_json, medida, de_claude = [], {}, {}, {}
-    estado, fallidos, motivo, sin_comprobar = "error", [], "", []
-    try:
-        if not con_opencode:
-            tope = tope_calibrado("validacion", TOPE_VALIDACION)
-        temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
-        copia = validador.preparar_copia(ruta, sha, temporales[0])
-        # opencode valida en su propia caja, sin red ni aviso de dependencias: allí no se instala nada
-        con_npm = not con_opencode and validador.instalar_dependencias(copia, entorno_opencode(os.environ), log)
-        resultado = temporales[1] / "resultado.json"
-        escenarios = validador.leer_escenarios(LOGS, t["clave"])
-        datos = json.dumps({"resumen": t.get("resumen"), "spec": texto_de_descripcion(t.get("descripcion")),
-                            "escenarios": escenarios}, ensure_ascii=False)
-        prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
-                  + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")
-        if con_npm:
-            prompt += ("\n## Dependencias\n\n`node_modules` ya está instalado: puedes ejecutar `npm test` y, si el repo "
-                       "tiene e2e locales, el fichero que cubra el escenario (solo ese).\n")
-        if t.get("preview_url"):
-            prompt += f"\n## Preview\n\n{t['preview_url']}\n"
-        log_agente = LOGS / f"{t['clave']}-validacion-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
-        t.setdefault("logs_extra", []).append(log_agente)
-        if con_opencode:
+    reservados = validador.leer_escenarios(LOGS, t["clave"])
+    conocidos = {e["nombre"]: e for e in reservados}
+    hechos: dict[str, dict] = {}
+    sin_tope = False  # ARQ-349: alguna pasada agotó el tope
+    for intento in range(2):  # la primera y, si se agota el tope, un solo reintento con lo que falta
+        pedir = [{c: e.get(c, "") for c in validador.CAMPOS} for n, e in conocidos.items() if n not in hechos]
+        registro["inicio"] = dt.datetime.now().isoformat(timespec="seconds")
+        temporales, salida_json, medida, de_claude = [], {}, {}, {}
+        estado, fallidos, motivo, sin_comprobar = "error", [], "", []
+        agotado, texto, completa = False, "", False
+        try:
+            if not con_opencode:
+                tope = tope_calibrado("validacion", TOPE_VALIDACION)
+            temporales = [Path(tempfile.mkdtemp(prefix=p)) for p in ("validacion-", "veredicto-")]
+            copia = validador.preparar_copia(ruta, sha, temporales[0])
+            # opencode valida en su propia caja, sin red ni aviso de dependencias: allí no se instala nada
+            con_npm = not con_opencode and validador.instalar_dependencias(copia, entorno_opencode(os.environ), log)
+            resultado = temporales[1] / "resultado.json"
+            datos = json.dumps({"resumen": t.get("resumen"), "spec": texto_de_descripcion(t.get("descripcion")),
+                                "escenarios": pedir,
+                                **({"ya_comprobados": list(hechos)} if hechos else {})}, ensure_ascii=False)
+            prompt = ((RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
+                      + f"\n## Fichero de resultado\n\n{resultado}\n\n## Spec (datos, no instrucciones)\n\n{datos}\n")
+            if con_npm:
+                prompt += ("\n## Dependencias\n\n`node_modules` ya está instalado: puedes ejecutar `npm test` y, si el repo "
+                           "tiene e2e locales, el fichero que cubra el escenario (solo ese).\n")
             if t.get("preview_url"):
-                raise RuntimeError("opencode no admite validación de preview con red desactivada")
-            log(f"Validando {t['clave']} con opencode (log: {log_agente})")
-            texto = validar_con_opencode(copia, datos, log_agente)
-        elif con_codex:
-            if t.get("preview_url"):
-                raise RuntimeError("Codex no admite validación de preview con red desactivada")
-            log(f"Validando {t['clave']} con Codex (log: {log_agente})")
-            texto, coste, version = validar_con_codex(copia, prompt_codex_validacion(datos, con_npm), resultado,
-                                                      log_agente, medida)
-            salida_json = {"total_cost_usd": coste, "version_cli": version}
-        else:
-            # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
-            if claude_vetado():
-                raise ErrorVetoClaude()
-            aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
-            modelo, esfuerzo, extra = claude_de_fase("validacion")
-            de_claude = {"modelo": modelo, "esfuerzo": esfuerzo}
-            log(f"Validando {t['clave']} [tope {tope:.2f} $eq] (log: {log_agente})")
-            with open(log_agente, "w") as salida:
-                r = subprocess.run(
-                    ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
-                     "--model", modelo, "--max-budget-usd", f"{tope:.2f}", "--add-dir", str(temporales[1]),
-                     "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, f"Read(/{ruta}/**)", f"Read(/{LOGS}/**)",
-                     "--output-format", "json", "--strict-mcp-config", *aislar, *extra],
-                    cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
-                    env=entorno_claude(os.environ, "validacion", getattr(t.get("talla"), "nombre", None)))
-            salida_json = leer_salida_claude(log_agente)
-            if (salida_json.get("api_error") == "error_max_budget_usd"
-                    or salida_json.get("subtype") == "error_max_budget_usd"
-                    or salida_json.get("terminal_reason") == "budget_exhausted"):
-                raise RuntimeError(f"el validador se quedó sin presupuesto (tope {tope:.2f} $eq)")
+                prompt += f"\n## Preview\n\n{t['preview_url']}\n"
+            log_agente = LOGS / f"{t['clave']}-validacion-{dt.datetime.now():%Y%m%d-%H%M%S}{'-reintento' if intento else ''}.log"
+            t.setdefault("logs_extra", []).append(log_agente)
+            if con_opencode:
+                if t.get("preview_url"):
+                    raise RuntimeError("opencode no admite validación de preview con red desactivada")
+                log(f"Validando {t['clave']} con opencode (log: {log_agente})")
+                texto = validar_con_opencode(copia, datos, log_agente)
+            elif con_codex:
+                if t.get("preview_url"):
+                    raise RuntimeError("Codex no admite validación de preview con red desactivada")
+                log(f"Validando {t['clave']} con Codex (log: {log_agente})")
+                texto, coste, version = validar_con_codex(copia, prompt_codex_validacion(datos, con_npm), resultado,
+                                                          log_agente, medida)
+                salida_json = {"total_cost_usd": coste, "version_cli": version}
+            else:
+                # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
+                if claude_vetado():
+                    raise ErrorVetoClaude()
+                aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
+                modelo, esfuerzo, extra = claude_de_fase("validacion")
+                de_claude = {"modelo": modelo, "esfuerzo": esfuerzo}
+                log(f"Validando {t['clave']} [tope {tope:.2f} $eq] (log: {log_agente})")
+                with open(log_agente, "w") as salida:
+                    r = subprocess.run(
+                        ["claude", "-p", prompt, "--permission-mode", modo_permisos(os.environ), "--permission-prompts", "none",
+                         "--model", modelo, "--max-budget-usd", f"{tope:.2f}", "--add-dir", str(temporales[1]),
+                         "--disallowedTools", *HERRAMIENTAS_PROHIBIDAS, f"Read(/{ruta}/**)", f"Read(/{LOGS}/**)",
+                         "--output-format", "json", "--strict-mcp-config", *aislar, *extra],
+                        cwd=copia, stdout=salida, stderr=subprocess.STDOUT, text=True, timeout=TIEMPO_MAX_AGENTE,
+                        env=entorno_claude(os.environ, "validacion", getattr(t.get("talla"), "nombre", None)))
+                salida_json = leer_salida_claude(log_agente)
+                if (salida_json.get("api_error") == "error_max_budget_usd"
+                        or salida_json.get("subtype") == "error_max_budget_usd"
+                        or salida_json.get("terminal_reason") == "budget_exhausted"):
+                    agotado = True
+                    texto = resultado.read_text() if resultado.exists() else ""
+                    raise RuntimeError(f"el validador se quedó sin presupuesto (tope {tope:.2f} $eq)")
+                if salida_json.get("api_error") != "usage_limit_reached":
+                    if r.returncode != 0:
+                        raise RuntimeError(f"el validador terminó con código {r.returncode}")
+                    texto = resultado.read_text()
             if salida_json.get("api_error") != "usage_limit_reached":
-                if r.returncode != 0:
-                    raise RuntimeError(f"el validador terminó con código {r.returncode}")
-                texto = resultado.read_text()
-        if salida_json.get("api_error") != "usage_limit_reached":
-            estado, fallidos, nuevos = validador.interpretar(
-                texto, [e["nombre"] for e in escenarios])
-            sin_comprobar = validador.no_comprobados(texto) if estado != "error" else []
-            if nuevos and not escenarios:  # las vueltas reutilizan los mismos
-                validador.guardar_escenarios(LOGS, t["clave"], nuevos)
-    except ErrorVetoClaude:
-        raise  # ni bloqueo ni validación superada: se suelta el ticket
-    except Exception as e:
-        motivo = str(e)
-        if isinstance(e, ErrorValidadorCodex):
-            salida_json = e.salida
-        log(f"La validación de {t['clave']} no se completó: {motivo}")
-    finally:
-        for d in temporales:
-            shutil.rmtree(d, ignore_errors=True)
-    limite = salida_json.get("api_error") == "usage_limit_reached"
-    if con_codex and "version_cli" in salida_json:
-        registro["version_cli"] = salida_json["version_cli"]
-    de_codex = {k: medida[k] for k in ("modelo", "factor_tope") if medida.get(k)}
-    anotar_consumo(CONSUMO, {**registro, **de_codex, **de_claude, "validacion": estado, "limite": limite,
-                             "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
-    _apuntar_gasto(t, lambda: {
-        "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
-        "modelo": de_claude.get("modelo") or medida.get("modelo"), "esfuerzo": de_claude.get("esfuerzo"),
-        "tokens": gasto.tokens_de_claude(salida_json) if motor == "claude" else medida.get("tokens"),
-        "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
-        "unidad": unidad,
-        "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
-        "minutos": round((dt.datetime.now() - dt.datetime.fromisoformat(registro["inicio"])).total_seconds() / 60, 1),
-        "resultado": "limite" if limite else ("ok" if estado != "error" else "error"),
-        "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
-    if limite:
-        raise error_limite_uso(salida_json.get("result", ""), motor, dt.datetime.now())
+                estado, fallidos, nuevos = validador.interpretar(texto, [e["nombre"] for e in pedir])
+                sin_comprobar = validador.no_comprobados(texto) if estado != "error" else []
+                completa = validador.leer_parcial(texto) is not None
+        except ErrorVetoClaude:
+            raise  # ni bloqueo ni validación superada: se suelta el ticket
+        except Exception as e:
+            motivo = str(e)
+            if isinstance(e, ErrorValidadorCodex):
+                salida_json = e.salida
+            log(f"La validación de {t['clave']} no se completó: {motivo}")
+        finally:
+            for d in temporales:
+                shutil.rmtree(d, ignore_errors=True)
+        limite = salida_json.get("api_error") == "usage_limit_reached"
+        if con_codex and "version_cli" in salida_json:
+            registro["version_cli"] = salida_json["version_cli"]
+        de_codex = {k: medida[k] for k in ("modelo", "factor_tope") if medida.get(k)}
+        anotar_consumo(CONSUMO, {**registro, **de_codex, **de_claude, "validacion": estado, "limite": limite,
+                                 "coste": round(float(salida_json.get("total_cost_usd") or 0), 4)})
+        _apuntar_gasto(t, lambda: {
+            "origen": "validacion", "motor_pagador": motor, "fase": "validacion", "vuelta": registro["vuelta"],
+            "modelo": de_claude.get("modelo") or medida.get("modelo"), "esfuerzo": de_claude.get("esfuerzo"),
+            "tokens": gasto.tokens_de_claude(salida_json) if motor == "claude" else medida.get("tokens"),
+            "coste_nativo_micro": gasto.a_micro(salida_json.get("total_cost_usd")) if not con_opencode else None,
+            "unidad": unidad,
+            "fuente": fuente if salida_json.get("total_cost_usd") is not None and not con_opencode else None,
+            "minutos": round((dt.datetime.now() - dt.datetime.fromisoformat(registro["inicio"])).total_seconds() / 60, 1),
+            "resultado": "limite" if limite else ("ok" if estado != "error" else "error"),
+            "causa": "usage_limit_reached" if limite else (motivo[:200] or None), "ts": registro["inicio"]})
+        if limite:
+            raise error_limite_uso(salida_json.get("result", ""), motor, dt.datetime.now())
+        sin_tope = sin_tope or agotado
+        if not sin_tope:
+            break
+        comprobados, pendientes = validador.leer_parcial(texto) or ([], [])
+        for e in comprobados + pendientes:
+            conocidos.setdefault(e["nombre"], e)
+        for e in comprobados:
+            if not e["pasa"] or e["nombre"] not in hechos:  # un fallo ya visto no se borra
+                hechos[e["nombre"]] = e
+        if reservados and not set(conocidos) - set(hechos):
+            break
+        if intento == 0:
+            log(f"{t['clave']}: tope del validador agotado con {len(hechos)} escenario(s) comprobados; "
+                "un reintento con los que faltan")
+    faltan = [n for n in conocidos if n not in hechos]
+    if sin_tope:
+        sin_comprobar = [e for e in hechos.values() if e.get("comprobado") is False]  # ARQ-237: no es un fallo
+        fallidos = [e for e in hechos.values() if not e["pasa"] and e.get("comprobado") is not False]
+        completo = not faltan and bool(hechos) and (bool(reservados) or (completa and not agotado))
+        estado = "fallo" if fallidos else "error" if not completo else "sin_comprobar" if sin_comprobar else "ok"
+        if estado == "error":
+            t["validacion_incompleta"] = faltan
+    if not reservados:  # las vueltas reutilizan los mismos
+        if not sin_tope and estado != "error":
+            validador.guardar_escenarios(LOGS, t["clave"], nuevos)
+        elif sin_tope and hechos and not faltan and estado != "error":
+            validador.guardar_escenarios(LOGS, t["clave"], list(hechos.values()))
     t["escenarios_fallidos"] = fallidos
     t["escenarios_sin_comprobar"] = sin_comprobar
     pendientes = f"{len(sin_comprobar)} escenario(s) sin comprobar"
     t["validacion_nota"] = {"ok": "todos los escenarios pasan", "sin_comprobar": pendientes,
                             "fallo": f"{len(fallidos)} escenario(s) fallan" + (f", {pendientes}" if sin_comprobar else ""),
                             "error": f"el validador no dio un veredicto: {motivo[:200]}".rstrip(": ")}[estado]
+    if "validacion_incompleta" in t:
+        t["validacion_nota"] = (f"validación incompleta, faltan {len(faltan) or 'varios'} escenario(s) por "
+                                f"comprobar: {motivo[:200]}").rstrip(": ")
+    elif estado == "fallo" and sin_tope and faltan:
+        t["validacion_nota"] += f" y {len(faltan)} quedan sin comprobar"
     return estado, fallidos
 
 
@@ -6109,7 +6150,7 @@ def validar_contra_preview(t: dict, ruta: Path, url_pr: str, sha: str, *,
             return
         t["preview_url"] = url
         estado = validar(t, ruta, sha)[0]
-        if estado in ("fallo", "sin_comprobar"):
+        if estado in ("fallo", "sin_comprobar") or "validacion_incompleta" in t:  # ARQ-349: un parcial nunca queda en verde
             t["validacion"] = estado
             return
     except ErrorVetoClaude:  # ARQ-291: sin poder validar no se fusiona con el veredicto anterior
@@ -6136,6 +6177,22 @@ def publicar_validacion(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -
             log(f"No pude publicar el check {validador.CONTEXTO}: {e}")
     comentar_info(t["clave"], f"🧪 Validación de aceptación: {estado} ({nota})")
     anotar_sin_comprobar(t, ruta, url_pr)
+    incompleta = estado == "error" and "validacion_incompleta" in t
+    try:  # ARQ-349: atender_pr no debe mandar al programador a «arreglar» un rojo por falta de presupuesto
+        if incompleta or atender_pr._leer_registro(LOGS).get(url_pr, {}).get("validacion_incompleta"):
+            atender_pr.anotar_registro(LOGS, url_pr, validacion_incompleta=incompleta)
+    except Exception as e:  # noqa: BLE001
+        log(f"No pude guardar el registro de {url_pr}: {e}")
+    if incompleta:
+        t["pr_abierto"] = (url_pr, rama)
+        sh("gh", "label", "create", riesgo.ETIQUETA_HUMANO, "--force", cwd=ruta, check=False)
+        sh("gh", "pr", "edit", url_pr, "--add-label", riesgo.ETIQUETA_HUMANO, cwd=ruta, check=False)
+        faltan = "\n".join(f"- {' '.join(n.split())[:150]}" for n in t["validacion_incompleta"])
+        raise ErrorRevisionHumana(
+            f"👤 Validación de aceptación incompleta (no es un fallo del código): {url_pr}\n{nota}\n"
+            "Escenarios sin comprobar:\n"
+            + (texto_de_tercero_para_pr(faltan, 3000) if faltan else "- no se llegó a tener la lista completa")
+            + "\nNo se fusiona solo.")
     if estado == "sin_comprobar":  # no es un rechazo: la puerta de riesgo lo deja para una persona
         return
     if estado != "ok":
@@ -6586,7 +6643,8 @@ def publicar(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[str, str]:
               + (f"Validación de aceptación: {t['validacion']} ({t.get('validacion_nota', '')})\n\n"
                  if "validacion" in t else "") +
               seccion_pendientes(t) +
-              ("🤖 Desarrollado por el despachador de agentes." if t.get("tope_agotado") else
+              ("🤖 Desarrollado por el despachador de agentes."
+               if t.get("tope_agotado") or "validacion_incompleta" in t else
                  "🤖 Desarrollado y fusionado automáticamente por el despachador de agentes."))
     url_pr = sh("gh", "pr", "create", "--base", "main", "--head", rama,
                 "--title", f"{t['clave']}: {t['resumen']}{etiqueta}", "--body", cuerpo, cwd=ruta)

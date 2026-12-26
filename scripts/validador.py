@@ -107,6 +107,20 @@ def no_comprobados(texto: str) -> list[dict]:
     return _sin_ejecutar(json.loads(texto)["escenarios"])
 
 
+def leer_parcial(texto: str) -> Optional[tuple[list[dict], list[dict]]]:
+    """ARQ-349: (comprobados, pendientes) de un fichero quizá a medias; None si no es el JSON de escenarios."""
+    try:
+        lista = [e for e in json.loads(texto)["escenarios"] if isinstance(e, dict) and e.get("nombre")]
+    except (ValueError, KeyError, TypeError):
+        return None
+    lista = [{**e, "nombre": str(e["nombre"])[:MAX_CAMPO]} for e in lista]
+
+    def hecho(e: dict) -> bool:
+        return isinstance(e.get("pasa"), bool) and isinstance(e.get("comprobado", True), bool)
+
+    return [e for e in lista if hecho(e)], [e for e in lista if not hecho(e)]
+
+
 def texto_fallidos(fallidos: list[dict]) -> str:
     """Lo único que llega al programador: los escenarios que no pasan."""
     return "\n\n".join(
