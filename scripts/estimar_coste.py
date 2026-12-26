@@ -24,7 +24,7 @@ from pathlib import Path
 
 import gasto
 
-MINIMO_COMPARABLES = 3
+MINIMO_COMPARABLES = 2  # lo mínimo para dar un rango
 MAXIMO_COMPARABLES = 5
 SIMILITUD_MINIMA = 0.04  # baja: se compara un ticket corto con planes largos
 PALABRAS_COMUNES_MINIMAS = 2

@@ -33,13 +33,22 @@ def test_propone_talla_coste_y_rango_con_comparables(tmp_path):
     assert "ARQ-1: talla S" in salida and "comparten: calendario, conciertos" in salida
 
 
+def test_bastan_dos_comparables_con_costes_distintos(tmp_path):
+    _ticket(tmp_path, "ARQ-1", 0.2)
+    _ticket(tmp_path, "ARQ-2", 0.9, talla="M")
+    salida = estimar_coste.informe("ARQ-9", TEXTO, tmp_path)
+    assert "Talla propuesta: M (1 de 2" in salida  # en empate, la mayor
+    assert "Coste previsto: 0.55 $eq" in salida
+    assert "Rango observado: 0.20–0.90 $eq" in salida
+
+
 def test_declara_la_falta_de_evidencia_por_dato(tmp_path):
     for n in (1, 2, 3):
         _ticket(tmp_path, f"ARQ-{n}", 0.5, unidad="eq_usd" if n == 1 else "tokens")
     _ticket(tmp_path, "ARQ-4", 0.5, resultado="fallo")
     salida = estimar_coste.informe("ARQ-9", TEXTO, tmp_path)
     assert "Talla propuesta: S" in salida
-    assert "Coste previsto: sin evidencia suficiente (1 de 3" in salida
+    assert "Coste previsto: sin evidencia suficiente (1 de 2" in salida
     assert "Rango ($eq): sin evidencia suficiente" in salida
     assert "ARQ-4" not in salida
 
