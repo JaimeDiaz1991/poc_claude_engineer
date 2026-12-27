@@ -3652,6 +3652,15 @@ def _entrada_en_revision(issue: dict, estados: tuple = ("in review", "en revisi�
 
 
 ESTADOS_POR_HACER = ("to do", "por hacer", "tareas por hacer")
+ESTADOS_FINALIZADOS = ("done", "listo", "finalizada")
+
+
+def _reabierto_tras(issue: dict, momento: dt.datetime) -> bool:
+    """ARQ-357: el ticket salió de «Finalizada» después de `momento`. Volver a «Por hacer» desde «En curso»
+    no cuenta: lo hace el propio despachador (límite de uso, red, motor)."""
+    return any(i["field"] == "status" and (i.get("fromString") or "").casefold() in ESTADOS_FINALIZADOS
+               and _fecha_iso(c["created"]) > momento
+               for c in issue.get("changelog", {}).get("histories", []) for i in c["items"])
 
 
 def _salida(ejecutar: Callable, cwd: Path, *args: str) -> str:
@@ -3812,7 +3821,7 @@ def _cerrar_fusion(fusion: tuple, ejecutar: Callable, asignar: Callable, cerrar:
 def cerrar_si_ya_fusionado(t: dict, *, leer=None, ejecutar: Optional[Callable] = None, fetch=None,
                            asignar=None, cerrar=None, auditar=None, comentar_fn=None) -> bool:
     """ARQ-357: antes de reclamar, un ticket en «Por hacer» cuyo PR ya está fusionado (sin otro abierto) se
-    cierra como en ARQ-261. True: no se lanza ningún motor. Una entrada en «Por hacer» posterior a la
+    cierra como en ARQ-261. True: no se lanza ningún motor. Salir de «Finalizada» después de la
     fusión es una reapertura. Sin respuesta de GitHub no se cierra nada y el ticket sigue su curso."""
     k = t["clave"]
     ejecutar = ejecutar or sh_resultado
@@ -3841,8 +3850,7 @@ def cerrar_si_ya_fusionado(t: dict, *, leer=None, ejecutar: Optional[Callable] =
         if ETIQUETA_SPEC_PROPUESTA in etiquetas and ETIQUETA_SPEC_OK not in etiquetas:
             return False  # como en ARQ-261: espera la aprobación de la spec
         pr = max(fusionados, key=lambda x: _fecha_iso(x["closedAt"]))
-        vuelta = _entrada_en_revision(issue, ESTADOS_POR_HACER)
-        if vuelta and vuelta > _fecha_iso(pr["closedAt"]):
+        if _reabierto_tras(issue, _fecha_iso(pr["closedAt"])):
             return False
         log(f"{k}: su PR ya está fusionado ({pr['url']}); no lanzo ningún motor.")
         fusion = _datos_fusion(issue, p, pr, ejecutar, fetch or git_fetch)

@@ -150,7 +150,7 @@ Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. 
 
 Antes de reclamar un candidato (y antes de refinarlo), `cerrar_si_ya_fusionado` mira los PR de su rama. Con alguno fusionado en `main` y ninguno abierto no se lanza ningún motor: se cierra como en ARQ-261 (PR de versión si falta, fixVersion, «Finalizada»), se anota en el log y se pasa al siguiente. Si el cierre falla, tampoco se lanza y se reintenta en otra pasada.
 
-Es una reapertura, y se trabaja con normalidad, si la última entrada en «Tareas por hacer» es posterior a la fusión (cuenta también una devolución automática). Si GitHub no responde no se cierra nada y el ticket sigue su curso.
+Es una reapertura, y se trabaja con normalidad, si el ticket salió de «Finalizada» después de la fusión. Una vuelta a «Tareas por hacer» desde «En curso» o «En revisión» (p. ej. por límite de uso) no cuenta: para pedir más trabajo en un ticket que no llegó a cerrarse, déjalo cerrar y reábrelo desde «Finalizada». Si GitHub no responde no se cierra nada y el ticket sigue su curso.
 
 ## Tickets «En revisión» fusionados a mano (ARQ-261)
 

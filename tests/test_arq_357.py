@@ -25,8 +25,12 @@ def pr(estado="MERGED", numero=337, rama="ARQ-243-e2e"):
             "mergeCommit": {"oid": "s1"} if estado == "MERGED" else None}
 
 
-def issue(vuelta=None, estado="Tareas por hacer", etiquetas=()):
-    historias = [{"created": vuelta, "items": [{"field": "status", "toString": "Tareas por hacer"}]}] if vuelta else []
+def cambio(cuando, desde, hasta="Tareas por hacer"):
+    return {"created": cuando, "items": [{"field": "status", "fromString": desde, "toString": hasta}]}
+
+
+def issue(*historias, estado="Tareas por hacer", etiquetas=()):
+    historias = list(historias)
     return {"key": "ARQ-243", "changelog": {"histories": historias},
             "fields": {"summary": "r", "status": {"name": estado}, "labels": list(etiquetas)}}
 
@@ -55,9 +59,15 @@ def lanzar(prs, datos=None, gh_falla=False, falla_cierre=False):
     return no_lanzar, cierres, logs
 
 
-@pytest.mark.parametrize("vuelta", [None, "2026-12-27T10:00:00.000+0000"])
-def test_pr_fusionado_cierra_y_no_lanza(vuelta):
-    no_lanzar, cierres, logs = lanzar([pr()], issue(vuelta))
+@pytest.mark.parametrize("historias", [
+    [],
+    [cambio("2026-12-27T10:00:00.000+0000", "Finalizada")],  # reapertura anterior a la fusión
+    # ARQ-320: tras la fusión, el despachador lo suelta por límite de uso
+    [cambio("2026-12-27T13:25:00.000+0000", "Tareas por hacer", "En curso"),
+     cambio("2026-12-27T15:00:00.000+0000", "En curso")],
+])
+def test_pr_fusionado_cierra_y_no_lanza(historias):
+    no_lanzar, cierres, logs = lanzar([pr()], issue(*historias))
     assert no_lanzar
     assert cierres == [("ARQ-243", "1.183.0", "https://x/pull/337")]
     assert any("no lanzo" in linea for linea in logs) and any("finalizado" in linea for linea in logs)
@@ -68,8 +78,13 @@ def test_sin_fusion_o_con_pr_abierto_se_trabaja(prs):
     assert lanzar(prs)[:2] == (False, [])
 
 
-def test_reapertura_posterior_a_la_fusion_se_trabaja():
-    assert lanzar([pr()], issue("2026-12-27T13:00:00.000+0100"))[:2] == (False, [])
+@pytest.mark.parametrize("historias", [
+    [cambio("2026-12-27T13:00:00.000+0100", "Finalizada")],
+    # reabierto y luego soltado por el despachador: sigue siendo una reapertura
+    [cambio("2026-12-27T13:00:00.000+0000", "Finalizada"), cambio("2026-12-27T15:00:00.000+0000", "En curso")],
+])
+def test_reapertura_posterior_a_la_fusion_se_trabaja(historias):
+    assert lanzar([pr()], issue(*historias))[:2] == (False, [])
 
 
 @pytest.mark.parametrize("datos", [issue(estado="Finalizada"), issue(etiquetas=["bloqueado"])])
