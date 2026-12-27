@@ -37,6 +37,13 @@ reclamar tickets. La selección se guarda en `logs/motor`; si
 `DESPACHADOR_MOTOR` está definido para el servicio del despachador, ese valor
 mantiene la precedencia.
 
+La previsión en Auto comparte el orden y las comprobaciones de disponibilidad
+del despachador, incluida la lectura de las dos ventanas de Codex sin iniciar
+turnos. Si falta cuota verificable o un motor queda fuera, la cola indica el
+motivo y prueba la siguiente opción. `cola.motor` en `/estado.json` identifica
+el motor previsto para el siguiente ticket cuando se puede determinar. El
+motor efectivo se registra después del enrutado por coste.
+
 El primer arranque puede tardar mientras se consulta Jira. El comando de
 estado comprueba la respuesta y muestra el número de tickets. Si Jira no
 responde, comprueba `jira issue list --paginate 1` y las credenciales de tu

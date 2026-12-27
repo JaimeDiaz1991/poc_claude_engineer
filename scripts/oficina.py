@@ -508,12 +508,13 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
                      motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
-                     sin_marcar=()) -> dict:
+                     sin_marcar=(), auto=False, opencode_frenado=False) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
     presupuesto = presupuesto or d.Presupuesto()
     local = motor == "opencode"
+    sin_cuota_claude = local or (auto and motor == "codex")
     # ARQ-223: como el despachador (ARQ-174), las épicas nunca entran en la cola.
     orden = sorted((t for t in tickets if t["estado"] == "por_hacer" and not t.get("epica")),
                    key=lambda t: (PRIORIDADES.get(t.get("prioridad"), 2), t["creado"]))
@@ -547,19 +548,33 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
             candidatos.append(candidato)
     siguiente = None
     motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
-    if candidatos and not pausa and (local or not limite):
-        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro, local)
+    if auto:
+        candidatos = [c for c in candidatos
+                      if d.motor_empezado(c["clave"], registros) in ("", motor)
+                      and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
+        if not (nitro or sin_cuota_claude):
+            candidatos = d.aplicar_topes_diarios(candidatos, list(registros), ahora, presupuesto)
+        candidatos = d.aplicar_enfoque(candidatos, d.enfoque_configurado())
+    if candidatos and not pausa and (sin_cuota_claude or not limite):
+        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro,
+                                          sin_cuota_claude, opencode_frenado)
         siguiente = elegido["clave"] if elegido else None
         if elegido:
             motivo = ""
         for c in candidatos:
             talla = d.TALLAS["talla-xs"] if c.get("refinar") else d.talla_de(c["etiquetas"])
-            cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, local)
+            cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, sin_cuota_claude)
             if not cabe:
                 esperando.append({"clave": c["clave"], "motivo": razon})
+        if auto and elegido:
+            talla = d.TALLAS["talla-xs"] if elegido.get("refinar") else d.talla_de(elegido["etiquetas"])
+            try:
+                d.preflight_ticket_motor(motor, talla=talla.nombre, presupuesto_usd=talla.tope)
+            except (ValueError, KeyError) as err:
+                siguiente, motivo = None, str(err)
     # El intento local excepcional nunca refina ni consume presupuesto de Claude.
     sin_presupuesto = candidatos and not siguiente and not motivo.startswith(d.MOTIVO_DESCANSO)
-    if not pausa and not local and (limite or sin_presupuesto):
+    if not auto and not pausa and not local and (limite or sin_presupuesto):
         motivo = limite or motivo
         aptos = d.elegibles_para_motor(
             [c for c in candidatos if c["apto_opencode"] and not c.get("refinar")], "opencode")
@@ -579,26 +594,42 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
-        if motor == "auto":  # la previsión usa el motor que tocaría ahora
-            hasta_claude = d.leer_pausa(PAUSA)
-            sin_claude = VETO_CLAUDE.exists() or bool(hasta_claude and ahora < hasta_claude)
-            libres = [m for m in config.motores_auto if not (m == "claude" and sin_claude)]
-            motor = libres[0] if libres else "claude"
         pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
         hasta = d.leer_pausa(PAUSA)
         limite = f"Límite de Claude hasta {hasta:%Y-%m-%d %H:%M}" if hasta and hasta > ahora else ""
         if incompleto:
             pausa = "Datos incompletos de Jira. No se puede confirmar el siguiente ticket."
-        elif motor not in MOTORES:
+        registros = d.leer_consumo(d.CONSUMO)
+        opciones = dict(registros=registros, ahora=ahora, nitro=nitro, rojos=rojos,
+                        ollama=ollama, sin_marcar=locales_sin_marcar())
+        if motor == "auto":
+            cola = {"siguiente": None, "esperando": [], "motivo": pausa or d.freno_motor(registros), "motor": None}
+            if cola["motivo"]:
+                return cola
+            frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
+            motivos = []
+            for candidato in sorted(config.motores_auto, key=lambda m: m in frenados):
+                p_motor, fuera = d.preparar_motor_auto(candidato, p, ahora, nitro)
+                if fuera:
+                    motivos.append(f"{candidato}: {fuera}")
+                    continue
+                cola = cola_despachador(tickets, presupuesto=p_motor, motor=candidato, auto=True,
+                                        opencode_frenado=candidato != "opencode" and "opencode" in frenados,
+                                        **opciones)
+                if cola["siguiente"] or cola["motivo"].startswith(d.MOTIVO_DESCANSO):
+                    previsto = candidato if cola["siguiente"] else None
+                    return {**cola, "motor": previsto,
+                            "motivo": " · ".join(filter(None, [previsto, *motivos, cola["motivo"]]))}
+                motivos.append(f"{candidato}: {cola['motivo']}")
+            return {**cola, "motor": None, "motivo": " · ".join(motivos)}
+        if not pausa and motor not in MOTORES:
             pausa = "Motor no válido"
         elif not pausa and motor == "opencode" and not ollama:
             pausa = "Ollama no responde"
         elif not pausa and motor == "codex" and not (codex or {}).get("disponible"):
             detalle = (codex or {}).get("detalle") or "preflight no disponible"
             pausa = f"Codex no disponible: {detalle}"
-        return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
-                                motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
-                                limite=limite, ollama=ollama, sin_marcar=locales_sin_marcar())
+        return cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, limite=limite, **opciones)
     except (OSError, ValueError, KeyError, TypeError):
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
@@ -1046,6 +1077,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     registros_consumo, consumo_integro = leer_consumo_seguro(CONSUMO)
     diagnostico_codex = diagnostico_codex_cacheado()
     codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
+    cola = _prevision(tickets, ahora, motor, ollama, nitro != 0, rojos, incompleto, codex)
+    if motor == "auto" and cola.get("motor") in ("codex", "opencode"):
+        freno = ""
     return {
         "ahora": ahora.isoformat(timespec="seconds"),
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"], "fase": d["fase"],
@@ -1063,7 +1097,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "saco": desglose_saco(registros_consumo),
         "sacos": sacos.sacos(registros_consumo),
         "freno": freno,
-        "cola": _prevision(tickets, ahora, motor, ollama, nitro != 0, rojos, incompleto, codex),
+        "cola": cola,
         "atencion": _atencion_con_pr(tickets),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
@@ -1812,7 +1846,7 @@ def leer_latido(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None
     viejo = (ahora - fin) > dt.timedelta(minutes=25) and not trabajando
     return {"fin": fin.isoformat(timespec="seconds"), "resultado": c.get("resultado"),
             "motivo": str(c.get("motivo") or "")[:300], "ticket": c.get("ticket") or "",
-            "error": c.get("resultado") == "error", "viejo": viejo}
+            "error": c.get("resultado") == "error", "viejo": viejo, "motor": c.get("motor")}
 
 
 CONSUMO = RAIZ / "logs" / "consumo.jsonl"
