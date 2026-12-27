@@ -159,6 +159,10 @@ class TestLanzarOpencode(unittest.TestCase):
         patch_logs.start()
         self.addCleanup(patch_logs.stop)
         self.log = self.ruta / "agente.log"
+        for nombre, valor in (("diff_de_la_rama", "+linea nueva"), ("salida_tests_para_revisor", "854 passed")):
+            parche = mock.patch.object(d, nombre, return_value=valor)
+            setattr(self, nombre, parche.start())
+            self.addCleanup(parche.stop)
 
     def correr_con(self, veredictos, llamadas):
         """Emite los mensajes de cada fase en el formato de OpenCode."""
