@@ -1403,3 +1403,19 @@ def test_atencion_bloqueado_y_dependiente_dice_de_quien():
     ts = [dict(base, clave="A-1", bloqueado=True, etiquetas=["bloqueado"], bloqueantes=["A-2"]),
           dict(base, clave="A-2")]
     assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]
+
+
+@pytest.mark.parametrize("topes", [{"tope_diario_total": 1}, {"tope_diario_por_proyecto": {"A": 1}}])
+def test_cola_no_anuncia_como_siguiente_lo_frenado_por_el_tope_diario(topes):
+    ahora = dt.datetime(2026, 12, 19, 8, 6)
+    d = oficina.motor_cola
+    ts = oficina.parsear_tickets([_it("A-2", labels=["talla-s", "spec-ok"])])
+    registros = [{"clave": "A-1", "inicio": "2026-12-19T01:00:00", "coste": 0.1, "fase": "refinado"}]
+    p = d.Presupuesto(**topes)
+    c = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora)
+    assert c["siguiente"] is None
+    assert c["motivo"].startswith("tope diario de tickets")
+    assert [x["clave"] for x in c["esperando"]] == ["A-2"]
+    assert "se libera mañana a las 00:00" in c["esperando"][0]["motivo"]
+    libre = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, con_topes=False)
+    assert libre["siguiente"] == "A-2"

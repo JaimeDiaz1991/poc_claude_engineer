@@ -508,7 +508,7 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
                      motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
-                     sin_marcar=()) -> dict:
+                     sin_marcar=(), con_topes=True) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
@@ -547,12 +547,22 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
             candidatos.append(candidato)
     siguiente = None
     motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
-    if candidatos and not pausa and (local or not limite):
-        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro, local)
+    # ARQ-241: como el despachador, lo frenado por el tope diario no puede ser el siguiente.
+    con_cupo = candidatos
+    if con_topes and not (local or nitro):
+        con_cupo = d.aplicar_topes_diarios(candidatos, list(registros), ahora, presupuesto)
+    frenados = [c for c in candidatos if c not in con_cupo]
+    if frenados:
+        freno_tope = " | ".join(d.frenos_tope_diario(list(registros), ahora, presupuesto))
+        esperando += [{"clave": c["clave"], "motivo": freno_tope} for c in frenados]
+        if not con_cupo and not pausa:
+            motivo = freno_tope
+    if con_cupo and not pausa and (local or not limite):
+        elegido, motivo = d.elegir_ticket(con_cupo, list(registros), ahora, presupuesto, nitro, local)
         siguiente = elegido["clave"] if elegido else None
         if elegido:
             motivo = ""
-        for c in candidatos:
+        for c in con_cupo:
             talla = d.TALLAS["talla-xs"] if c.get("refinar") else d.talla_de(c["etiquetas"])
             cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, local)
             if not cabe:
@@ -579,7 +589,8 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
-        if motor == "auto":  # la previsión usa el motor que tocaría ahora
+        auto = motor == "auto"
+        if auto:  # la previsión usa el motor que tocaría ahora
             hasta_claude = d.leer_pausa(PAUSA)
             sin_claude = VETO_CLAUDE.exists() or bool(hasta_claude and ahora < hasta_claude)
             libres = [m for m in config.motores_auto if not (m == "claude" and sin_claude)]
@@ -598,6 +609,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
             pausa = f"Codex no disponible: {detalle}"
         return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
                                 motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
+                                con_topes=not auto or motor == "claude",
                                 limite=limite, ollama=ollama, sin_marcar=locales_sin_marcar())
     except (OSError, ValueError, KeyError, TypeError):
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
