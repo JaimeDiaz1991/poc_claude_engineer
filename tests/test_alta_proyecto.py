@@ -1,4 +1,5 @@
 """ARQ-352: alta de un proyecto desde la Oficina, con git de verdad y Jira, gh y osascript simulados."""
+import io
 import json
 import subprocess
 import threading
@@ -61,7 +62,8 @@ def e(tmp_path):
 
 
 def _http(codigo):
-    return urllib.error.HTTPError("https://x", codigo, "", {}, None)
+    # Con fp=None, Python 3.9 da KeyError al pedir atributos y pytest no puede recoger el fichero
+    return urllib.error.HTTPError("https://x", codigo, "", {}, io.BytesIO())
 
 
 def test_alta_correcta(e):
