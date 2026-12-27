@@ -3754,43 +3754,104 @@ def conciliar_revisiones(*, buscar=None, ejecutar: Optional[Callable] = None, fe
                 log(f"{k}: PR cerrado sin fusionar; vuelve a «Por hacer» con «{ETIQUETA_BLOQUEO}».")
                 hechos.append(k)
             elif pr["state"] == "MERGED":
-                sha = pr["mergeCommit"]["oid"]
-                fetch("main", p.repo)
-                version = _salida(ejecutar, p.repo, "git", "show", f"{sha}:VERSION").strip()
-                if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-                    log(f"{k}: VERSION «{version}» no es X.Y.Z; no se toca.")
-                    continue
-                t = {"clave": k, "resumen": issue["fields"]["summary"],
-                     "tipo": (issue["fields"].get("issuetype") or {}).get("name", "")}
-                # ARQ-322: un PR sin VERSION fusionado a mano aún no tiene número
-                pendiente = version_al_fusionar(k, p.repo) and version == _salida(
-                    ejecutar, p.repo, "git", "show", f"{sha}^:VERSION").strip()
-                orden = (1, ()) if pendiente else (0, _version_semver(version))
-                fusionados.append((orden, pr["number"], t, p, None if pendiente else version, sha, pr["url"]))
+                fusion = _datos_fusion(issue, p, pr, ejecutar, fetch)
+                if fusion:
+                    fusionados.append(fusion)
         except Exception as e:
             log(f"Conciliación: {k} sin completar (se reintentará): {e}")
     # En orden de versión, para que las notas de cada release partan de la anterior.
-    for _, _, t, p, version, sha, url in sorted(fusionados, key=lambda f: f[:2]):
-        try:
-            if version is None:
-                version, _sha = asignar(t, p.repo, sha)
-            if p.autonomia == 1 and p.publicacion != "actions" and not publica_en_actions(p.repo):
-                _release_si_falta(version, sha, p.repo, ejecutar)
-            cerrar(t, version, url)
-            auditar(t)
-            log(f"{t['clave']}: PR fusionado; ticket finalizado en v{version}.")
-            hechos.append(t["clave"])
-        except ErrorVersionPendiente as e:
-            log(f"Conciliación: {t['clave']}: {e}")
-            if e.avisar:
-                try:
-                    comentar_fn(t["clave"], str(e))
-                    e.confirmar_aviso()
-                except Exception as error:
-                    log(f"Conciliación: no pude avisar en {t['clave']}: {error}")
-        except Exception as e:
-            log(f"Conciliación: {t['clave']} sin completar (se reintentará): {e}")
+    for fusion in sorted(fusionados, key=lambda f: f[:2]):
+        if _cerrar_fusion(fusion, ejecutar, asignar, cerrar, auditar, comentar_fn):
+            hechos.append(fusion[2]["clave"])
     return hechos
+
+
+def _datos_fusion(issue: dict, p: Proyecto, pr: dict, ejecutar: Callable, fetch: Callable) -> Optional[tuple]:
+    """(orden, número de PR, ticket, proyecto, versión o None si falta, sha, url) de un PR fusionado."""
+    k, sha = issue["key"], pr["mergeCommit"]["oid"]
+    fetch("main", p.repo)
+    version = _salida(ejecutar, p.repo, "git", "show", f"{sha}:VERSION").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        log(f"{k}: VERSION «{version}» no es X.Y.Z; no se toca.")
+        return None
+    t = {"clave": k, "resumen": issue["fields"]["summary"],
+         "tipo": (issue["fields"].get("issuetype") or {}).get("name", "")}
+    # ARQ-322: un PR sin VERSION fusionado a mano aún no tiene número
+    pendiente = version_al_fusionar(k, p.repo) and version == _salida(
+        ejecutar, p.repo, "git", "show", f"{sha}^:VERSION").strip()
+    orden = (1, ()) if pendiente else (0, _version_semver(version))
+    return orden, pr["number"], t, p, None if pendiente else version, sha, pr["url"]
+
+
+def _cerrar_fusion(fusion: tuple, ejecutar: Callable, asignar: Callable, cerrar: Callable,
+                   auditar: Callable, comentar_fn: Callable) -> bool:
+    """Versión (si falta), release si procede y «Finalizada». False: se reintentará."""
+    _, _, t, p, version, sha, url = fusion
+    try:
+        if version is None:
+            version, _sha = asignar(t, p.repo, sha)
+        if p.autonomia == 1 and p.publicacion != "actions" and not publica_en_actions(p.repo):
+            _release_si_falta(version, sha, p.repo, ejecutar)
+        cerrar(t, version, url)
+        auditar(t)
+        log(f"{t['clave']}: PR fusionado; ticket finalizado en v{version}.")
+        return True
+    except ErrorVersionPendiente as e:
+        log(f"Conciliación: {t['clave']}: {e}")
+        if e.avisar:
+            try:
+                comentar_fn(t["clave"], str(e))
+                e.confirmar_aviso()
+            except Exception as error:
+                log(f"Conciliación: no pude avisar en {t['clave']}: {error}")
+    except Exception as e:
+        log(f"Conciliación: {t['clave']} sin completar (se reintentará): {e}")
+    return False
+
+
+def cerrar_si_ya_fusionado(t: dict, *, leer=None, ejecutar: Optional[Callable] = None, fetch=None,
+                           asignar=None, cerrar=None, auditar=None, comentar_fn=None) -> bool:
+    """ARQ-357: antes de reclamar, un ticket en «Por hacer» cuyo PR ya está fusionado (sin otro abierto) se
+    cierra como en ARQ-261. True: no se lanza ningún motor. Una entrada en «Por hacer» posterior a la
+    fusión es una reapertura. Sin respuesta de GitHub no se cierra nada y el ticket sigue su curso."""
+    k = t["clave"]
+    ejecutar = ejecutar or sh_resultado
+    try:
+        p = proyecto_de(k)
+        prs = json.loads(_salida(
+            ejecutar, p.repo, "gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
+            "number,url,headRefName,baseRefName,state,closedAt,mergeCommit,isCrossRepository") or "[]")
+        prs = [x for x in prs if x["headRefName"].startswith(k + "-")]
+        fusionados = [x for x in prs if x["state"] == "MERGED" and x["baseRefName"] == "main"
+                      and not x["isCrossRepository"]]
+        if not fusionados or any(x["state"] == "OPEN" for x in prs):
+            return False
+    except Exception as e:
+        log(f"{k}: no pude consultar sus PR en GitHub; no cierro nada: {e}")
+        return False
+    try:
+        leer = leer or (lambda clave: api("GET", f"/rest/api/3/issue/{clave}", params={
+            "fields": "summary,labels,status,issuetype", "expand": "changelog"}))
+        issue = leer(k)
+        estado = issue["fields"]["status"]["name"].casefold()
+        etiquetas = set(issue["fields"].get("labels") or [])
+        vetos = {ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA, ETIQUETA_ATASCO}
+        if estado not in ESTADOS_POR_HACER or vetos & etiquetas:
+            return False  # no es un candidato: decide el reclamo
+        if ETIQUETA_SPEC_PROPUESTA in etiquetas and ETIQUETA_SPEC_OK not in etiquetas:
+            return False  # como en ARQ-261: espera la aprobación de la spec
+        pr = max(fusionados, key=lambda x: _fecha_iso(x["closedAt"]))
+        vuelta = _entrada_en_revision(issue, ESTADOS_POR_HACER)
+        if vuelta and vuelta > _fecha_iso(pr["closedAt"]):
+            return False
+        log(f"{k}: su PR ya está fusionado ({pr['url']}); no lanzo ningún motor.")
+        fusion = _datos_fusion(issue, p, pr, ejecutar, fetch or git_fetch)
+        if fusion:
+            _cerrar_fusion(fusion, ejecutar, asignar or asignar_version, cerrar or cerrar_en_jira,
+                           auditar or auditar_cierre, comentar_fn or comentar)
+    except Exception as e:
+        log(f"{k}: tiene un PR fusionado y no he podido cerrarlo; no lo lanzo (se reintentará): {e}")
+    return True
 
 
 def _reclamo_vigente(clave: str, cuenta: str, cambio: dict) -> bool:
@@ -5682,6 +5743,11 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
             return 0
         if salida is not None:
             salida["ticket"] = t["clave"]
+        if cerrar_si_ya_fusionado(t):
+            saltados.add(t["clave"])
+            if salida is not None:
+                salida.pop("ticket", None)
+            continue
         t["motor"], t["modelo"] = "opencode", config.modelo
         try:
             contrato_motores.preflight("opencode", talla=t["talla"].nombre,
@@ -8962,6 +9028,9 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     t["modelo"], t["ajustes"] = config.modelo, config.tallas
     aplicar_enrutado_coste(t, config)
     motor = t.get("motor") or motor_de(os.environ)
+    if cerrar_si_ya_fusionado(t):
+        t["no_disponible"], t["refinar"] = True, False  # no cuenta y no se vuelve a elegir en esta pasada
+        return 0, True
     falta_aprobacion(t)  # marca el ticket de seguridad antes del primer comentario
     try:
         preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope,

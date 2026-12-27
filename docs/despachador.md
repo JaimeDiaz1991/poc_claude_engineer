@@ -146,6 +146,12 @@ Desde opencode: `/dispatcher` (simula) y `/dispatcher ejecutar` (una pasada real
 
 Variables de entorno del script (todas opcionales): `DESPACHADOR_PROYECTOS` (p. ej. `ARQ`; sin ella, todos los de `config/proyecto.json`), `DESPACHADOR_LOGS`, `DESPACHADOR_WORKTREES` (carpeta dedicada con prefijo `.agentes-lab-worktrees` directamente en el directorio personal, o subruta de `RUNNER_TEMP` en Actions), `DESPACHADOR_PERMISOS` (por defecto `auto`; alternativa `bypassPermissions` si `auto` no funciona con el token OAuth en el runner), `JIRA_API_TOKEN` (sin ella, llavero de macOS; fuera de macOS es obligatoria).
 
+## Candidatos con el PR ya fusionado (ARQ-357)
+
+Antes de reclamar un candidato (y antes de refinarlo), `cerrar_si_ya_fusionado` mira los PR de su rama. Con alguno fusionado en `main` y ninguno abierto no se lanza ningún motor: se cierra como en ARQ-261 (PR de versión si falta, fixVersion, «Finalizada»), se anota en el log y se pasa al siguiente. Si el cierre falla, tampoco se lanza y se reintenta en otra pasada.
+
+Es una reapertura, y se trabaja con normalidad, si la última entrada en «Tareas por hacer» es posterior a la fusión (cuenta también una devolución automática). Si GitHub no responde no se cierra nada y el ticket sigue su curso.
+
 ## Tickets «En revisión» fusionados a mano (ARQ-261)
 
 En cada pasada (salvo `--simular`, pausa manual o fuera de franja; sí en pausa por límite de uso) `conciliar_revisiones` mira los tickets «En revisión» y sus PR (rama `CLAVE-N-…` contra `main`, sin forks; decide el de número mayor). Con un PR abierto, sin PR o con `spec-propuesta` sin `spec-ok` no toca nada. También mira los tickets `bloqueado` en «Por hacer»: solo los cierra si el PR se fusionó después de volver a la cola. Fusionado: release si procede ([publicación](publicacion.md)), fixVersion, «Finalizada» y comentario con el enlace. Cerrado sin fusionar: `bloqueado`, «Por hacer» y comentario. Los tickets «En curso» no se consultan. Un PR fusionado o cerrado antes de la última entrada del ticket en «En revisión» no cuenta (ticket reabierto). Al cerrar un ticket fusionado a mano en un repo con `publicar.yml` no se espera a ese workflow: comprueba su run. Si su merge no cambió `VERSION`, antes abre y fusiona el PR de versión (ARQ-322). Decisión: [ADR-261](adr/ADR-261-conciliar-revision-manual.md).
