@@ -226,7 +226,7 @@ def test_tope_validacion_riesgo_y_ci_iguales_con_cualquier_motor(monkeypatch, tm
     talla = d.TALLAS["talla-s"]
     t = {"clave": "ARQ-1", "motor": motor, "talla": talla, "inicio": AHORA.isoformat(),
          "validacion": "fallo", "validacion_nota": "n"}
-    assert d.tope_restante(t, talla, []) == talla.tope
+    assert d.tope_restante(t, talla, []) == d.tope_correccion(talla)
     # la validación rechazada deja el PR abierto y publica el check en rojo, que es lo que frena el CI
     publicados = []
     monkeypatch.setattr(d.validador, "publicar_status", lambda f, r, sha, estado, nota: publicados.append(estado))

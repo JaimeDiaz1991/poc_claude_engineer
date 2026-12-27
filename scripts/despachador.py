@@ -670,14 +670,26 @@ MIN_TOPE_VUELTA = 0.05  # $eq: con menos remanente no se lanza una vuelta
 MIN_TOPE_VUELTA_CODEX = 0.20  # su reserva en curso es 0,128 $: con menos se cortaría al empezar
 
 
+def tope_correccion(talla: Talla) -> float:
+    """ARQ-353: las correcciones tienen el tope de la talla siguiente; la construcción, el de la suya.
+    Sin ese margen, un ticket que gasta casi todo al construir deja su PR en rojo y parado (BOLO-154).
+    Se aplica como proporción, así vale también para una talla con el tope escalado. L no tiene siguiente."""
+    orden = list(TALLAS.values())
+    i = next((n for n, x in enumerate(orden) if x.nombre == talla.nombre), None)
+    if i is None or i + 1 == len(orden):
+        return talla.tope
+    return talla.tope * orden[i + 1].tope / orden[i].tope
+
+
 def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
-    """Tope de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil.
+    """Tope de correcciones de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil.
     ARQ-314: si queda algo pero menos del mínimo de corrección, se reserva el mínimo."""
     desde = dt.datetime.fromisoformat(t.get("inicio_ticket") or t.get("inicio") or dt.datetime.min.isoformat())
-    restante = talla.tope - gastado_en_ticket(registros, t["clave"], desde)
+    tope = tope_correccion(talla)
+    restante = tope - gastado_en_ticket(registros, t["clave"], desde)
     if restante <= MIN_TOPE_VUELTA:
         raise ErrorTopeSinLanzar(f"Tope de la talla {talla.nombre} agotado antes de corregir "
-                                 f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
+                                 f"({tope - restante:.2f} de {tope:.2f} $eq gastados en {t['clave']}).")
     minimo = minimo_correccion()
     if restante < minimo:
         log(f"{t['clave']}: quedan {restante:.2f} $eq del tope {talla.nombre}, menos que el mínimo para corregir: "

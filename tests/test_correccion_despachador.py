@@ -87,19 +87,26 @@ class TestCosteAcumulado(unittest.TestCase):
 
     def test_tope_restante(self):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
-        self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(0.5, 0.2)), 1.1)
+        self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(0.5, 0.2)), 2.0)
+
+    def test_correccion_tiene_el_tope_de_la_talla_siguiente(self):
+        self.assertAlmostEqual(d.tope_correccion(d.TALLAS["talla-s"]), d.TALLAS["talla-m"].tope)
+        self.assertAlmostEqual(d.tope_correccion(d.TALLAS["talla-l"]), d.TALLAS["talla-l"].tope)
+        # BOLO-154: construcción 1,37 + validación 0,24 + corrección 0,40 + validación 0,43
+        t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
+        self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(1.37, 0.24, 0.40, 0.43)), 0.4)
 
     def test_reserva_el_minimo_si_queda_poco(self):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
         with mock.patch.object(d, "minimo_correccion", return_value=0.4):
-            self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(1.69)), 0.4)
+            self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(2.59)), 0.4)
         with mock.patch.object(d, "minimo_correccion", return_value=0.0):
-            self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(1.69)), 0.11)
+            self.assertAlmostEqual(d.tope_restante(t, self.TALLA, self.registros(2.59)), 0.11)
 
     def test_error_tope_si_no_queda(self):
         t = {"clave": "ARQ-1", "inicio_ticket": "2026-01-01T10:00:00"}
         with self.assertRaises(d.ErrorTope):
-            d.tope_restante(t, self.TALLA, self.registros(1.7, 0.1))
+            d.tope_restante(t, self.TALLA, self.registros(2.6, 0.1))
 
     def test_registros_de_correccion_no_distorsionan_la_calibracion(self):
         base = [{"clave": f"ARQ-{i}", "inicio": f"2026-01-0{i}T10:00:00", "talla": "S", "coste": 0.5}
@@ -204,7 +211,7 @@ class TestCorregirConProgramador(BaseMotor):
         with self.assertRaises(d.ErrorTope) as e:
             self.correr(None, coste=1.32, extra={"subtype": "error_max_budget_usd"}, returncode=1)
         self.assertIn("error_max_budget_usd", str(e.exception))
-        self.assertIn("gastó 1.32 $eq con un tope de 1.30 $eq", str(e.exception))
+        self.assertIn("gastó 1.32 $eq con un tope de 2.20 $eq", str(e.exception))
 
     def test_plantilla_modificada_por_el_agente_no_se_usa(self):
         self.t["plantilla_hallazgos"] = d.PROMPT_HALLAZGOS_POR_DEFECTO
@@ -247,7 +254,7 @@ class TestCorregirConProgramador(BaseMotor):
         self.correr({"resultado": "ok", "resumen": "x"})
         orden, kw = self.ordenes[0]
         self.assertEqual(orden[0], "claude")
-        self.assertEqual(orden[orden.index("--max-budget-usd") + 1], "1.30")  # 1.80 - 0.50
+        self.assertEqual(orden[orden.index("--max-budget-usd") + 1], "2.20")  # 2.70 (correcciones de una S) - 0.50
         self.assertEqual(kw["cwd"], self.ruta)
         self.assertIn("falla test_x", orden[2])
         self.assertIn(d.DELIMITADOR_HALLAZGOS, orden[2])
@@ -288,7 +295,7 @@ class TestCorregirConProgramador(BaseMotor):
         self.assertTrue(d.leer_consumo(self.consumo)[-1]["limite"])
 
     def test_sin_presupuesto_no_lanza_nada(self):
-        d.anotar_consumo(self.consumo, {"clave": "ARQ-1", "inicio": "2026-01-01T10:05:00", "coste": 1.3})
+        d.anotar_consumo(self.consumo, {"clave": "ARQ-1", "inicio": "2026-01-01T10:05:00", "coste": 2.2})
         with mock.patch.object(d.subprocess, "run") as run, mock.patch.object(d, "sh", side_effect=self.sh_falso), \
                 mock.patch.object(d, "exigir_guardarrailes"):
             with self.assertRaises(d.ErrorTope):
