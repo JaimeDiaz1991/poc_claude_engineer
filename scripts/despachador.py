@@ -4418,18 +4418,38 @@ def evidencia_para_revisor(diff: str, tests: str) -> str:
             f"Salida real de los tests:\n{DELIMITADOR_TESTS}\n{tests}\n{DELIMITADOR_TESTS}")
 
 
-_EVIDENCIA_DIFF = r"(?:(?:archivo|fichero|salida del?)\s+)?(?:git\s+)?diff"
-_EVIDENCIA_TESTS = (r"(?:salida|resultados?|ejecuci[oó]n)\s+(?:de\s+)?(?:la\s+ejecuci[oó]n\s+de\s+)?"
-                    r"(?:(?:los|las)\s+)?(?:tests|pruebas|pytest)")
-_EVIDENCIA = rf"(?:(?:el|la)\s+)?(?:{_EVIDENCIA_DIFF}|{_EVIDENCIA_TESTS})"
+_EVIDENCIA_DIFF = r"(?:(?:archivo|fichero|contenido|salida)\s+(?:del?\s+)?)?(?:git\s+)?diff"
+_EVIDENCIA_TESTS = (r"(?:salida|resultados?|ejecuci[oó]n|log|reporte)\s+(?:(?:de|del)\s+)?(?:(?:la\s+)?ejecuci[oó]n\s+de\s+)?"
+                    r"(?:(?:los|las|el)\s+)?(?:comando\s+)?(?:tests|pruebas|pytest)")
+_EVIDENCIA_UNA = (rf"(?:(?:el|la|los|las|ning[uú]n|ninguna)\s+)?(?:{_EVIDENCIA_DIFF}|{_EVIDENCIA_TESTS})"
+                  r"(?:\s+de\s+(?:la\s+rama|los\s+cambios))?")
+_EVIDENCIA = rf"{_EVIDENCIA_UNA}(?:\s+(?:ni|y|o)\s+{_EVIDENCIA_UNA})?"
+# «los tests» a secas solo es evidencia si la queja es que no se ejecutaron: «faltan tests» es un hallazgo
+_TESTS_EJECUTADOS = r"(?:(?:los|las)\s+)?(?:tests|pruebas|pytest)"
+_ENVIADA = r"(?:proporcionad|incluid|recibid|adjuntad|enviad|suministrad|facilitad|mostrad|aportad|reportad|ejecutad)[oa]s?"
+_CORRIDOS = r"(?:ejecutad|reportad)[oa]s?"
+_HA_SIDO = r"(?:ha sido|han sido|se ha|se han|fue|fueron|est[aá]n?)"
+_PARA_REVISAR = r"(?:\s+(?:para|en)\s+(?:(?:la|esta)\s+revisi[oó]n|revisar))?"
+# Comandos y referencias de git se reducen a su nombre antes de comparar
+_COMANDOS = (
+    (re.compile(r"(?:python3?\s+-m\s+)?\bpytest\b(?:\s+-{1,2}[\w-]+|\s+[\w.*-]+/(?:[\w./*-]*[\w*/])?)*", re.I),
+     "pytest"),
+    (re.compile(r"\b(?:node\s+--test(?:\s+[\w.*-]+/(?:[\w./*-]*[\w*/])?)?|npm\s+(?:run\s+)?test)", re.I), "pytest"),
+    (re.compile(r"\bdiff\s+(?:(?:de|entre)\s+)?\(?origin/main\.{2,3}HEAD\)?", re.I), "diff"),
+)
 _IMPOSIBLE = (r"(?:es imposible|no se puede|no se pueden|no puedo)\s+(?:realizar|completar|verificar)\s+"
               r"(?:la revisi[oó]n|los cambios|la consistencia|los criterios)\b")
 # Cada patrón abarca la frase ENTERA (sin paréntesis): una segunda idea en ella la convierte en hallazgo.
 _QUEJAS_EVIDENCIA = tuple(re.compile(p, re.I) for p in (
-    rf"faltan?\s+{_EVIDENCIA}",
-    rf"(?:la verificaci[oó]n[^,;]{{0,80}}?\bpytest\b[^,;]{{0,20}}?|{_EVIDENCIA}|pytest)\s+no\s+"
-    r"(?:ha sido|han sido|se ha|se han|fue|fueron)\s+(?:ejecutad|reportad|proporcionad|incluid|recibid|adjuntad)"
-    r"[oa]s?(?:\s+ni\s+\w+)?",
+    rf"faltan?\s+{_EVIDENCIA}{_PARA_REVISAR}",
+    rf"no\s+(?:se\s+(?:me\s+)?(?:ha|han)|he|hemos)\s+{_ENVIADA}\s+{_EVIDENCIA}{_PARA_REVISAR}",
+    rf"no\s+(?:se\s+(?:me\s+)?(?:proporcion|inclu|adjunt|env[ií]|muestr|report)\w*|"
+    rf"(?:tengo|dispongo de|cuento con|veo|encuentro)(?:\s+acceso)?|hay|aparece)(?:\s+al?|\s+del?)?\s+{_EVIDENCIA}{_PARA_REVISAR}",
+    rf"{_EVIDENCIA}\s+(?:no\s+(?:est[aá]n?\s+(?:disponibles?|presentes?|{_ENVIADA})|aparecen?)|ausentes?)",
+    rf"(?:la verificaci[oó]n[^,;]{{0,80}}?\bpytest\b[^,;]{{0,20}}?|{_EVIDENCIA}|{_TESTS_EJECUTADOS})\s+no\s+"
+    rf"{_HA_SIDO}\s+{_ENVIADA}(?:\s+ni\s+\w+)?",
+    rf"no\s+se\s+(?:ha|han)\s+{_CORRIDOS}\s+{_TESTS_EJECUTADOS}",
+    rf"sin\s+{_EVIDENCIA},?\s+{_IMPOSIBLE}[^,;]{{0,80}}",
     rf"{_IMPOSIBLE}[^;]{{0,80}}?\bsin\s+(?:acceso a\s+)?(?:los archivos y\s+)?{_EVIDENCIA}",
 ))
 _CONSECUENCIA = re.compile(rf"{_IMPOSIBLE}[^,;]{{0,100}}", re.I)  # solo acompaña a una queja
@@ -4446,6 +4466,9 @@ def solo_falta_evidencia(texto: str) -> bool:
                 or re.match(r"(?i)[-•\s]*(\[(OK|MEJORA)\]|skills usadas|#)", linea)):
             continue
         cuerpo = re.sub(r"(?i)^[-•\d.)\s]*(\[GRAVE\]\s*)?", "", linea)
+        cuerpo = re.sub(r"(?i)\b(a|de)l\s+(?=(?:git\s+)?diff\b)", r"\1 el ", cuerpo)
+        for patron, nombre in _COMANDOS:
+            cuerpo = patron.sub(nombre, cuerpo)
         if _OTRA_IDEA.search(cuerpo):
             return False
         cuerpo = re.sub(r"\s*\([^()]*\)", "", cuerpo)

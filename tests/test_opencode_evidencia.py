@@ -27,6 +27,9 @@ Skills usadas: ninguna
 BLOQUEADO"""
 BOLO_257_TESTS = ("[GRAVE] La verificación de la consistencia de los datos mediante `python3 -m pytest -q` "
                   "no ha sido ejecutada ni reportada.\nBLOQUEADO")
+# Redacciones que la validación de aceptación encontró sin detectar
+SIN_DIFF = "[GRAVE] No se ha proporcionado el diff.\nBLOQUEADO"
+SIN_SALIDA = "[GRAVE] Falta la salida de `python3 -m pytest -q`.\nBLOQUEADO"
 CODIGO = "[GRAVE] `scripts/x.py:12` divide por cero con la lista vacía.\nBLOQUEADO"
 
 
@@ -86,7 +89,8 @@ def test_diff_vacio_no_llama_al_revisor_y_al_reintentar_vuelve_a_programar(entor
     assert reintento.roles() == ["programador", "revisor"]
 
 
-@pytest.mark.parametrize("queja", [BOLO_258, BOLO_257_TESTS], ids=["bolo258", "bolo257"])
+@pytest.mark.parametrize("queja", [BOLO_258, BOLO_257_TESTS, SIN_DIFF, SIN_SALIDA],
+                         ids=["bolo258", "bolo257", "sin_diff", "sin_salida"])
 def test_queja_de_evidencia_repite_una_vez(entorno, queja):
     ruta, _, _ = entorno
     motor = Motor("Plan", "Hecho", queja, "APROBADO")
@@ -125,9 +129,32 @@ def test_hallazgos_de_codigo_bloquean_sin_repetir(entorno, hallazgos):
     "[GRAVE] Falta la salida de los tests.\n- [ALTA] x.py divide por cero",
     "[GRAVE] Falta la salida de los tests.\nAdemás hay una inyección de comandos en x.py.",
     "[GRAVE] Falta la salida de los tests. La función divide por cero.",
+    "[GRAVE] No se ha proporcionado el diff al revisor en `lanzar_opencode`.",
+    "[GRAVE] No se han incluido los tests.",
+    "[GRAVE] No hay tests.",
+    "[GRAVE] Falta la salida de `python3 -m pytest -q` en el JSON de resultado.",
+    "[GRAVE] No se ha proporcionado el diff. La función divide por cero.",
 ])
 def test_no_confunde_hallazgos_con_falta_de_evidencia(linea):
     assert not d.solo_falta_evidencia(linea + "\nCAMBIOS NECESARIOS")
+
+
+@pytest.mark.parametrize("linea", [
+    "No se ha proporcionado el diff ni la salida de los tests.",
+    "No se incluye el diff de la rama.",
+    "No he recibido la salida de pytest.",
+    "No tengo acceso al diff.",
+    "No tengo acceso a el diff.",
+    "No hay salida de los tests para la revisión.",
+    "El diff no está disponible.",
+    "No se han ejecutado los tests.",
+    "Falta la salida de `python3 -m pytest -q examples/conversor-temperaturas`.",
+    "Falta la salida de `node --test examples/conversor-temperaturas/tests-js/*.test.js`.",
+    "Falta el `git diff origin/main...HEAD`.",
+    "Sin el diff, no se puede realizar la revisión.",
+])
+def test_otras_redacciones_de_falta_de_evidencia(linea):
+    assert d.solo_falta_evidencia(f"[GRAVE] {linea}\nBLOQUEADO")
 
 
 def test_diff_y_tests_reales(tmp_path):
