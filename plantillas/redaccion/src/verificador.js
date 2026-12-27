@@ -1,4 +1,6 @@
-const ENLACES = /(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"']+|\b(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?:\/[^\s<>"']*)?/giu;
+const ESQUEMAS = /[\d+.-]*([a-z][a-z\d+.-]*):\/\/|[a-z\d+.-]+/gi;
+const DOMINIOS = /[\p{L}\d-]+(?:\.[\p{L}\d-]+)*/gu;
+const ENLACE = /(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"']+|\b(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?:\/[^\s<>"']*)?/iuy;
 const DATOS = /\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)(?:\s+de\s+\d{4})?|[+−-]?(?:[$€£]\s*)?\d+(?:[.,:/-]\d+)*(?:[ \u00a0]\d{3}\b)*(?:\s*(?:[$€£%]|EUR\b|USD\b|GBP\b|euros?\b|[ap]\.?m\.?\b))?/giu;
 const PALABRAS = /\p{L}[\p{L}\p{M}]*/gu;
 const normalizar = (texto) => texto.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
@@ -24,12 +26,44 @@ function futura(fecha, zona, ahora) {
 
 function permitida(url, hosts) {
   try {
-    const destino = new URL(url.replace(/[.,!?;)\]]+$/, ""));
+    let fin = url.length;
+    while (fin > 0 && ".,!?;)]".includes(url[fin - 1])) fin--;
+    const destino = new URL(url.slice(0, fin));
     return ["https:", "http:"].includes(destino.protocol) && !destino.username && !destino.password
       && hosts.includes(destino.hostname);
   } catch {
     return false;
   }
+}
+
+function extraerEnlaces(texto, urls) {
+  const inicios = new Set();
+  for (const esquema of texto.matchAll(ESQUEMAS)) {
+    if (esquema[1]) inicios.add(esquema.index + esquema[0].length - 3 - esquema[1].length);
+  }
+  for (const prefijo of texto.matchAll(/www\./gi)) inicios.add(prefijo.index);
+  for (const dominio of texto.matchAll(DOMINIOS)) {
+    if (!dominio[0].includes(".")) continue;
+    // Los sufijos del mismo dominio no necesitan otro intento si el primero falla.
+    const anterior = dominio.index > 0 ? texto[dominio.index - 1] : "";
+    const limite = /\b(?=[\p{L}\d-])/gu;
+    limite.lastIndex = anterior.length;
+    const inicio = limite.exec(anterior + dominio[0]);
+    if (inicio) inicios.add(dominio.index - anterior.length + inicio.index);
+  }
+  let fin = 0;
+  const partes = [];
+  for (const inicio of [...inicios].sort((a, b) => a - b)) {
+    if (inicio < fin) continue;
+    ENLACE.lastIndex = inicio;
+    const enlace = ENLACE.exec(texto);
+    if (!enlace) continue;
+    urls.push(enlace[0]);
+    partes.push(texto.slice(fin, inicio), " ");
+    fin = ENLACE.lastIndex;
+  }
+  partes.push(texto.slice(fin));
+  return partes.join("");
 }
 
 export function verificar(pieza, { perfil, hecho, assets }, ahora) {
@@ -40,16 +74,16 @@ export function verificar(pieza, { perfil, hecho, assets }, ahora) {
     || !Array.isArray(perfil.hosts)) return ["entrada_invalida"];
 
   const avisos = new Set();
-  const urls = [...pieza.fuentes, ...hecho.fuentes, ...(pieza.caption.match(ENLACES) ?? []), ...(hecho.texto.match(ENLACES) ?? [])];
+  const urls = [...pieza.fuentes, ...hecho.fuentes];
+  const caption = extraerEnlaces(pieza.caption, urls);
+  const fuente = extraerEnlaces(hecho.texto, urls);
   if (urls.some((url) => typeof url !== "string" || !permitida(url, perfil.hosts))) avisos.add("url_no_permitida");
 
-  const caption = pieza.caption.replace(ENLACES, " ");
-  const fuente = hecho.texto.replace(ENLACES, " ");
   const datos = new Set((fuente.match(DATOS) ?? []).map(normalizar));
   if ((caption.match(DATOS) ?? []).some((dato) => !datos.has(normalizar(dato)))) avisos.add("dato_no_respaldado");
 
   const nombres = new Set(([fuente, perfil.marca, perfil.hojaPersonaje].join(" ").match(PALABRAS) ?? []).map(normalizar));
-  for (const frase of caption.split(/[.!?\n]+(?=\s|$)/u)) {
+  for (const frase of caption.split(/(?<![.!?\n])[.!?\n]+(?=\s|$)/u)) {
     const palabras = frase.match(PALABRAS) ?? [];
     if (palabras.slice(1).some((palabra) => /^\p{Lu}/u.test(palabra) && !nombres.has(normalizar(palabra)))) {
       avisos.add("dato_no_respaldado");
