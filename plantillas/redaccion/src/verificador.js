@@ -1,6 +1,7 @@
-const ESQUEMAS = /[\d+.-]*([a-z][a-z\d+.-]*):\/\/|[a-z\d+.-]+/gi;
+const TOKENS_ESQUEMA = /[a-z\d+.-]+/gi;
 const DOMINIOS = /[\p{L}\d-]+(?:\.[\p{L}\d-]+)*/gu;
-const ENLACE = /(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"']+|\b(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?:\/[^\s<>"']*)?/iuy;
+const ENLACE = /www\.[^\s<>"']+|\b(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?:\/[^\s<>"']*)?/iuy;
+const CUERPO_ENLACE = /[^\s<>"']+/y;
 const DATOS = /\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)(?:\s+de\s+\d{4})?|[+−-]?(?:[$€£]\s*)?\d+(?:[.,:/-]\d+)*(?:[ \u00a0]\d{3}\b)*(?:\s*(?:[$€£%]|EUR\b|USD\b|GBP\b|euros?\b|[ap]\.?m\.?\b))?/giu;
 const PALABRAS = /\p{L}[\p{L}\p{M}]*/gu;
 const normalizar = (texto) => texto.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
@@ -38,8 +39,15 @@ function permitida(url, hosts) {
 
 function extraerEnlaces(texto, urls) {
   const inicios = new Set();
-  for (const esquema of texto.matchAll(ESQUEMAS)) {
-    if (esquema[1]) inicios.add(esquema.index + esquema[0].length - 3 - esquema[1].length);
+  const esquemas = new Map();
+  for (const token of texto.matchAll(TOKENS_ESQUEMA)) {
+    const finToken = token.index + token[0].length;
+    if (!texto.startsWith("://", finToken)) continue;
+    const letra = token[0].search(/[a-z]/i);
+    if (letra === -1) continue;
+    const inicio = token.index + letra;
+    inicios.add(inicio);
+    esquemas.set(inicio, finToken + 3);
   }
   for (const prefijo of texto.matchAll(/www\./gi)) inicios.add(prefijo.index);
   for (const dominio of texto.matchAll(DOMINIOS)) {
@@ -56,11 +64,14 @@ function extraerEnlaces(texto, urls) {
   for (const inicio of [...inicios].sort((a, b) => a - b)) {
     if (inicio < fin) continue;
     ENLACE.lastIndex = inicio;
-    const enlace = ENLACE.exec(texto);
+    CUERPO_ENLACE.lastIndex = esquemas.get(inicio) ?? texto.length;
+    const cuerpo = CUERPO_ENLACE.exec(texto);
+    const enlace = cuerpo ?? ENLACE.exec(texto);
     if (!enlace) continue;
-    urls.push(enlace[0]);
+    const finEnlace = cuerpo ? CUERPO_ENLACE.lastIndex : ENLACE.lastIndex;
+    urls.push(texto.slice(inicio, finEnlace));
     partes.push(texto.slice(fin, inicio), " ");
-    fin = ENLACE.lastIndex;
+    fin = finEnlace;
   }
   partes.push(texto.slice(fin));
   return partes.join("");

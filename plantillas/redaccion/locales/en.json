@@ -8,10 +8,11 @@
   "fallo_visual": "Visual check failed",
   "usar_nivel_0": "Use the level 0 template",
   "respuesta_modelo_invalida": "Invalid model response",
-  "modelo_no_disponible": "Three distinct frames are required",
-  "fotogramas_invalidos": "The piece must go through the judge",
-  "revision_obligatoria": "Low factual accuracy",
-  "exactitud": "Poor brand fit",
-  "marca": "Unclear hook without audio",
-  "claridad del gancho sin audio": "Low original contribution"
+  "modelo_no_disponible": "Review model unavailable",
+  "fotogramas_invalidos": "Three distinct frames are required",
+  "revision_obligatoria": "The piece must go through the judge",
+  "exactitud": "Low factual accuracy",
+  "marca": "Poor brand fit",
+  "claridad del gancho sin audio": "Unclear hook without audio",
+  "aporte propio": "Low original contribution"
 }

@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { RUBRICA } from "../src/juez.js";
 import { AHORA, entorno } from "./apoyo.js";
 
 const notas = Object.fromEntries(RUBRICA.map((campo) => [campo, 5]));
 const bien = { personaje: true, legible: true, sinTextoInesperado: true };
+
+test("los catálogos de avisos tienen las mismas claves", () => {
+  const claves = (idioma) => Object.keys(JSON.parse(
+    readFileSync(new URL("../locales/" + idioma + ".json", import.meta.url), "utf8"),
+  )).sort();
+  assert.deepEqual(claves("en"), claves("es"));
+});
 
 async function preparar({ evaluar, caption = "Entrada a 20 € a las 12:00.", marca = "Faro Lunar", modelo } = {}) {
   const llamadas = [];
