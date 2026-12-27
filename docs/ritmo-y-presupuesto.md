@@ -209,7 +209,7 @@ En `config/despachador.json`:
 
 **Topes.** La validación de aceptación y la retrospectiva de Claude usan la media de sus 10 últimos costes reales por `margen`, sin pasar del `*_max`. Con menos de 3 muestras valen 0,40 y 0,30 $eq. El margen evita que el tope se encoja al cortar ejecuciones. El validador de Codex conserva su tope.
 
-**Mínimo de corrección (ARQ-314).** Una vuelta de corrección usa lo que queda del tope de la talla. Si queda menos de `correccion_min` (0,40 $eq por defecto), se le reserva ese mínimo, aunque el ticket pase algo de su tope (como mucho hay 2 vueltas), y queda anotado en el log. Con el tope agotado (0,05 $eq o menos) no se lanza y el ticket se bloquea con el motivo. Si la corrección termina con `error_max_budget_usd`, el comentario de Jira indica el gasto y el tope.
+**Mínimo de corrección (ARQ-314).** Una vuelta de corrección usa lo que queda del **tope de correcciones**, que es el de la talla siguiente (XS→S, S→M, M→L; L se queda igual; ARQ-353): la construcción sigue cortada por su talla y las validaciones no dejan el PR sin margen para arreglarse. Si queda menos de `correccion_min` (0,40 $eq por defecto), se le reserva ese mínimo, aunque el ticket pase algo de su tope (como mucho hay 2 vueltas), y queda anotado en el log. Con el tope agotado (0,05 $eq o menos) no se lanza y el ticket se bloquea con el motivo. Si la corrección termina con `error_max_budget_usd`, el comentario de Jira indica el gasto y el tope.
 
 ## Cuadre semanal contra la cuota real (ARQ-249, fase 3)
 

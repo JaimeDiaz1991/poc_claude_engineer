@@ -242,6 +242,8 @@ def test_un_local_sin_marcar_no_admite_acciones_y_marcado_si(con_local, puerto, 
 
 def test_pendiente_solo_para_los_locales(con_local, puerto, monkeypatch):
     monkeypatch.setattr(alta_proyecto, "_pendientes", {})
+    # ARQ-353: sin credenciales, como en CI. Con las del Mac preguntaba a Jira y el runtime descartaba la versión
+    monkeypatch.setattr(alta_proyecto.doctor, "credenciales", lambda *a, **k: ("", ""))
     estado, cuerpo = _pedir(puerto, "GET", "/proyectos/THERMO/pendiente.json")
     faltan = {c["nombre"]: c["arreglo"] for c in json.loads(cuerpo)["comprobaciones"] if not c["ok"]}
     assert estado == 200 and set(faltan) == {"transiciones de Jira", "repo"}

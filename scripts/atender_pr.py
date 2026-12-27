@@ -408,7 +408,11 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                         corregir(t, ruta, _hallazgos(d, proyecto, pr, ruta, rojos, review), intentos + 1,
                                  "checks" if rojos else "revisión")
                     poner_al_dia(d, t, ruta, pr)
-                    if any(c["name"] == validador.CONTEXTO for c in rojos):
+                    # ARQ-353: con conflicto no se miran los rojos, pero si la validación estaba en rojo y el
+                    # programador acaba de tocar el código, hay que validar: copiar el rojo lo deja sin salida
+                    if any(c["name"] == validador.CONTEXTO for c in rojos) or (
+                            dificil and validador.CONTEXTO in pr.get("rojos", [])
+                            and not _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_incompleta")):
                         sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
                         d.esperar_cabeza(pr["url"], ruta, sha)
                         t["validacion"] = d.validar(t, ruta, sha)[0]

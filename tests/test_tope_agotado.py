@@ -17,7 +17,7 @@ def m(tmp_path, monkeypatch):
     mundo = Mundo(tmp_path, monkeypatch)
     monkeypatch.setattr(d, "proyecto_de", lambda _k: d.PROYECTOS["ARQ"])
     monkeypatch.setattr(d, "leer_consumo", lambda _r: [{"clave": "ARQ-1", "inicio": "2026-01-01T10:00:00",
-                                                       "coste": 2.49}])
+                                                       "coste": 2.70}])
     monkeypatch.setattr(d, "git_fetch", lambda ref, cwd, *a: git(cwd, "fetch", "origin", ref))
     return mundo
 

@@ -773,6 +773,22 @@ def test_con_conflicto_de_codigo_sin_revalidar_tambien_conserva_el_rojo(m):
     assert m.publicados == [(m.punta(1), "failure", "1 escenario(s) fallan")]
 
 
+def test_con_conflicto_y_validacion_en_rojo_se_vuelve_a_validar(m, monkeypatch):  # ARQ-353
+    m.pr(1, {"app.txt": "pr\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"app.txt": "main\n"})
+    m.status[antes] = _status("failure")
+    m.rojo = "validacion-aceptacion"
+    validados = []
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda t, ruta, sha: validados.append(sha) or ("ok", ""))
+    monkeypatch.setattr(d, "publicar_validacion", lambda *a: None)
+    m.atender()
+    assert len(m.correcciones) == 1
+    assert validados == [m.punta(1)] and m.publicados == []
+
+
 def test_incompleta_en_la_fusion_diferida_avisa_con_la_lista(f, monkeypatch):  # ARQ-349
     pr, avisos = f.listo(1), []
     monkeypatch.setattr(d, "esperar_humano", lambda t, aviso: avisos.append(aviso))
