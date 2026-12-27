@@ -181,6 +181,15 @@ No se fusiona (espera a una persona): PR sin registro (los anteriores a este cam
 
 **Límite.** `max_pr_abiertos` en `config/despachador.json` (3 por defecto; `null` = sin límite). Con **más** PR que el límite no se coge ningún ticket (tampoco al encadenar ni con opencode) y el latido dice cuáles son y por qué esperan. No cuentan los que solo esperan a una persona ni los que agotaron sus intentos. El estado de cada PR (causa, antigüedad, intentos y de quién depende) queda en `logs/pr-abiertos.json`, para la Oficina.
 
+## E2E antes del PR (ARQ-243)
+
+Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por defecto `web/`, `web-pyodide/`, `worker/`, `tokens/`, `*.html` y `*.css`). Hay e2e si el proyecto declara `e2e` en `config/proyecto.json` o su `package.json` tiene `test:e2e`. Sin cambios de interfaz no se lanzan.
+
+- **Cuáles**: todos, salvo que `cubren` explique cada fichero de interfaz cambiado; entonces solo esos specs y los specs modificados.
+- **Fallan**: es una vuelta de corrección, como cualquier test (máximo 2).
+- **No se pueden ejecutar** (sin navegador, puerto ocupado, el servidor no arranca, tiempo agotado): se sigue con el aviso de ARQ-125, un comentario en el ticket y resultado `aviso_e2e`. El CI del PR sigue siendo la puerta.
+- **Tiempo**: `e2e.tiempo_max` (900 s); al agotarse se cierra el grupo de procesos. Se lanzan con `CI=1`, sin reutilizar un servidor ya levantado.
+
 ## Modo «auto» y veto a Claude (ARQ-291)
 
 `auto` en `logs/motor`, en `DESPACHADOR_MOTOR` o con el radio «Auto» del panel «Control» de la Oficina hace que en cada ticket (también al encadenar) se use el primer motor disponible de `motores_auto` (`config/despachador.json`; por defecto `["claude", "opencode"]`, admite `codex`, que no va por defecto hasta que ARQ-288 demuestre un canario correcto).
