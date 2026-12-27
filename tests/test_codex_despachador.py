@@ -132,8 +132,9 @@ def test_lanzar_agente_rechaza_un_ok_de_codex_sin_cambios(worktree, ticket, tmp_
         lanzar(ticket, worktree, tmp_path, motor)
 
 
-def test_relevo_web_archiva_el_puntero_codex(worktree, ticket, tmp_path):
-    motivo = json.loads((RAIZ / "tests/fixtures/motivos_web_arq360.json").read_text())["ARQ-329"]
+@pytest.mark.parametrize("caso", ["ARQ-329", "BOLO-260"])
+def test_relevo_web_archiva_el_puntero_codex(worktree, ticket, tmp_path, caso):
+    motivo = json.loads((RAIZ / "tests/fixtures/motivos_web_arq360.json").read_text())[caso]
 
     def motor(t, ruta, prompt, talla, tope, log_agente, resultado, **kw):
         resultado.write_text(json.dumps({"resultado": "aplazado", "motivo": motivo}))
