@@ -27,7 +27,7 @@ Las pruebas usan dos marcas ficticias, verifican aislamiento de fuentes, desacti
 
 ## Worker «redaccion»: el estado de cada pieza (ARQ-326)
 
-`plantillas/redaccion/` es la base del motor de redes: un Worker de Cloudflare con una base D1 que guarda cada pieza, por qué estado va y quién la movió. Es una plantilla: la factoría no la despliega ni la carga en ningún ticket, e `init-proyecto.py` no la copia. **Todavía no publica nada**; los topes, el publicador, el juez y Telegram llegan en ARQ-328 a ARQ-334.
+`plantillas/redaccion/` es la base del motor de redes: un Worker de Cloudflare con una base D1 que guarda cada pieza, por qué estado va y quién la movió. Es una plantilla: la factoría no la despliega ni la carga en ningún ticket, e `init-proyecto.py` no la copia. **Todavía no publica nada**; tiene ya la pausa y los topes (ARQ-328), y el publicador, el juez y Telegram llegan en ARQ-329 a ARQ-334.
 
 `rrss.py` prepara el borrador de una pieza; el Worker lleva su vida posterior. No se llaman entre sí, y la clave de idempotencia de cada uno es distinta.
 
@@ -93,7 +93,9 @@ Todas las rutas, también `/salud`, exigen `Authorization: Bearer <TOKEN_SERVICI
 | `POST /piezas/:id/transiciones` | `estado`, `version` (la que has visto) y `actor`; opcionales `motivo`, `coste` y `cambios` con los campos de la tabla anterior. Para `publicada`, además `canal` y `post_id` |
 | `GET /piezas?estado=…` | Piezas de un estado por orden de `id`; `limite` (1 a 100, por defecto 50) y `despues_de` para la página siguiente |
 | `GET /piezas/:id` | La pieza y sus eventos |
-| `GET /salud` | Comprueba la base y devuelve el modo y cuántas piezas hay por estado |
+| `GET /salud` | Comprueba la base y devuelve el modo, si hay pausa y cuántas piezas hay por estado |
+| `GET /control/pausa` | `{"pausa": true\|false, "evento": …}`, con el último cambio o `null` |
+| `POST /control/pausa` | `pausa` (`true` o `false`), `actor` y, opcional, `motivo`. Devuelve lo mismo que el `GET` |
 
 Los errores son `{"error": "<código>", "mensaje": "…"}`. `actor` lo declara quien llama: el token identifica al servicio, no a la persona, así que hoy el Worker no puede probar que una aprobación sea humana. No des el token a nada que no deba poder aprobar.
 
@@ -101,11 +103,32 @@ Los errores son `{"error": "<código>", "mensaje": "…"}`. `actor` lo declara q
 
 La clave es `pieza_id+canal+version`. El publicador, que vivirá dentro del Worker, sigue siempre este orden:
 
-1. Llama a `reservarPublicacion()`, que guarda la clave. Solo con `nueva: true` puede llamar al canal.
+1. Llama a `reservarPublicacion()`, que aplica la [pausa y los topes](#pausa-y-topes) y guarda la clave. Solo con `nueva: true` puede llamar al canal.
 2. Publica.
 3. Pasa la pieza a `publicada` con `canal` y `post_id`. Sin reserva previa da 409 `sin_reserva`.
 
 Si el resultado es incierto (un timeout), la reserva se queda en `reservada` y la pieza no se puede editar, rechazar ni caducar: hay que mirar en el canal si salió y confirmarla o pasarla a `fallida`. Cada pieza va por un solo canal; para otro canal se da de alta otra pieza.
+
+### Pausa y topes
+
+**Interruptor de emergencia.** La pausa se guarda en D1 (tabla `control`), arranca inactiva y se cambia con `POST /control/pausa`. Cada cambio aceptado, aunque repita el valor, deja una fila de solo alta en `control_eventos` (quién, qué, cuándo y motivo). En pausa no se reserva ninguna publicación y la pieza se queda como estaba; al quitarla, el publicador puede reintentar. No cancela reservas anteriores, que se pueden confirmar o pasar a `fallida`. Sin la fila de `control` cuenta como pausado.
+
+**Topes por canal.** Por defecto 1 publicación al día y 4 por semana (de lunes a domingo), contadas en la zona horaria del perfil. Cuentan las reservas `reservada` y `confirmada`, no las `fallida`, y por la hora de la reserva (`creada_en`), no la de publicación. Cada instalación es un perfil y se configura en las `vars` de su `wrangler.jsonc`:
+
+| Variable | Qué es |
+|---|---|
+| `ZONA_HORARIA` | Obligatoria, por ejemplo `Europe/Madrid`. No hay valor por defecto |
+| `TOPES` | Opcional: `{"instagram": {"dia": 1, "semana": 4}}`. Lo que falte usa el valor por defecto; `0` cierra el canal |
+
+La pausa y los topes se comprueban en la misma sentencia que inserta la reserva, así que dos intentos a la vez no superan un tope. Los rechazos son 409 y no crean reserva:
+
+| Error | Cuándo |
+|---|---|
+| `en_pausa` | Hay pausa o no se puede leer |
+| `tope_semanal`, `tope_diario` | El canal ya no tiene hueco (si fallan los dos, se dice el semanal) |
+| `configuracion_invalida` | Falta `ZONA_HORARIA` o no existe, o `TOPES` está mal escrito |
+
+Repetir una reserva que ya existe devuelve `nueva: false` en cualquiera de esos casos.
 
 ### Instalarlo en un producto
 
@@ -120,7 +143,7 @@ git -C "$tmp" archive HEAD:plantillas/redaccion | tar -x -C redaccion/motor
 echo "$VERSION_MOTOR $(git -C "$tmp" rev-parse HEAD)" > redaccion/motor/VERSION_MOTOR
 ```
 
-- **Primera vez**: copia `redaccion/motor/wrangler.ejemplo.jsonc` como `redaccion/wrangler.jsonc` y pon tu `database_id`.
+- **Primera vez**: copia `redaccion/motor/wrangler.ejemplo.jsonc` como `redaccion/wrangler.jsonc`, pon tu `database_id` y revisa `ZONA_HORARIA`.
 - **Actualizar**: repite las órdenes con otra versión y revisa el diff en un PR. Las migraciones nuevas se añaden; las aplicadas no se editan.
 - **Comprobar que nadie lo ha tocado**: repite las órdenes con la versión que dice `VERSION_MOTOR`; `git status --short redaccion/motor` no debe mostrar nada.
 - **Desplegar** es decisión del producto y de una persona: crear la base D1, `wrangler d1 migrations apply redaccion --remote`, `wrangler secret put TOKEN_SERVICIO` y `wrangler deploy`, desde `redaccion/`.

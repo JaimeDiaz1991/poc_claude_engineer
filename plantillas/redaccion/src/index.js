@@ -1,3 +1,4 @@
+import { cambiarPausa, estadoPausa } from "./control.js";
 import { crear, detalle, listar, transitar } from "./piezas.js";
 import { ErrorApi, invalido } from "./validacion.js";
 
@@ -39,7 +40,8 @@ async function cuerpo(request) {
 
 async function salud(db, modo) {
   const { results } = await db.prepare("SELECT estado, COUNT(*) AS total FROM piezas GROUP BY estado").all();
-  return { ok: true, modo, piezas: Object.fromEntries(results.map((f) => [f.estado, f.total])) };
+  const { pausa } = await estadoPausa(db);
+  return { ok: true, modo, pausa, piezas: Object.fromEntries(results.map((f) => [f.estado, f.total])) };
 }
 
 async function enrutar(request, env, ahora) {
@@ -47,6 +49,10 @@ async function enrutar(request, env, ahora) {
   const modo = env.MODO === "veto" ? "veto" : "aprobacion"; // cualquier otro valor es el modo prudente
   const [recurso, id, accion, ...resto] = url.pathname.slice(1).split("/");
   const ruta = `${request.method} ${[recurso, id && ":id", accion, ...resto].filter((p) => p !== undefined).join("/")}`;
+  if (url.pathname === "/control/pausa") {
+    if (request.method === "GET") return responder(200, await estadoPausa(env.DB));
+    if (request.method === "POST") return responder(200, await cambiarPausa(env.DB, await cuerpo(request), ahora));
+  }
   switch (ruta) {
     case "GET salud": return responder(200, await salud(env.DB, modo));
     case "GET piezas": return responder(200, await listar(env.DB, Object.fromEntries(url.searchParams)));
