@@ -117,7 +117,9 @@ RECHAZOS = {
 
 
 @pytest.mark.parametrize("clave, repo, codigo, motivo", RECHAZOS.values(), ids=RECHAZOS)
-def test_cada_rechazo_se_explica_y_no_guarda_nada(e, tmp_path, clave, repo, codigo, motivo):
+def test_cada_rechazo_se_explica_y_no_guarda_nada(e, tmp_path, monkeypatch, clave, repo, codigo, motivo):
+    # Las carpetas de pytest pueden estar dentro del propio worktree.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve()))
     (tmp_path / "suelta").mkdir()
     (e.repo / "sub").mkdir()
     estado, res = e.alta(clave, repo and repo.replace("{base}", str(tmp_path)))
@@ -143,7 +145,8 @@ def test_un_ci_ilegible_se_rechaza_con_su_motivo(e, roto):
 
 @pytest.mark.parametrize("jira, codigo, motivo", [
     (_http(404), 409, "No existe"), (_http(401), 502, "Jira"), (OSError("sin red"), 502, "Jira"),
-    ({"key": "NUEVA", "name": "x"}, 409, "NUEVA"), ({}, 502, "Jira"), ([], 502, "Jira")])
+    ({"key": "NUEVA", "name": "x"}, 409, "NUEVA"), ({}, 502, "Jira"), ([], 502, "Jira")],
+    ids=["http-404", "http-401", "sin-red", "clave-distinta", "objeto-vacio", "lista-vacia"])
 def test_la_clave_tiene_que_existir_en_jira(e, jira, codigo, motivo):
     e.jira = jira
     estado, res = e.alta()
