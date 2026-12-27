@@ -56,7 +56,7 @@ def motor(jira, monkeypatch):
 
 def pasada(ahora=AHORA, en_pausa=False, auto=False, **config):
     cfg = SimpleNamespace(diagnostico={**cd.DIAGNOSTICO_POR_DEFECTO, **config}, motores_auto=("claude", "codex"))
-    return d.diagnosticar_fallos(cfg, [], ahora, None, en_pausa, auto)
+    return d.diagnosticar_fallos(cfg, [], ahora, d.Presupuesto(), en_pausa, auto)
 
 
 def test_diagnostica_una_vez_devuelve_y_apunta_el_gasto(motor):
@@ -260,7 +260,7 @@ def en_auto(motor, monkeypatch):
     monkeypatch.setenv("DESPACHADOR_MOTOR", "auto")
     monkeypatch.setattr(d, "VETO_CLAUDE", motor["logs"] / "veto-claude")
     monkeypatch.setattr(d, "LOGS", motor["logs"])
-    monkeypatch.setattr(d, "con_cuota_codex", lambda p, m=None: p)
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {"sesion": {"pct": 10}, "semana": {"pct": 10}})
     disponible = SimpleNamespace(diagnosticar=lambda: SimpleNamespace(disponible=True, detalle=""))
     for m in ("claude", "codex"):
         monkeypatch.setitem(d.ADAPTADORES_EJECUCION, d.contrato_motores.CONTRATOS[m].adaptador, disponible)

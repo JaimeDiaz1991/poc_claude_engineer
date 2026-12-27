@@ -114,7 +114,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import atender_pr  # noqa: E402
@@ -522,7 +522,7 @@ def con_cuota_codex(p: "Presupuesto", motor: Optional[str] = None) -> "Presupues
     limites = leer_limites_codex()
     faltan = [n for n in ("sesion", "semana") if n not in limites]
     if faltan:
-        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}); sigo como hasta ahora.")
+        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}).")
     return replace(p, cuota_codex=limites) if limites else p
 
 
@@ -646,8 +646,15 @@ def inicio_semana(ahora: dt.datetime, reinicio: tuple) -> dt.datetime:
     return base if base <= ahora else base - dt.timedelta(days=7)
 
 
+def registros_claude(registros: Iterable[dict]) -> list[dict]:
+    """Las filas anteriores al atributo motor son de Claude. Codex usa USD, no $eq."""
+    return [r for r in registros if (r.get("motor") or "claude") == "claude"]
+
+
 def gastado(registros: list[dict], desde: dt.datetime) -> float:
-    return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
+    """Consumo del presupuesto de Claude en $eq (no suma dólares nativos de Codex)."""
+    return sum(r.get("coste", 0.0) for r in registros_claude(registros)
+               if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
 def coste_contra_tope(r: dict) -> float:
@@ -883,7 +890,7 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
     solo con gasto ya medido que va saliendo de las ventanas y con reinicios conocidos. None si
     no hay nada que esperar o si no se libera nunca (el ticket no cabe ni con la ventana vacía).
     """
-    medio = coste_estimado(talla, registros)
+    medio = coste_estimado(talla, registros_claude(registros))
     momentos = []
     ultimo = _ultimo_inicio(registros)
     if ultimo:
@@ -915,7 +922,7 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
             continue
         exceso = gastado(registros, desde) + medio - limite
         acumulado = 0.0
-        for r in sorted((r for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde),
+        for r in sorted((r for r in registros_claude(registros) if dt.datetime.fromisoformat(r["inicio"]) >= desde),
                         key=lambda r: r["inicio"]):
             acumulado += r.get("coste", 0.0)
             if acumulado >= exceso:
@@ -964,7 +971,7 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
         motivo, hasta = espera_por_fallos(registros, p)
         if hasta and ahora < hasta:
             return False, con_liberacion(motivo, talla, registros, ahora, p)
-    medio = coste_estimado(talla, registros)
+    medio = coste_estimado(talla, registros_claude(registros))
     v = ventanas_desde(ahora, p)
     limites = (
         ("día", v["dia"], tope_dia(registros, ahora, p), None),
@@ -1728,7 +1735,8 @@ def recalcular_version(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
 
 def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha: str,
                                 fusionar: Callable[[str, dict], str],
-                                al_cambiar_sha: Callable[[str], None]) -> str:
+                                al_cambiar_sha: Callable[[str], None],
+                                antes_recalcular: Optional[Callable[[], None]] = None) -> str:
     """Fusiona con `fusionar(sha, extra)`; si la versión del PR ya está ocupada, la recalcula y
     vuelve a esperar los checks del SHA nuevo. Sin t["version"] no comprueba nada."""
     for intento in range(VUELTAS_VERSION + 1):
@@ -1750,6 +1758,8 @@ def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha
             if not automerge_parado(estado) or intento == VUELTAS_VERSION:
                 raise ErrorRevisionHumana(f"{e}. No se recalculó la versión (auto-merge sin confirmar o "
                                           f"demasiados intentos). PR: {url_pr}") from e
+            if antes_recalcular is not None:
+                antes_recalcular()  # espera temporal antes de modificar el SHA, no revisión humana
             log(f"{e}: recalculo VERSION en {url_pr}.")
             try:
                 sha = recalcular_version(t, ruta, rama, url_pr)
@@ -2881,8 +2891,8 @@ def proyecto_de_clave(clave: str) -> str:
 
 def aplicar_topes_diarios(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                           p: Presupuesto) -> list[dict]:
-    """El tope es de Claude: lo que hizo opencode (coste 0) no gasta cupo."""
-    iniciados = tickets_iniciados_hoy([r for r in registros if r.get("motor") != "opencode"], ahora)
+    """El tope es de Claude: otros motores no gastan su cupo."""
+    iniciados = tickets_iniciados_hoy(registros_claude(registros), ahora)
     conteo = {}
     for clave in iniciados:
         proyecto = proyecto_de_clave(clave)
@@ -5417,6 +5427,31 @@ def motor_fuera(motor: str, ahora: dt.datetime) -> str:
     return "" if diagnostico.disponible else diagnostico.detalle
 
 
+def preparar_motor_auto(motor: str, presupuesto: Presupuesto, ahora: dt.datetime,
+                        nitro: bool = False) -> tuple[Presupuesto, str]:
+    """ARQ-355: disponibilidad del motor en auto, incluida cuota de Codex verificable en ambas ventanas.
+
+    La lectura no inicia turnos. No se reutiliza una cuota antigua ni se considera que un dato ausente
+    sea cuota disponible. Un modo explícito mantiene su política anterior.
+    """
+    # Una lectura de Codex nunca condiciona al siguiente motor.
+    presupuesto = replace(presupuesto, cuota_codex=None)
+    fuera = motor_fuera(motor, ahora)
+    if fuera or motor != "codex":
+        return presupuesto, fuera
+    p = con_cuota_codex(presupuesto, motor)
+    sin_dato = []
+    for clave in ("sesion", "semana"):
+        ventana = (p.cuota_codex or {}).get(clave)
+        pct = ventana.get("pct") if isinstance(ventana, Mapping) else None
+        if (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                or not 0 <= pct <= 100):
+            sin_dato.append(clave)
+    if sin_dato:
+        return p, f"cuota de Codex no verificable ({', '.join(sin_dato)})"
+    return p, freno_codex(p, ahora, nitro)
+
+
 def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: dt.datetime,
                 excluidos: frozenset[str] = frozenset()) -> tuple[Optional[dict], str, str, bool]:
     """ARQ-291: primer motor de config.motores_auto con un ticket que pueda hacer.
@@ -5427,14 +5462,15 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
     for motor in sorted(config.motores_auto, key=lambda m: m in frenados):
-        fuera = motor_fuera(motor, ahora)
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
         if fuera:
             motivos.append(f"{motor}: {fuera}")
+            log(f"Motor auto: {motor}: {fuera}")
             hay_espera = True
             continue
         os.environ["DESPACHADOR_MOTOR"] = motor  # las fases posteriores leen el motor real
         espera: dict = {}
-        t = siguiente_ticket(registros, con_cuota_codex(presupuesto, motor), ahora, nitro=nitro, salida=espera,
+        t = siguiente_ticket(registros, p_motor, ahora, nitro=nitro, salida=espera,
                              exigir_spec=True, sin_cuota_claude=motor != "claude", excluidos=excluidos, motor=motor,
                              opencode_frenado=opencode_frenado(config, registros, ahora, motor))
         if t is None:
@@ -6544,18 +6580,27 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
             return "en pausa por límite de uso"
         auto = bool(t.get("modo_auto"))
         motor = t.get("motor") or motor_de(os.environ)
-        fuera = motor_fuera(motor, ahora) if auto else ("vetado a mano" if motor == "claude" and claude_vetado() else "")
+        if auto and motor not in cargar_config().motores_auto:
+            return f"{motor}: fuera de motores_auto"
+        nitro = nitro_activo()
+        p_motor, fuera = (preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else
+                          (presupuesto, "vetado a mano" if motor == "claude" and claude_vetado() else ""))
         if fuera:
             return f"{motor}: {fuera}"
         if motor == "opencode" and not elegibles_para_motor([t], "opencode"):
             return "el ticket no es apto para opencode"
-        cabe_ya, motivo = cabe(t["talla"], registros, ahora, con_cuota_codex(presupuesto, motor) if auto else presupuesto,
-                               nitro=nitro_activo(),
+        # La talla del PR puede venir calibrada con muestras de otros motores. Para admitir Claude,
+        # parte de la talla canónica y calibra solo con su historial dentro de cabe().
+        talla = t["talla"]
+        if motor == "claude":
+            talla = TALLAS.get(f"talla-{talla.nombre.lower()}", talla)
+        cabe_ya, motivo = cabe(talla, registros, ahora, p_motor,
+                               nitro=nitro,
                                sin_cuota_claude=motor != "claude" if auto else sin_limites_claude(os.environ))
         return freno_motor(registros) or ("" if cabe_ya else motivo)
 
     try:
-        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle)  # ARQ-323: antes que nada
+        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)  # ARQ-323
         atender_pr.atender_prs(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)
     except ErrorVetoClaude:
         log("Claude vetado a mano: no atiendo más PR con Claude.")
@@ -8313,16 +8358,21 @@ def _aplicar_diagnostico(entrada: dict, huella: str, d: dict, resolutor_previo: 
     return hacer
 
 
-def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime) -> str:
-    """Motor que puede diagnosticar ahora; vacío si hay que esperar. Respeta el veto a Claude y las pausas de
-    cada motor (ARQ-291)."""
+def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime,
+                       presupuesto: Presupuesto, nitro: bool) -> tuple[str, Presupuesto]:
+    """Motor que puede diagnosticar ahora y su presupuesto; vacío si hay que esperar. Respeta el veto a
+    Claude, las pausas y, en auto, la cuota verificable de Codex (ARQ-291/355)."""
     if ETIQUETA_OPENCODE in etiquetas or not auto:
         motor = motor_auxiliar({"motor": "opencode" if ETIQUETA_OPENCODE in etiquetas else None})
-        if motor == "claude" and claude_vetado():
-            return ""
-    else:
-        motor = next((m for m in config.motores_auto if not motor_fuera(m, ahora)), "")
-    return "" if motor == "opencode" and not ollama_responde() else motor
+        if (motor == "claude" and claude_vetado()) or (motor == "opencode" and not ollama_responde()):
+            return "", presupuesto
+        return motor, presupuesto
+    for motor in config.motores_auto:
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
+        if not fuera:
+            return motor, p_motor
+        log(f"Diagnóstico: {motor}: {fuera}")
+    return "", presupuesto
 
 
 def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict], ahora: dt.datetime,
@@ -8363,13 +8413,13 @@ def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict]
                 if sum(1 for h in historial if h.get("estado") == "llamada"
                        and str(h.get("fecha", "")).startswith(hoy)) >= maximo:
                     continue  # tope del día: queda pendiente para mañana
-                motor = _motor_diagnostico(config, etiquetas, auto, ahora)
+                nitro = nitro_activo()
+                motor, p_motor = _motor_diagnostico(config, etiquetas, auto, ahora, presupuesto, nitro)
                 if not motor:
                     continue
                 if motor != "opencode":
-                    cabe_ya, _ = cabe(TALLAS["talla-xs"], leer_consumo(CONSUMO), ahora,
-                                      con_cuota_codex(presupuesto, motor) if auto else presupuesto,
-                                      nitro=nitro_activo())
+                    cabe_ya, _ = cabe(TALLAS["talla-xs"], leer_consumo(CONSUMO), ahora, p_motor,
+                                      nitro=nitro, sin_cuota_claude=auto and motor == "codex")
                     if not cabe_ya:
                         continue
                 t = {"clave": clave, "etiquetas": sorted(etiquetas), "motor": motor}
@@ -8874,9 +8924,16 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
                 continue
             if not elegibles_para_motor([t], m):
                 continue
-            if auto and (m not in config.motores_auto or motor_fuera(m, ahora)
-                         or (m == "codex" and freno_codex(con_cuota_codex(presupuesto_de_config(config), m), ahora))):
-                continue
+            if auto:
+                if m not in config.motores_auto:
+                    continue
+                # ARQ-355: no reintroducir por coste un Codex que auto descartó por cuota desconocida.
+                if m == "codex":
+                    _, fuera = preparar_motor_auto(m, presupuesto_de_config(config), ahora, nitro_activo())
+                else:
+                    fuera = motor_fuera(m, ahora)
+                if fuera:
+                    continue
             if m == "opencode" and not apto_opencode(t.get("etiquetas"), t.get("descripcion")):
                 continue
             try:

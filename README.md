@@ -61,9 +61,11 @@ Para profundizar: [componentes y fronteras](docs/arquitectura/README.md) · [age
 
 | Motor | Estado | Dónde corre | Para qué se usa |
 |---|---|---|---|
-| **Claude Code** | Implementado, por defecto | Suscripción | Todas las tallas |
+| **Claude Code** | Implementado, selección explícita o alternativa en auto | Suscripción | Todas las tallas |
 | **opencode + Ollama** | Implementado | Tu máquina, sin cuota | Tallas XS y S |
-| **Codex** | Experimental, elección explícita | Suscripción | Tope propio de 0,30 $ por ejecución |
+| **Codex** | Experimental, preferido en auto con cuota verificable | Suscripción | Tope propio de 0,30 $ por ejecución |
+
+**Modo Auto (ARQ-355):** elige Codex antes de Claude y opencode, si pasan el preflight y sus ventanas de cuota de 5 h y semanal dejan margen según las reservas. Si falta un dato de cuota, prueba la siguiente alternativa; un veto a Claude sigue siendo vinculante. Actívalo desde la Oficina o con `./scripts/despachador-control.sh motor auto`.
 
 Si Claude agota su cuota, el ticket **vuelve a la cola y, si el agente estaba a medias, se retoma tras el reinicio desde la última fase confirmada**. Solo cambia de motor a medias si una persona lo ha marcado para ello; **no hay un relevo general entre los tres motores**: [qué ocurre exactamente](docs/arquitectura/motores-y-recuperacion.md#cuando-se-agota-la-cuota).
 
@@ -78,7 +80,7 @@ Datos del propio laboratorio, fallos incluidos. **`$eq` mide cuánta cuota de la
 
 ## Inicio rápido
 
-Necesitas Python 3.11 o superior, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/jira-cli) y Claude Code, ya autenticados.
+Necesitas Python 3.11 o superior, Git, `gh`, [jira-cli](https://github.com/ankitpokhrel/jira-cli) y el motor elegido, ya autenticados (Codex o Claude Code; opencode usa Ollama local). El doctor de instalación comprueba Claude; `--simular` con Auto comprueba también el preflight y la cuota de Codex.
 
 ```sh
 git clone https://github.com/JaimeDiaz1991/poc_claude_engineer.git && cd poc_claude_engineer
@@ -95,12 +97,12 @@ python3 scripts/doctor.py --clave ABC
 jira issue create --no-input -tTask -p ABC -l talla-xs -s "Mi primer ticket" \
   -b "HECHO CUANDO: el README explica cómo ejecutar los tests"
 
-# 4. Mira qué haría y, si te convence, lánzalo
-python3 scripts/despachador.py --simular
-python3 scripts/despachador.py
+# 4. Prioriza Codex por cuota en modo auto; mira qué haría y, si te convence, lánzalo
+DESPACHADOR_MOTOR=auto python3 scripts/despachador.py --simular
+DESPACHADOR_MOTOR=auto python3 scripts/despachador.py
 ```
 
-¿Tu repo ya tiene CI y despliegue? Sigue [Adoptar en un proyecto existente](docs/adoptar-en-un-proyecto.md). Para que trabaje solo cada 10 minutos en macOS: `./scripts/despachador-control.sh encender`.
+¿Tu repo ya tiene CI y despliegue? Sigue [Adoptar en un proyecto existente](docs/adoptar-en-un-proyecto.md). Para que trabaje solo cada 10 minutos en macOS en modo auto: `./scripts/despachador-control.sh motor auto` y `./scripts/despachador-control.sh encender`.
 
 ¿Sin Jira? Ensaya el recorrido completo con Jira, GitHub y el agente simulados: `python3 -m pytest -q tests/test_humo_producto.py`.
 

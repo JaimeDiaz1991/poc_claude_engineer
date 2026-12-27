@@ -35,6 +35,7 @@ PERFILES = {
               "cuota_5h": None, "cuota_semana": None},
 }
 PLAN_POR_DEFECTO = "pro"
+MOTORES_AUTO_POR_DEFECTO = ("codex", "claude", "opencode")  # ARQ-355: aprovecha cuota de Codex primero
 CLAVES = ("motores_auto", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
@@ -119,7 +120,7 @@ class Config:
     cache_ttl: Optional[str] = None      # ARQ-315
     cache_ttl_fases: dict = field(default_factory=dict)
     fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
-    motores_auto: tuple = ("claude", "opencode")  # ARQ-291: orden de preferencia del motor «auto»
+    motores_auto: tuple = MOTORES_AUTO_POR_DEFECTO  # ARQ-291: orden de preferencia del motor «auto»
     codex: dict = field(default_factory=dict)  # ARQ-309: {"tallas": …, "fases": …} de Codex
 
 
@@ -459,7 +460,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
     tallas = _tallas(datos.get("tallas", {}), f"{ruta}: tallas")
-    motores_auto = datos.get("motores_auto", ["claude", "opencode"])
+    motores_auto = datos.get("motores_auto", list(MOTORES_AUTO_POR_DEFECTO))
     if (not isinstance(motores_auto, list) or not motores_auto
             or any(m not in motores.MOTORES for m in motores_auto) or len(set(motores_auto)) != len(motores_auto)):
         raise ErrorConfig(f"{ruta}: motores_auto debe ser una lista sin repetidos de {', '.join(motores.MOTORES)}")
