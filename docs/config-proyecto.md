@@ -26,6 +26,19 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 
 La ausencia de `schema_version` se interpreta temporalmente como versión `1`, para mantener configuraciones existentes. Las nuevas configuraciones deben declarar el campo. Los cambios incompatibles requieren una versión mayor, migración explícita y una vía de reversión antes de retirar la lectura legado.
 
+## Proyectos añadidos en una máquina (ARQ-352)
+
+La Oficina puede [añadir proyectos](oficina-mac.md#añadir-un-proyecto-arq-352) sin publicar una versión. Se guardan en `logs/proyectos-locales.json`, fuera de git, así que sobreviven a las actualizaciones y solo existen en ese Mac ([ADR-352](adr/ADR-352-proyectos-locales.md)):
+
+```json
+{"schema_version": 1, "proyectos": [{"clave": "ABC", "repo": "/ruta/absoluta/al/repo", "publicacion": "ninguna"}]}
+```
+
+- Los tres campos son obligatorios y no se admite ninguno más. `publicacion` es `auto` o `ninguna`; `repo`, una ruta absoluta.
+- El resto toma los valores por defecto de la tabla. La autonomía 1 y `fusion_automatica: false` son fijas: para cambiarlas, o para usar otros campos, pasa el proyecto a `config/proyecto.json`.
+- Si la clave está en los dos sitios, vale `config/proyecto.json`. Un fichero roto se ignora entero, con aviso en el log y en la Oficina, y no se sobrescribe.
+- `config_proyecto.cargar()` (Actions, documentación generada, tests) no los ve; el despachador, la Oficina, `doctor.py` y `sprint.py` usan `cargar_con_locales()`.
+
 ## Prompts y propiedad
 
 Los prompts neutrales y roles viven en el runtime de la factoría; `init-proyecto.py` no los copia al producto.

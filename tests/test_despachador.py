@@ -1882,6 +1882,21 @@ class TestAlternanciaProyectos(unittest.TestCase):
         cands = [self.c("ARQ-1", "Highest"), self.c("BOLO-1", "High")]
         self.assertEqual(self.claves(cands, [self.reg("ARQ-0")]), ["ARQ-1", "BOLO-1"])
 
+    def motor(self, clave, prioridad="High"):
+        return {**self.c(clave, prioridad), "etiquetas": ["talla-s", "arregla-motor"]}
+
+    def test_arregla_motor_va_antes_en_su_prioridad(self):
+        cands = [self.c("ARQ-1"), self.c("BOLO-1"), self.motor("ARQ-2")]
+        self.assertEqual(self.claves(cands, [self.reg("ARQ-0")]), ["ARQ-2", "BOLO-1", "ARQ-1"])
+
+    def test_arregla_motor_no_salta_prioridad(self):
+        cands = [self.c("BOLO-1", "Highest"), self.motor("ARQ-1", "High")]
+        self.assertEqual(self.claves(cands, []), ["BOLO-1", "ARQ-1"])
+
+    def test_varios_arregla_motor_alternan(self):
+        cands = [self.motor("ARQ-1"), self.motor("ARQ-2"), self.motor("BOLO-1")]
+        self.assertEqual(self.claves(cands, [self.reg("ARQ-0")]), ["BOLO-1", "ARQ-1", "ARQ-2"])
+
     def test_sin_registros_orden_actual(self):
         cands = [self.c("ARQ-1"), self.c("BOLO-1")]
         self.assertEqual(self.claves(cands, []), ["ARQ-1", "BOLO-1"])

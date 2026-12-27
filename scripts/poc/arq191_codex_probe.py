@@ -148,7 +148,8 @@ class AppServerProbe:
                        for clave, pedido in AJUSTES_AHORRO.items() if config.get(clave) != pedido]
 
     def connect_and_start_thread(self, cwd: str, *, sandbox_policy: dict[str, Any] | None = None,
-                                 web_search: str = WEB_SEARCH_POR_DEFECTO) -> str:
+                                 web_search: str = WEB_SEARCH_POR_DEFECTO, model: str | None = None,
+                                 antes_del_hilo: Callable[[], None] | None = None) -> str:
         # This is deliberately the entire protocol scope: no turn/start method.
         self.request("initialize", {"clientInfo": {
             "name": "arq191_guardrail_probe", "title": "ARQ-191 guardrail probe",
@@ -178,6 +179,10 @@ class AppServerProbe:
                 raise GuardError("Codex sandbox must exclude temporary-directory write roots")
             params.update({"sandbox": "workspace-write", "runtimeWorkspaceRoots": [cwd],
                            "approvalPolicy": "never"})
+        if antes_del_hilo is not None:
+            antes_del_hilo()
+        if model is not None:  # ARQ-309: gana al de la configuración personal
+            params["model"] = model
         result = self.request("thread/start", params)
         thread = result.get("thread")
         if not isinstance(thread, dict) or not isinstance(thread.get("id"), str) or not thread["id"]:
@@ -190,7 +195,27 @@ class AppServerProbe:
             if result.get("runtimeWorkspaceRoots") != [cwd]:
                 raise GuardError("Codex did not apply the requested runtime workspace root")
         self.model = result.get("model")  # el modelo real del hilo, no el de la configuración
+        self.effort = result.get("reasoningEffort")
         return thread["id"]
+
+    def list_models(self) -> dict[str, list[str]]:
+        """ARQ-309: {modelo: esfuerzos admitidos} según `model/list`, que no inicia ningún turno."""
+        modelos: dict[str, list[str]] = {}
+        cursor = None
+        for _ in range(20):  # tope de páginas: un cursor repetido no puede colgar el preflight
+            pagina = self.request("model/list", {} if cursor is None else {"cursor": cursor})
+            datos = pagina.get("data")
+            if not isinstance(datos, list):
+                raise GuardError("model/list response has no model list")
+            for entrada in datos:
+                nombre = entrada.get("model") if isinstance(entrada, dict) else None
+                if isinstance(nombre, str) and nombre:
+                    modelos[nombre] = [e["reasoningEffort"] for e in entrada.get("supportedReasoningEfforts") or []
+                                       if isinstance(e, dict) and isinstance(e.get("reasoningEffort"), str)]
+            cursor = pagina.get("nextCursor")
+            if not cursor:
+                return modelos
+        raise GuardError("model/list devolvió demasiadas páginas")
 
     def interrupt_canary(self, thread_id: str, turn_id: str) -> None:
         """Cancela un turno ya identificado sin esperar al primer dato de consumo."""
@@ -229,7 +254,8 @@ class AppServerProbe:
                              timeout: float = GUARDED_TURN_TIMEOUT_SECONDS,
                              sandbox_policy: dict[str, Any] | None = None,
                              cwd: str | None = None,
-                             output_schema: dict[str, Any] | None = None) -> dict[str, Any]:
+                             output_schema: dict[str, Any] | None = None,
+                             model: str | None = None, effort: str | None = None) -> dict[str, Any]:
         """Stream one turn, account every usage event, and confirm any budget interrupt."""
         if not isinstance(thread_id, str) or not thread_id.strip() or not isinstance(prompt, str) or not prompt:
             raise GuardError("thread id and prompt are required")
@@ -248,6 +274,10 @@ class AppServerProbe:
                            "sandboxPolicy": sandbox_policy})
         if output_schema is not None:
             params["outputSchema"] = output_schema
+        if model is not None:
+            params["model"] = model
+        if effort is not None:
+            params["effort"] = effort
         self._send({"jsonrpc": "2.0", "id": request_id, "method": "turn/start", "params": params})
         deadline = time.monotonic() + timeout
         turn_id: str | None = None

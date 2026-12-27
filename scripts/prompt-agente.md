@@ -37,13 +37,14 @@ Skills (sin aprobaciones ni confirmaciones): cada subagente lee las suyas de `.c
 Checklist antes de pasar a revisión (el revisor externo solo ve el diff y el cuerpo del PR):
 - Si añades textos visibles, pon sus claves en los locales es/en del proyecto.
 - Incluye tests, salvo que el ticket los excluya de forma explícita.
+- Muestras reales: Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan. Pásaselo a `programador` si delegas.
 <!-- BLOQUE:web -->
 - Si añades clases nuevas, añade sus estilos.
 <!-- /BLOQUE:web -->
 - Si el ticket excluye algo (p. ej. «sin tests», «sin cablear»), dilo en el `resumen` para que el revisor lo sepa.
 
 Al terminar, escribe SIEMPRE este archivo JSON: {resultado}
-- Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>", "skills": ["<skill usada>"]}} (`skills` puede ir vacía)
+- Si todo salió bien: {{"resultado": "ok", "plan": "<plan, breve>", "resumen": "<qué se hizo, 2-4 frases>", "veredicto": "<veredicto del revisor>", "e2e": "<ejecutados|sin_ejecutar|no_aplica>", "skills": ["<skill usada>"]}} (`skills` puede ir vacía; `e2e`: `sin_ejecutar` si has escrito o tocado pruebas e2e que no se han ejecutado, `ejecutados` si se han ejecutado, `no_aplica` si el cambio no lleva e2e)
 - Si no puedes completarlo (ticket ambiguo, imposible, tests que no consigues arreglar, revisor que rechaza tras 2 vueltas): escribe {{"resultado": "bloqueado", "motivo": "<por qué>"}}
 - Si el ticket necesita una persona (compras, cuentas, secretos, configuración o pasos manuales que ningún agente puede hacer): {{"resultado": "manual", "motivo": "<qué tiene que hacer la persona>"}}
 - Si faltan datos o evidencia para hacerlo (p. ej. un alta sin fuente que la respalde, o una decisión sin tomar): {{"resultado": "aplazado", "motivo": "<qué falta exactamente>"}}
@@ -67,6 +68,7 @@ Esta es la vuelta {vuelta} de {maximo} de corrección. Ya estás en el worktree 
 Reglas:
 1. NO replanifiques ni delegues en `planificador` ni en `revisor`. Corrige solo lo que señalan los hallazgos.
 2. Los tests deben seguir en verde: ejecuta {verificacion}.
+   Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan.
 3. Si un hallazgo contradice la descripción del ticket, puedes RECHAZARLO con una justificación escrita. Los rechazos van en el JSON de resultado, no en el ticket.
 4. Haz commit de los cambios de código y tests en la rama actual, con mensajes que empiecen por `{clave}: `. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
 5. No uses la CLI `jira`: el despachador publicará el resumen en el ticket a partir del JSON.

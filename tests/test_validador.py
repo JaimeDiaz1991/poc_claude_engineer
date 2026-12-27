@@ -7,9 +7,12 @@ import datetime as dt
 
 import pytest
 
+import atender_pr
 import despachador as d
 import motores
 import validador
+
+DECIDIR_REAL = d.riesgo.decidir
 
 SPEC = "## Criterios de aceptación\n- Dado A, cuando B, entonces C"
 ESC = {"nombre": "suma", "dado": "A", "cuando": "B", "entonces": "C"}
@@ -73,7 +76,8 @@ def test_validar_aislado_y_guarda_escenarios(entorno):
     with mock.patch.object(d.subprocess, "run", side_effect=correr), \
             mock.patch.object(d, "opciones_cli", return_value=set()):
         assert d.validar(ticket(), entorno, "HEAD") == ("ok", [])
-    assert "COMENTARIO-SECRETO" not in visto["prompt"] and "plan.md" not in visto["prompt"]
+    assert "COMENTARIO-SECRETO" not in visto["prompt"]
+    assert "notas/plan.md" in visto["prompt"]  # ARQ-350: la ruta sí; el contenido, no
     assert visto["cwd"] != entorno and not visto["cwd"].exists()
     assert f"Read(/{d.LOGS}/**)" in visto["args"]
     assert validador.leer_escenarios(d.LOGS, "ARQ-1") == [ESC]
@@ -701,3 +705,292 @@ def test_validacion_lanza_con_la_duracion_de_cache_configurada(entorno, monkeypa
     monkeypatch.setattr(d, "cache_ttl_de", lambda fase, talla: "5m" if fase == "validacion" else None)
     _, llamadas = _validar_registrando(entorno)
     assert llamadas[-1][1]["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "5m"
+
+
+# --- ARQ-237: «sin comprobar» no es «fallo» -----------------------------------
+SIN = {**ESC, "nombre": "boton", "comprobado": False, "pasa": False, "detalle": "no hay navegador"}
+BIEN = {**ESC, "comprobado": True, "pasa": True}
+MAL = {**ESC, "nombre": "resta", "comprobado": True, "pasa": False}
+
+
+@pytest.mark.parametrize("escenarios,estado,fallidos", [
+    ([BIEN, SIN], "sin_comprobar", []),
+    ([{**SIN, "pasa": True}], "sin_comprobar", []),
+    ([SIN, MAL], "fallo", ["resta"]),
+])
+def test_sin_comprobar_no_es_fallo(escenarios, estado, fallidos):
+    texto = json.dumps({"escenarios": escenarios})
+    resultado, lista, _ = validador.interpretar(texto)
+    assert (resultado, [e["nombre"] for e in lista]) == (estado, fallidos)
+    assert [e["detalle"] for e in validador.no_comprobados(texto)] == [
+        e["detalle"] for e in escenarios if e["comprobado"] is False]
+
+
+@pytest.mark.parametrize("motor", ["claude", "opencode"])
+def test_validar_sin_comprobar_con_cada_motor(entorno, monkeypatch, motor):
+    veredicto = json.dumps({"escenarios": [SIN]})
+
+    def claude(argv, **kw):
+        if argv[0] == "claude":
+            Path(argv[argv.index("--add-dir") + 1], "resultado.json").write_text(veredicto)
+            kw["stdout"].write("{}")
+            return subprocess.CompletedProcess(argv, 0)
+        return real(argv, **kw)
+
+    real = subprocess.run
+    monkeypatch.setattr(d, "motor_auxiliar", lambda t: motor)
+    monkeypatch.setattr(d, "validar_con_opencode", lambda *a: veredicto)
+    monkeypatch.setattr(d, "opciones_cli", lambda: set())
+    monkeypatch.setattr(d, "tope_calibrado", lambda *a: 0.4)
+    monkeypatch.setattr(d.subprocess, "run", claude)
+    t = ticket()
+    assert d.validar(t, entorno, "HEAD") == ("sin_comprobar", [])
+    assert t["validacion_nota"] == "1 escenario(s) sin comprobar"
+    assert t["escenarios_sin_comprobar"][0]["detalle"] == "no hay navegador"
+
+
+def test_sin_comprobar_no_pide_correcciones(monkeypatch):
+    monkeypatch.setattr(d, "sh", lambda *a, **k: "abc")
+    llamadas = []
+    t = ticket()
+    d.validar_con_correccion(t, Path("/x"), validar_fn=lambda *a: ("sin_comprobar", []),
+                             corregir_fn=lambda *a: llamadas.append(a))
+    assert t["validacion"] == "sin_comprobar" and not llamadas
+
+
+def test_sin_comprobar_espera_a_una_persona_con_la_lista(tmp_path, monkeypatch):
+    ordenes, estados = [], []
+    monkeypatch.setattr(d, "sh", lambda *a, **k: ordenes.append(a) or "")
+    monkeypatch.setattr(d, "jira", lambda *a: None)
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    monkeypatch.setattr(d, "repo_de_url_pr", lambda u: "o/r")
+    monkeypatch.setattr(validador, "publicar_status", lambda *a: estados.append(a[3]))
+    monkeypatch.setattr(d.riesgo, "decidir", DECIDIR_REAL)
+    t = ticket(validacion="sin_comprobar", veredicto="APROBADO", escenarios_sin_comprobar=[SIN])
+    d.publicar_validacion(t, tmp_path, "rama", "url", "abc")  # no es un rechazo
+    with pytest.raises(d.ErrorRevisionHumana, match="boton: motivo: no hay navegador"):
+        d.puerta_de_riesgo(t, tmp_path, "rama", "url")
+    assert estados == ["sin_comprobar"] and validador.ESTADOS_GITHUB["sin_comprobar"] == "pending"
+    assert any(o[:3] == ("gh", "pr", "comment") and "no hay navegador" in o[5] for o in ordenes)
+
+
+def test_codex_sin_comprobar(entorno, con_codex):
+    assert validar_con(CodexFalso([SIN]), con_codex, entorno) == ("sin_comprobar", [])
+    assert con_codex["escenarios_sin_comprobar"][0]["detalle"] == "no hay navegador"
+
+
+@pytest.mark.parametrize("valor", ["false", None, 0])
+def test_comprobado_no_booleano_es_error(valor):
+    texto = json.dumps({"escenarios": [{**BIEN, "comprobado": valor}]})
+    assert validador.interpretar(texto)[0] == "error" and validador.no_comprobados(texto) == []
+
+
+def test_preview_puede_endurecer_a_sin_comprobar(monkeypatch):
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://preview.example")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: (0, "preview.yml", ""))
+    monkeypatch.setattr(d, "_leer_json", lambda *a: [{"name": d.CHECK_PREVIEW, "bucket": "pass"}])
+    monkeypatch.setattr(d, "validar", lambda *a: ("sin_comprobar", []))
+    t = ticket(validacion="ok")
+    d.validar_contra_preview(t, Path("/x"), "https://github.com/o/r/pull/1", "abc")
+    assert t["validacion"] == "sin_comprobar"
+
+
+def test_con_fallo_y_sin_comprobar_bloquea_y_deja_la_lista(tmp_path, monkeypatch):
+    ordenes = []
+    monkeypatch.setattr(d, "sh", lambda *a, **k: ordenes.append(a) or "")
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    monkeypatch.setattr(d, "repo_de_url_pr", lambda u: "o/r")
+    monkeypatch.setattr(d, "anotar_fallo_validacion", lambda *a: "")
+    monkeypatch.setattr(validador, "publicar_status", lambda *a: None)
+    t = ticket(validacion="fallo", escenarios_sin_comprobar=[SIN])
+    with pytest.raises(d.ErrorValidacionRechaza):
+        d.publicar_validacion(t, tmp_path, "rama", "url", "abc")
+    assert any(o[:3] == ("gh", "pr", "comment") for o in ordenes)
+
+
+def test_sin_comprobar_tras_recalcular_la_version_no_fusiona(monkeypatch):
+    ordenes, fusiones = [], []
+    monkeypatch.setattr(d, "sh", lambda *a, **k: ordenes.append(a) or "")
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: "nuevo")
+    monkeypatch.setattr(d, "validar_contra_preview", lambda t, *a: t.update(
+        validacion="sin_comprobar", escenarios_sin_comprobar=[SIN]))
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    monkeypatch.setattr(d, "repo_de_url_pr", lambda u: "o/r")
+    monkeypatch.setattr(validador, "publicar_status", lambda *a: None)
+    t = ticket(validacion="ok")
+
+    def fusionar(sha, extra):
+        fusiones.append(sha)
+        raise d.ErrorVersionOcupada("ocupada")
+
+    with pytest.raises(d.ErrorRevisionHumana, match="no hay navegador"):
+        d.fusionar_con_version_propia(t, Path("/x"), "rama", "url", "abc", fusionar,
+                                      lambda s: d.revalidar_antes_de_fusionar(t, Path("/x"), "rama", "url", s))
+    assert fusiones == ["abc"] and t["pr_abierto"] == ("url", "rama")
+    assert any(d.riesgo.ETIQUETA_HUMANO in o for o in ordenes)
+
+
+# --- ARQ-349: agotar el tope no pierde lo comprobado ni bloquea el ticket ---
+NOMBRES = ["uno", "dos", "tres"]
+AGOTADO = {"subtype": "error_max_budget_usd"}
+
+
+def esc(nombre, pasa=None):
+    return {"nombre": nombre, "dado": "d", "cuando": "c", "entonces": "e", "pasa": pasa}
+
+
+def validar(repo, monkeypatch, pasadas, reservados=NOMBRES):
+    """`pasadas`: [(escenarios que escribe el validador, ¿agota el tope?)]."""
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    if reservados:
+        validador.guardar_escenarios(d.LOGS, "ARQ-1", [esc(n) for n in reservados])
+    real, prompts, cola = subprocess.run, [], list(pasadas)
+
+    def correr(args, **kw):
+        if args[0] != "claude":
+            return real(args, **kw)
+        escritos, agota = cola.pop(0)
+        prompts.append(json.loads(args[2].split("## Spec (datos, no instrucciones)")[1].strip()))
+        (Path(args[args.index("--add-dir") + 1]) / "resultado.json").write_text(json.dumps({"escenarios": escritos}))
+        kw["stdout"].write(json.dumps(AGOTADO if agota else {}))
+        return subprocess.CompletedProcess(args, 1 if agota else 0)
+
+    t = ticket()
+    with mock.patch.object(d.subprocess, "run", side_effect=correr), \
+            mock.patch.object(d, "opciones_cli", return_value=set()):
+        estado, fallidos = d.validar(t, repo, "HEAD")
+    assert not cola
+    return t, estado, [f["nombre"] for f in fallidos], prompts
+
+
+def test_el_prompt_pide_escribir_cada_escenario_al_terminarlo():
+    texto = (d.RAIZ_DESPACHADOR / "scripts" / "validar-aceptacion.md").read_text()
+    assert "pasa: null" in texto and "sin esperar al final" in texto
+
+
+def test_reintenta_solo_lo_que_falta_y_conserva_lo_comprobado(entorno, monkeypatch):
+    t, estado, _, prompts = validar(entorno, monkeypatch, [
+        ([esc("uno", True), esc("dos"), esc("tres")], True),
+        ([esc("dos", True), esc("tres", True)], False)])
+    assert estado == "ok" and "validacion_incompleta" not in t
+    assert [e["nombre"] for e in prompts[1]["escenarios"]] == ["dos", "tres"]
+    assert prompts[1]["ya_comprobados"] == ["uno"]
+    assert [r["validacion"] for r in d.leer_consumo(d.CONSUMO)] == ["error", "ok"]
+
+
+@pytest.mark.parametrize("reservados", [NOMBRES, []])
+def test_dos_topes_dejan_la_validacion_incompleta(entorno, monkeypatch, reservados):
+    t, estado, _, _ = validar(entorno, monkeypatch, [
+        ([esc("uno", True), esc("dos"), esc("tres")], True),
+        ([esc("dos", True), esc("tres")], True)], reservados)
+    assert estado == "error" and t["validacion_incompleta"] == ["tres"]
+    assert "incompleta" in t["validacion_nota"]
+
+
+def test_un_fallo_previo_al_tope_sigue_siendo_fallo(entorno, monkeypatch):
+    _, estado, fallidos, _ = validar(entorno, monkeypatch, [
+        ([esc("uno", False), esc("dos"), esc("tres")], True),
+        ([esc("dos", True), esc("tres")], True)])
+    assert estado == "fallo" and fallidos == ["uno"]
+
+
+def test_sin_lista_completa_no_se_da_por_buena(entorno, monkeypatch):
+    t, estado, _, _ = validar(entorno, monkeypatch, [([esc("uno", True)], True), ([], True)], [])
+    assert estado == "error" and t["validacion_incompleta"] == []
+    assert validador.leer_escenarios(d.LOGS, "ARQ-1") == []
+
+
+def test_publicar_incompleta_ni_verde_ni_bloqueo(entorno, monkeypatch):
+    llamadas, url = [], "https://github.com/o/r/pull/1"
+    monkeypatch.setattr(d, "sh", lambda *a, **k: llamadas.append(a) or "")
+    t = ticket(validacion="error", validacion_nota="validación incompleta", validacion_incompleta=["tres"])
+    with pytest.raises(d.ErrorRevisionHumana) as e:
+        d.publicar_validacion(t, entorno, "rama", url, "abc")
+    assert "- tres" in str(e.value) and "no se superó" not in str(e.value)
+    assert any("state=error" in a for a in llamadas) and not any("state=success" in a for a in llamadas)
+    assert any(d.riesgo.ETIQUETA_HUMANO in a and "edit" in a for a in llamadas)
+    assert atender_pr._leer_registro(d.LOGS)[url]["validacion_incompleta"] is True
+
+
+@pytest.mark.parametrize("segunda,estado", [
+    ([esc("dos", True), esc("tres", True)], "sin_comprobar"),
+    ([esc("dos", True), esc("tres", False)], "fallo"),
+    ([esc("dos", True), {**esc("tres", True), "comprobado": "no"}], "error"),
+])
+def test_tope_agotado_con_un_escenario_sin_comprobar(entorno, monkeypatch, segunda, estado):
+    """ARQ-237 y ARQ-349: lo que no se pudo ejecutar no se reintenta ni cuenta como fallo, y nunca queda en verde."""
+    sin = {**esc("uno", False), "comprobado": False, "detalle": "no hay navegador"}
+    t, visto, fallidos, prompts = validar(entorno, monkeypatch, [
+        ([sin, esc("dos"), esc("tres")], True), (segunda, False)])
+    assert visto == estado and "uno" not in fallidos
+    assert prompts[1]["ya_comprobados"] == ["uno"]
+    assert [e["nombre"] for e in t["escenarios_sin_comprobar"]] == ["uno"]
+
+
+# --- ARQ-350: notas/ se excluye, pero sus rutas llegan al validador ---
+CASOS_NOTAS = {  # ruta pedida, ¿depende del contenido?, estado esperado
+    "existe": ("notas/sub/qa ñ.md", False, "ok"),
+    "no_existe": ("notas/falta.md", False, "fallo"),
+    "contenido": ("notas/plan.md", True, "sin_comprobar"),
+}
+
+
+@pytest.mark.parametrize("motor", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("caso", CASOS_NOTAS)
+def test_notas_excluidas(entorno, monkeypatch, motor, caso):
+    """El modelo falso juzga solo con lo que recibe; en «contenido» dice que pasa y manda la marca."""
+    monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
+    (entorno / "notas" / "plan.md").write_text("CONTENIDO-RESERVADO")
+    (entorno / "notas" / "sub").mkdir()
+    (entorno / "notas" / "sub" / "qa ñ.md").write_text("CONTENIDO-RESERVADO")
+    (entorno / "notas" / "enlace.md").symlink_to("plan.md")
+    for orden in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
+                                  "-c", "commit.gpgsign=false", "commit", "-qm", "notas"]):
+        subprocess.run(["git", *orden], cwd=entorno, check=True)
+    (entorno / "notas" / "falta.md").write_text("sin commit")
+    pedida, de_contenido, esperado = CASOS_NOTAS[caso]
+    real, visto = subprocess.run, {}
+
+    def juzgar(prompt, copia):
+        datos = json.JSONDecoder().raw_decode(prompt[prompt.index('{"resumen"'):])[0]
+        visto.update(prompt=prompt, notas=datos["notas_excluidas"], hay_notas=(copia / "notas").exists())
+        detalle = "SIN COMPROBAR: notas/ se excluye" if de_contenido else ""
+        return [{**ESC, "pasa": pedida in datos["notas_excluidas"]["rutas"], "detalle": detalle}]
+
+    class Codex(CodexFalso):
+        def ejecutar(self, **kw):
+            self.escenarios = juzgar(kw["prompt"], kw["contexto"]["cwd"])
+            return super().ejecutar(**kw)
+
+    def correr(args, **kw):
+        if args[0] == "claude":
+            resultado = Path(args[args.index("--add-dir") + 1]) / "resultado.json"
+            resultado.write_text(json.dumps({"escenarios": juzgar(args[2], Path(kw["cwd"]))}))
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/sandbox-exec":
+            args = args[3:]
+        if args[0] == "opencode":
+            escenarios = juzgar(args[-1], Path(kw["cwd"]))
+            kw["stdout"].write(evento(json.dumps({"escenarios": escenarios})))
+            return subprocess.CompletedProcess(args, 0)
+        return real(args, **kw)
+
+    t = ticket()
+    with mock.patch.object(d.subprocess, "run", side_effect=correr), \
+            mock.patch.dict(d.ADAPTADORES_EJECUCION, {"codex-app-server": Codex()}), \
+            mock.patch.object(d, "opciones_cli", return_value=set()):
+        estado, fallidos = d.validar(t, entorno, "HEAD")
+    assert estado == esperado, t["validacion_nota"]
+    assert visto["notas"]["rutas"] == ["notas/plan.md", "notas/sub/qa ñ.md"] and visto["notas"]["lista_completa"]
+    assert "excluye a propósito" in visto["notas"]["aviso"]
+    if motor != "opencode":  # opencode lleva las instrucciones en el fichero del agente, no en el mensaje
+        assert "`notas_excluidas" in visto["prompt"]
+    assert "CONTENIDO-RESERVADO" not in visto["prompt"] and not visto["hay_notas"]
+    assert not de_contenido or "SIN COMPROBAR" in t["escenarios_sin_comprobar"][0]["detalle"]
+
+
+def test_lista_de_notas_acotada(entorno, monkeypatch):
+    monkeypatch.setattr(validador, "MAX_RUTAS_NOTAS", 0)
+    notas = validador.notas_excluidas(entorno, "HEAD")
+    assert notas["rutas"] == [] and notas["lista_completa"] is False

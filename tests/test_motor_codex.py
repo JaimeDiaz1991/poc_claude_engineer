@@ -644,7 +644,7 @@ def test_missing_cli_fails_diagnostic_and_execution_without_spawning(tmp_path):
 
 def test_salida_de_validacion_exige_escenarios(tmp_path):
     destino = tmp_path / "r.json"
-    escenario = {"nombre": "n", "dado": "", "cuando": "", "entonces": "", "detalle": "", "pasa": True}
+    escenario = {"nombre": "n", "dado": "", "cuando": "", "entonces": "", "detalle": "", "pasa": True, "comprobado": True}
     datos = motor_codex.validar_y_guardar_salida(json.dumps({"escenarios": [escenario]}), "validacion", destino)
     assert json.loads(destino.read_text()) == datos
     with pytest.raises(motor_codex.GuardError):

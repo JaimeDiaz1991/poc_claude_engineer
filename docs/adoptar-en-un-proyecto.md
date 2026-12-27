@@ -3,6 +3,10 @@
 Para un repo que ya tiene su código, sus tests y quizá su despliegue. Caso real: `bolometro` (clave `BOLO`).
 Para un proyecto nuevo, ver el inicio rápido del [README](../README.md).
 
+## Desde la Oficina, sin publicar versión
+
+En el Mac del despachador, «Control» → [«Añadir proyecto»](oficina-mac.md#añadir-un-proyecto-arq-352) registra el proyecto solo en esa máquina y dice qué le falta. No escribe nada en el repo: `VERSION`, el CI y la ruleset son cosa tuya. Usa los pasos de abajo si quieres las plantillas de `init`, el proyecto en `config/proyecto.json` o algo más que los valores por defecto (`tests`, `web`, autonomía…).
+
 ## Pasos
 
 Todo se ejecuta desde la raíz del repo del motor (no desde un worktree: las rutas relativas de
@@ -21,7 +25,10 @@ Todo se ejecuta desde la raíz del repo del motor (no desde un worktree: las rut
    Usa `--test` y `--publicacion` solo si quieres otra cosa. Nunca sobrescribe ficheros. Si la clave ya está configurada, no cambia la entrada.
 4. **Revisa el contrato de tu repo** (lo que `init` no toca porque ya existe):
    - `VERSION` en la raíz.
-   - `.github/workflows/ci.yml` con un job llamado `tests`.
+   - `.github/workflows/ci.yml` con `name: Tests` (tal cual) y un job llamado `tests`. El despachador ignora un check
+     `tests` de un workflow con otro nombre y el PR se queda esperando. Tiene que correr en
+     `pull_request` y ser un job propio, sin `matrix` ni `uses` (el check se llamaría `tests (3.12)` o `tests / …`): si
+     usas `matrix`, añade un job final `tests` con `needs`. `doctor` lo comprueba.
    - `MISSION.md` para las reglas de dominio. Los roles y prompts neutrales los aporta el runtime de la factoría;
      `init` no los copia al producto. Ver [config-proyecto](config-proyecto.md).
 5. **Haz los pasos manuales** que imprime `init` y que te falten.

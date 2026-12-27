@@ -4,7 +4,7 @@
     python3 scripts/oficina.py            # http://127.0.0.1:8765
     python3 scripts/oficina.py --puerto 9000
 
-Lee (solo lectura): tickets de Jira (jira-cli, proyectos ARQ y BOLO), `logs/despachador.log`
+Lee (solo lectura): tickets de Jira (jira-cli, todos los proyectos), `logs/despachador.log`
 y `logs/pausa-hasta`. Sirve `oficina/` (lista cerrada), `/estado.json` y `/ritmo-entregas.json`
 (ARQ-324, con caché en `logs/entregas-cache.json`). En logs solo escribe ficheros
 señal para el despachador (`nitro`, `motor`, `cuota.json`, `hoy-desde`, `sin-tope-diario`).
@@ -16,6 +16,9 @@ siguiente pasada (ARQ-182): escribe o borra `logs/motor`.
 `POST /enfoque` con `{"enfoque": ["innovacion"]}` (solo desde esta máquina) limita Claude a tickets con esas
 etiquetas: escribe `logs/enfoque` («todos» si va vacío). `POST /proyectos` con `{"proyectos": ["ARQ"]}` (solo desde esta máquina) limita los proyectos que atiende el
 despachador (ARQ-221): escribe `logs/proyectos`; lista vacía o «todos» lo borra.
+`POST /proyectos/alta` con `{"clave": "ABC", "repo": "/ruta"}` (solo desde esta máquina, y con confirmación en el Mac)
+añade un proyecto a `logs/proyectos-locales.json` sin marcarlo y relanza el servidor (ARQ-352).
+`GET /proyectos/CLAVE/pendiente.json` dice qué le falta a uno de esos proyectos.
 """
 from __future__ import annotations
 
@@ -44,12 +47,14 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acciones_oficina  # noqa: E402
+import alta_proyecto  # noqa: E402
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
 import ritmo_entregas  # noqa: E402
+import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
@@ -63,6 +68,7 @@ NITRO = RAIZ / "logs" / "nitro"  # misma señal que scripts/despachador.py
 MOTOR = RAIZ / "logs" / "motor"  # ARQ-182: misma señal que scripts/despachador.py
 ENFOQUE_FICHERO = RAIZ / "logs" / "enfoque"  # misma señal que scripts/despachador.py
 PROYECTOS_FICHERO = RAIZ / "logs" / "proyectos"  # ARQ-221: misma señal que scripts/despachador.py
+VETO_CLAUDE = RAIZ / "logs" / "veto-claude"  # ARQ-291: solo lo quita una persona desde aquí
 MOTORES = motor_cola.MOTORES  # catálogo y lista blanca del contrato compartido
 OLLAMA_URL = "http://127.0.0.1:11434/api/version"  # igual que scripts/despachador.py
 CUOTA = RAIZ / "logs" / "cuota.json"  # ARQ-140: % de /usage anotado a mano
@@ -75,16 +81,17 @@ SERVICIO = "dev.agentes-lab.despachador"
 LATIDO = RAIZ / "logs" / "latido.json"  # ARQ-163
 LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador al alcanzar un límite
 MAX_CUERPO = 1024
+MAX_CUERPO_ACCION = 8192  # ARQ-341: cabe la indicación (1000 caracteres, también escapados)
 PAGINA = RAIZ / "oficina" / "index.html"
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "acciones.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
-PROYECTOS = config_proyecto.cargar().claves
+PROYECTOS = motor_cola.CONFIG_PROYECTO.claves  # con los añadidos en esta máquina (ARQ-352)
 INTERVALO = 600  # segundos: StartInterval de despachador.plist
 MAX_FINALIZADAS = 4
 
@@ -132,7 +139,8 @@ def paso_de_linea(msg: str, clave: str) -> Optional[str]:
         fase_de_linea(msg, clave))
 
 
-RE_MOTOR = re.compile(r"Motor: ([a-z]+) \(logs/motor\)")  # la escribe cada pasada tras tomar el cerrojo
+RE_MOTOR = re.compile(r"Motor: ([a-z]+) \((?:logs/motor|auto)\)")  # la escribe cada pasada tras tomar el cerrojo
+RE_MODELO_CODEX = re.compile(r"Codex: modelo ([\w.-]+), esfuerzo ")  # ARQ-309: la escribe cada turno de Codex
 
 
 def _fin_de_viaje(msg: str, clave: str) -> bool:
@@ -165,6 +173,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
         elif activo and _fin_de_viaje(msg, activo["clave"]):
             activo = None
         elif activo:
+            if m := RE_MODELO_CODEX.match(msg):
+                activo["modelo"] = m.group(1)
             if msg.startswith(f"Validando {activo['clave']} "):  # otro agente, aunque la fase siga en ci
                 activo["gastando"] = True
             elif fase_de_linea(msg, activo["clave"]) in ("ci", "deploy"):
@@ -181,7 +191,8 @@ def estado_despachador(eventos: list[dict]) -> dict:
     if activo and (ultimo["ts"] - activo["desde"]).total_seconds() < 3600 + INTERVALO:
         res.update(modo="trabajando", ticket=activo["clave"], fase=activo["fase"], motivo="Agente trabajando en el ticket",
                    inicio=activo["inicio"], correcciones=activo["correcciones"], gastando=activo["gastando"],
-                   motor=activo["motor"], paso=activo["paso"], paso_desde=activo["paso_desde"])
+                   motor=activo["motor"], paso=activo["paso"], paso_desde=activo["paso_desde"],
+                   modelo=activo.get("modelo"))
         return res
     # Último mensaje de «pasada» (ignora las líneas «Salto …», que son ruido de cada pasada).
     for e in reversed(eventos):
@@ -340,7 +351,9 @@ def parsear_tickets(proyecto_json: list[dict], max_finalizadas: int = MAX_FINALI
                        "creado": f.get("created") or "", "criterios": motor_cola.tiene_criterios(f.get("description")),
                        "prioridad": (f.get("priority") or {}).get("name", "Medium"),
                        "bloqueantes": bloqueantes, "citadas": citadas,
-                       "motivo_bloqueo": motivo, "bloqueado_desde": desde})
+                       "motivo_bloqueo": motivo, "bloqueado_desde": desde,
+                       "decision": acciones_oficina.leer_decision(f.get("description"))
+                       if acciones_oficina.ETIQUETA_DECISION in etiquetas else None})
     return salida
 
 
@@ -389,6 +402,44 @@ def _buscar_jira(jql: str, env: dict, limite: int = MAX_ABIERTOS,
     return datos[:limite]
 
 
+def _leer_jira_rest(ruta: str, env: dict) -> dict:
+    texto = motor_cola.leer_config_jira(env)
+    m = re.search(r"^server:\s*(\S+)", texto or "", re.M)
+    if not m:
+        raise ValueError("Falta server en el config de jira-cli")
+    auth = base64.b64encode(f"{motor_cola.resolver_login(env, texto)}:{env.get('JIRA_API_TOKEN', '')}".encode())
+    req = urllib.request.Request(m.group(1).rstrip("/") + ruta, headers={
+        "Authorization": f"Basic {auth.decode()}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+class JiraOficina:
+    """ARQ-341: lo que las acciones leen y escriben en Jira, siempre recién consultado."""
+
+    def ticket(self, clave: str) -> tuple[dict, list[dict]]:
+        env = _entorno_jira()
+        t = parsear_tickets(_buscar_jira(f"key = {clave}", env, limite=1))[0]
+        citadas = [k for k in t["citadas"] if k.split("-")[0] in PROYECTOS]
+        otros = parsear_tickets(_buscar_jira(f"key in ({','.join(citadas)})", env), len(citadas)) if citadas else []
+        return t, [t, *otros]
+
+    def comentarios(self, clave: str) -> list[str]:
+        datos = _leer_jira_rest(f"/rest/api/3/issue/{clave}/comment?orderBy=-created&maxResults=100",
+                                _entorno_jira())
+        return [_texto(c.get("body")) for c in datos.get("comments") or []]
+
+    def _escribir(self, *orden: str) -> None:
+        subprocess.run(["jira", "issue", *orden, "--no-input"], capture_output=True, text=True, timeout=60,
+                       env=_entorno_jira(), check=True)
+
+    def comentar(self, clave: str, texto: str) -> None:
+        self._escribir("comment", "add", clave, texto)
+
+    def desbloquear(self, clave: str) -> None:
+        self._escribir("edit", clave, "--label", "-bloqueado")
+
+
 def _lista_jira(p: str, hechas: bool, env: dict) -> list[dict]:
     if not hechas:
         return _buscar_jira(f"project = {p} AND statusCategory != Done ORDER BY created DESC", env)
@@ -414,7 +465,7 @@ class LoteJira(list):
 
 
 def leer_tickets() -> list[dict]:
-    env, tickets = _entorno_jira(), LoteJira()
+    env, tickets, sin_marcar = _entorno_jira(), LoteJira(), locales_sin_marcar()
     for p in PROYECTOS:
         try:
             abiertos = _lista_jira(p, False, env)
@@ -423,7 +474,7 @@ def leer_tickets() -> list[dict]:
                 tickets.incompleto = True
             tickets += parsear_tickets(_lista_jira(p, True, env))
         except (subprocess.SubprocessError, ValueError, OSError):
-            tickets.incompleto = True
+            tickets.incompleto = tickets.incompleto or p not in sin_marcar  # no se atiende: no frena la previsión
     return tickets
 
 
@@ -456,7 +507,8 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
-                     motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False) -> dict:
+                     motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
+                     sin_marcar=()) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
@@ -469,6 +521,9 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     consultados = 0
     for t in orden:
         etiquetas = t["etiquetas"]
+        if t["clave"].rsplit("-", 1)[0] in sin_marcar:  # ARQ-352: el despachador ni lo consulta
+            esperando.append({"clave": t["clave"], "motivo": "proyecto sin marcar en Control"})
+            continue
         motivo = motivo_no_elegible(t, tickets)
         if d.talla_de(etiquetas) and not t["bloqueado"]:
             consultados += 1
@@ -524,6 +579,11 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
+        if motor == "auto":  # la previsión usa el motor que tocaría ahora
+            hasta_claude = d.leer_pausa(PAUSA)
+            sin_claude = VETO_CLAUDE.exists() or bool(hasta_claude and ahora < hasta_claude)
+            libres = [m for m in config.motores_auto if not (m == "claude" and sin_claude)]
+            motor = libres[0] if libres else "claude"
         pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
         hasta = d.leer_pausa(PAUSA)
         limite = f"Límite de Claude hasta {hasta:%Y-%m-%d %H:%M}" if hasta and hasta > ahora else ""
@@ -538,7 +598,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
             pausa = f"Codex no disponible: {detalle}"
         return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
                                 motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
-                                limite=limite, ollama=ollama)
+                                limite=limite, ollama=ollama, sin_marcar=locales_sin_marcar())
     except (OSError, ValueError, KeyError, TypeError):
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
@@ -550,8 +610,10 @@ _urls_pr: dict = {}  # ARQ-278: URL de cada PR abierta, para el detalle del tick
 
 
 def _repos_proyectos() -> list:
-    """ARQ-280: cada proyecto de config/proyecto.json tiene su repo; sus PR están ahí, no en RAIZ."""
-    return [p.repo for p in motor_cola.TODOS_LOS_PROYECTOS.values()]
+    """ARQ-280: cada proyecto tiene su repo; sus PR están ahí, no en RAIZ. Un local sin marcar no cuenta: si gh
+    falla en él, no se sabría nada de los demás (ARQ-352)."""
+    sin_marcar = locales_sin_marcar()
+    return [p.repo for k, p in motor_cola.TODOS_LOS_PROYECTOS.items() if k not in sin_marcar]
 
 
 def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
@@ -569,7 +631,7 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
                 return None
             for pr in json.loads(r.stdout or "[]"):
                 for texto in (pr.get("headRefName") or "", pr.get("title") or ""):
-                    m = re.search(r"\b([A-Z]+-\d+)\b", texto)
+                    m = RE_CLAVE.search(texto)
                     if m:
                         claves.add(m.group(1))
                         if pr.get("url"):
@@ -581,6 +643,17 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
     return claves
 
 
+def _accion_de_bloqueo(t: dict, tickets: list[dict], con_pr: Optional[set]) -> dict:
+    """ARQ-341: qué botón lleva el aviso («reintentar» o «relanzar») o por qué no lleva ninguno."""
+    if t["estado"] == "en_curso" and acciones_oficina.publicacion_fallida(t.get("motivo_bloqueo")):
+        return {"accion": "relanzar"}
+    if t["estado"] != "por_hacer":
+        return {}
+    if porque := acciones_oficina.motivo_sin_reintento(t, tickets):
+        return {"sin_reintento": porque}
+    return {"accion": "reintentar", "pr_abierta": t["clave"] in (con_pr or ())}
+
+
 def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
     # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
@@ -589,7 +662,8 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
     espera = [t for t in vivos if {"manual", "aplazado"} & set(t.get("etiquetas") or [])]
     vivos = [t for t in vivos if t not in espera]
     bloq = [{"clave": t["clave"], "resumen": t["resumen"], "motivo": t.get("motivo_bloqueo", ""),
-             "desde": t.get("bloqueado_desde", "")} for t in vivos if t["bloqueado"]]
+             "desde": t.get("bloqueado_desde", ""), **_accion_de_bloqueo(t, tickets, con_pr)}
+            for t in vivos if t["bloqueado"]]
     tallas = [{"clave": t["clave"], "talla": t["talla"], "resumen": t["resumen"]}
               for t in vivos if t.get("talla_propuesta")]
     xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos
@@ -600,19 +674,42 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
                and (con_pr is None or t["clave"] in con_pr)]
     en_espera = [{"clave": t["clave"], "resumen": t["resumen"],
                   "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
+    # ARQ-342: specs que el despachador espera (sin criterios no construye) y decisiones pendientes.
+    specs = [{"clave": t["clave"], "resumen": t["resumen"], "jira": _url_jira(t["clave"])} for t in vivos
+             if t["estado"] == "por_hacer" and not t.get("criterios")
+             and acciones_oficina.motor.ETIQUETA_SPEC_PROPUESTA in (t.get("etiquetas") or [])
+             and acciones_oficina.motor.ETIQUETA_SPEC_OK not in (t.get("etiquetas") or [])]
+    # Las decisiones también salen de los «manual» y «aplazado»: es lo que los retiene.
+    decisiones = [{"clave": t["clave"], "resumen": t["resumen"], "jira": _url_jira(t["clave"]),
+                   "decision": t.get("decision")} for t in (*vivos, *espera)
+                  if acciones_oficina.ETIQUETA_DECISION in (t.get("etiquetas") or [])]
+    if specs or decisiones:
+        bloquea: dict = {}
+        for t in tickets:
+            if t["estado"] != "hecho":
+                for k in dependencias_pendientes(t, tickets):
+                    bloquea[k] = bloquea.get(k, 0) + 1
+        for grupo in (specs, decisiones):
+            for x in grupo:
+                x["desbloquea"] = bloquea.get(x["clave"], 0)
+            grupo.sort(key=lambda x: -x["desbloquea"])
     # Un ticket puede estar a la vez bloqueado y XL: el total cuenta claves únicas, no filas.
-    avisos = {x["clave"] for grupo in (bloq, tallas, xl, humanos) for x in grupo}
-    por_clave = {t["clave"]: t for t in vivos}
-    for x in (*bloq, *tallas, *xl, *humanos):
+    avisos = {x["clave"] for grupo in (bloq, tallas, xl, humanos, specs, decisiones) for x in grupo}
+    por_clave = {t["clave"]: t for t in (*vivos, *espera)}
+    for x in (*bloq, *tallas, *xl, *humanos, *specs, *decisiones):
         if pend := dependencias_pendientes(por_clave[x["clave"]], tickets):
             x["depende"] = pend
     return {"bloqueados": bloq, "tallas": tallas, "xl": xl, "humanos": humanos, "en_espera": en_espera,
-            "total": len(avisos)}
+            "specs": specs, "decisiones": decisiones, "total": len(avisos)}
 
 
 def _atencion_con_pr(tickets: list[dict]) -> dict:
     """ARQ-339: la bandeja, con la situación en GitHub de cada PR que espera a una persona."""
     a = atencion(tickets, claves_con_pr_abierta())
+    registros = leer_consumo_seguro(CONSUMO)[0]
+    for x in a["bloqueados"]:
+        if x.get("accion") == "reintentar":
+            x["intentos"] = sum(r.get("clave") == x["clave"] for r in registros)
     prs = acciones_oficina.situacion({x["clave"] for x in a["humanos"]})
     for x in a["humanos"]:
         x["pr"] = prs[x["clave"]]
@@ -831,7 +928,7 @@ def viaje(d: dict, tickets: list[dict], registros: list[dict], integro: bool) ->
         "paso_desde": desde.isoformat(timespec="seconds") if en_curso and desde else None,
         "limite_min": motor_cola.TIEMPO_MAX_AGENTE // 60 if en_curso and d.get("gastando") else None,
         "motor": motor if motor in MOTORES else None,
-        "modelo": str(ultimo_propio["modelo"])[:40] if ultimo_propio.get("modelo") else None,
+        "modelo": str(modelo)[:40] if (modelo := (en_curso and d.get("modelo")) or ultimo_propio.get("modelo")) else None,
     }
 
 
@@ -850,7 +947,7 @@ def semaforo_pr(ticket: Optional[str], ejecutar=None) -> Optional[dict]:
     if not ticket:
         return None
     ejecutar = ejecutar or partial(motor_cola.sh_resultado, timeout=8)
-    proyecto = motor_cola.PROYECTOS.get(ticket.rsplit("-", 1)[0])
+    proyecto = motor_cola.TODOS_LOS_PROYECTOS.get(ticket.rsplit("-", 1)[0])
     base = {"ticket": ticket, "estado": "desconocido", "url": ""}
     if proyecto is None:
         return base
@@ -891,6 +988,14 @@ def _semaforo_cacheado(ticket: Optional[str]) -> Optional[dict]:
     return _cache_pr["valor"]
 
 
+def _api_jira(metodo: str, ruta: str, cuerpo: Optional[dict] = None, params: Optional[dict] = None):
+    """API de Jira del despachador, con el token del llavero si el entorno no lo trae."""
+    token = _entorno_jira().get("JIRA_API_TOKEN")
+    if token:
+        os.environ.setdefault("JIRA_API_TOKEN", token)
+    return acciones_oficina.motor.api(metodo, ruta, cuerpo, params, esperas=[])
+
+
 def _url_jira(clave: str) -> Optional[str]:
     try:
         m = re.search(r"^server:\s*(https?://\S+)", motor_cola.leer_config_jira(dict(os.environ)) or "", re.M)
@@ -919,7 +1024,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
             consumo, freno = leer_consumo()
             lote = leer_tickets()
             proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
-            rojos = {k for k, proyecto in motor_cola.PROYECTOS.items()
+            rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
                      if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
             _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
                           incompleto=getattr(lote, "incompleto", False))
@@ -949,7 +1054,9 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
                         "nitro": nitro != 0, "nitro_restante": nitro,
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
-                        "motor": motor, "ollama": ollama, "codex": codex, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
+                        "motor": motor, "ollama": ollama, "codex": codex,
+                        "veto_claude": VETO_CLAUDE.exists(),
+                        "motor_trabajando": leer_motor_trabajando() if d["modo"] == "trabajando" else None, "proyectos": leer_proyectos(), "enfoque": leer_enfoque(), "franjas": leer_franjas()},
         "consumo": consumo,
         "racha": racha_cacheada(ahora),
         "metricas_factoria": metricas_factoria.calcular(registros_consumo),
@@ -961,6 +1068,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
+        "runtime": runtime_descartado.leer(motor_cola.LOGS),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
         "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
@@ -1080,10 +1188,15 @@ def tickets_entregas(ruta: Optional[Path] = None, ahora: Optional[float] = None)
 def entregas(consulta: str, hoy: Optional[dt.date] = None) -> dict:
     """ARQ-324: datos de /ritmo-entregas.json. ValueError si la consulta no es válida."""
     q = dict(urllib.parse.parse_qsl(consulta))
-    hasta = dt.date.fromisoformat(q["hasta"]) if "hasta" in q else (
-        hoy or dt.datetime.now(ritmo_entregas.ZONA).date())
-    desde = dt.date.fromisoformat(q["desde"]) if "desde" in q else hasta - dt.timedelta(days=29)
+    ahora = dt.datetime.now(ritmo_entregas.ZONA)
+    hasta = dt.date.fromisoformat(q["hasta"]) if "hasta" in q else (hoy or ahora.date())
     agrupacion = q.get("agrupacion", "dia")
+    if "desde" in q:
+        desde = dt.date.fromisoformat(q["desde"])
+    elif "ultimos" in q:  # ARQ-325: el rango de la vista lo decide el servidor
+        desde = ritmo_entregas.inicio_ultimos(hasta, agrupacion)
+    else:
+        desde = hasta - dt.timedelta(days=29)
     ritmo_entregas.validar_intervalo(desde, hasta, agrupacion)
     tickets, viejo = tickets_entregas()
     registros, integro = leer_consumo_seguro(CONSUMO)
@@ -1094,7 +1207,8 @@ def entregas(consulta: str, hoy: Optional[dt.date] = None) -> dict:
     datos = ritmo_entregas.agregar(
         tickets, registros, eventos, hitos.leer_hitos_propios(RAIZ / "config" / "hitos.json"),
         desde, hasta, agrupacion, list(PROYECTOS), config_proyecto.cargar().sitio)
-    return {**datos, "desactualizado": viejo, "consumo_integro": integro}
+    return {**datos, "desactualizado": viejo, "consumo_integro": integro,
+            "tramos": ritmo_entregas.mismo_tramo(tickets, ahora, list(PROYECTOS))}
 
 
 HOSTS_LOCALES = {"127.0.0.1", "localhost"}
@@ -1225,12 +1339,30 @@ def leer_motor(ruta: Optional[Path] = None) -> str:
         return "claude"
     if not motor:
         return "claude"
-    return motor if motor in MOTORES else "invalido"
+    return motor if motor in (*MOTORES, "auto") else "invalido"
+
+
+def leer_motor_trabajando(ruta: Optional[Path] = None) -> Optional[str]:
+    """Motor real del ticket en curso (lo escribe el despachador)."""
+    try:
+        motor = (ruta or MOTOR.with_name("motor-trabajando")).read_text().strip()
+    except OSError:
+        return None
+    return motor if motor in MOTORES else None
+
+
+def cambiar_veto_claude(activo: bool, ruta: Optional[Path] = None) -> None:
+    ruta = VETO_CLAUDE if ruta is None else ruta
+    if not activo:
+        ruta.unlink(missing_ok=True)
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.touch()
 
 
 def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
     """Escribe (opencode) o borra (claude) logs/motor. Solo valores de la lista blanca."""
-    if not isinstance(motor, str) or motor not in MOTORES:
+    if not isinstance(motor, str) or motor not in (*MOTORES, "auto"):
         raise ValueError(f"motor desconocido: {motor!r}")
     ruta = MOTOR if ruta is None else ruta
     if motor == "claude":  # es el defecto: sin fichero
@@ -1243,8 +1375,17 @@ def cambiar_motor(motor, ruta: Optional[Path] = None) -> None:
 
 
 def claves_proyectos() -> list[str]:
-    """Claves de config/proyecto.json (las que puede atender el despachador)."""
+    """Las que puede atender el despachador: config/proyecto.json y, al final, las añadidas en esta máquina."""
     return list(motor_cola.TODOS_LOS_PROYECTOS)
+
+
+def claves_locales() -> list[str]:
+    """ARQ-352: las de logs/proyectos-locales.json."""
+    return [k for k, p in motor_cola.TODOS_LOS_PROYECTOS.items() if getattr(p, "local", False)]
+
+
+def locales_sin_marcar() -> set[str]:
+    return set(claves_locales()) - set(leer_proyectos()["activos"])
 
 
 def leer_proyectos(ruta: Optional[Path] = None) -> dict:
@@ -1253,8 +1394,9 @@ def leer_proyectos(ruta: Optional[Path] = None) -> dict:
     El DESPACHADOR_PROYECTOS del entorno de la oficina no se mira: no es el del despachador.
     """
     ruta = PROYECTOS_FICHERO if ruta is None else ruta
-    todos = claves_proyectos()
-    res = {"disponibles": todos, "activos": todos, "origen": "todos", "valido": True}
+    todos, locales = claves_proyectos(), claves_locales()
+    res = {"disponibles": todos, "activos": [c for c in todos if c not in locales], "locales": locales,
+           "aviso": motor_cola.AVISO_LOCALES, "origen": "todos", "valido": True}
     try:
         texto = ruta.read_text()
     except (OSError, UnicodeDecodeError):
@@ -1268,8 +1410,10 @@ def leer_proyectos(ruta: Optional[Path] = None) -> dict:
 
 
 def cambiar_proyectos(proyectos, ruta: Optional[Path] = None) -> list[str]:
-    """Escribe logs/proyectos; lista vacía, «todos» o todas las claves lo borran. Solo claves de config."""
+    """Escribe logs/proyectos; lista vacía, «todos» o exactamente los versionados lo borran. Un proyecto local solo
+    se atiende si el fichero lo nombra, así que marcarlos todos también se escribe (ARQ-352)."""
     todos = claves_proyectos()
+    versionados = [c for c in todos if c not in claves_locales()]
     if proyectos == "todos":
         proyectos = []
     if not isinstance(proyectos, list) or not all(isinstance(c, str) for c in proyectos):
@@ -1278,9 +1422,9 @@ def cambiar_proyectos(proyectos, ruta: Optional[Path] = None) -> list[str]:
     if len(claves) > len(todos) or any(c not in todos for c in claves):
         raise ValueError("proyecto desconocido")
     ruta = PROYECTOS_FICHERO if ruta is None else ruta
-    if not claves or set(claves) == set(todos):  # el defecto: sin fichero
+    if not claves or set(claves) == set(versionados):  # el defecto: sin fichero
         ruta.unlink(missing_ok=True)
-        return todos
+        return versionados
     ruta.parent.mkdir(parents=True, exist_ok=True)
     tmp = ruta.with_name(ruta.name + ".tmp")
     tmp.write_text("\n".join(claves) + "\n")
@@ -1722,6 +1866,13 @@ def reiniciar() -> None:
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
+def reiniciar_al_acabar() -> None:
+    """Espera a la acción en curso, si la hay, y reinicia sin dejar que empiece otra."""
+    with acciones_oficina.sin_acciones("la Oficina se está reiniciando"):
+        time.sleep(0.3)  # deja salir la respuesta de la acción que acaba de terminar
+        reiniciar()
+
+
 class Servidor(ThreadingHTTPServer):
     """La página pide unos 20 ficheros a la vez; con la cola de 5 por defecto se cortan conexiones."""
     request_queue_size = 128
@@ -1734,7 +1885,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/proyectos", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/proyectos/alta", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/reintentar", "/relanzar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -1747,8 +1898,14 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/motor":
             self._motor()
             return
+        if ruta == "/veto-claude":
+            self._veto_claude()
+            return
         if ruta == "/proyectos":
             self._proyectos()
+            return
+        if ruta == "/proyectos/alta":
+            self._alta_proyecto()
             return
         if ruta == "/enfoque":
             self._enfoque()
@@ -1767,6 +1924,12 @@ class Manejador(BaseHTTPRequestHandler):
             return
         if ruta == "/fusionar":
             self._fusionar()
+            return
+        if ruta in ("/reintentar", "/relanzar"):
+            self._accion_de_ticket(ruta[1:])
+            return
+        if ruta in ("/spec", "/decidir"):
+            self._responder_persona(ruta)
             return
         if ruta in ("/pausar", "/reanudar"):
             horas = 3
@@ -1801,7 +1964,16 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
         self.wfile.flush()
-        threading.Timer(0.3, reiniciar).start()  # deja terminar la respuesta antes del exec
+        threading.Thread(target=reiniciar_al_acabar).start()
+
+    def _sin_marcar(self, clave: str) -> bool:
+        """ARQ-352: responde 409 si el ticket es de un proyecto local sin marcar. Todas las acciones sobre un ticket
+        pasan por aquí antes de preguntar, anotar o escribir. La marca se lee ahora, no al arrancar."""
+        proyecto = clave.rsplit("-", 1)[0]
+        if proyecto not in locales_sin_marcar():
+            return False
+        self._json(409, {"error": f"{proyecto} no está marcado: márcalo antes en Control"})
+        return True
 
     def _talla(self) -> None:
         """Cuerpo {"clave": "ARQ-12", "talla": "xs|s|m|l"}; XL nunca se confirma desde aquí."""
@@ -1811,11 +1983,13 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
             d = json.loads(self.rfile.read(largo))
             clave, talla = d["clave"], d["talla"]
-            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z]+-\d+", clave)
+            if not (isinstance(clave, str) and RE_CLAVE.fullmatch(clave)
                     and clave.split("-")[0] in PROYECTOS and talla in TALLAS_CONFIRMABLES):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             self.send_error(400)
+            return
+        if self._sin_marcar(clave):
             return
         try:
             confirmar_talla(clave, talla)
@@ -1847,6 +2021,8 @@ class Manejador(BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400)
             return
+        if self._sin_marcar(clave):
+            return
         status, res = acciones_oficina.fusionar(clave, numero, commit, ACCIONES)
         if status == 200:
             _prs_abiertas.update(t=0.0, claves=None)  # el PR deja de estar «a la espera» en la siguiente consulta
@@ -1856,6 +2032,82 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()
         self.wfile.write(cuerpo)
+
+    def _accion_de_ticket(self, accion: str) -> None:
+        """ARQ-341. Cuerpo {"clave": "ARQ-12"} (y "indicacion" al reintentar): un ticket por petición."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO_ACCION:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            opcionales = {"indicacion"} if accion == "reintentar" else set()
+            if not isinstance(d, dict) or not {"clave"} <= set(d) <= {"clave"} | opcionales:
+                raise ValueError
+            clave, indicacion = d["clave"], d.get("indicacion", "")
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
+                    and clave.rsplit("-", 1)[0] in motor_cola.TODOS_LOS_PROYECTOS
+                    and isinstance(indicacion, str) and len(indicacion) <= acciones_oficina.MAX_INDICACION):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        if self._sin_marcar(clave):
+            return
+        if accion == "reintentar":
+            status, res = acciones_oficina.reintentar(clave, indicacion, ACCIONES, JiraOficina())
+        else:
+            status, res = acciones_oficina.relanzar(clave, ACCIONES, JiraOficina())
+        if status == 200:
+            _cache["t"] = 0  # fuerza releer Jira en el próximo estado
+        cuerpo = json.dumps(res).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _json(self, status: int, res: dict) -> None:
+        cuerpo = json.dumps(res).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _responder_persona(self, ruta: str) -> None:
+        """ARQ-342. /spec: {"clave", "comentario", "huella"}. /decidir: {"clave", "opcion", "huella", "nota"}."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= 4 * MAX_CUERPO:  # la nota libre, ya escapada, no cabe en MAX_CUERPO
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            campos = {"clave", "comentario", "huella"} if ruta == "/spec" else {"clave", "opcion", "huella", "nota"}
+            if not isinstance(d, dict) or set(d) != campos:
+                raise ValueError
+            clave, huella = d["clave"], d["huella"]
+            if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
+                    and clave.rsplit("-", 1)[0] in PROYECTOS
+                    and isinstance(huella, str) and re.fullmatch(r"[0-9a-f]{64}", huella)):
+                raise ValueError
+            if ruta == "/spec":
+                if not (isinstance(d["comentario"], str) and re.fullmatch(r"[0-9]{1,20}", d["comentario"])):
+                    raise ValueError
+            elif not (type(d["opcion"]) is int and isinstance(d["nota"], str)
+                      and len(d["nota"]) <= acciones_oficina.MAX_NOTA):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        if self._sin_marcar(clave):
+            return
+        if ruta == "/spec":
+            status, res = acciones_oficina.aprobar_spec(clave, d["comentario"], huella, ACCIONES, _api_jira)
+        else:
+            status, res = acciones_oficina.decidir(clave, d["opcion"], huella, d["nota"].strip(), ACCIONES, _api_jira)
+        if status == 200:
+            _cache["t"] = 0  # fuerza releer Jira en el próximo estado
+        self._json(status, res)
 
     def _hoy(self) -> None:
         """Cuerpo {"accion": "reiniciar"} o {"ignorar": bool}; cualquier otra cosa es 400."""
@@ -1911,6 +2163,26 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _veto_claude(self) -> None:
+        """ARQ-291: veto manual a Claude, cuerpo JSON {"activo": bool}."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO:
+                raise ValueError
+            datos = json.loads(self.rfile.read(largo))
+            if not isinstance(datos, dict) or not isinstance(datos.get("activo"), bool):
+                raise ValueError
+        except ValueError:  # incluye JSON roto y UnicodeDecodeError
+            self.send_error(400)
+            return
+        cambiar_veto_claude(datos["activo"])
+        cuerpo = json.dumps({"veto_claude": datos["activo"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
     def _proyectos(self) -> None:
         """Cuerpo JSON {"proyectos": ["ARQ", ...]}; vacío o «todos» = todos. Clave desconocida: 400."""
         try:
@@ -1930,6 +2202,37 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()
         self.wfile.write(cuerpo)
+
+    def _alta_proyecto(self) -> None:
+        """ARQ-352. Cuerpo {"clave": "ABC", "repo": "/ruta"} y nada más. Espera al diálogo del Mac."""
+        try:
+            largo = int(self.headers.get("Content-Length", "0"))
+            if not 0 < largo <= MAX_CUERPO_ACCION:
+                raise ValueError
+            d = json.loads(self.rfile.read(largo))
+            if not isinstance(d, dict) or set(d) != {"clave", "repo"} or not all(isinstance(v, str) for v in d.values()):
+                raise ValueError
+        except ValueError:
+            self.send_error(400)
+            return
+        status, res = alta_proyecto.alta(d["clave"], d["repo"], motor_cola.LOGS, ACCIONES, env=_entorno_jira())
+        try:
+            self._json(status, res)
+            self.wfile.flush()
+        finally:  # aunque la página ya no escuche: la configuración solo se lee al arrancar
+            if status == 200:
+                threading.Thread(target=reiniciar_al_acabar).start()
+
+    def _pendiente(self, clave: str) -> None:
+        """ARQ-352: qué le falta a un proyecto local. gh y Jira tardan, pero solo esperan quienes lo piden."""
+        p = next((p for p in motor_cola.CONFIG_PROYECTO.proyectos if p.clave == clave and p.local), None)
+        if p is None:
+            self.send_error(404)
+            return
+        try:
+            self._json(200, alta_proyecto.pendiente(p, motor_cola.JIRA, env=_entorno_jira()))
+        except acciones_oficina.Rechazo as e:
+            self._json(e.estado, {"error": str(e)})
 
     def _enfoque(self) -> None:
         """Cuerpo JSON {"enfoque": ["innovacion", ...]}; vacío = sin enfoque. Departamento desconocido: 400."""
@@ -1982,7 +2285,7 @@ class Manejador(BaseHTTPRequestHandler):
             if not 0 < largo <= MAX_CUERPO:
                 raise ValueError
             datos = json.loads(self.rfile.read(largo))
-            if not isinstance(datos, dict) or datos.get("motor") not in MOTORES:
+            if not isinstance(datos, dict) or datos.get("motor") not in (*MOTORES, "auto"):
                 raise ValueError
         except (ValueError, TypeError):  # incluye JSON roto, UnicodeDecodeError y valores no hashables
             self.send_error(400)
@@ -2019,6 +2322,18 @@ class Manejador(BaseHTTPRequestHandler):
             return
         ruta = self.path.split("?")[0]
         etiqueta = None
+        if m := re.fullmatch(r"/spec/([A-Z][A-Z0-9]{1,19}-[0-9]{1,9})\.json", ruta):
+            if m.group(1).rsplit("-", 1)[0] not in PROYECTOS:
+                self.send_error(404)
+                return
+            try:
+                self._json(200, acciones_oficina.leer_spec(m.group(1), _api_jira))
+            except acciones_oficina.Rechazo as e:
+                self._json(e.estado, {"error": str(e)})
+            return
+        if m := re.fullmatch(r"/proyectos/([A-Z][A-Z0-9]{1,19})/pendiente\.json", ruta):
+            self._pendiente(m.group(1))
+            return
         if ruta == "/estado.json":
             datos = estado()
             etiqueta = etiqueta_estado(datos)

@@ -2,11 +2,17 @@ const ETAPAS_SACO=[["refinado","Refinado"],["planificado","Plan"],["construyendo
 const CATS_SACO=[["util","Ticket útil","var(--bien)"],["soporte","Refinado, validación y retro","var(--agente)"],["descarte","Descarte (fallos sin PR)","var(--persona)"],["bucles","Bucles de corrección","var(--motor)"]];
 const NO_FACTURA="$eq no es una factura: es lo que costaría pagado por uso.";
 // Componente único de gráfico: barras SVG con su cifra a la vista y la misma información en tabla.
-function grafico(titulo,unidad,filas,pie="",extra=[]){
+// op (ARQ-325): decimales, nota al pie y `elegida` (id marcado: los rótulos pasan a ser botones).
+// Cada fila puede traer su `cifra` escrita y `partes` ({valor,color}) para una barra apilada.
+function grafico(titulo,unidad,filas,pie="",extra=[],op={}){
  if(!filas.length)return'<p class="mut">Sin dato.</p>';
- const max=Math.max(...filas.map(f=>f.valor||0),.01),cifra=f=>f.valor==null?"sin dato":f.valor.toFixed(2)+" "+unidad;
- return`<ul class="graf" aria-label="${esc(titulo)}, en ${esc(unidad)}">${filas.map(f=>`<li data-key="${esc(f.nombre)}"><span>${esc(f.nombre)}${f.nota?` <small class="mut">${esc(f.nota)}</small>`:""}</span><b>${cifra(f)}</b><svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="pista" width="100" height="8"/><rect width="${(100*(f.valor||0)/max).toFixed(1)}" height="8" style="fill:${f.color||"var(--control)"}"/></svg></li>`).join("")}</ul><p class="mut graf-pie">${pie?esc(pie)+" ":""}${NO_FACTURA}</p>`
-  +tabla(`${titulo} (${unidad})`,["Concepto",unidad,...extra],filas.map(f=>[f.nombre,f.valor==null?"sin dato":f.valor.toFixed(2),...(f.mas||[])]))}
+ const{decimales=2,nota=NO_FACTURA,elegida}=op,num=f=>f.valor==null?"sin dato":f.valor.toFixed(decimales);
+ const max=Math.max(...filas.map(f=>f.valor||0),.01),cifra=f=>f.cifra??(f.valor==null?"sin dato":num(f)+" "+unidad);
+ const ancho=v=>(100*(v||0)/max).toFixed(1);
+ const barras=f=>{let x=0;return(f.partes||[f]).map(p=>{const r=`<rect x="${ancho(x)}" width="${ancho(p.valor)}" height="8" style="fill:${p.color||"var(--control)"}"/>`;x+=p.valor||0;return r}).join("")};
+ const rotulo=f=>elegida===undefined?esc(f.nombre):`<button type="button" data-elige="${esc(f.id)}" aria-pressed="${f.id===elegida}">${esc(f.nombre)}</button>`;
+ return`<ul class="graf" aria-label="${esc(titulo)}, en ${esc(unidad)}">${filas.map(f=>`<li data-key="${esc(f.nombre)}"><span>${rotulo(f)}${f.nota?` <small class="mut">${esc(f.nota)}</small>`:""}</span><b>${cifra(f)}</b><svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="pista" width="100" height="8"/>${barras(f)}</svg></li>`).join("")}</ul><p class="mut graf-pie">${pie?esc(pie)+" ":""}${nota}</p>`
+  +tabla(`${titulo} (${unidad})`,["Concepto",unidad,...extra],filas.map(f=>[f.nombre,num(f),...(f.mas||[])]))}
 let etapaSacoPrev=null;
 function fraseSaco(S){
  const ds=S.despachador,c=S.cuota||{},nom=(ETAPAS_SACO.find(([k])=>k===S.etapa)||[])[1];
