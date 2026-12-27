@@ -87,3 +87,9 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #atencion .indicacion{display:block;margin:4px 0}#atencion .indicacion input{display:block;width:100%;min-height:32px;box-sizing:border-box;font:inherit}
 #atencion button.resolver{min-height:32px;padding:4px 12px;font-weight:700;max-width:100%}
 #atencion pre.spec{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font-size:13px}#atencion textarea{width:100%;max-width:480px;font:inherit;color:inherit;background:transparent;border:1px solid var(--borde);border-radius:7px}#atencion .pr button{min-height:32px;max-width:100%}#atencion .pr button:disabled{opacity:.55;cursor:not-allowed}#atencion textarea:focus-visible,#atencion summary:focus-visible{outline:3px solid var(--agente);outline-offset:1px}
+/* ARQ-352: añadir un proyecto y qué le falta */
+#alta label{display:block;margin:6px 0 2px;font-weight:600}
+#alta input{display:block;width:100%;min-height:32px;padding:0 var(--e2);font:inherit;color:inherit;background:transparent;border:1px solid var(--borde);border-radius:var(--r1)}
+#alta-clave{text-transform:uppercase}
+#alta-estado{margin:6px 0 0;font-weight:600}#alta-estado.mal{color:var(--mal)}
+#control fieldset{min-width:0}#proyectos-locales details{margin-top:var(--e2)}#proyectos-locales summary{min-height:28px;cursor:pointer}#proyectos-locales ul{margin:var(--e1) 0;padding-left:18px}

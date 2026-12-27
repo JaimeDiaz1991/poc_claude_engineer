@@ -249,7 +249,7 @@ El despachador añade al libro una marca sin coste con origen y fase `cierre` po
 
 ## Tickets trabajados en sesión interactiva
 
-`scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira.
+`scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira, también en los proyectos añadidos desde la Oficina.
 
 ```bash
 python3 scripts/costes_sesion.py --ticket ARQ-1             # escribe; se puede repetir sin duplicar

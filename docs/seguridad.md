@@ -92,3 +92,14 @@ El paso de gasto de `revision-claude.yml` usa el código del commit base y publi
 - **Nada que elegir desde fuera**: solo acepta clave, número y commit, y solo los compara: lo que llega a `gh` y al diálogo sale de GitHub. El PR debe estar abierto, ir contra `main` desde una rama del ticket en el propio repo, llevar `revision-humana`, no tener conflicto ni cambios pedidos y tener en verde los checks de `config/proyecto.json` más los de la ruleset.
 - **Commit fijado**: `gh pr merge <url> --squash --match-head-commit <sha>`. Nunca usa `--admin`, `--auto` ni `--force`; si la ruleset lo impide, no se fusiona.
 - **Límite conocido**: protege la Oficina, no la cuenta. Un proceso con las credenciales de `gh` del Mac podría fusionar sin pasar por aquí.
+
+## Añadir proyectos desde la Oficina (ARQ-352)
+
+Un proyecto nuevo es un repo donde trabajarán los agentes, así que `POST /proyectos/alta` lleva los controles de `/fusionar` (el uso, en [Oficina en el Mac](oficina-mac.md#añadir-un-proyecto-arq-352)):
+
+- **Entrada mínima**: solo desde esta máquina, con `X-Oficina` y exactamente `clave` y `repo`; un campo de más es un 400. Autonomía y fusión automática no se pueden pedir ni escribir en `logs/proyectos-locales.json`: las fija el código.
+- **Confirmación en el Mac**: el diálogo enseña clave, nombre en Jira, ruta resuelta y publicación. Después se vuelve a validar todo, y si algo cambió no se guarda.
+- **Nace sin marcar**: añadir no es atender. Hace falta marcarlo aparte; borrar o romper `logs/proyectos` no lo activa. Sin marcar, la Oficina rechaza con 409 toda acción sobre sus tickets antes de preguntar, anotar o escribir en Jira.
+- **Siempre fusiona una persona**: `fusionar_con_puerta` rechaza los PR de estos proyectos, sin mirar motor, riesgo ni etiquetas. No depende solo de la autonomía 1.
+- **Nada fuera de `logs`**: no hace commit ni push ni toca GitHub o Jira.
+- **Límite conocido**: un proceso del propio Mac puede escribir en `logs` sin pasar por aquí, y marcar un proyecto (`POST /proyectos`) no pide confirmación. Ni así obtiene más autonomía que la 1.

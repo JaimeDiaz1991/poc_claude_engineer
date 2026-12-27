@@ -158,3 +158,18 @@ Ambas acciones vuelven a consultar Jira justo antes de actuar y anotan inicio y 
 
 Los dos grupos cuentan en el total de avisos (cada ticket, una vez) y se ordenan por los tickets que desbloquean. Igual que al fusionar, cada acción se confirma en un diálogo nativo del Mac y anota inicio y resultado en `logs/acciones-humanas.jsonl`.
 
+## Añadir un proyecto (ARQ-352)
+
+En «Control» → «Añadir proyecto», escribe la clave de Jira y la carpeta del repo, ya clonado en este Mac.
+
+1. El servidor comprueba que la clave es válida, no está repetida y existe en Jira, y que la carpeta es la raíz de un repo de git que no usa otro proyecto. Si algo falla, dice qué y no guarda nada.
+2. Se abre una ventana del Mac con la clave, el nombre en Jira, la ruta y la publicación (`auto` si el repo ya despliega; si no, `ninguna`). Pulsa «Añadir». Cancelar o no contestar en 60 s es que no.
+3. Se guarda en `logs/proyectos-locales.json` y la Oficina se reinicia sola. El despachador lo conoce en su siguiente pasada.
+
+El proyecto sale en la lista **sin marcar**: no se atiende ninguno de sus tickets hasta que lo marques. «Atender todos» tampoco lo marca. Mientras tanto, fusionar, reintentar, relanzar, confirmar talla, aprobar spec y decidir en sus tickets responden «CLAVE no está marcado: márcalo antes en Control». Antes de marcarlo, abre «Qué falta en CLAVE»: repo, `VERSION`, CI, ruleset, transiciones de Jira y publicación, con el arreglo de cada uno (lo mismo que `python3 scripts/doctor.py --clave CLAVE`). El resultado vale un minuto; «Volver a comprobar» lo repite pasado ese tiempo. Para leer las transiciones hace falta al menos un ticket en el proyecto.
+
+El CI vale si `.github/workflows/ci.yml` se llama exactamente `name: Tests`, corre en `pull_request` y tiene un job `tests` propio, sin `matrix` ni `uses`: el despachador no cuenta otro check. Con `matrix`, añade un job final `tests` con `needs`.
+
+Solo vale en este Mac y con autonomía 1: el despachador abre los PR y **siempre los fusiona una persona**, también el que sube `VERSION` si el repo tiene `publicar.yml` (ese, en GitHub). El alta no hace commit ni push ni cambia nada en GitHub o Jira. Cada intento queda en `logs/acciones-humanas.jsonl`. Formato del fichero y cómo pasar el proyecto a la configuración común: [config-proyecto](config-proyecto.md#proyectos-añadidos-en-una-máquina-arq-352).
+
+**Quitarlo** se hace a mano, en este orden: desmárcalo, borra su entrada de `logs/proyectos-locales.json` y pulsa «Reiniciar». Si borras la entrada sin desmarcarlo, o el fichero se rompe con el proyecto marcado, `logs/proyectos` deja de ser válido y el despachador atiende todos los de `config/proyecto.json` hasta que guardes otra selección.

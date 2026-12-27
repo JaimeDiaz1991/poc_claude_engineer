@@ -84,7 +84,7 @@
 <div id="info">
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Últimos eventos del despachador</h2><div id="log" tabindex="0" role="region" aria-label="Últimos eventos del despachador"></div></div>
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cómo leerlo</h2>
-  <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
+  <div style="font-size:12px">Datos reales: Jira (todos los proyectos) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
 <section id="consumo" aria-labelledby="h-consumo" hidden>
 <h2 id="h-consumo" tabindex="-1">Consumo</h2>
@@ -149,7 +149,21 @@
 <p class="nota">El despachador solo coge tickets de los marcados. El ticket en curso termina igualmente.</p>
 <span id="proyectos-casillas"></span>
 <span id="proyectos-aviso" role="status">El cambio se aplica en el siguiente ciclo.</span>
+<div id="proyectos-locales"></div>
 </fieldset>
+<form id="alta">
+<fieldset>
+<legend>Añadir proyecto</legend>
+<p class="nota" id="alta-nota">Solo en este Mac. Se confirma en una ventana del Mac y se añade sin marcar: el despachador no lo atiende hasta que lo marques arriba.</p>
+<label for="alta-clave">Clave en Jira</label>
+<input id="alta-clave" name="clave" required maxlength="20" pattern="[A-Za-z][A-Za-z0-9]+" title="Letras y números, empezando por letra; por ejemplo, ABC" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="alta-nota">
+<label for="alta-repo">Carpeta del repo en este Mac</label>
+<input id="alta-repo" name="repo" required maxlength="1024" placeholder="~/mi-repo" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="alta-repo-nota">
+<p class="nota" id="alta-repo-nota">La raíz de un repo de git ya clonado, con la ruta completa o empezando por ~/.</p>
+<button id="alta-anadir" type="submit">Añadir proyecto</button>
+<p id="alta-estado" role="status"></p>
+</fieldset>
+</form>
 <fieldset id="enfoque">
 <legend>Enfoque por departamento (etiquetas de Jira)</legend>
 <p class="nota">Limita a Claude a los departamentos marcados. Lo urgente y arregla-main pasan siempre.</p>
@@ -188,6 +202,7 @@
 <script src="/pintado.js"></script>
 <script src="/decisiones.js"></script>
 <script src="/acciones.js"></script>
+<script src="/alta.js"></script>
 <script src="/arranque.js"></script>
 </body>
 </html>

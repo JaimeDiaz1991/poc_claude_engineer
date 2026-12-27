@@ -29,7 +29,7 @@ function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
 let rachaRecord=null;
 function pintarRacha(r){const el=$("racha");if(!r){oculto(el,true);return}
  oculto(el,false);const d=r.dias,pl=n=>n+(n===1?" día":" días");
- const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
+ const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · todos los proyectos${r.ultima?"":" · sin incidencias registradas"}</span>`;
  poner(el,base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":""));
  if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
   for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");

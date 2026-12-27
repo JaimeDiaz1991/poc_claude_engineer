@@ -86,7 +86,8 @@ function paneles(){
 }
 $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-clave]");if(!b)return;
  accion(b,async()=>{const r=await enviar("/talla",{clave:b.dataset.clave,talla:b.dataset.talla}).catch(()=>null);
-  if(r&&r.ok){huella="";cargar();return true}$("estado").textContent="No se pudo confirmar la talla";return false})});
+  if(r&&r.ok){huella="";cargar();return true}
+  const d=r?await r.json().catch(()=>({})):{};$("estado").textContent=d.error||"No se pudo confirmar la talla";return false})});
 $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-fusionar]");if(!b||b.dataset.estado==="pendiente")return;
  const {fusionar,numero,commit}=b.dataset;
  avisar("Confirma en la ventana que se abre en el Mac (60 segundos)");

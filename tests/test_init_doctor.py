@@ -132,3 +132,89 @@ def test_doctor_dice_si_el_guardian_esta_cargado(tmp_path, cargado):
     res = doctor.comprobar(cfg, cfg.proyectos, run=run, pedir=lambda *a: {}, env={},
                            plataforma="darwin", raiz=motor)
     assert {n: ok for n, ok, _ in res}["launchd (guardián)"] is cargado
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_doctor_comprueba_el_ci_y_a_un_local_no_le_remite_a_init(tmp_path, local):
+    """ARQ-352: init-proyecto.py escribe en config/proyecto.json, así que no arregla un proyecto local."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    p = config_proyecto.DatosProyecto("THERMO", str(repo), publicacion="ninguna", local=local)
+
+    def faltan():
+        res = doctor.comprobar_proyecto(SITIO, p, "", "", run=lambda orden, cwd=None: (1, ""), env={})
+        return {n: a for n, ok, a in res if not ok}
+
+    ci, version = "THERMO: CI (.github/workflows/ci.yml)", "THERMO: VERSION"
+    assert {ci, version} <= set(faltan())
+    assert all(("init-proyecto" in faltan()[n]) is not local for n in (ci, version))
+    (repo / "VERSION").write_text("0.1.0")
+    (repo / ".github/workflows").mkdir(parents=True)
+    (repo / ".github/workflows/ci.yml").write_text("name: Tests\non: pull_request\njobs:\n  tests:\n    runs-on: x\n")
+    assert not {ci, version} & set(faltan())
+    p = dataclasses.replace(p, repo=str(tmp_path / "no"))
+    assert ("proyectos-locales.json" in faltan()["THERMO: repo"]) is local
+
+
+ON = "on:\n  push:\n  pull_request:\n"
+JOB = ON + "jobs:\n  tests:\n    runs-on: ubuntu-latest\n"
+MATRIX = "    strategy:\n      fail-fast: false\n      matrix:\n        python: ['3.12']\n"
+
+
+@pytest.mark.parametrize("texto, vale", [
+    ("name: Tests\n" + JOB, True), ("name: 'Tests'  # puerta\n" + JOB, True), ('name: "Tests"\r\n' + JOB, True),
+    ("name: Tests\n" + ON + "jobs:\n    # comentario\n\n    'tests': # puerta\n        name: \"tests\" # no tocar\n", True),
+    ("name: Tests\n" + ON + "jobs:\n  otro:\n    name: tests\n", True),
+    ("name: CI\n" + JOB, False), ("name: tests\n" + JOB, False), ("name: Tests CI\n" + JOB, False), (JOB, False),
+    ("name: Tests\n" + ON + "jobs:\n  build:\n    steps:\n      - name: tests\n", False),
+    ("name: Tests\n" + ON + "jobs:\n  tests:\n    name: Pruebas\n", False),
+    ("name: Tests\non:\n  pull_request:\n  tests:\njobs:\n  build:\n    runs-on: x\n", False),
+    ("name: Tests\n# jobs:\n#   tests:\n", False), ("name: Tests\n" + ON + "jobs: {}\n", False), ("", False),
+    # el check se llamaría «tests (3.12)» o «tests / …»
+    ("name: Tests\n" + JOB + MATRIX, False), ("name: Tests\n" + JOB + "    strategy: {matrix: {python: [3]}}\n", False),
+    ("name: Tests\n" + ON + "jobs:\n  tests:\n    uses: ./.github/workflows/otro.yml\n", False),
+    ("name: Tests\n" + ON + "jobs:\n  varias:\n    runs-on: x\n" + MATRIX + "  tests:\n    needs: varias\n", True),
+    # sin PR no hay check que mirar
+    (("name: Tests\n" + JOB).replace("  pull_request:\n", ""), False),
+    (("name: Tests\n" + JOB).replace("pull_request:", "pull_request_target:"), False),
+    (("name: Tests\n" + JOB).replace(ON, "on: [push, pull_request]\n"), True),
+    (("name: Tests\n" + JOB).replace(ON, "on:\n- pull_request\n"), True),
+    ("\ufeffname: Tests\n" + JOB, True)])
+def test_doctor_exige_el_workflow_y_el_job_que_mira_el_despachador(tmp_path, texto, vale):
+    """`clasificar_checks` solo cuenta el check «tests» de un workflow llamado «Tests»."""
+    ci = tmp_path / ".github/workflows/ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_bytes(texto.encode())
+    p = config_proyecto.DatosProyecto("THERMO", str(tmp_path), publicacion="ninguna", local=True)
+    ok, arreglo = next((ok, a) for n, ok, a in doctor.comprobar_proyecto(
+        SITIO, p, "", "", run=lambda orden, cwd=None: (1, ""), env={}) if "CI (" in n)
+    assert ok is vale and "name: Tests" in arreglo and "«tests»" in arreglo
+
+
+def test_doctor_admite_la_plantilla_y_el_ci_de_arq():
+    raiz = SCRIPTS.parent
+    for ci in (raiz / "plantillas/ci.yml", raiz / ".github/workflows/ci.yml"):
+        assert doctor.ci_valido(ci.read_text(encoding="utf-8")), ci
+    import despachador
+    assert doctor.WORKFLOW_CI == despachador.WORKFLOW_CI
+
+
+def test_doctor_con_un_ci_ilegible_no_se_cae(tmp_path):
+    ci = tmp_path / ".github/workflows/ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_bytes(b"name: Tests\xff\n")
+    p = config_proyecto.DatosProyecto("THERMO", str(tmp_path), publicacion="auto", local=True)
+    res = doctor.comprobar_proyecto(SITIO, p, "", "", run=lambda orden, cwd=None: (1, ""), env={})
+    assert not next(ok for n, ok, _ in res if "CI (" in n)
+
+
+def test_doctor_conoce_los_proyectos_locales(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DESPACHADOR_LOGS", str(tmp_path))
+    config_proyecto.guardar_local(tmp_path, "THERMO", str(tmp_path), "ninguna")
+    vistos = []
+    monkeypatch.setattr(doctor, "comprobar", lambda config, proyectos: vistos.extend(proyectos) or [])
+    assert doctor.main(["--clave", "THERMO"]) == 0
+    assert [p.clave for p in vistos] == ["THERMO"]
+    (tmp_path / config_proyecto.FICHERO_LOCALES).write_text("{roto")
+    assert doctor.main(["--clave", "THERMO"]) == 1
+    assert "Aviso" in capsys.readouterr().out
