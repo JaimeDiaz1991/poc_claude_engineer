@@ -479,6 +479,32 @@ def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
     assert d.ETIQUETA_BLOQUEO in m.jira[0]
 
 
+def test_validacion_incompleta_no_manda_al_programador(m):  # ARQ-349
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "validacion-aceptacion", "neutral"
+    atender_pr.anotar_registro(d.LOGS, pr["url"], validacion_incompleta=True)
+    m.atender(resolver=False)
+    assert m.correcciones == [] and m.jira == []
+
+
+def test_incompleta_al_revalidar_tras_corregir_avisa_con_la_lista(m, monkeypatch):  # ARQ-349
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "validacion-aceptacion", "neutral"
+    avisos = []
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda *a: ("error", []))
+    monkeypatch.setattr(d, "esperar_humano", lambda t, aviso: avisos.append(aviso))
+
+    def incompleta(*a):
+        raise d.ErrorRevisionHumana("Escenarios sin comprobar:\n- tres")
+
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setattr(d, "publicar_validacion", incompleta)
+    atender_pr.atender_prs(d, detalle=lambda k: {"clave": k, "tipo": "Tarea"}, puede_modelo=lambda t: "",
+                           corregir=lambda t, ruta, *a: escribir(ruta, {"a.txt": "b\n"}, "ARQ-1: arregla"))
+    assert avisos == ["Escenarios sin comprobar:\n- tres"]
+
+
 @pytest.mark.parametrize("linea", ["AWS_SECRET_ACCESS_KEY=valorejemplo", "aws_access_key: valorejemplo",
                                    "PRIVATE_KEY=valorejemplo", "GITHUB_TOKEN_CI=valorejemplo"])
 def test_extracto_oculta_variables_con_sufijo(linea):
@@ -713,6 +739,13 @@ def test_recupera_el_rojo_perdido_salvo_validacion_posterior(m, posterior):
     assert m.publicados == esperado
 
 
+def test_sin_comprobar_tampoco_se_pierde_al_poner_al_dia(m):  # ARQ-237
+    _, antes = _solo_version(m)
+    m.status[antes] = _status("pending", "1 escenario(s) sin comprobar")
+    m.atender()
+    assert m.publicados == [(m.punta(1), "pending", "1 escenario(s) sin comprobar")]
+
+
 @pytest.mark.parametrize("falla", ["leer", "publicar"])
 def test_error_de_status_se_anota_y_el_pr_no_esta_listo(m, falla):
     pr, antes = _solo_version(m)
@@ -738,3 +771,17 @@ def test_con_conflicto_de_codigo_sin_revalidar_tambien_conserva_el_rojo(m):
     m.atender()
     assert len(m.correcciones) == 1
     assert m.publicados == [(m.punta(1), "failure", "1 escenario(s) fallan")]
+
+
+def test_incompleta_en_la_fusion_diferida_avisa_con_la_lista(f, monkeypatch):  # ARQ-349
+    pr, avisos = f.listo(1), []
+    monkeypatch.setattr(d, "esperar_humano", lambda t, aviso: avisos.append(aviso))
+
+    def fusionar(t, *a):
+        t["validacion_incompleta"] = ["tres"]
+        raise d.ErrorRevisionHumana("Escenarios sin comprobar:\n- tres")
+
+    monkeypatch.setattr(d, "fusionar_con_version_propia", fusionar)
+    f.pasada()
+    assert avisos == ["Escenarios sin comprobar:\n- tres"] and f.publicados == []
+    assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"] == "validación incompleta"

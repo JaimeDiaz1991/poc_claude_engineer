@@ -206,11 +206,11 @@ def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
                 break
         rojo = False
         if status and anterior != shas[0]:
-            if status.get("state") in ("failure", "error"):
+            if status.get("state") in ("failure", "error", "pending"):  # ARQ-237: pending = «sin comprobar»
                 estados = {v: k for k, v in validador.ESTADOS_GITHUB.items()}
                 validador.publicar_status(lambda *a: d.sh(*a, cwd=proyecto.repo), d.repo_de_url_pr(url), shas[0],
                                           estados[status["state"]], status.get("description") or "")
-                d.log(f"{pr['clave']}: {validador.CONTEXTO} en rojo en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
+                d.log(f"{pr['clave']}: {validador.CONTEXTO} sin superar en {anterior[:8]}: copiado a {shas[0][:8]} en {url}")
                 rojo = True
             else:
                 d.log(f"{pr['clave']}: {validador.CONTEXTO} estaba en verde en {anterior[:8]}; no lo copio a "
@@ -356,7 +356,8 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
         de_arq311 = d.reintento_vivo(previo) and bool(previo.get("turno") or not datos.get("intentos"))
         # lo que también falla en main no es del diff
         rojos = [c for c in pr["fallidos"] if c["name"] != d.CHECK_REVISION and main.get(c["name"]) != "failure"
-                 and not (c["name"] == validador.CONTEXTO and de_arq311)]
+                 and not (c["name"] == validador.CONTEXTO
+                          and (de_arq311 or _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_incompleta")))]
         if d.CHECK_REVISION in pr["rojos"] and not rojos and not review and not arreglados:
             revision = next(c for c in pr["fallidos"] if c["name"] == d.CHECK_REVISION)
             sin_veredicto = cambios or not _review(d, proyecto, pr)
@@ -417,6 +418,8 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                 except d.ErrorLimiteUso:
                     datos["intentos"] = intentos  # el límite de uso no gasta intento
                     raise
+                except d.ErrorRevisionHumana as e:  # ARQ-349: validación incompleta
+                    d.esperar_humano(t, str(e))
                 except d.ErrorTope as e:
                     d.log(f"{clave}: {e}")
                     _avisar_agotado(d, estado, pr, f"{causa}; tope agotado, no es un fallo del código: {e}")
@@ -610,17 +613,19 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
                 requeridos = tuple(dict.fromkeys((*requeridos, d.CHECK_REVISION)))
 
             def revalidar(nuevo: str) -> None:
-                if "validacion" in t:
-                    d.validar_contra_preview(t, ruta, url, nuevo)
-                    d.publicar_validacion(t, ruta, rama, url, nuevo)
+                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo)
 
             # con_permiso: un fallo deja el PR abierto; nunca lo cierra ni borra la rama
             sha_merge = d.fusionar_con_version_propia(
                 t, ruta, rama, url, sha, lambda actual, mas: d.fusionar_con_puerta(
                     url, ruta, actual, rama, checks_requeridos=requeridos, con_permiso=True, **mas), revalidar)
         except d.ErrorRevisionHumana as e:
+            incompleta = "validacion_incompleta" in t
+            if incompleta:  # ARQ-349: Jira debe listar los escenarios que faltan
+                d.esperar_humano(t, str(e))
             if not _leer_registro(d.LOGS).get(url, {}).get("espera_persona"):  # la puerta ya anotó su motivo
-                anotar_registro(d.LOGS, url, espera_persona="falló la fusión automática")
+                anotar_registro(d.LOGS, url, espera_persona="validación incompleta" if incompleta
+                                else "falló la fusión automática")
             d.log(f"{clave}: {url} espera a una persona: {e}")
             return False
         t["pr_fusionado"] = True
@@ -629,6 +634,7 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
             nueva = t.get("version") or (ruta / "VERSION").read_text().strip()
             d._publicar_lo_fusionado(t, ruta, rama, nueva, url, sha_merge)
             d.cerrar_en_jira(t, t.get("version", nueva), url)
+            d.auditar_cierre(t)
             try:
                 d.jira("issue", "edit", clave, "--label", f"-{d.ETIQUETA_BLOQUEO}", "--no-input")
             except Exception as e:

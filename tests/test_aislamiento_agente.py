@@ -359,6 +359,88 @@ class TestIntegrarMain(unittest.TestCase):  # ARQ-124
         self.assertEqual(self.git(self.rama, "rev-parse", "HEAD"), antes)
         self.assertEqual(self.git(self.rama, "status", "--porcelain"), "")
 
+    def verificar(self, corregir):
+        """verificar_con_correccion con git real; devuelve las vueltas y lo que vio cada verificación."""
+        vueltas, vistos = [], []
+
+        def corregir_fn(t, ruta, hallazgos, vuelta, origen):
+            vueltas.append((vuelta, origen, hallazgos))
+            corregir(vuelta)
+
+        with mock.patch.object(d, "anotar_estado", lambda *a, **k: None):
+            d.verificar_con_correccion({}, self.rama, corregir_fn=corregir_fn,
+                                       verificar_fn=lambda r: vistos.append(self.contiene_main()))
+        return vueltas, vistos
+
+    def chocar(self):
+        self.cambiar(self.rama, "a.txt", "mío\n", "trabajo")
+        self.cambiar(self.origen, "a.txt", "de otro\n", "cambio ajeno")
+
+    def test_verificar_integra_main_antes(self):
+        self.cambiar(self.rama, "a.txt", "a", "trabajo")
+        self.cambiar(self.origen, "b.txt", "b", "cambio ajeno")
+        self.assertEqual(self.verificar(self.fail), ([], [True]))
+
+    def test_conflicto_lo_resuelve_el_programador_y_se_verifica(self):
+        self.chocar()
+        vueltas, vistos = self.verificar(lambda v: self.cambiar(self.rama, "a.txt", "ambos\n", "resuelto"))
+        self.assertEqual([(v, o) for v, o, _ in vueltas], [(1, "integración con main")])
+        self.assertIn("a.txt", vueltas[0][2])
+        self.assertEqual(vistos, [True])
+
+    def test_marcadores_commiteados_cuentan_como_conflicto(self):
+        self.chocar()
+
+        def corregir(vuelta):
+            if vuelta == 1:
+                self.git(self.rama, "commit", "-qam", "con marcadores")
+            else:
+                self.cambiar(self.rama, "a.txt", "ambos\n", "resuelto")
+
+        vueltas, vistos = self.verificar(corregir)
+        self.assertEqual(len(vueltas), 2)
+        self.assertEqual(vistos, [True])
+
+    def test_marcadores_de_un_intento_anterior_no_se_cuelan(self):
+        self.chocar()
+        self.git(self.rama, "fetch", "-q", "origin")
+        subprocess.run(["git", "merge", "origin/main"], cwd=self.rama, capture_output=True)
+        self.git(self.rama, "commit", "-qam", "con marcadores")
+        with self.assertRaisesRegex(RuntimeError, "a.txt(.|\n)*tras 2 vueltas"):
+            self.verificar(lambda v: None)
+
+    def test_choca_version_y_otro_solo_se_pide_el_otro(self):
+        self.chocar()
+        self.cambiar(self.rama, "VERSION", "1.0.1\n", "versión mía")
+        self.cambiar(self.origen, "VERSION", "1.1.0\n", "versión de main")
+
+        def corregir(vuelta):
+            self.cambiar(self.rama, "a.txt", "ambos\n", "resuelto")
+
+        vueltas, _ = self.verificar(corregir)
+        self.assertIn("Ficheros en conflicto: a.txt.", vueltas[0][2])
+        self.assertEqual((self.rama / "VERSION").read_text(), "1.1.0\n")
+
+    def test_tope_a_mitad_de_conflicto_aborta_el_merge(self):
+        self.chocar()
+
+        def sin_tope(vuelta):
+            raise d.ErrorTopeSinLanzar("sin tope")
+
+        with self.assertRaises(d.ErrorTopeSinLanzar):
+            self.verificar(sin_tope)
+        self.assertEqual(self.git(self.rama, "status", "--porcelain"), "")
+
+    def test_conflicto_sin_resolver_bloquea_y_conserva_los_commits(self):
+        self.chocar()
+        antes = self.git(self.rama, "rev-parse", "HEAD")
+        vueltas = []
+        with self.assertRaisesRegex(RuntimeError, "a.txt(.|\n)*tras 2 vueltas"):
+            self.verificar(vueltas.append)
+        self.assertEqual(vueltas, [1, 2])
+        self.assertEqual(self.git(self.rama, "rev-parse", "HEAD"), antes)
+        self.assertEqual(self.git(self.rama, "status", "--porcelain"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

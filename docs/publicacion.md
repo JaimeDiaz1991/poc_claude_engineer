@@ -45,4 +45,6 @@ Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despac
 - **Sin cuota de Claude.** La pasada anota la espera y relanza la revisión pasados 30 min y sin pausa por límite de uso vigente. No cuenta como fallo.
 - **Otros fallos.** A los 3 por merge no se reintenta más y se avisa en el ticket. Para reintentar, resuelve la causa y borra `logs/versiones/CLAVE-N-<sha>.json`.
 
+En un proyecto [añadido desde la Oficina](oficina-mac.md#añadir-un-proyecto-arq-352) el PR de versión no se fusiona solo: se avisa una vez en el ticket y espera a una persona, sin contar como fallo (ARQ-352).
+
 Mientras tanto el ticket queda «En revisión», sin `bloqueado`. Cuando la versión sale, lo cierra la conciliación, que no espera al run de `publicar.yml`: si la publicación falla, se ve en Actions y se relanza a mano. Los proyectos sin `publicar.yml` no usan PR de versión.

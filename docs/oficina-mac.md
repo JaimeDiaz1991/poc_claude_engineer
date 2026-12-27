@@ -138,3 +138,38 @@ El grupo «PR a la espera de una persona» enseña, por cada PR con la etiqueta 
 4. Se comprueba otra vez y se fusiona (squash) ese commit exacto. El ticket lo cierra el despachador en su próxima pasada.
 
 Solo hay una acción a la vez. Mientras dura, la Oficina no se reinicia desde la página. Cada intento anota su inicio y su resultado en `logs/acciones-humanas.jsonl` (fecha, acción, clave, PR, commit y resultado). El código está en `scripts/acciones_oficina.py`; por qué la confirmación va fuera de la página, en [seguridad](seguridad.md#fusionar-desde-la-oficina-arq-339).
+
+## Reintentar un ticket y relanzar una publicación (ARQ-341)
+
+Los avisos de bloqueo se resuelven desde la propia fila. Cada botón actúa sobre un solo ticket; no hay reintento en bloque.
+
+**Reintentar** (ticket bloqueado en «Tareas por hacer») quita la etiqueta `bloqueado`. La fila enseña el último motivo, cuántas veces se ha intentado y, si hay un PR abierto, avisa de que se continuará ese PR. La indicación es opcional (máx. 1000 caracteres): se comenta en Jira antes, y si el comentario falla no se quita la etiqueta. No pide confirmación en el Mac.
+
+No se ofrece, y la fila dice por qué, si depende de tickets sin terminar, lleva `manual`, `atasco`, `aplazado`, `revision-humana` o `arregla-motor`, o el despachador no lo cogería (talla sin confirmar, XL…). Los `manual` y `aplazado` salen en la cola con su motivo. Si queda una rama remota sin PR abierto, se rechaza al pulsar y hay que borrarla a mano: la Oficina no borra ramas.
+
+**Relanzar publicación** (ticket «En curso» con `bloqueado` y el código ya en `main`) ejecuta `gh run rerun <id> --failed`. El servidor lee el run del comentario completo y comprueba que es del repo del ticket, del workflow que publica ese repo (`publicar.yml` o, si no lo hay, `ci.yml` con job `deploy`, y entonces solo de un push), de `main` y que ha fallado. Si hay un run posterior, relanza ese (solo si también ha fallado) en lugar de publicar una versión vieja. Pide la confirmación nativa del Mac. No cambia nada en Jira: cuando la publicación termine bien, cierra el ticket a mano. No cubre repos que publican con un script desde el Mac.
+
+Ambas acciones vuelven a consultar Jira justo antes de actuar y anotan inicio y resultado en `logs/acciones-humanas.jsonl`.
+
+## Especificaciones y decisiones (ARQ-342)
+
+- **Especificaciones por aprobar**: tickets en «Por hacer» con `spec-propuesta`, sin `spec-ok` y sin criterios de aceptación en la descripción (los que el despachador no coge sin aprobarla), que no sean `manual` ni `aplazado`. Al desplegarla se lee de Jira el último comentario propio que empieza por `📝 Spec propuesta`; se muestra como texto plano. «Aprobar» añade `spec-ok`, y no lo hace si la spec cambió desde que la abriste. Para corregirla, el enlace a Jira.
+- **Decisiones**: tickets sin terminar con `decision`, también los `manual` y `aplazado`. El formato está en [flujo de trabajo](flujo-de-trabajo.md#pedir-una-decisión-arq-342).
+
+Los dos grupos cuentan en el total de avisos (cada ticket, una vez) y se ordenan por los tickets que desbloquean. Igual que al fusionar, cada acción se confirma en un diálogo nativo del Mac y anota inicio y resultado en `logs/acciones-humanas.jsonl`.
+
+## Añadir un proyecto (ARQ-352)
+
+En «Control» → «Añadir proyecto», escribe la clave de Jira y la carpeta del repo, ya clonado en este Mac.
+
+1. El servidor comprueba que la clave es válida, no está repetida y existe en Jira, y que la carpeta es la raíz de un repo de git que no usa otro proyecto. Si algo falla, dice qué y no guarda nada.
+2. Se abre una ventana del Mac con la clave, el nombre en Jira, la ruta y la publicación (`auto` si el repo ya despliega; si no, `ninguna`). Pulsa «Añadir». Cancelar o no contestar en 60 s es que no.
+3. Se guarda en `logs/proyectos-locales.json` y la Oficina se reinicia sola. El despachador lo conoce en su siguiente pasada.
+
+El proyecto sale en la lista **sin marcar**: no se atiende ninguno de sus tickets hasta que lo marques. «Atender todos» tampoco lo marca. Mientras tanto, fusionar, reintentar, relanzar, confirmar talla, aprobar spec y decidir en sus tickets responden «CLAVE no está marcado: márcalo antes en Control». Antes de marcarlo, abre «Qué falta en CLAVE»: repo, `VERSION`, CI, ruleset, transiciones de Jira y publicación, con el arreglo de cada uno (lo mismo que `python3 scripts/doctor.py --clave CLAVE`). El resultado vale un minuto; «Volver a comprobar» lo repite pasado ese tiempo. Para leer las transiciones hace falta al menos un ticket en el proyecto.
+
+El CI vale si `.github/workflows/ci.yml` se llama exactamente `name: Tests`, corre en `pull_request` y tiene un job `tests` propio, sin `matrix` ni `uses`: el despachador no cuenta otro check. Con `matrix`, añade un job final `tests` con `needs`.
+
+Solo vale en este Mac y con autonomía 1: el despachador abre los PR y **siempre los fusiona una persona**, también el que sube `VERSION` si el repo tiene `publicar.yml` (ese, en GitHub). El alta no hace commit ni push ni cambia nada en GitHub o Jira. Cada intento queda en `logs/acciones-humanas.jsonl`. Formato del fichero y cómo pasar el proyecto a la configuración común: [config-proyecto](config-proyecto.md#proyectos-añadidos-en-una-máquina-arq-352).
+
+**Quitarlo** se hace a mano, en este orden: desmárcalo, borra su entrada de `logs/proyectos-locales.json` y pulsa «Reiniciar». Si borras la entrada sin desmarcarlo, o el fichero se rompe con el proyecto marcado, `logs/proyectos` deja de ser válido y el despachador atiende todos los de `config/proyecto.json` hasta que guardes otra selección.

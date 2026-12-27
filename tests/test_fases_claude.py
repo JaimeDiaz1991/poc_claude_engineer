@@ -109,6 +109,7 @@ def test_validacion_comando_y_libro(monkeypatch, tmp_path, ajuste, esperado):
     monkeypatch.setattr(d, "tope_calibrado", lambda *a: 0.5)
     monkeypatch.setattr(d.validador, "preparar_copia", lambda ruta, sha, destino: destino)
     monkeypatch.setattr(d.validador, "instalar_dependencias", lambda *a: False)
+    monkeypatch.setattr(d.validador, "notas_excluidas", lambda *a: {})
     eventos = []
     monkeypatch.setattr(gasto, "apuntar", lambda evento, **kw: eventos.append(evento))
     comandos = capturar(monkeypatch)
