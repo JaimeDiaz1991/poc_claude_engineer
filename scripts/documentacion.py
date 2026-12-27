@@ -184,11 +184,15 @@ def inventario(raiz: Path = RAIZ) -> str:
 
 def esperado(raiz: Path = RAIZ) -> dict[Path, str]:
     """Ruta relativa → contenido de todo lo generado."""
+    import config_despachador
     import motores
     datos = json.loads((raiz / DATOS).read_text(encoding="utf-8"))
     topes = {t.nombre: t.tope for t in _despachador().TALLAS.values()}
     filas = [{**f, "tope": topes[f["talla"]]} for f in datos["claude"]["tallas"]]
-    nombres = {"claude": ("Claude", "por defecto"), "codex": ("Codex", "elección explícita"),
+    orden = config_despachador.cargar(raiz / "config/despachador.json", {}).motores_auto
+    codex = ("preferido en Auto" if orden[0] == "codex" else
+             "alternativa en Auto" if "codex" in orden else "elección explícita")
+    nombres = {"claude": ("Claude", "por defecto"), "codex": ("Codex", codex),
                "opencode": ("opencode", "Ollama en local")}
     lista = [{"nombre": nombres.get(m, (m, ""))[0], "linea": nombres.get(m, ("", "adaptador propio"))[1]} for m in motores.CONTRATOS]
     if len(lista) > 3:

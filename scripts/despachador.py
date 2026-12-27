@@ -522,7 +522,7 @@ def con_cuota_codex(p: "Presupuesto", motor: Optional[str] = None) -> "Presupues
     limites = leer_limites_codex()
     faltan = [n for n in ("sesion", "semana") if n not in limites]
     if faltan:
-        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}); sigo como hasta ahora.")
+        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}).")
     return replace(p, cuota_codex=limites) if limites else p
 
 
@@ -5417,6 +5417,31 @@ def motor_fuera(motor: str, ahora: dt.datetime) -> str:
     return "" if diagnostico.disponible else diagnostico.detalle
 
 
+def preparar_motor_auto(motor: str, presupuesto: Presupuesto, ahora: dt.datetime,
+                        nitro: bool = False) -> tuple[Presupuesto, str]:
+    """ARQ-355: disponibilidad del motor en auto, incluida cuota de Codex verificable en ambas ventanas.
+
+    La lectura no inicia turnos. No se reutiliza una cuota antigua ni se considera que un dato ausente
+    sea cuota disponible. Un modo explícito mantiene su política anterior.
+    """
+    # Una lectura de Codex nunca condiciona al siguiente motor.
+    presupuesto = replace(presupuesto, cuota_codex=None)
+    fuera = motor_fuera(motor, ahora)
+    if fuera or motor != "codex":
+        return presupuesto, fuera
+    p = con_cuota_codex(presupuesto, motor)
+    sin_dato = []
+    for clave in ("sesion", "semana"):
+        ventana = (p.cuota_codex or {}).get(clave)
+        pct = ventana.get("pct") if isinstance(ventana, Mapping) else None
+        if (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                or not 0 <= pct <= 100):
+            sin_dato.append(clave)
+    if sin_dato:
+        return p, f"cuota de Codex no verificable ({', '.join(sin_dato)})"
+    return p, freno_codex(p, ahora, nitro)
+
+
 def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: dt.datetime,
                 excluidos: frozenset[str] = frozenset()) -> tuple[Optional[dict], str, str, bool]:
     """ARQ-291: primer motor de config.motores_auto con un ticket que pueda hacer.
@@ -5427,14 +5452,15 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
     for motor in sorted(config.motores_auto, key=lambda m: m in frenados):
-        fuera = motor_fuera(motor, ahora)
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
         if fuera:
             motivos.append(f"{motor}: {fuera}")
+            log(f"Motor auto: {motor}: {fuera}")
             hay_espera = True
             continue
         os.environ["DESPACHADOR_MOTOR"] = motor  # las fases posteriores leen el motor real
         espera: dict = {}
-        t = siguiente_ticket(registros, con_cuota_codex(presupuesto, motor), ahora, nitro=nitro, salida=espera,
+        t = siguiente_ticket(registros, p_motor, ahora, nitro=nitro, salida=espera,
                              exigir_spec=True, sin_cuota_claude=motor != "claude", excluidos=excluidos, motor=motor,
                              opencode_frenado=opencode_frenado(config, registros, ahora, motor))
         if t is None:
@@ -6544,13 +6570,15 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
             return "en pausa por límite de uso"
         auto = bool(t.get("modo_auto"))
         motor = t.get("motor") or motor_de(os.environ)
-        fuera = motor_fuera(motor, ahora) if auto else ("vetado a mano" if motor == "claude" and claude_vetado() else "")
+        nitro = nitro_activo()
+        p_motor, fuera = (preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else
+                          (presupuesto, "vetado a mano" if motor == "claude" and claude_vetado() else ""))
         if fuera:
             return f"{motor}: {fuera}"
         if motor == "opencode" and not elegibles_para_motor([t], "opencode"):
             return "el ticket no es apto para opencode"
-        cabe_ya, motivo = cabe(t["talla"], registros, ahora, con_cuota_codex(presupuesto, motor) if auto else presupuesto,
-                               nitro=nitro_activo(),
+        cabe_ya, motivo = cabe(t["talla"], registros, ahora, p_motor,
+                               nitro=nitro,
                                sin_cuota_claude=motor != "claude" if auto else sin_limites_claude(os.environ))
         return freno_motor(registros) or ("" if cabe_ya else motivo)
 
@@ -8313,16 +8341,21 @@ def _aplicar_diagnostico(entrada: dict, huella: str, d: dict, resolutor_previo: 
     return hacer
 
 
-def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime) -> str:
-    """Motor que puede diagnosticar ahora; vacío si hay que esperar. Respeta el veto a Claude y las pausas de
-    cada motor (ARQ-291)."""
+def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime,
+                       presupuesto: Presupuesto, nitro: bool) -> tuple[str, Presupuesto]:
+    """Motor que puede diagnosticar ahora y su presupuesto; vacío si hay que esperar. Respeta el veto a
+    Claude, las pausas y, en auto, la cuota verificable de Codex (ARQ-291/355)."""
     if ETIQUETA_OPENCODE in etiquetas or not auto:
         motor = motor_auxiliar({"motor": "opencode" if ETIQUETA_OPENCODE in etiquetas else None})
-        if motor == "claude" and claude_vetado():
-            return ""
-    else:
-        motor = next((m for m in config.motores_auto if not motor_fuera(m, ahora)), "")
-    return "" if motor == "opencode" and not ollama_responde() else motor
+        if (motor == "claude" and claude_vetado()) or (motor == "opencode" and not ollama_responde()):
+            return "", presupuesto
+        return motor, presupuesto
+    for motor in config.motores_auto:
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
+        if not fuera:
+            return motor, p_motor
+        log(f"Diagnóstico: {motor}: {fuera}")
+    return "", presupuesto
 
 
 def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict], ahora: dt.datetime,
@@ -8363,13 +8396,13 @@ def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict]
                 if sum(1 for h in historial if h.get("estado") == "llamada"
                        and str(h.get("fecha", "")).startswith(hoy)) >= maximo:
                     continue  # tope del día: queda pendiente para mañana
-                motor = _motor_diagnostico(config, etiquetas, auto, ahora)
+                nitro = nitro_activo()
+                motor, p_motor = _motor_diagnostico(config, etiquetas, auto, ahora, presupuesto, nitro)
                 if not motor:
                     continue
                 if motor != "opencode":
-                    cabe_ya, _ = cabe(TALLAS["talla-xs"], leer_consumo(CONSUMO), ahora,
-                                      con_cuota_codex(presupuesto, motor) if auto else presupuesto,
-                                      nitro=nitro_activo())
+                    cabe_ya, _ = cabe(TALLAS["talla-xs"], leer_consumo(CONSUMO), ahora, p_motor,
+                                      nitro=nitro, sin_cuota_claude=auto and motor == "codex")
                     if not cabe_ya:
                         continue
                 t = {"clave": clave, "etiquetas": sorted(etiquetas), "motor": motor}
@@ -8874,9 +8907,16 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
                 continue
             if not elegibles_para_motor([t], m):
                 continue
-            if auto and (m not in config.motores_auto or motor_fuera(m, ahora)
-                         or (m == "codex" and freno_codex(con_cuota_codex(presupuesto_de_config(config), m), ahora))):
-                continue
+            if auto:
+                if m not in config.motores_auto:
+                    continue
+                # ARQ-355: no reintroducir por coste un Codex que auto descartó por cuota desconocida.
+                if m == "codex":
+                    _, fuera = preparar_motor_auto(m, presupuesto_de_config(config), ahora, nitro_activo())
+                else:
+                    fuera = motor_fuera(m, ahora)
+                if fuera:
+                    continue
             if m == "opencode" and not apto_opencode(t.get("etiquetas"), t.get("descripcion")):
                 continue
             try:

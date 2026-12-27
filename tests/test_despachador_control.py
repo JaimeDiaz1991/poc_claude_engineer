@@ -77,3 +77,17 @@ class TestIntervaloControl(unittest.TestCase):
         plist = self.home / "Library/LaunchAgents/dev.agentes-lab.despachador.plist"
         self.assertIn("<integer>900</integer>", plist.read_text())
         self.assertIn("cada 15 minutos", r.stdout)
+
+
+    def test_motor_auto_persistente_y_validado(self):
+        r = self.run_control("motor", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.logs / "motor").read_text(), "auto\n")
+        self.assertIn("siguiente pasada", r.stdout)
+        self.assertNotEqual(self.run_control("motor", "inventado").returncode, 0)
+        self.assertEqual((self.logs / "motor").read_text(), "auto\n")
+        self.assertEqual(self.run_control("motor", "codex").returncode, 0)
+        self.assertEqual((self.logs / "motor").read_text(), "codex\n")
+        self.assertEqual(self.run_control("motor", "claude").returncode, 0)
+        self.assertFalse((self.logs / "motor").exists())
+        self.assertFalse((self.base / "launchctl.log").exists())  # no interrumpe una ejecución
