@@ -119,6 +119,12 @@ def test_hallazgos_de_codigo_bloquean_sin_repetir(entorno, hallazgos):
     "[GRAVE] El diff no incluye tests del caso de error.",
     "[GRAVE] Falta el test de `diff_de_la_rama`.",
     "[GRAVE] La salida de los tests muestra 1 failed en test_x.",
+    "[GRAVE] lanzar_opencode llama al revisor sin el diff de la rama.",
+    "[GRAVE] La función divide por cero; además falta la salida de los tests.",
+    "[GRAVE] El JSON de resultado queda sin la salida de los tests.",
+    "[GRAVE] Falta la salida de los tests.\n- [ALTA] x.py divide por cero",
+    "[GRAVE] Falta la salida de los tests.\nAdemás hay una inyección de comandos en x.py.",
+    "[GRAVE] Falta la salida de los tests. La función divide por cero.",
 ])
 def test_no_confunde_hallazgos_con_falta_de_evidencia(linea):
     assert not d.solo_falta_evidencia(linea + "\nCAMBIOS NECESARIOS")
@@ -141,6 +147,14 @@ def test_diff_y_tests_reales(tmp_path):
             mock.patch.object(d, "exigir_guardarrailes"):
         salida = d.salida_tests_para_revisor(tmp_path)
     assert "(código 1)" in salida and "854" in salida
+
+
+def test_cambios_sin_commit_se_dicen(entorno):
+    ruta, diff, _ = entorno
+    diff.return_value = ""
+    with mock.patch.object(d, "sh_resultado", return_value=(0, " M x.py", "")), \
+            pytest.raises(d.ErrorSinCambios, match="no hizo cambios .dejó cambios sin commit"):
+        lanzar(ruta, Motor("Plan", "Editado"))
 
 
 def test_sin_git_es_fallo_del_motor(tmp_path):

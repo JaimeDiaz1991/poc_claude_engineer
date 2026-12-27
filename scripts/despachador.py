@@ -4365,8 +4365,11 @@ def diff_de_la_rama(ruta: Path) -> str:
     base = ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv"]
     partes = []
     for extra in (["--stat"], []):
-        r = subprocess.run([*base, *extra, "origin/main...HEAD"], cwd=ruta, capture_output=True,
-                           text=True, errors="replace", timeout=120)
+        try:
+            r = subprocess.run([*base, *extra, "origin/main...HEAD"], cwd=ruta, capture_output=True,
+                               text=True, errors="replace", timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ErrorMotorRevisor(f"No pude obtener el diff para el revisor: {e}") from e
         if r.returncode != 0:
             raise ErrorMotorRevisor(f"No pude obtener el diff para el revisor: {r.stderr.strip()[:300]}")
         partes.append(r.stdout.strip())
@@ -4415,34 +4418,43 @@ def evidencia_para_revisor(diff: str, tests: str) -> str:
             f"Salida real de los tests:\n{DELIMITADOR_TESTS}\n{tests}\n{DELIMITADOR_TESTS}")
 
 
-_EVIDENCIA_DIFF = r"(?:(?:archivo|fichero|salida del?)\s+)?(?:git\s+)?diff\b"
+_EVIDENCIA_DIFF = r"(?:(?:archivo|fichero|salida del?)\s+)?(?:git\s+)?diff"
 _EVIDENCIA_TESTS = (r"(?:salida|resultados?|ejecuci[oó]n)\s+(?:de\s+)?(?:la\s+ejecuci[oó]n\s+de\s+)?"
-                    r"(?:(?:los|las)\s+)?(?:tests|pruebas|pytest)\b")
-_NO_LLEGO = r"no\s+(?:ha sido|han sido|se ha|se han|fue|fueron)\s+(?:ejecutad|reportad|proporcionad|incluid|recibid|adjuntad)"
-_QUEJA_EVIDENCIA = re.compile(
-    rf"\bfaltan?\s+(?:(?:el|la)\s+)?(?:{_EVIDENCIA_DIFF}|{_EVIDENCIA_TESTS})"
-    rf"|\b(?:sin|no se (?:ha|han) (?:proporcionado|incluido|recibido|adjuntado))\s+(?:acceso a\s+)?"
-    rf"(?:[^.]{{0,40}}?\by\s+)?(?:(?:el|la)\s+)?(?:{_EVIDENCIA_DIFF}|{_EVIDENCIA_TESTS})"
-    rf"|(?:{_EVIDENCIA_DIFF}|{_EVIDENCIA_TESTS}|\bpytest\b)[^.]{{0,60}}?\b{_NO_LLEGO}", re.I)
-_CIERRE_SIN_REVISION = re.compile(r"^no se puede (?:completar|realizar) la revisi[oó]n\.?$", re.I)
+                    r"(?:(?:los|las)\s+)?(?:tests|pruebas|pytest)")
+_EVIDENCIA = rf"(?:(?:el|la)\s+)?(?:{_EVIDENCIA_DIFF}|{_EVIDENCIA_TESTS})"
+_IMPOSIBLE = (r"(?:es imposible|no se puede|no se pueden|no puedo)\s+(?:realizar|completar|verificar)\s+"
+              r"(?:la revisi[oó]n|los cambios|la consistencia|los criterios)\b")
+# Cada patrón abarca la frase ENTERA (sin paréntesis): una segunda idea en ella la convierte en hallazgo.
+_QUEJAS_EVIDENCIA = tuple(re.compile(p, re.I) for p in (
+    rf"faltan?\s+{_EVIDENCIA}",
+    rf"(?:la verificaci[oó]n[^,;]{{0,80}}?\bpytest\b[^,;]{{0,20}}?|{_EVIDENCIA}|pytest)\s+no\s+"
+    r"(?:ha sido|han sido|se ha|se han|fue|fueron)\s+(?:ejecutad|reportad|proporcionad|incluid|recibid|adjuntad)"
+    r"[oa]s?(?:\s+ni\s+\w+)?",
+    rf"{_IMPOSIBLE}[^;]{{0,80}}?\bsin\s+(?:acceso a\s+)?(?:los archivos y\s+)?{_EVIDENCIA}",
+))
+_CONSECUENCIA = re.compile(rf"{_IMPOSIBLE}[^,;]{{0,100}}", re.I)  # solo acompaña a una queja
+_OTRA_IDEA = re.compile(r";|\b(?:adem[aá]s|pero|porque|ya que|tambi[eé]n|aunque)\b", re.I)
 
 
 def solo_falta_evidencia(texto: str) -> bool:
-    """¿Todo lo que bloquea es que «falta» el diff o la salida de los tests? Con un solo hallazgo
-    sobre el código (u otra cosa) es False y la revisión cuenta como siempre."""
-    lineas = [x.strip() for x in texto.replace("*", "").replace("`", "").splitlines() if x.strip()]
-    graves = [x for x in lineas if "[GRAVE]" in x.upper()]
-    if not graves:  # sin marcas: todo menos avisos menores, skills y el veredicto
-        graves = [x for x in lineas[:-1] if not re.match(r"(?i)[-\s]*(\[(OK|MEJORA)\]|skills usadas|#)", x)
-                  and not veredicto_revisor(x)]
+    """¿Todo lo que bloquea es que «falta» el diff o la salida de los tests? Ante la duda, False:
+    cualquier otra frase fuera de [OK], [MEJORA], skills y veredicto cuenta como hallazgo."""
     hay_queja = False
-    for linea in graves:
-        cuerpo = re.sub(r"(?i)^.*?\[GRAVE\]\s*|^[-•\d.)\s]+", "", linea)
-        if _CIERRE_SIN_REVISION.match(cuerpo):
+    for linea in texto.replace("*", "").replace("`", "").splitlines():
+        linea = linea.strip()
+        if (not linea or veredicto_revisor(linea)
+                or re.match(r"(?i)[-•\s]*(\[(OK|MEJORA)\]|skills usadas|#)", linea)):
             continue
-        if re.search(r"\.\w{1,5}:\d+", cuerpo) or not _QUEJA_EVIDENCIA.search(cuerpo):
+        cuerpo = re.sub(r"(?i)^[-•\d.)\s]*(\[GRAVE\]\s*)?", "", linea)
+        if _OTRA_IDEA.search(cuerpo):
             return False
-        hay_queja = True
+        cuerpo = re.sub(r"\s*\([^()]*\)", "", cuerpo)
+        for frase in re.split(r"(?<=\.)\s+(?=[A-ZÁÉÍÓÚ\[-])", cuerpo):
+            frase = frase.rstrip(". ")
+            if any(p.fullmatch(frase) for p in _QUEJAS_EVIDENCIA):
+                hay_queja = True
+            elif not _CONSECUENCIA.fullmatch(frase):
+                return False
     return hay_queja
 
 
@@ -4536,7 +4548,9 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
                 registro = almacen.guardar(registro, "planificada", plan=mensaje, validar=True)
             elif agente == "programador":
                 if "revisor" in cola and not diff_de_la_rama(ruta):
-                    raise ErrorSinCambios(sin_cambios)  # sin fijar «implementada»: se reintenta programando
+                    # sin fijar «implementada»: se reintenta programando
+                    pendiente = sh_resultado("git", "status", "--porcelain", cwd=ruta)[1]
+                    raise ErrorSinCambios(sin_cambios + (" (dejó cambios sin commit)" if pendiente else ""))
                 resumen = mensaje
                 registro = almacen.guardar({**registro, "resumen": resumen}, "implementada")
             if agente != "revisor":
