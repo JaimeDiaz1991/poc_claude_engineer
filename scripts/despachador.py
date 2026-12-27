@@ -114,7 +114,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import atender_pr  # noqa: E402
@@ -646,8 +646,15 @@ def inicio_semana(ahora: dt.datetime, reinicio: tuple) -> dt.datetime:
     return base if base <= ahora else base - dt.timedelta(days=7)
 
 
+def registros_claude(registros: Iterable[dict]) -> list[dict]:
+    """Las filas anteriores al atributo motor son de Claude. Codex usa USD, no $eq."""
+    return [r for r in registros if (r.get("motor") or "claude") == "claude"]
+
+
 def gastado(registros: list[dict], desde: dt.datetime) -> float:
-    return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
+    """Consumo del presupuesto de Claude en $eq (no suma dólares nativos de Codex)."""
+    return sum(r.get("coste", 0.0) for r in registros_claude(registros)
+               if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
 def coste_contra_tope(r: dict) -> float:
@@ -883,7 +890,7 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
     solo con gasto ya medido que va saliendo de las ventanas y con reinicios conocidos. None si
     no hay nada que esperar o si no se libera nunca (el ticket no cabe ni con la ventana vacía).
     """
-    medio = coste_estimado(talla, registros)
+    medio = coste_estimado(talla, registros_claude(registros))
     momentos = []
     ultimo = _ultimo_inicio(registros)
     if ultimo:
@@ -915,7 +922,7 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
             continue
         exceso = gastado(registros, desde) + medio - limite
         acumulado = 0.0
-        for r in sorted((r for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde),
+        for r in sorted((r for r in registros_claude(registros) if dt.datetime.fromisoformat(r["inicio"]) >= desde),
                         key=lambda r: r["inicio"]):
             acumulado += r.get("coste", 0.0)
             if acumulado >= exceso:
@@ -964,7 +971,7 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
         motivo, hasta = espera_por_fallos(registros, p)
         if hasta and ahora < hasta:
             return False, con_liberacion(motivo, talla, registros, ahora, p)
-    medio = coste_estimado(talla, registros)
+    medio = coste_estimado(talla, registros_claude(registros))
     v = ventanas_desde(ahora, p)
     limites = (
         ("día", v["dia"], tope_dia(registros, ahora, p), None),
@@ -1728,7 +1735,8 @@ def recalcular_version(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
 
 def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha: str,
                                 fusionar: Callable[[str, dict], str],
-                                al_cambiar_sha: Callable[[str], None]) -> str:
+                                al_cambiar_sha: Callable[[str], None],
+                                antes_recalcular: Optional[Callable[[], None]] = None) -> str:
     """Fusiona con `fusionar(sha, extra)`; si la versión del PR ya está ocupada, la recalcula y
     vuelve a esperar los checks del SHA nuevo. Sin t["version"] no comprueba nada."""
     for intento in range(VUELTAS_VERSION + 1):
@@ -1750,6 +1758,8 @@ def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha
             if not automerge_parado(estado) or intento == VUELTAS_VERSION:
                 raise ErrorRevisionHumana(f"{e}. No se recalculó la versión (auto-merge sin confirmar o "
                                           f"demasiados intentos). PR: {url_pr}") from e
+            if antes_recalcular is not None:
+                antes_recalcular()  # espera temporal antes de modificar el SHA, no revisión humana
             log(f"{e}: recalculo VERSION en {url_pr}.")
             try:
                 sha = recalcular_version(t, ruta, rama, url_pr)
@@ -2881,8 +2891,8 @@ def proyecto_de_clave(clave: str) -> str:
 
 def aplicar_topes_diarios(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                           p: Presupuesto) -> list[dict]:
-    """El tope es de Claude: lo que hizo opencode (coste 0) no gasta cupo."""
-    iniciados = tickets_iniciados_hoy([r for r in registros if r.get("motor") != "opencode"], ahora)
+    """El tope es de Claude: otros motores no gastan su cupo."""
+    iniciados = tickets_iniciados_hoy(registros_claude(registros), ahora)
     conteo = {}
     for clave in iniciados:
         proyecto = proyecto_de_clave(clave)
@@ -6570,6 +6580,8 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
             return "en pausa por límite de uso"
         auto = bool(t.get("modo_auto"))
         motor = t.get("motor") or motor_de(os.environ)
+        if auto and motor not in cargar_config().motores_auto:
+            return f"{motor}: fuera de motores_auto"
         nitro = nitro_activo()
         p_motor, fuera = (preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else
                           (presupuesto, "vetado a mano" if motor == "claude" and claude_vetado() else ""))
@@ -6577,13 +6589,18 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
             return f"{motor}: {fuera}"
         if motor == "opencode" and not elegibles_para_motor([t], "opencode"):
             return "el ticket no es apto para opencode"
-        cabe_ya, motivo = cabe(t["talla"], registros, ahora, p_motor,
+        # La talla del PR puede venir calibrada con muestras de otros motores. Para admitir Claude,
+        # parte de la talla canónica y calibra solo con su historial dentro de cabe().
+        talla = t["talla"]
+        if motor == "claude":
+            talla = TALLAS.get(f"talla-{talla.nombre.lower()}", talla)
+        cabe_ya, motivo = cabe(talla, registros, ahora, p_motor,
                                nitro=nitro,
                                sin_cuota_claude=motor != "claude" if auto else sin_limites_claude(os.environ))
         return freno_motor(registros) or ("" if cabe_ya else motivo)
 
     try:
-        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle)  # ARQ-323: antes que nada
+        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)  # ARQ-323
         atender_pr.atender_prs(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)
     except ErrorVetoClaude:
         log("Claude vetado a mano: no atiendo más PR con Claude.")

@@ -55,6 +55,8 @@ Auto usa `codex`, `claude`, `opencode` en ese orden por defecto; un Claude vetad
 
 Dentro de Claude, el modelo y el esfuerzo se fijan por talla y rol en [`config/despachador.json`](../ritmo-y-presupuesto.md#modelo-esfuerzo-y-contexto-por-talla-arq-27). Opus está vetado en la ejecución automática. No hay escalado automático a un modelo superior.
 
+Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede requerir una revalidación por IA se comprueba primero la disponibilidad del motor del ticket. Una espera de cuota no modifica la rama ni convierte el PR en revisión humana; una fusión que no recalcula VERSION no requiere cuota.
+
 ## Cuando se agota la cuota
 
 <picture>

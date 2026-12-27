@@ -390,3 +390,23 @@ def test_coste_no_reintroduce_codex_sin_cuota(entorno, monkeypatch):
 def test_presupuesto_codex_no_contamina_otro_motor(entorno):
     p, fuera = d.preparar_motor_auto("claude", d.Presupuesto(cuota_codex=cuota(100, 100)), AHORA)
     assert fuera == "" and p.cuota_codex is None
+
+
+def test_fallback_claude_no_hereda_gasto_ni_cupo_codex():
+    ahora = AHORA
+    codex = [{"clave": f"ARQ-{i}", "inicio": (ahora - dt.timedelta(hours=i)).isoformat(),
+              "motor": "codex", "coste": 3.99, "factor_tope": 2.0, "talla": "XS"} for i in (1, 2, 3)]
+    claude = {"clave": "ARQ-10", "inicio": (ahora - dt.timedelta(hours=1)).isoformat(),
+              "coste": 0.1, "talla": "XS"}  # fila histórica sin motor
+    registros = codex + [claude]
+    p = d.Presupuesto(dia=4, semana=4, ventana_5h=4, descanso=0, tope_diario_total=2)
+    talla = d.TALLAS["talla-xs"]
+    assert d.gastado(registros, ahora - dt.timedelta(hours=5)) == 0.1
+    assert d.cabe(talla, registros, ahora, p) == d.cabe(talla, [claude], ahora, p) == (True, "ok")
+    assert d.cuando_cabe(talla, registros, ahora, p) is None
+    assert d.freno_actual(registros, ahora, p) == "ninguno"
+    assert d.estado_presupuesto(registros, ahora, p) == d.estado_presupuesto([claude], ahora, p)
+    assert d.aplicar_topes_diarios([{"clave": "ARQ-11"}], registros, ahora, p) == [{"clave": "ARQ-11"}]
+    # La protección común por fallos sigue contando todos los motores.
+    fallidos = [{**r, "resultado": "fallo"} for r in codex]
+    assert d.fallos_seguidos(fallidos) == 3

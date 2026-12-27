@@ -269,17 +269,17 @@ def test_tope_agota_y_limite_de_uso_no_gasta_intento(m, error):
     assert len(m.comentarios) == (1 if error == "tope" else 0)
 
 
-def enganche(monkeypatch, tmp_path, motor, etiquetas=(), en_pausa=False, cabe=(True, "ok")):
+def enganche(monkeypatch, tmp_path, motor, etiquetas=(), en_pausa=False, cabe=(True, "ok"), talla=None):
     """Ejecuta atender_prs_abiertos real y devuelve (ticket, motivo para no lanzar)."""
     visto = {}
     monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
     monkeypatch.setattr(d, "PAUSA", tmp_path / "pausa")
     monkeypatch.setattr(d, "CONSUMO", tmp_path / "consumo.jsonl")
     monkeypatch.setattr(d, "api", lambda *a, **kw: {"fields": {"labels": list(etiquetas)}})
-    monkeypatch.setattr(d, "_detalle_ticket", lambda e, r: {**e, "talla": d.TALLAS["talla-s"],
+    monkeypatch.setattr(d, "_detalle_ticket", lambda e, r: {**e, "talla": talla or d.TALLAS["talla-s"],
                                                              "descripcion": "Ficheros: a.py"})
     monkeypatch.setattr(d, "proyecto_de", lambda k: d.Proyecto("ARQ", tmp_path, ""))
-    monkeypatch.setattr(d, "cabe", lambda *a, **kw: cabe)
+    monkeypatch.setattr(d, "cabe", cabe if callable(cabe) else lambda *a, **kw: cabe)
     monkeypatch.setattr(d, "freno_motor", lambda r: "")
 
     def falso(_d, *, detalle, puede_modelo):
@@ -801,3 +801,54 @@ def test_incompleta_en_la_fusion_diferida_avisa_con_la_lista(f, monkeypatch):  #
     f.pasada()
     assert avisos == ["Escenarios sin comprobar:\n- tres"] and f.publicados == []
     assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"] == "validación incompleta"
+
+
+@pytest.mark.parametrize("ocupada,motivo", [(True, "cuota no verificable"), (True, ""),
+                                           (False, "cuota no verificable")])
+def test_fusion_listo_solo_consulta_motor_si_recalcula_version(f, monkeypatch, ocupada, motivo):
+    pr = f.listo(1)
+    recalculos, validados, consultas = [], [], []
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://example.test/preview")
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: recalculos.append(1) or "n" * 40)
+    monkeypatch.setattr(d, "revalidar_antes_de_fusionar", lambda *a: validados.append(a[-1]))
+    # Simula la colisión llamando al callback antes de cambiar el SHA.
+    def version(t, ruta, rama, url, sha, fusionar, revalidar, *, antes_recalcular):
+        if ocupada:
+            antes_recalcular()
+            sha = d.recalcular_version(t, ruta, rama, url)
+            revalidar(sha)
+        return fusionar(sha, {})
+    monkeypatch.setattr(d, "fusionar_con_version_propia", version)
+    def detalle(k):
+        return {"clave": k, "tipo": "Tarea", "resumen": "x", "etiquetas": [], "modo_auto": True,
+                "motor": "codex", "descripcion": "Criterios de aceptación: funciona"}
+    atender_pr.fusionar_listos(d, detalle=detalle, puede_modelo=lambda t: consultas.append(t["motor"]) or motivo)
+    assert consultas == (["codex"] if ocupada else [])
+    assert bool(recalculos) == bool(validados) == (ocupada and not motivo)
+    assert bool(f.fusiones) == (not ocupada or not motivo)
+    assert bool(f.publicados) == bool(f.fusiones)
+    assert not atender_pr._leer_registro(d.LOGS)[pr["url"]].get("espera_persona")
+
+
+def test_enganche_auto_no_usa_motor_retirado(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(d, "motor_del_ticket", lambda *a: "codex")
+    monkeypatch.setattr(d, "cargar_config", lambda: SimpleNamespace(motores_auto=("claude", "opencode")))
+    monkeypatch.setattr(d, "preparar_motor_auto", lambda *a: pytest.fail("motor retirado"))
+    t, motivo = enganche(monkeypatch, tmp_path, "auto")
+    assert t["motor"] == "codex" and "fuera de motores_auto" in motivo
+
+
+def test_enganche_claude_recalibra_talla_pr_sin_muestras_codex(monkeypatch, tmp_path):
+    talla = d.TALLAS["talla-s"]
+    contaminada = d.talla_calibrada(talla, [
+        {"clave": f"ARQ-{i}", "inicio": f"2026-12-24T0{i}:00:00", "motor": "codex", "talla": "S", "coste": 1.8}
+        for i in (1, 2, 3)])
+    assert contaminada.coste_medio == 1.8
+    vistas = []
+    def cabe(t, *args, **kwargs):
+        vistas.append(t)
+        return True, "ok"
+    _, motivo = enganche(monkeypatch, tmp_path, "claude", cabe=cabe, talla=contaminada)
+    assert motivo == "" and vistas == [talla]
