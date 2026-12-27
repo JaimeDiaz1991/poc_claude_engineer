@@ -469,6 +469,24 @@ class TestTopesYPesosDiarios(unittest.TestCase):
         self.assertEqual(d.freno_actual(registros, self.AHORA, p),
                          "tope diario de tickets de ARQ (1 de 1); se libera mañana a las 00:00")
 
+    # Líneas reales de logs/consumo.jsonl (ARQ-239), recortadas a los campos que se leen.
+    MUESTRAS = [json.loads(linea) for linea in """
+{"inicio": "2026-12-26T11:54:53", "clave": "ARQ-110", "motor": "claude", "coste": 0.2228}
+{"inicio": "2026-12-26T07:37:27", "clave": "ARQ-331", "motor": "claude", "fase": "refinado", "coste": 0.234}
+{"inicio": "2026-12-26T08:53:39", "clave": "ARQ-102", "fase": "retrospectiva", "coste": 0.0484}
+{"inicio": "2026-12-26T11:58:55", "clave": "THERMO-10", "motor": "codex", "coste": 0.0537}
+{"inicio": "2026-12-26T11:59:27", "clave": "THERMO-10", "motor": "codex", "fase": "validacion", "coste": 0.0505}
+{"inicio": "2026-12-17T18:11:20", "clave": "ARQ-63", "motor": "opencode", "fase": "correccion", "coste": 0.0}
+""".strip().splitlines()]
+
+    def test_freno_tope_con_muestras_reales(self):
+        p = d.Presupuesto(tope_diario_total=4, tope_diario_por_proyecto={"ARQ": 3})
+        self.assertEqual(d.freno_actual(self.MUESTRAS, T(2026, 12, 26, 12), p),
+                         "tope diario de tickets total (4 de 4); se libera mañana a las 00:00 | "
+                         "tope diario de tickets de ARQ (3 de 3); se libera mañana a las 00:00")
+        solo_opencode = d.Presupuesto(tope_diario_total=1)
+        self.assertEqual(d.frenos_tope_diario(self.MUESTRAS, T(2026, 12, 17, 20), solo_opencode), [])
+
     def test_freno_tope_a_cero_no_promete_liberacion(self):
         p = d.Presupuesto(tope_diario_total=0)
         self.assertEqual(d.freno_actual([], self.AHORA, p),

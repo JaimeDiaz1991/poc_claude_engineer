@@ -553,8 +553,11 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
         con_cupo = d.aplicar_topes_diarios(candidatos, list(registros), ahora, presupuesto)
     frenados = [c for c in candidatos if c not in con_cupo]
     if frenados:
-        freno_tope = " | ".join(d.frenos_tope_diario(list(registros), ahora, presupuesto))
-        esperando += [{"clave": c["clave"], "motivo": freno_tope} for c in frenados]
+        topes = d.frenos_tope_diario(list(registros), ahora, presupuesto)
+        freno_tope = " | ".join(topes)
+        for c in frenados:  # cada ticket, solo el tope total y el de su proyecto
+            suyos = (" total (", f" de {d.proyecto_de_clave(c['clave'])} (")
+            esperando.append({"clave": c["clave"], "motivo": " | ".join(t for t in topes if any(s in t for s in suyos))})
         if not con_cupo and not pausa:
             motivo = freno_tope
     if con_cupo and not pausa and (local or not limite):
