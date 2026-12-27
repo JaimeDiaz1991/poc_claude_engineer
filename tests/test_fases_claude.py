@@ -51,7 +51,7 @@ def capturar(monkeypatch):
 def test_por_defecto_todo_vacio(tmp_path):
     assert cargar(tmp_path, {}).fases == {}
     ruta = Path(__file__).resolve().parent.parent / "config" / "despachador.json"
-    assert set(json.loads(ruta.read_text())["fases"]) == set(FASES)
+    assert set(json.loads(ruta.read_text())["fases"]) == set(cd.FASES_CLAUDE)
     assert cd.cargar(ruta, {}).fases == {}
 
 

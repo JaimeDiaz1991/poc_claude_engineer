@@ -32,7 +32,8 @@ ASSETS = Path("docs/assets")
 MAX_SVG = 40_000          # bytes por diagrama
 MAX_ASSETS = 400_000      # bytes en total
 FASES = (("completa", "Construcción"), ("validacion", "Validación"), ("correccion", "Corrección"),
-         ("refinado", "Refinado de la spec"), ("retrospectiva", "Retrospectiva"))
+         ("refinado", "Refinado de la spec"), ("retrospectiva", "Retrospectiva"),
+         ("diagnostico", "Diagnóstico"))
 MERMAID = ("flowchart", "sequenceDiagram", "stateDiagram-v2")
 
 # Área → (ficheros que la definen, documentos donde se explica). Basta con tocar uno de los documentos.

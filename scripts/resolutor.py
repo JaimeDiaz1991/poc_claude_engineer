@@ -27,6 +27,7 @@ class Accion:
     intento: int = 0
     resultado: str = ""    # solo en sin_receta; las demás lo ponen al ejecutarse
     evento: str = ""       # fecha del bloqueo que la origina (huella y ventana de 24 h)
+    motivo: str = ""       # ARQ-320: solo en sin_receta, para diagnosticarlo
 
     @property
     def huella(self) -> str:
@@ -99,6 +100,7 @@ def planificar(tickets: list[dict], historial: list[dict], ahora: dt.datetime,
     pr, reintento, mio, reclamo, estado_local}. historial: líneas de logs/resolutor.jsonl.
     abiertas: causas con un arregla-motor sin cerrar."""
     huellas = {h.get("huella") for h in historial}
+    motivos = {t["clave"]: t.get("motivo") or "" for t in tickets}
     devueltos: dict[str, int] = {}
     afectados: dict[str, set] = {}
     escalados = set()
@@ -150,6 +152,7 @@ def planificar(tickets: list[dict], historial: list[dict], ahora: dt.datetime,
             a.receta, a.intento = "sin_receta", a.intento - 1
             if a.huella in huellas:
                 continue
+            a.motivo = motivos.get(a.ticket, "")
         acciones.append(a)
     return acciones
 
