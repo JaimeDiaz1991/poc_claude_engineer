@@ -599,10 +599,10 @@ def test_atencion_cuenta_cada_ticket_una_vez():
 
 
 def test_en_espera_no_repite_lo_que_ya_sale_en_atencion():
-    """ARQ-282: el contador y la lista usan la cola sin los tickets de Atención."""
+    """ARQ-282: el contador usa la cola sin los tickets de Atención (la vista de cola, ARQ-374, los lista todos)."""
     h = pagina_oficina.html()
     assert "enEspera=c.esperando.filter(x=>!enAtencion.has(x.clave))" in h
-    assert "${enEspera.length} en espera" in h and '"Tickets en espera",enEspera.map(' in h
+    assert "${enEspera.length} en espera" in h
 
 
 def test_atencion_y_cola_ignoran_epicas_y_xl_divididas():
@@ -1375,6 +1375,8 @@ def test_la_portada_no_tiene_ajustes_fuera_del_panel():
     fuera = pagina[:ini] + pagina[fin:]
     # ARQ-278: los filtros del tablero no son ajustes (no escriben nada)
     fuera = fuera[:fuera.index('<div id="filtros"')] + fuera[fuera.index('<div id="board"'):]
+    # ARQ-374: tampoco los de la vista de cola
+    fuera = fuera[:fuera.index('<div id="cola-filtros"')] + fuera[fuera.index('<div id="cola-grupos"'):]
     for control in ("<fieldset", "<input", "<select", 'id="nitro"', 'id="despertar"', 'id="reiniciar"'):
         assert control not in fuera
     for dentro in ('id="motor"', 'id="proyectos"', 'id="enfoque"', 'id="franjas"', 'id="nitro"'):
