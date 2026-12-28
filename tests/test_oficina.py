@@ -1428,3 +1428,46 @@ def test_el_estado_sirve_la_cache_mientras_jira_tarda(monkeypatch):
         assert cerrojo.acquire(timeout=3)
         cerrojo.release()
     assert oficina._snapshot_tickets()["consumo"] == "nuevo"
+
+
+# --- ARQ-372: la confirmación de Nitro sale de la configuración --------------------------------
+
+
+@pytest.mark.parametrize("horas,frase", [
+    ("2", "Se apaga solo a las 2 h."),
+    ("1", "Se apaga solo a la 1 h."),
+    ("0.5", "Se apaga solo a los 30 min."),
+    ("1.5", "Se apaga solo a la 1 h 30 min."),
+    ("null", "No caduca: seguirá activo hasta que lo desactives."),
+])
+def test_aviso_nitro_dice_la_caducidad_configurada(tmp_path, horas, frase):
+    config = tmp_path / "config.json"
+    config.write_text('{"nitro_horas": ' + horas + '}')
+    aviso = oficina.aviso_nitro(config)
+    assert frase in aviso
+    assert ("No caduca" in aviso) == (horas == "null")
+
+
+def test_aviso_nitro_enumera_limites_segun_la_configuracion(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"reserva_sesion_pct": 12, "reserva_pct": 34, "max_pr_abiertos": 5, '
+                      '"tope_diario": {"total": 7}, "pausa_sesion_interactiva": true}')
+    ignora, vigente = oficina.aviso_nitro(config).split("Siguen vigentes:")
+    for texto in ("presupuesto de ritmo", "12 %", "34 %", "descanso entre tickets y tras fallo", "con Claude, el corte por fallos seguidos", "7 tickets"):
+        assert texto in ignora
+    for texto in ("5 PR abiertos", "sesión interactiva", "pausa manual", "franjas", "límite real de uso",
+                  "tope de gasto por ticket", "Codex", "fallos seguidos con opencode o Codex", "enfoque"):
+        assert texto in vigente
+    config.write_text('{"max_pr_abiertos": null, "tope_diario": {"total": null}}')
+    aviso = oficina.aviso_nitro(config)
+    assert "PR abiertos" not in aviso and "tickets al día" not in aviso and "interactiva" not in aviso
+
+
+def test_sin_configuracion_legible_no_hay_aviso_ni_se_activa_nitro(tmp_path, monkeypatch, servidor):
+    config = tmp_path / "config.json"
+    config.write_text("{roto")
+    monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", config)
+    assert oficina.aviso_nitro() is None
+    assert _post(servidor, "/nitro", '{"activo": true}')[0] == 409 and not oficina.NITRO.exists()
+    oficina.cambiar_nitro(True)  # apagarlo sí se puede siempre
+    assert _post(servidor, "/nitro", '{"activo": false}')[0] == 200 and not oficina.NITRO.exists()

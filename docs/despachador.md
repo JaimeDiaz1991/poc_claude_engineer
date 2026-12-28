@@ -33,7 +33,7 @@ El panel «Ritmo del despachador» permite elegir el intervalo de sondeo (5, 10,
 
 ### Modo Nitro (oficina)
 
-Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» del panel «Control» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo.
+Interruptor para gastar a toda máquina cuando tú lo decides. Se activa con el botón «🚀 Nitro» del panel «Control» de la oficina (`python3 scripts/oficina.py`, pide confirmación) o a mano con `touch logs/nitro`; se desactiva con el mismo botón o `rm logs/nitro`. `python3 scripts/despachador.py --estado` indica si está activo. La confirmación de la oficina se genera desde la configuración (caducidad, límites ignorados y vigentes); si no se puede leer, el botón no activa Nitro y `POST /nitro` responde 409 (`touch` no pasa por esa comprobación).
 
 - **Se ignora**: el presupuesto de ritmo (día, ventana de 5 h, semana), la reserva de cuota, el descanso entre tickets y el tope diario de tickets total y por proyecto.
 - **Sigue vigente**: el tope por ticket (`--max-budget-usd`), la pausa por límite real de uso de Claude, la pausa manual, las franjas, la pausa por sesión interactiva, los bloqueos, las dependencias, la puerta de riesgo y el CI.
