@@ -507,7 +507,7 @@ def test_rejected_answer_is_returned_for_the_log(tmp_path):
 def test_temporary_folder_lives_in_the_worktree_and_is_removed(tmp_path, monkeypatch):
     vistos = []
 
-    def arrancar(env, web_search):
+    def arrancar(env, web_search, python_bin=None):
         carpeta = tmp_path / CARPETA_TEMPORAL
         vistos.append((env["TMPDIR"], (carpeta / ".gitignore").read_text(encoding="utf-8")))
         raise OSError("sin proceso")
@@ -767,3 +767,37 @@ def test_el_aviso_de_compactacion_no_tumba_el_turno():
     protocolo = guard_codex.AppServerProtocol(guard_codex.BudgetGuard(PRECIOS), "thread-1", "turn-1")
 
     assert protocolo.consume({"method": "thread/compacted", "params": {"threadId": "thread-1"}}) is None
+
+def test_approval_accepts_non_login_shell(tmp_path):
+    command = "python3 -m pytest -q tests/test_cli.py"
+    events = evidencia(f"/bin/zsh -c '{command}'", "1 passed in 0.1s")
+    result = validar_y_guardar_salida(
+        json.dumps(completa(tests=[{"name": "CLI", "command": command, "status": "passed"}])),
+        "completa", tmp_path / "resultado.json", command_executions=events)
+    assert result["resultado"] == "ok"
+
+def test_app_server_prepara_python_y_shell_fuera_del_worktree(tmp_path, monkeypatch):
+    python_bin = tmp_path / "entorno con espacios"
+    python_bin.mkdir()
+    (python_bin / "python3").touch()
+    trabajo = tmp_path / "checkout"
+    trabajo.mkdir()
+    vistos = {}
+
+    def popen(*_args, env, **_kwargs):
+        vistos.update(env)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(guard_codex, "ajustes_del_usuario", lambda *a: {})
+    monkeypatch.setattr(guard_codex, "preparar_codex_home", lambda ruta, origen: ruta)
+    monkeypatch.setattr(guard_codex.subprocess, "Popen", popen)
+    proceso = guard_codex.start_local_app_server({"PATH": "/usr/bin"}, python_bin=python_bin)
+    try:
+        assert vistos["PATH"].split(":")[0] == str(python_bin)
+        perfil = proceso.codex_casa / "shell" / ".zprofile"
+        assert vistos["BASH_ENV"] == str(perfil)
+        assert not perfil.is_relative_to(trabajo)
+        assert f"'{python_bin}'" in perfil.read_text()
+    finally:
+        proceso.stderr.close()
+        guard_codex.shutil.rmtree(proceso.codex_casa)

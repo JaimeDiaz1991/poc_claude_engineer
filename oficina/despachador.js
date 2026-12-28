@@ -24,6 +24,9 @@ function tick(){
  texto($("cd"),dos(Math.floor(r/60))+":"+dos(r%60));
  const an=$("avisonitro");oculto(an,!(ds.nitro&&ds.modo!=="nitro"&&ds.modo!=="trabajando"));if(!an.hidden)texto(an,"🚀 Nitro activado: se aplicará en la próxima pasada ("+dos(Math.floor(r/60))+":"+dos(r%60)+")");
  const ar=$("avisoruntime"),rd=S.runtime;oculto(ar,!rd);if(rd)texto(ar,"⚠️ Versión "+rd.descartada+" del motor descartada (en uso: "+rd.en_uso+"). Salida de los tests: "+rd.salida);
+ const cp=S.copia||{},rv=cp.revisado||{},ref=c=>(c.version?"v"+c.version:"versión sin dato")+" · "+(c.commit?c.commit.slice(0,7):"commit sin dato");
+ texto($("copia"),"Copia servida: "+ref(cp)+" · instalada: "+(cp.instalada?new Date(cp.instalada).toLocaleString("es-ES",{dateStyle:"medium",timeStyle:"short"}):"sin dato")+(cp.fijada?" · fijada a mano":""));
+ const av=$("avisocopia");oculto(av,!cp.desfasada);if(cp.desfasada)texto(av,"⚠️ La copia instalada ("+ref(cp)+") no coincide con el último checkout revisado ("+ref(rv)+"). Cómo actualizarla: docs/oficina-mac.md.");
  const al=$("avisolatido"),lt=S.latido,hh=x=>{const q=new Date(x);return dos(q.getHours())+":"+dos(q.getMinutes())};
  oculto(al,!(lt&&(lt.error||lt.viejo)));if(!al.hidden){const e=lt.error;const aviso=e?"⛔ Despachador con error desde "+hh(lt.fin)+": "+lt.motivo:"⚠️ Sin pasadas desde "+hh(lt.fin)+" (¿Mac dormido o apagado?)";if(al.textContent!==aviso){al.textContent=aviso;al.style.border="2px solid "+(e?"var(--mal)":"var(--motor)")}}
  const frac=Math.min(1,r/ds.intervalo);const trazo=String(326.7*(1-frac));if($("ring").dataset.trazo!==trazo){$("ring").dataset.trazo=trazo;$("ring").style.strokeDashoffset=trazo}
