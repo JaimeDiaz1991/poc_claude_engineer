@@ -71,8 +71,13 @@ def _avisar_fusionable(d, ap, proyecto, pr: dict, datos: dict, comentarios: list
                       "name,bucket,workflow,startedAt,link")
     if d.clasificar_checks(checks, proyecto.checks)[0] != "ok":
         return
-    if any(c["name"] == ap.validador.CONTEXTO for c in ap.rojos_de(d, checks, proyecto.checks)):
+    if any(c.get("name") == ap.validador.CONTEXTO for c in ap.rojos_de(d, checks, proyecto.checks)):
         return  # validación de aceptación fallida: aún no está para fusionar
+    validaciones = [c for c in checks if c.get("name") == ap.validador.CONTEXTO]
+    if validaciones:
+        ultima = max(validaciones, key=d._inicio_check)
+        if ultima.get("bucket") != "pass":
+            return  # la validación de aceptación falla o sigue pendiente
     aviso = (f"👤 Ya se puede revisar y fusionar: {pr['url']}\n"
              "Tienes tres opciones:\n"
              "1. Aprobar: pulsa «Squash and merge».\n"

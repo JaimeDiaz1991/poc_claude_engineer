@@ -15,6 +15,7 @@ class MundoOrdenes(Mundo):
     def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path, monkeypatch)
         self.hilo, self.validados, self.limite = [], [], None
+        self.validacion = "pass"
         self.cuentas = ("Jaime",)
         config = d.cargar_config()
         monkeypatch.setattr(d, "cargar_config",
@@ -42,7 +43,13 @@ class MundoOrdenes(Mundo):
     def ejecutar(self, *args, cwd=None, timeout=120):
         if args[:3] == ("gh", "api", "--paginate"):
             return 0, "\n".join(json.dumps(c) for c in self.hilo), ""
-        return super().ejecutar(*args, cwd=cwd, timeout=timeout)
+        resultado = super().ejecutar(*args, cwd=cwd, timeout=timeout)
+        if args[:3] == ("gh", "pr", "checks") and resultado[0] == 0:
+            checks = json.loads(resultado[1])
+            checks.append({"name": atender_pr.validador.CONTEXTO, "bucket": self.validacion,
+                           "workflow": "validacion-aceptacion", "startedAt": "2026-12-20T11:00:00Z"})
+            return resultado[0], json.dumps(checks), resultado[2]
+        return resultado
 
     def atender(self, motivo=""):
         def corregir(t, ruta, hallazgos, vuelta, origen):
@@ -169,6 +176,12 @@ def test_aviso_una_vez_por_sha_solo_en_verde_y_sin_conflicto(m):
 
 def test_con_la_validacion_fallida_no_avisa(m, monkeypatch):
     monkeypatch.setattr(atender_pr, "rojos_de", lambda *a: [{"name": atender_pr.validador.CONTEXTO}])
+    m.atender()
+    assert m.comentarios == [] and m.respuestas() == []
+
+
+def test_con_la_validacion_pendiente_no_avisa(m):
+    m.validacion = "pending"
     m.atender()
     assert m.comentarios == [] and m.respuestas() == []
 
