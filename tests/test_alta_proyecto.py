@@ -62,7 +62,7 @@ def e(tmp_path):
 
 
 def _http(codigo):
-    # con fp=None, en Python 3.9 pytest revienta (KeyError: 'file') al generar los ids
+    # Sin fp, Python 3.9 lanza KeyError ('file') al pedirle atributos (pytest lo hace al generar los ids)
     return urllib.error.HTTPError("https://x", codigo, "", {}, io.BytesIO())
 
 

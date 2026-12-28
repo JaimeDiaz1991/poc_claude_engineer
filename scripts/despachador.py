@@ -857,12 +857,15 @@ def texto_cuota_real(p: Presupuesto) -> str:
     return "cuota real (" + ", ".join(partes) + ")"
 
 
+def _intentos_de_la_racha(registros: list[dict]) -> list[dict]:
+    return [r for r in registros if r.get("fase") not in ("retrospectiva", "validacion", "diagnostico")
+            and r.get("resultado") != "espera"]
+
+
 def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
-    for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if r.get("fase") in ("retrospectiva", "validacion", "diagnostico") or r.get("resultado") == "espera":
-            continue  # ARQ-312: apartar un ticket ni suma ni reinicia la racha
+    for r in sorted(_intentos_de_la_racha(registros), key=lambda r: r.get("inicio", "")):
         n = n + 1 if r.get("resultado") == "fallo" else 0
     return n
 
@@ -878,7 +881,7 @@ def espera_por_fallos(registros: list[dict], p: Presupuesto) -> tuple[str, Optio
     n = fallos_seguidos(registros)
     if not n:
         return "", None
-    ultimo = _ultimo_inicio(registros)
+    ultimo = _ultimo_inicio(_intentos_de_la_racha(registros))
     if n >= FALLOS_PARA_CORTE:
         return (f"{MOTIVO_DESCANSO}: corte por fallos ({n} seguidos, pausa de {PAUSA_POR_FALLOS // 60} min)",
                 ultimo + dt.timedelta(seconds=PAUSA_POR_FALLOS))
@@ -4793,6 +4796,17 @@ def tokens_de_codex(uso) -> dict:
             "razonamiento": contadores.get("reasoning")}
 
 
+def _python_de_pruebas(clave: str) -> Optional[Path]:
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-", 1)[0])
+    for orden in proyecto.tests if proyecto else ():
+        ejecutable, *argumentos = shlex.split(orden)
+        ruta = Path(ejecutable).expanduser()
+        if (ruta.is_absolute() and ruta.name in {"python", "python3"}
+                and argumentos[:2] in (["-m", "pytest"], ["-m", "unittest"])):
+            return ruta.parent
+    return None
+
+
 def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float, log_agente: Path,
                     resultado: Path, *, fase: str = "completa", vuelta: int = 0,
                     origen: Optional[str] = None) -> dict:
@@ -4816,6 +4830,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                 "vuelta": vuelta, "origen": origen}
     if motor == "codex":
         contexto.update({"rol": "programador", "cwd": str(ruta), "avisar": log, "anotar_modelo": log,
+                         "python_bin": _python_de_pruebas(t["clave"]),
                          **ajuste_codex(fase, talla.nombre)})
     normalizado = adaptador.ejecutar(
         roles=contrato.roles, prompt=prompt, presupuesto_usd=tope,
@@ -4971,7 +4986,10 @@ SECCIONES_REGLAS_CODEX = ("Ficheros que no se tocan", "Ante dudas")
 
 def plantilla_codex(modo: str) -> str:
     resto, _, validacion = RUTA_PROMPT_CODEX.read_text(encoding="utf-8").partition(MARCADOR_VALIDACION)
-    return validacion.strip("\n") + "\n" if modo == "validacion" else plantilla_de(resto, modo)
+    if modo == "validacion":
+        return validacion.strip("\n") + "\n"
+    skill = RAIZ_DESPACHADOR / ".claude/skills/python-testing/SKILL.md"
+    return plantilla_de(resto, modo).replace("{skill_python}", str(skill))
 
 
 def guia_codex(clave: str) -> str:
@@ -6156,7 +6174,7 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
 
 
 def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path,
-                      medida: Optional[dict] = None) -> tuple[str, float, Optional[str]]:
+                      medida: Optional[dict] = None, python_bin: Optional[Path] = None) -> tuple[str, float, Optional[str]]:
     """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $, versión de la CLI).
     Sin veredicto, lanza. En `medida` deja modelo, factor de tope y tokens, también si el turno falla."""
     quitar_config_de_rama(copia, CONFIG_RAMA_CODEX)
@@ -6164,7 +6182,7 @@ def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Pat
     r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
         roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
         contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado, "avisar": log, "anotar_modelo": log,
-                  **ajuste_codex("validacion", "")})
+                  "python_bin": python_bin, **ajuste_codex("validacion", "")})
     version = (r.metadatos or {}).get("version_cli")
     if medida is not None:
         metadatos = r.metadatos or {}
@@ -6291,7 +6309,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                     raise RuntimeError("Codex no admite validación de preview con red desactivada")
                 log(f"Validando {t['clave']} con Codex (log: {log_agente})")
                 texto, coste, version = validar_con_codex(copia, prompt_codex_validacion(datos, con_npm), resultado,
-                                                          log_agente, medida)
+                                                          log_agente, medida, _python_de_pruebas(t["clave"]))
                 salida_json = {"total_cost_usd": coste, "version_cli": version}
             else:
                 # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida

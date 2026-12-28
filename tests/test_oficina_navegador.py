@@ -113,7 +113,12 @@ def _sin_entregas(consulta: str) -> dict:
 @pytest.fixture
 def oficina_en_marcha(monkeypatch):
     escena = {"modo": "trabajando", "caida": False, "posts": []}
-    monkeypatch.setattr(oficina, "estado", lambda: _estado(escena["modo"]))
+    def estado():
+        datos = _estado(escena["modo"])
+        datos["despachador"]["nitro_aviso"] = escena.get("aviso_nitro")
+        return datos
+
+    monkeypatch.setattr(oficina, "estado", estado)
     monkeypatch.setattr(oficina, "entregas", _sin_entregas)  # nunca consulta el Jira real
 
     class Simulada(oficina.Manejador):
@@ -179,6 +184,26 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         navegador.js("document.querySelector('[data-chip=nitro]').click()")
         navegador.espera("document.getElementById('estado').textContent === 'Modo Nitro desactivado'")
         assert escena["posts"][-1] == ("/nitro", "1")
+
+        # ARQ-372: confirma con el texto del servidor; sin él no activa
+        navegador.js("window.__avisos = []; window.confirm = t => { window.__avisos.push(t); return false }")
+        navegador.espera("document.getElementById('nitro').dataset.estado !== 'pendiente'")  # el chip aún repinta
+        navegador.js("document.getElementById('nitro').click()")
+        navegador.espera("document.getElementById('aviso').textContent.includes('no se ha activado')")
+        assert navegador.js("window.__avisos.length") == 0
+        escena["aviso_nitro"] = "Modo Nitro. Se apaga solo a las 3 h."
+        navegador.js("document.getElementById('nitro').click()")
+        navegador.espera("window.__avisos.length === 1")
+        assert navegador.js("window.__avisos[0]") == escena["aviso_nitro"]
+
+        escena["caida"] = True  # un aviso anterior no vale si ya no se puede leer el estado
+        navegador.js("document.getElementById('aviso-texto').textContent = ''")
+        navegador.js("document.getElementById('nitro').click()")
+        navegador.espera("document.getElementById('aviso').textContent.includes('no se ha activado')")
+        assert navegador.js("window.__avisos.length") == 1
+        escena["caida"] = False
+        navegador.js("cargar()")
+        navegador.espera("document.getElementById('desconexion').hidden")
 
         # elegir un motor no envía nada; si el cambio falla, los radios vuelven a lo real
         navegador.js("""const real = window.fetch;
