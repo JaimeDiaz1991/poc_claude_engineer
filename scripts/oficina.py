@@ -1077,7 +1077,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
-                        "nitro": nitro != 0, "nitro_restante": nitro,
+                        "nitro": nitro != 0, "nitro_restante": nitro, "nitro_aviso": aviso_nitro(),
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex,
                         "veto_claude": VETO_CLAUDE.exists(),
@@ -1340,6 +1340,39 @@ def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -
         return d.nitro_restante(ruta or NITRO, ahora, config_path=CONFIG_DESPACHADOR, limpiar=False)
     except d.config_despachador.ErrorConfig:
         return 0
+
+
+def aviso_nitro(config_path: Optional[Path] = None) -> Optional[str]:
+    """Texto de la confirmación de Nitro según la configuración; None si no se puede leer (ARQ-372)."""
+    d = motor_cola
+    try:
+        c = d.config_despachador.cargar(config_path or CONFIG_DESPACHADOR, {}, ritmo=d.LOGS / "ritmo.json")
+    except (d.config_despachador.ErrorConfig, OSError, ValueError):
+        return None
+    if c.nitro_horas is None:
+        caducidad = "No caduca: seguirá activo hasta que lo desactives."
+    else:
+        horas, minutos = divmod(max(1, round(c.nitro_horas * 60)), 60)
+        duracion = " ".join(f"{n} {u}" for n, u in ((horas, "h"), (minutos, "min")) if n)
+        caducidad = f"Se apaga solo {'a los' if not horas else 'a la' if horas == 1 else 'a las'} {duracion}."
+    topes = [f"{c.tope_diario_total} tickets al día en total"] if c.tope_diario_total is not None else []
+    topes += [f"{n} al día en {p}" for p, n in c.tope_diario_por_proyecto.items() if n is not None]
+    ignora = ["el presupuesto de ritmo (día, ventana de 5 h y semana)",
+              f"la reserva de cuota de Claude (sesión {c.reserva_sesion_pct:g} %, semana {c.reserva_pct:g} %)",
+              f"la reserva de Codex (5 h {c.reserva_codex_sesion_pct:g} %, semana {c.reserva_codex_semana_pct:g} %)",
+              "el descanso entre tickets y tras fallo", "con Claude, el corte por fallos seguidos"]
+    if topes:
+        ignora.append(f"el tope diario de tickets ({', '.join(topes)})")
+    vigente = ["el tope de gasto por ticket", "la pausa por límite real de uso", "la pausa manual", "las franjas horarias",
+               "el enfoque y los pesos por proyecto",
+               "las ventanas de Codex al 100 %", "el corte por fallos seguidos con opencode o Codex",
+               "el freno por fallos del motor", "los bloqueos y dependencias", "la puerta de riesgo y el CI"]
+    if c.max_pr_abiertos is not None:
+        vigente.append(f"el máximo de {c.max_pr_abiertos} PR abiertos")
+    if c.pausa_sesion_interactiva:
+        vigente.append("la pausa por sesión interactiva")
+    return (f"Modo Nitro. {caducidad}\n\nSe ignoran: {'; '.join(ignora)}.\n\n"
+            f"Siguen vigentes: {'; '.join(vigente)}.\n\n¿Activarlo?")
 
 
 def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
@@ -2183,6 +2216,9 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:  # incluye JSON roto y UnicodeDecodeError
             self.send_error(400)
+            return
+        if datos["activo"] and aviso_nitro() is None:  # sin configuración no hay confirmación fiable
+            self.send_error(409)
             return
         cambiar_nitro(datos["activo"])
         cuerpo = json.dumps({"nitro": datos["activo"]}).encode()
