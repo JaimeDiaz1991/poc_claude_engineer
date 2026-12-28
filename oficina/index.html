@@ -76,7 +76,19 @@
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 </div>
-<section tabindex="-1" id="cola" class="panel" aria-labelledby="h-cola"></section>
+<section id="cola" class="panel" aria-labelledby="h-cola" hidden>
+<h2 id="h-cola" tabindex="-1">Cola del despachador</h2>
+<div id="cola-resumen"></div>
+<div id="cola-filtros" role="search" aria-label="Filtrar la cola">
+ <label>Buscar en la cola <input type="search" id="cola-buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
+ <label>Proyecto <select id="cola-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
+ <label>Estado <select id="cola-estado" data-todos="Todos"><option value="">Todos</option><option value="por_hacer">Por hacer</option><option value="en_curso">En curso</option><option value="revision">En revisión</option><option value="hecho">Finalizada</option></select></label>
+</div>
+<p id="cola-total" role="status"></p>
+<p id="cola-activos"><span id="cola-activos-texto"></span> <button type="button" id="cola-limpiar" hidden>Quitar filtros</button></p>
+<div id="cola-grupos"></div>
+<p><a href="#board">Ver el tablero completo</a></p>
+</section>
 <div id="filtros" role="search" aria-label="Filtrar el tablero">
  <label>Buscar <input type="search" id="buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
  <label>Proyecto <select id="f-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
