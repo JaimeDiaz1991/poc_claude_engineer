@@ -17,6 +17,12 @@ mkdir -m 700 "$destino" &&
   ln -s "$HOME/agentes-lab/logs" "$destino/logs"
 ```
 
+Después anota qué commit has copiado, sin dejar de seguir las versiones publicadas:
+
+```sh
+python3.12 "$destino/scripts/oficina-control.py" actualizar --desde "$PWD" --seguir-versiones
+```
+
 Si falla algún paso, revisa el destino antes de continuar. Usa la ruta completa
 del Python 3.12 del despachador si no está en PATH. Evita Python 3.9 del sistema.
 
@@ -61,6 +67,41 @@ Si falla la copia o el reinicio, lo anota en el log, no toca `VERSION` y lo
 reintenta en la siguiente pasada; el despachador sigue funcionando. Con el
 servicio desinstalado y la carpeta aún presente, ese aviso se repite.
 
+Si la copia está fijada a mano (ver abajo), no la toca.
+
+## Saber qué sirve y actualizar a mano (ARQ-373)
+
+La cabecera de la página y `copia` en `/estado.json` dicen la versión, el commit y la fecha de instalación
+de lo que sirve el proceso en marcha (lo que no conste, «sin dato»). Aparece un aviso cuando no coincide con
+el último checkout revisado: el último tag verificado que ve `actualizar-runtime.sh`, o el que anotes con
+`revisar`. Se guarda en `logs/oficina-revisado.json`.
+
+Desde cualquier checkout revisado (usa tu Python 3.11 o posterior):
+
+```sh
+# Anota el checkout como revisado, sin copiar nada
+python3.12 scripts/oficina-control.py revisar --desde "$HOME/agentes-lab"
+# Pone la copia en el HEAD de ese checkout y reinicia solo la Oficina
+python3.12 scripts/oficina-control.py actualizar --desde "$HOME/agentes-lab"
+# Vuelve a la copia anterior
+python3.12 scripts/oficina-control.py revertir
+```
+
+- Solo se copia lo **confirmado** en git (`HEAD`); los cambios sin commit se ignoran.
+- No se toca `logs`. Un fichero de `config` que difiera de la versión instalada se conserva y se avisa; los
+  nuevos se añaden. `revertir` devuelve `scripts` y `oficina`, no `config`. Si necesitas la `config` previa,
+  cópiala de `.anterior/config` **antes** de revertir. La actualización automática borra `.anterior`.
+- Solo se escribe en una carpeta propia que ya sea una copia de la Oficina y no un checkout. `--destino`
+  u `OFICINA_DESTINO` eligen otra.
+- Se prepara todo aparte y se intercambian las carpetas; si algo falla, queda como estaba. Si el proceso se
+  mata en pleno intercambio queda `.respaldo`: devuelve a mano sus carpetas al destino y bórrala.
+- El despachador y su proceso en curso no se tocan. No lo lances mientras la Oficina esté fusionando.
+- `actualizar` y `revertir` fijan la copia (fichero `FIJADA`) para que la actualización automática no la pise.
+  Para volver a seguir las versiones: `actualizar --desde <checkout> --seguir-versiones`.
+
+Verificación: `python3.12 scripts/oficina-control.py estado` y
+`curl -s http://127.0.0.1:8765/estado.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["copia"])'`.
+
 ## Ritmo del despachador
 
 Desde la Oficina se cambian el intervalo, el descanso entre tickets y las franjas, con vista previa. Detalle y vigencia en [despachador.md](despachador.md).
@@ -103,6 +144,10 @@ Arriba, una frase dice si el despachador trabaja, espera (con motivo y hora) o e
 En la portada, el gasto es solo la cuota de Claude: cuánto queda de la sesión y de la semana y cuándo se reinician (con el límite alcanzado aplicado, si lo hay). El detalle está en la vista `#consumo` de la misma página: cuota y ritmo del despachador, gasto por categoría (el saco), coste por ticket (los sacos de dinero), evolución diaria, calendario de hitos plegado y métricas de la factoría. Las cifras salen de `GET /estado.json` y `GET /calendario.json`; lo que no hay se muestra «sin dato». Los gráficos llevan cifra, unidad y tabla equivalente. `$eq` no es una factura: es lo que costaría ese trabajo pagado por uso. El informe `GET /factoria` se abre desde el final de la vista.
 
 ![Vista de consumo de la Oficina, con datos de ejemplo](img/oficina-consumo.png)
+
+## Cola y tablero (ARQ-374)
+
+«Cola» abre la vista `#cola`: cada ticket con estado, proyecto, talla, antigüedad y bloqueo o dependencia, filtrable por proyecto, estado y texto (con los filtros activos y el total a la vista). Se agrupa por lo que espera: elegibles (el siguiente primero), en marcha, dependencias, especificación, motor o cuota, acción humana, otros y finalizadas (solo las que envía `estado.json`). Los grupos se pliegan y muestran 20 tickets por tanda. Usa los datos ya recibidos, sin peticiones nuevas. «Tablero» (`#board`) muestra solo el tablero; en la portada sigue debajo de «Necesita tu atención».
 
 ## Entregas (ARQ-325)
 
