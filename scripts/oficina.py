@@ -1017,19 +1017,44 @@ def detalle_ticket(clave: str) -> dict:
             "jira": _url_jira(clave), "pr": pr if pr.startswith("https://") else None}
 
 
+def _refrescar_tickets(sello: float) -> None:
+    consumo, freno = leer_consumo()
+    lote = leer_tickets()
+    proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
+    rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
+             if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
+    if _cache["t"] == sello:  # una acción puede haber invalidado los datos durante la consulta
+        _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
+                      incompleto=getattr(lote, "incompleto", False))
+
+
+def _refrescar_tickets_en_segundo_plano(sello: float) -> None:
+    try:
+        _refrescar_tickets(sello)
+    finally:
+        _cerrojo.release()
+
+
+def _snapshot_tickets() -> dict:
+    sello = _cache["t"]
+    if not sello:
+        with _cerrojo:
+            if not _cache["t"]:
+                _refrescar_tickets(0)
+    elif time.time() - sello > 30 and _cerrojo.acquire(blocking=False):
+        try:
+            threading.Thread(target=_refrescar_tickets_en_segundo_plano, args=(sello,), daemon=True).start()
+        except BaseException:
+            _cerrojo.release()
+            raise
+    return _cache.copy()
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
-    with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
-        if time.time() - _cache["t"] > 30:
-            consumo, freno = leer_consumo()
-            lote = leer_tickets()
-            proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
-            rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
-                     if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
-            _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
-                          incompleto=getattr(lote, "incompleto", False))
-        rojos, incompleto = _cache.get("rojos", set()), _cache.get("incompleto", False)
-        tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
+    cache = _snapshot_tickets()
+    rojos, incompleto = cache.get("rojos", set()), cache.get("incompleto", False)
+    tickets, consumo, freno = list(cache["tickets"]), cache["consumo"], cache["freno"]
     try:
         eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
     except OSError:
@@ -1876,6 +1901,10 @@ def reiniciar_al_acabar() -> None:
 class Servidor(ThreadingHTTPServer):
     """La página pide unos 20 ficheros a la vez; con la cola de 5 por defecto se cortan conexiones."""
     request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
 
 
 class Manejador(BaseHTTPRequestHandler):

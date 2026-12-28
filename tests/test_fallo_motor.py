@@ -129,6 +129,17 @@ class TestFreno(Base):
         self.assertIn("corte por fallos", motivo)
         self.assertEqual(hasta, dt.datetime(2026, 12, 3, 10) + dt.timedelta(seconds=d.PAUSA_POR_FALLOS))
 
+    def test_la_pausa_del_piloto_no_se_extiende_por_aplazamientos(self):
+        registros = [
+            {"inicio": "2026-12-26T10:42:57", "resultado": "fallo"},
+            {"inicio": "2026-12-26T10:44:28", "resultado": "fallo"},
+            {"inicio": "2026-12-26T10:46:34", "resultado": "fallo"},
+            {"inicio": "2026-12-26T11:51:37", "resultado": "espera"},
+            {"inicio": "2026-12-26T11:54:53", "resultado": "espera"},
+        ]
+        _, hasta = d.espera_por_fallos(registros, d.Presupuesto())
+        self.assertEqual(hasta, dt.datetime(2026, 12, 26, 11, 46, 34))
+
     def test_parado_no_coge_tickets_y_lo_dice_en_latido(self):
         self.consumo.write_text("".join(json.dumps(reg(n)) + "\n" for n in (1, 2)))
         siguiente = mock.Mock()

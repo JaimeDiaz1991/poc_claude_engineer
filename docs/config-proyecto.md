@@ -40,6 +40,11 @@ La Oficina puede [añadir proyectos](oficina-mac.md#añadir-un-proyecto-arq-352)
 - Si la clave está en los dos sitios, vale `config/proyecto.json`. Un fichero roto se ignora entero, con aviso en el log y en la Oficina, y no se sobrescribe.
 - `config_proyecto.cargar()` (Actions, documentación generada, tests) no los ve; el despachador, la Oficina, `doctor.py` y `sprint.py` usan `cargar_con_locales()`.
 
+Cuando una orden de pruebas configura un `python` o `python3` de ruta absoluta
+con `-m pytest` o `-m unittest`, Codex usa el directorio de ese intérprete
+para la implementación, la corrección y la validación. El entorno de pruebas
+debe estar instalado en el equipo que ejecuta la factoría, como en THERMO.
+
 ## Prompts y propiedad
 
 Los prompts neutrales y roles viven en el runtime de la factoría; `init-proyecto.py` no los copia al producto.

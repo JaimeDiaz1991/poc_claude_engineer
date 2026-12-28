@@ -114,6 +114,10 @@ La captura usa el volcado real de Jira de `tests/datos/`, con el consumo y el lo
 
 ## Actualización en pantalla (ARQ-275)
 
+Cuando ya hay una instantánea de Jira, la Oficina puede servirla mientras refresca
+los datos en segundo plano. Si la página abre pero fallan los datos, comprueba por
+separado la portada y `/estado.json` en `http://127.0.0.1:8765`.
+
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
 (la ETag no tiene en cuenta `ahora` ni los segundos de Nitro). `oficina/dom.js` actualiza por clave solo lo que
 cambia, conserva foco y desplegables y anima los tickets que se mueven (no con «reducir movimiento»). Los botones

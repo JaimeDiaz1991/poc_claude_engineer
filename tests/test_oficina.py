@@ -2,6 +2,7 @@
 import datetime as dt
 import re
 import sys
+import threading
 from pathlib import Path
 
 from tests import pagina_oficina
@@ -1403,3 +1404,27 @@ def test_atencion_bloqueado_y_dependiente_dice_de_quien():
     ts = [dict(base, clave="A-1", bloqueado=True, etiquetas=["bloqueado"], bloqueantes=["A-2"]),
           dict(base, clave="A-2")]
     assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]
+
+def test_el_estado_sirve_la_cache_mientras_jira_tarda(monkeypatch):
+    consultando, terminar = threading.Event(), threading.Event()
+    sello = oficina.time.time() - 31
+    cerrojo = threading.Lock()
+    monkeypatch.setattr(oficina, "_cache", {"t": sello, "tickets": [], "consumo": "anterior", "freno": ""})
+    monkeypatch.setattr(oficina, "_cerrojo", cerrojo)
+    monkeypatch.setattr(oficina, "leer_consumo", lambda: ("nuevo", ""))
+
+    def consultar_jira():
+        consultando.set()
+        terminar.wait(3)
+        return []
+
+    monkeypatch.setattr(oficina, "leer_tickets", consultar_jira)
+    try:
+        assert oficina._snapshot_tickets()["consumo"] == "anterior"
+        assert consultando.wait(2)
+        assert oficina._snapshot_tickets()["consumo"] == "anterior"
+    finally:
+        terminar.set()
+        assert cerrojo.acquire(timeout=3)
+        cerrojo.release()
+    assert oficina._snapshot_tickets()["consumo"] == "nuevo"
