@@ -433,6 +433,35 @@ def test_approval_accepts_real_pytest_output_and_wrapper(tmp_path):
     assert data["resultado"] == "ok"
 
 
+def test_approval_accepts_pytest_file_test_selector_from_simulated_app_server(tmp_path):
+    command = "python3 -m pytest -q tests/test_a.py::test_real"
+    result = validar_y_guardar_salida(
+        json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}])),
+        "completa", tmp_path / "resultado.json", command_executions=evidencia(command, "1 passed in 0.01s"))
+    assert result["resultado"] == "ok"
+
+
+@pytest.mark.parametrize(("events", "reason"), [
+    ([], "evento_verificable_ausente"),
+    ([{"command": "python3 -m pytest -q", "status": "inProgress", "exit_code": 0,
+      "output": "1 passed"}], "ejecucion_no_completada"),
+    ([{"command": "python3 -m pytest -q", "status": "completed", "exit_code": 1,
+      "output": "1 failed"}], "codigo_salida_no_cero_o_ausente"),
+    ([{"command": "python3 -m pytest -q", "status": "completed", "exit_code": 0,
+      "output": "bind: address unavailable"}], "salida_sin_resumen_exitoso"),
+])
+def test_rejection_diagnostic_is_structured_and_does_not_echo_command_or_output(tmp_path, events, reason):
+    command = "python3 -m pytest -q /private/path/secret_test.py"
+    events = [{**event, "command": command} for event in events]
+    with pytest.raises(GuardError) as error:
+        validar_y_guardar_salida(
+            json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}])),
+            "completa", tmp_path / "resultado.json", command_executions=events)
+    assert "tipo=pytest" in str(error.value)
+    assert f"motivo={reason}" in str(error.value)
+    assert "/private/path" not in str(error.value)
+
+
 def test_approval_rejects_shell_chaining_or_metacharacters(tmp_path):
     for suffix in ("|| true", "; true", "& true", "| true", "> /tmp/out", "$HOME"):
         command = f"python3 -m pytest -q {suffix}"
