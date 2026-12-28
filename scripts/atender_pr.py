@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import time
 
 import senales
 import validador
@@ -28,6 +29,9 @@ REGISTRO = "pr-registro.json"  # ARQ-323: lo que se comprobó de cada PR al pasa
 ABIERTOS = "pr-abiertos.json"  # ARQ-323: lo lee la Oficina
 MAX_INTENTOS = 2
 PASADAS_ROJO_EN_MAIN = 3  # margen para que main se arregle antes de avisar
+INTENTOS_MERGEABLE = 3  # ARQ-379: tras cambiar main, GitHub responde UNKNOWN mientras recalcula
+ESPERA_MERGEABLE = 3  # segundos antes de cada reconsulta
+SIN_CALCULAR = "mergeable sin calcular"  # checks en verde; no se sabe aún si choca
 CAMPOS = ("number,url,title,body,headRefName,baseRefName,isCrossRepository,mergeable,"
           "reviewDecision,autoMergeRequest,headRefOid,createdAt,isDraft,labels")
 
@@ -536,8 +540,10 @@ def _situacion(d, proyecto, pr: dict) -> tuple[str, str]:
         return "checks en rojo: " + ", ".join(rojos), "despachador"
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
         return "cambios pedidos por el revisor", "despachador"
-    if pr.get("mergeable") != "MERGEABLE" or d.clasificar_checks(checks, proyecto.checks)[0] != "ok":
+    if d.clasificar_checks(checks, proyecto.checks)[0] != "ok":
         return "checks en marcha", "ci"
+    if pr.get("mergeable") != "MERGEABLE":
+        return SIN_CALCULAR, "ci"
     return "listo para fusionar", "listo"
 
 
@@ -546,14 +552,29 @@ def _propios(d, proyecto) -> list[dict]:
     return [{**pr, "clave": k} for pr in prs if (k := clave_propia(pr, proyecto.clave))]
 
 
-def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = None) -> dict:
+def _propios_calculados(d, proyecto, dormir: Callable) -> list[dict]:
+    """Los PR propios, reconsultando (con tope) mientras alguno siga con `mergeable` UNKNOWN."""
+    prs = _propios(d, proyecto)
+    for _ in range(INTENTOS_MERGEABLE):
+        if not any(pr.get("mergeable") == "UNKNOWN" for pr in prs):
+            break
+        dormir(ESPERA_MERGEABLE)
+        try:
+            prs = _propios(d, proyecto)
+        except Exception as e:  # vale la lectura anterior
+            d.log(f"{proyecto.clave}: no pude reconsultar los PR abiertos: {e}")
+    return prs
+
+
+def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = None,
+                    dormir: Optional[Callable] = None) -> dict:
     """Estado de cada PR abierto del despachador; lo escribe en ABIERTOS. No cuentan para el límite los que
     solo esperan a una persona ni los que agotaron sus intentos: la factoría no debe pararse sola."""
     ahora = ahora or dt.datetime.now(dt.timezone.utc)
     estado, registro, filas, errores = _leer_estado(d), _leer_registro(d.LOGS), [], []
     for proyecto in d.PROYECTOS.values():
         try:
-            for pr in _propios(d, proyecto):
+            for pr in _propios_calculados(d, proyecto, dormir or time.sleep):
                 datos = estado.get(pr["url"], {})
                 causa, depende = _situacion(d, proyecto, pr)
                 if depende == "listo" and datos.get("status_pendiente"):
@@ -563,6 +584,9 @@ def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = Non
                 elif depende == "listo":
                     motivo = motivo_persona(d, pr, registro) or registro.get(pr["url"], {}).get("apartado", "")
                     causa, depende = (f"{causa}; {motivo}", "persona") if motivo else (causa, "despachador")
+                elif (causa == SIN_CALCULAR and not datos.get("status_pendiente")
+                      and any(x.get("name") == d.riesgo.ETIQUETA_HUMANO for x in pr.get("labels") or [])):
+                    causa, depende = f"{causa}; reservado a una persona", "persona"
                 try:
                     creado = dt.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00"))
                     horas = round((ahora - creado).total_seconds() / 3600, 1)
