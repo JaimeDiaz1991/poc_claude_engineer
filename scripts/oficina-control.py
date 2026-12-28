@@ -10,8 +10,11 @@ import subprocess
 import sys
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from typing import Optional
 
 RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RAIZ / "scripts"))
+import oficina_copia  # noqa: E402
 SERVIDOR = RAIZ / "scripts/oficina.py"
 ETIQUETA = "dev.agentes-lab.oficina"
 PLIST = Path.home() / "Library/LaunchAgents" / (ETIQUETA + ".plist")
@@ -141,11 +144,53 @@ def gestionar(accion: str) -> None:
     print("Servicio registrado. Comprueba su disponibilidad con estado.")
 
 
+def reiniciar_copia(destino: Path) -> None:
+    """Relanza solo el servicio de la Oficina, y solo si sirve `destino`. El despachador no se toca."""
+    propio = PLIST.is_file() and not PLIST.is_symlink() and plistlib.loads(PLIST.read_bytes()).get(
+        "ProgramArguments", [])[1:] == [str(destino.resolve() / "scripts/oficina.py")]
+    if propio and activo():
+        ejecutar("kickstart", "-k", SERVICIO)
+        print("Oficina reiniciada. Comprueba con estado.")
+    else:
+        print("No hay servicio cargado de esta copia: arráncalo o reinícialo tú.")
+
+
+def mantener(accion: str, desde: Optional[Path], destino: Path, seguir_versiones: bool = False) -> None:
+    if accion != "revertir" and desde is None:
+        raise RuntimeError(f"{accion} exige --desde CHECKOUT")
+    if accion == "revisar":
+        r = oficina_copia.revisar(desde, oficina_copia.validar_destino(destino))
+        print(f"Checkout revisado anotado: {r['commit'][:12]} (versión {r['version']})")
+        return
+    if accion == "revertir":
+        r = oficina_copia.revertir(destino)
+        print(f"Copia revertida a {(r['commit'] or 'commit desconocido')[:12]} (versión {r['version']}).")
+    else:
+        r = oficina_copia.actualizar(desde, destino, seguir_versiones)
+        if not r["cambiada"]:
+            print(f"La copia ya está al día en {r['commit'][:12]}. Si la Oficina aún muestra otro commit, "
+                  f"reiníciala: launchctl kickstart -k {SERVICIO}")
+            return
+        print(f"Copia actualizada a {r['commit'][:12]} (versión {r['version']}).")
+        for ruta in r["conservados"]:
+            print(f"Se conserva tu {ruta} (difiere del checkout).")
+    reiniciar_copia(destino)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("accion", choices=("instalar", "estado", "desinstalar"))
+    parser.add_argument("accion", choices=("instalar", "estado", "desinstalar",
+                                           "actualizar", "revertir", "revisar"))
+    parser.add_argument("--desde", type=Path, help="checkout de origen (actualizar, revisar)")
+    parser.add_argument("--destino", type=Path, default=oficina_copia.destino_por_defecto())
+    parser.add_argument("--seguir-versiones", action="store_true",
+                        help="deja que el actualizador automático siga cambiando la copia")
     try:
-        gestionar(parser.parse_args().accion)
+        args = parser.parse_args()
+        if args.accion in ("actualizar", "revertir", "revisar"):
+            mantener(args.accion, args.desde, args.destino, args.seguir_versiones)
+        else:
+            gestionar(args.accion)
     except (RuntimeError, ValueError, OSError, HTTPException, KeyError, plistlib.InvalidFileException,
             subprocess.CalledProcessError) as error:
         sys.exit(f"Oficina: {error}. Consulta docs/oficina-mac.md y oficina-error.log.")
