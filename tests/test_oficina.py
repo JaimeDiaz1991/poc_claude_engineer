@@ -633,6 +633,16 @@ def test_leer_consumo_devuelve_primera_linea_y_freno(monkeypatch):
     assert oficina.leer_consumo() == ("hoy 1.00/6.00 | 5 h 2.00/4.00", "Freno actual: 5 h en $eq (4,50/4,00)")
 
 
+def test_leer_consumo_conserva_aviso_de_tope_no_aplicado_a_opencode(monkeypatch):
+    class R:
+        returncode = 0
+        stdout = ("hoy 1.00/6.00\n"
+                  "Freno actual: tope diario de tickets total (1 de 1); se libera mañana a las 00:00 "
+                  "(no frena con opencode)\n")
+    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: R())
+    assert oficina.leer_consumo()[1] == R.stdout.splitlines()[1]
+
+
 def test_estado_expone_freno_cola_y_atencion(monkeypatch):
     ts = oficina.parsear_tickets([_it("A-1", labels=["talla-s"])])
     monkeypatch.setattr(oficina, "leer_tickets", lambda: ts)

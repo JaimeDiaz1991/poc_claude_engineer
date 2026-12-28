@@ -163,6 +163,42 @@ class TestNitro(unittest.TestCase):
                 f.touch()
                 self.assertIn("NITRO", d.informe_estado(Config(), momento, ahora).split("Modo Nitro:")[1])
 
+    def test_informe_estado_muestra_tope_informativo_con_opencode(self):
+        import config_despachador as cfg
+        config = cfg.cargar(None, {})
+        ahora = dt.datetime(2026, 12, 19, 8, 6)
+        p = d.Presupuesto(tope_diario_total=1)
+        registros = [reg(ahora.replace(hour=1), 0.1, "ARQ-1")]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(d, "LOGS", Path(tmp)), \
+                mock.patch.object(d, "PAUSA", Path(tmp) / "p"), \
+                mock.patch.object(d, "CONSUMO", Path(tmp) / "c.jsonl"), \
+                mock.patch.object(d, "presupuesto_de_config", return_value=p), \
+                mock.patch.object(d, "leer_consumo", return_value=registros), \
+                mock.patch.dict(os.environ, {"DESPACHADOR_MOTOR": "opencode"}):
+            texto = d.informe_estado(config, ahora.astimezone(), ahora)
+        self.assertIn("Freno actual: tope diario de tickets total (1 de 1);", texto)
+        self.assertIn("no frena con opencode", texto)
+
+    def test_informe_estado_muestra_tope_informativo_con_nitro(self):
+        import config_despachador as cfg
+        config = cfg.cargar(None, {})
+        ahora = dt.datetime(2026, 12, 19, 8, 6)
+        p = d.Presupuesto(tope_diario_total=1)
+        registros = [reg(ahora.replace(hour=1), 0.1, "ARQ-1")]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(d, "LOGS", Path(tmp)), \
+                mock.patch.object(d, "PAUSA", Path(tmp) / "p"), \
+                mock.patch.object(d, "CONSUMO", Path(tmp) / "c.jsonl"), \
+                mock.patch.object(d, "NITRO", Path(tmp) / "nitro"), \
+                mock.patch.object(d, "presupuesto_de_config", return_value=p), \
+                mock.patch.object(d, "leer_consumo", return_value=registros), \
+                mock.patch.dict(os.environ, {"DESPACHADOR_MOTOR": "claude"}):
+            d.NITRO.touch()
+            texto = d.informe_estado(config, ahora.astimezone(), ahora)
+        self.assertIn("Freno actual: tope diario de tickets total (1 de 1);", texto)
+        self.assertIn("no frena en modo Nitro", texto)
+
 
 class TestLimiteDeUso(unittest.TestCase):
     def test_hora_de_reinicio(self):

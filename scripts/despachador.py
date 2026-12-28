@@ -7732,18 +7732,25 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
     else:
         sesion = "activada, hay una sesión abierta" if sesion_abierta() else "activada, sin sesión abierta"
     descartada = runtime_descartado.leer(LOGS)
+    nitro = nitro_activo()
+    motor = motor_efectivo(os.environ)
+    registros = leer_consumo(CONSUMO)
+    freno = freno_actual(registros, ahora, p, con_topes=not nitro and motor != "opencode")
+    if nitro or motor == "opencode":
+        motivo_no_aplica = "no frena en modo Nitro" if nitro else "no frena con opencode"
+        topes_informativos = [f"{tope} ({motivo_no_aplica})" for tope in frenos_tope_diario(registros, ahora, p)]
+        freno = " | ".join(([freno] if freno != "ninguno" else []) + topes_informativos) or "ninguno"
     return "\n".join((
         *((runtime_descartado.texto(descartada),) if descartada else ()),
-        estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
-        "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p,
-                                        con_topes=not nitro_activo() and motor_efectivo(os.environ) != "opencode"),
+        estado_presupuesto(registros, ahora, p),
+        "Freno actual: " + freno,
         f"Reserva: {reserva}",
         f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
         f"Pausa por sesión interactiva: {sesion}",
-        "Modo Nitro: " + ("NITRO (ignora el presupuesto de ritmo)" if nitro_activo() else "no"),
-        "Motor: " + motor_efectivo(os.environ),
+        "Modo Nitro: " + ("NITRO (ignora el presupuesto de ritmo)" if nitro else "no"),
+        "Motor: " + motor,
     ))
 
 
