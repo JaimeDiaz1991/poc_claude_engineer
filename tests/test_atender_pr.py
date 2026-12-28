@@ -655,6 +655,51 @@ def test_limite_cuenta_solo_lo_que_puede_avanzar_la_factoria(f):
     assert atender_pr.motivo_freno(atender_pr.estado_abiertos(d, None)) == ""
 
 
+# ARQ-379: tras fusionar en main, GitHub responde UNKNOWN mientras recalcula los conflictos
+
+RESERVADO = [{"name": "revision-humana"}]
+
+
+def test_seis_pr_reservados_con_unknown_tras_fusionar_no_frenan(f):
+    for n in range(384, 390):
+        f.listo(n, labels=RESERVADO)["mergeable"] = "UNKNOWN"
+    esperas = []
+    datos = atender_pr.estado_abiertos(d, 3, dormir=esperas.append)
+    assert datos["cuentan"] == 0 and atender_pr.motivo_freno(datos) == ""
+    assert {x["depende_de"] for x in datos["prs"]} == {"persona"}
+    assert esperas == [atender_pr.ESPERA_MERGEABLE] * atender_pr.INTENTOS_MERGEABLE
+
+
+@pytest.mark.parametrize("calculado,causa", [("MERGEABLE", "listo para fusionar; reservado a una persona"),
+                                             ("CONFLICTING", "conflicto con main")])
+def test_unknown_se_reconsulta_antes_de_decidir(f, calculado, causa):
+    pr = f.listo(1, labels=RESERVADO)
+    pr["mergeable"] = "UNKNOWN"
+    esperas = []
+
+    def dormir(segundos):
+        esperas.append(segundos)
+        pr["mergeable"] = calculado
+
+    fila = atender_pr.estado_abiertos(d, 3, dormir=dormir)["prs"][0]
+    assert fila["causa"] == causa and len(esperas) == 1
+
+
+@pytest.mark.parametrize("bucket,labels", [("pending", RESERVADO), ("pass", [])])
+def test_unknown_sigue_contando_si_no_es_verde_y_reservado(f, bucket, labels):
+    pr = f.listo(1, labels=labels)
+    pr["mergeable"] = "UNKNOWN"
+    f.m.checks[pr["url"]] = bucket
+    datos = atender_pr.estado_abiertos(d, 0, dormir=lambda _s: None)
+    assert datos["cuentan"] == 1 and datos["prs"][0]["depende_de"] == "ci"
+
+
+def test_unknown_nunca_se_fusiona(f):
+    f.listo(1)["mergeable"] = "UNKNOWN"
+    f.pasada()
+    assert f.fusiones == [] and f.publicados == []
+
+
 def test_con_freno_no_se_coge_ticket(monkeypatch):
     marcas = []
     monkeypatch.setattr(d, "freno_pr_abiertos", lambda _c: "4 PR abiertos")
