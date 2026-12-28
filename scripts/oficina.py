@@ -53,6 +53,7 @@ import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
+import oficina_copia  # noqa: E402
 import ritmo_entregas  # noqa: E402
 import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
@@ -83,6 +84,7 @@ LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador
 MAX_CUERPO = 1024
 MAX_CUERPO_ACCION = 8192  # ARQ-341: cabe la indicación (1000 caracteres, también escapados)
 PAGINA = RAIZ / "oficina" / "index.html"
+COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
@@ -1094,6 +1096,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "runtime": runtime_descartado.leer(motor_cola.LOGS),
+        "copia": oficina_copia.estado_copia(RAIZ, COPIA),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
         "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
