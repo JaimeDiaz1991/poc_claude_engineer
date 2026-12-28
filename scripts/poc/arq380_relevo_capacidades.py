@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+TOPE_EQ = 0.30
+
 
 @dataclass(frozen=True)
 class Caso:
@@ -64,4 +66,31 @@ def clasificar(caso: Caso) -> dict[str, str | int]:
 def baseline(caso: Caso) -> int:
     """Reintentos de código consumidos por la política simulada actual."""
     return 1 if caso.fallo in {"bind_denegado", "funcional"} else 0
+
+
+def presupuesto(casos: tuple[Caso, ...], costes_eq: tuple[float, ...],
+                tope_eq: float = TOPE_EQ) -> dict[str, object]:
+    """Simula gasto acumulado; veta antes de exceder el tope configurado."""
+    if len(casos) != len(costes_eq) or tope_eq < 0 or any(c < 0 for c in costes_eq):
+        raise ValueError("casos, costes y tope deben ser válidos")
+    gasto = 0.0
+    aceptados: list[str] = []
+    vetados: list[str] = []
+    for caso, coste in zip(casos, costes_eq):
+        if gasto + coste > tope_eq + 1e-12:
+            vetados.append(caso.id)
+        else:
+            gasto = round(gasto + coste, 10)
+            aceptados.append(caso.id)
+    return {"gasto_eq": gasto, "tope_eq": tope_eq,
+            "aceptados": aceptados, "vetados": vetados}
+
+
+def seleccionar_siguiente(cola: tuple[Caso, ...]) -> dict[str, object]:
+    """Clasifica una cola y elige el siguiente caso ejecutable en Auto."""
+    resultados = [(caso, clasificar(caso)) for caso in cola]
+    siguiente = next((caso.id for caso, resultado in resultados
+                      if resultado["estado"] in {"listo", "relevo_propuesto"}), None)
+    return {"resultados": {caso.id: resultado for caso, resultado in resultados},
+            "siguiente": siguiente}
 

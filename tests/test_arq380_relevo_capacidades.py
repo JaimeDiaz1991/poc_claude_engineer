@@ -1,4 +1,6 @@
-from scripts.poc.arq380_relevo_capacidades import CASOS, baseline, clasificar
+from scripts.poc.arq380_relevo_capacidades import (
+    CASOS, TOPE_EQ, baseline, clasificar, presupuesto, seleccionar_siguiente,
+)
 
 
 def test_seis_casos_y_cero_falsos_verdes():
@@ -43,4 +45,21 @@ def test_simula_modo_manual_veto_y_presupuesto_sin_cuota():
     assert veto["estado"] == "vetado"
     assert sin_cuota["estado"] == "pendiente"
     assert sin_cuota["motor"] == "ninguno"
+
+
+def test_presupuesto_acumulado_respeta_tope_total_y_veta_exceso():
+    casos = tuple(type(CASOS[0])(str(i), "ok", "si", "si") for i in range(3))
+    resultado = presupuesto(casos, (0.10, 0.20, 0.01))
+    assert resultado == {
+        "gasto_eq": TOPE_EQ, "tope_eq": 0.30,
+        "aceptados": ["0", "1"], "vetados": ["2"],
+    }
+    assert presupuesto((), () )["gasto_eq"] == 0
+
+
+def test_pendiente_en_auto_no_impide_seleccionar_otro_ticket():
+    cola = (CASOS[4], CASOS[1], CASOS[2])
+    resultado = seleccionar_siguiente(cola)
+    assert resultado["resultados"]["E"]["estado"] == "pendiente"
+    assert resultado["siguiente"] == "B"
 
