@@ -219,6 +219,15 @@ class TestLanzarOpencode(unittest.TestCase):
             return simular(argv, **kwargs)
         return correr
 
+    def test_relevo_web_archiva_el_puntero_opencode(self):
+        motivos = json.loads((RAIZ / "tests/fixtures/motivos_web_arq360.json").read_text())
+        t = {"clave": "ARQ-0", "motor": "opencode", "modo_auto": True}
+        mensaje = f"Resultado: BLOQUEADO\n{motivos['BOLO-259']}"
+        with self.assertRaises(d.ErrorRelevoWeb):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl([mensaje]), ticket_auto=t)
+        archivo, = (d.LOGS / "ejecuciones").glob("*/huerfana-*.json")
+        self.assertFalse(archivo.with_name("incompleta.json").exists())
+
     def test_arranque_sin_modelo_se_repite(self):
         llamadas = []
         correr = self.fallar_antes(2, self.jsonl(["Plan", "Código", "OK"]), [self.SIN_MODELO], llamadas)
