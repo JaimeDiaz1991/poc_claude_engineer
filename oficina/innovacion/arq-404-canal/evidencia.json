@@ -67,5 +67,15 @@
   "publicacion": {
     "sha256_pruebas_cjs": "181dc365354f0df9febebd3757d39096a43e7e1384064e61f245f8c948640c07",
     "ajuste": "Se añadió la bandera i a la expresión regular que lee el script del HTML. La huella original de Qwen permanece en sha256."
+  },
+  "video_local": {
+    "formato": "WebM VP9",
+    "duracion_segundos": 128.44,
+    "ancho_px": 1280,
+    "alto_px": 720,
+    "tamanio_bytes": 7988119,
+    "sha256": "90024eb76b7762873168dc78b0e21f633520bc2b5f6a6fb4d61f198756a5c966",
+    "captura": "Chromium / Playwright, recorrido de la Oficina instalada con conexiones externas bloqueadas",
+    "reproduccion": "Innovación → ARQ-404 · Qwen Code por GitHub → Demo y evidencias"
   }
 }

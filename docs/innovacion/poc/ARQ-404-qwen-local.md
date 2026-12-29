@@ -45,3 +45,12 @@ El artefacto conserva los bytes generados. Muestra 0 °F al cargar y 32 °F tras
 
 No se encontró una medición equivalente de línea base. Recomendación pendiente de aprobación:
 iterar sobre una tarea equivalente y medir el tiempo humano, el consumo local y la fiabilidad.
+
+## Presentación y vídeo
+
+La sección Decisión enlaza el guion de 16 minutos. En Demo y evidencias están la transcripción y los subtítulos, y el
+Mac de la factoría sirve la grabación real (128,44 s, VP9, 1280 × 720, 7.988.119 bytes). Su huella figura en el registro
+de evidencia. El vídeo se mantiene en el Mac, dentro de su Oficina local, y el repositorio contiene el guion de captura.
+Para repetir la captura con Chromium y Playwright, abrir la Oficina con ambas fichas publicadas y ejecutar
+`node tests/e2e/grabar-innovacion-arq-404.cjs http://127.0.0.1:8765 /tmp/arq404-video`.
+La grabación bloquea las conexiones externas y captura las interacciones reales con la aplicación.

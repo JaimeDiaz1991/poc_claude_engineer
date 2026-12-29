@@ -6,7 +6,7 @@ import sys
 import threading
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -75,3 +75,28 @@ def test_catalogo_canal_conserva_experimentos_locales(tmp_path, monkeypatch):
     (carpeta / "catalogo.json").write_text(json.dumps(datos_locales), encoding="utf-8")
     (carpeta / "catalogo-canal.json").write_text(json.dumps(datos_canal), encoding="utf-8")
     assert oficina.catalogo_innovacion()["experimentos"] == datos_locales["experimentos"] + datos_canal["experimentos"]
+
+
+def test_video_local_respeta_catalogo_y_rangos(url_oficina, tmp_path, monkeypatch):
+    monkeypatch.setattr(oficina, "PAGINA", tmp_path / "index.html")
+    carpeta = tmp_path / "innovacion"
+    experimento = carpeta / "arq-404-canal"
+    experimento.mkdir(parents=True)
+    (carpeta / "catalogo.json").write_text(json.dumps({
+        "schema_version": 1, "experimentos": [{"id": "arq-404-canal", "archivos": ["video.webm"]}],
+    }), encoding="utf-8")
+    (experimento / "video.webm").write_bytes(b"0123456789")
+    (experimento / "README.md").write_text("no anunciado en catálogo", encoding="utf-8")
+    url = f"{url_oficina}/innovacion/arq-404-canal/"
+    with urlopen(Request(url + "video.webm", headers={"Range": "bytes=1-3"}), timeout=5) as respuesta:
+        assert respuesta.status == 206
+        assert respuesta.headers["Content-Range"] == "bytes 1-3/10"
+        assert respuesta.read() == b"123"
+    with urlopen(Request(url + "video.webm", headers={"Range": "bytes=-2"}), timeout=5) as respuesta:
+        assert respuesta.read() == b"89"
+    with pytest.raises(HTTPError) as fuera:
+        urlopen(Request(url + "video.webm", headers={"Range": "bytes=20-"}), timeout=5)
+    assert fuera.value.code == 416
+    with pytest.raises(HTTPError) as no_anunciado:
+        urlopen(url + "README.md", timeout=5)
+    assert no_anunciado.value.code == 404

@@ -17,3 +17,5 @@ main.ver-innovacion > :not(#innovacion) { display: none !important }
   .innovacion-demo { min-height: 720px }
   .innovacion-tabla :is(td, th) { padding: .35rem .2rem }
 }
+
+.innovacion-video { display: block; width: min(100%, 960px); border-radius: var(--r2); background: #142337; }

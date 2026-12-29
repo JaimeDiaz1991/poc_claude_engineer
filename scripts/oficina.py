@@ -2478,6 +2478,9 @@ class Manejador(BaseHTTPRequestHandler):
             if not fichero.resolve().is_relative_to(carpeta) or not fichero.is_file():
                 self.send_error(404)
                 return
+            if tipo == "video/webm":
+                self._video_innovacion(fichero)
+                return
             cuerpo = fichero.read_bytes()
         elif ruta in ESTATICOS:
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
@@ -2509,6 +2512,43 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _video_innovacion(self, fichero: Path) -> None:
+        """Sirve el vídeo con rangos de bytes para los controles de reproducción."""
+        with fichero.open("rb") as video:
+            total = os.fstat(video.fileno()).st_size
+            rango = self.headers.get("Range")
+            inicio, fin = 0, total - 1
+            if rango:
+                limites = re.fullmatch(r"bytes=(\d{0,14})-(\d{0,14})", rango)
+                if limites and limites[1]:
+                    inicio = int(limites[1])
+                    if limites[2]:
+                        fin = min(fin, int(limites[2]))
+                elif limites and limites[2] and int(limites[2]) > 0:
+                    inicio = max(0, total - int(limites[2]))
+                else:
+                    inicio = total
+                if inicio > fin:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            cantidad = fin - inicio + 1
+            self.send_response(206 if rango else 200)
+            self.send_header("Content-Type", "video/webm")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(cantidad))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if rango:
+                self.send_header("Content-Range", f"bytes {inicio}-{fin}/{total}")
+            self.end_headers()
+            video.seek(inicio)
+            while cantidad and (bloque := video.read(min(cantidad, 65_536))):
+                self.wfile.write(bloque)
+                cantidad -= len(bloque)
+
     def log_message(self, *a):  # silencio
         pass
 
@@ -2524,7 +2564,13 @@ def catalogo_innovacion() -> dict:
         datos = json.loads(ruta.read_text(encoding="utf-8"))
         if datos["schema_version"] != 1:
             raise ValueError(f"Versión de catálogo no compatible: {nombre}")
-        fichas.update((ficha["id"], ficha) for ficha in datos["experimentos"])
+        for ficha in datos["experimentos"]:
+            clave = ficha["id"]
+            previa = fichas.get(clave)
+            if previa:
+                archivos = list(dict.fromkeys(previa.get("archivos", []) + ficha.get("archivos", [])))
+                ficha = {**previa, **ficha, "archivos": archivos}
+            fichas[clave] = ficha
     return {"schema_version": 1, "experimentos": list(fichas.values())}
 
 
@@ -2534,7 +2580,9 @@ def archivos_innovacion() -> dict[str, tuple[Path, str]]:
     html = "text/html; charset=utf-8"
     texto = "text/plain; charset=utf-8"
     tipos = {"index.html": html, "evidencia.json": "application/json", "encargo.txt": texto,
-             "ajuste.txt": texto, "pruebas.cjs": texto, "README.md": texto, "verificacion.txt": texto}
+             "ajuste.txt": texto, "entrega.txt": texto, "correccion-coder.txt": texto, "pruebas.cjs": texto, "README.md": texto, "verificacion.txt": texto,
+             "presentacion.md": texto, "transcripcion.txt": texto, "video.webm": "video/webm",
+             "subtitulos.vtt": "text/vtt; charset=utf-8"}
     rutas = {}
     for ficha in catalogo_innovacion()["experimentos"]:
         clave = ficha["id"]

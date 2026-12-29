@@ -16,4 +16,6 @@ Chromium · Oficina → Innovación → ARQ-404 → demo
 1440 px · OK · 0, 100 y -40 °C con ratón, etiqueta asociada y vacío sin resultado.
 390 px · OK · 0, 100 y -40 °C con teclado, etiqueta asociada y sin desbordamiento.
 Límite observado: 0 °F visible antes de pulsar Convertir; tras pulsarlo, 0 °C convierte a 32 °F.
-CI remoto y publicación de la versión: pendientes.
+Tests y CodeQL remotos pasaron en 1ec7528. La revisión de la edición multimedia continúa en el PR #412.
+Vídeo real: Chromium a 1440 y 390 px, reproducción, pausa, avance y subtítulos verificados.
+Sondeo activo en un canario local del LaunchAgent. La release publicada sigue el flujo ordinario.

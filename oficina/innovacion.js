@@ -22,11 +22,16 @@ function evidenciaInnovacion(ficha) {
     "encargo.txt": "Encargo original",
     "ajuste.txt": "Comentarios enviados a Qwen3.5",
     "entrega.txt": "Protocolo de entrega de Qwen2.5-Coder",
+    "correccion-coder.txt": "Comentarios enviados a Qwen2.5-Coder",
     "index.html": "Código generado",
     "pruebas.cjs": "Pruebas generadas",
     "README.md": "Instrucciones del producto",
     "evidencia.json": "Registro de ejecución y huellas",
     "verificacion.txt": "Resultados de las pruebas",
+    "presentacion.md": "Presentación y notas de exposición · 16 min",
+    "transcripcion.txt": "Transcripción del vídeo",
+    "video.webm": "Archivo del vídeo",
+    "subtitulos.vtt": "Subtítulos en español",
   };
   const vinculos = Object.entries(archivos)
     .filter(([nombre]) => ficha.archivos.includes(nombre))
@@ -38,6 +43,11 @@ function evidenciaInnovacion(ficha) {
       `<iframe class="innovacion-demo" title="Demo de ${esc(ficha.titulo)}"
         sandbox="allow-scripts allow-forms" src="${raiz}index.html"></iframe>` :
       '<p class="mut">Demo pendiente de validación.</p>'}
+    ${ficha.archivos.includes("video.webm") ?
+      `<h4>Recorrido grabado en la Oficina</h4>
+       <video class="innovacion-video" controls preload="metadata" aria-label="Vídeo de la demo de ${esc(ficha.ticket)}" src="${raiz}video.webm">
+         ${ficha.archivos.includes("subtitulos.vtt") ? `<track default kind="captions" srclang="es" label="Español" src="${raiz}subtitulos.vtt">` : ""}
+       </video>` : ""}
     <h4>Artefactos</h4><ul>${vinculos}</ul>`;
 }
 
@@ -49,7 +59,9 @@ function decisionesInnovacion(ficha) {
     <thead><tr><th scope="col">Motor</th><th scope="col">Tiempo</th>
     <th scope="col">Tokens</th><th scope="col">Resultado</th></tr></thead><tbody>${filas}</tbody></table>
     ${contenidoInnovacion(ficha.decision)}
-    <h4>Guion semanal</h4><ol>${ficha.guion.map(paso => `<li>${esc(paso)}</li>`).join("")}</ol>`;
+    <h4>Guion semanal</h4><ol>${ficha.guion.map(paso => `<li>${esc(paso)}</li>`).join("")}</ol>
+    ${ficha.archivos.includes("presentacion.md") ?
+      `<p>${enlaceInnovacion(`/innovacion/${ficha.id}/presentacion.md`, "Abrir la presentación de 16 minutos")}</p>` : ""}`;
 }
 
 async function verInnovacion() {

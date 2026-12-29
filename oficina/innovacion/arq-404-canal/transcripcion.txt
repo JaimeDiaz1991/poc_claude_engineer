@@ -1,0 +1,7 @@
+ARQ-404 · Recorrido grabado en la Oficina
+
+1. La Oficina conserva el histórico de Innovación. La prueba pregunta si un motor local puede resolver un cambio web acotado y devolver evidencia. La inferencia costó 0 € de API. Electricidad, revisión humana y retorno siguen sin medición.
+2. En la vista Técnica se muestra el recorrido GitHub privado → despachador con cerrojo → Qwen Code 0.34.0 → Qwen3 8B en Ollama local. La otra ficha recoge una demo asistida con un encargo distinto. Sus seis intentos necesitaron intervención humana.
+3. En Demo y evidencias se abre la página real del conversor. La salida inicial dice 0 °F. Al pulsar Convertir, 0 °C pasa a 32 °F. Con 100 °C devuelve 212 °F. Con −40 °C y el teclado devuelve −40 °F. El campo vacío limpia el resultado. Se verificó a 390 y 1440 px.
+4. Los resultados de la prueba muestran cinco casos Node aprobados y el recorrido Chromium. El intento funcional tardó 137,22 s.
+5. En Decisión, se propone iterar en I+D con el mismo encargo en futuras pruebas y medir el tiempo de revisión. La adopción queda pendiente de decisión humana.

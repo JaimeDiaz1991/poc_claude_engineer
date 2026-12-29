@@ -77,7 +77,10 @@
         "pruebas.cjs",
         "README.md",
         "evidencia.json",
-        "verificacion.txt"
+        "verificacion.txt",
+        "presentacion.md",
+        "transcripcion.txt",
+        "subtitulos.vtt"
       ],
       "comparativa": [
         {
@@ -105,14 +108,19 @@
         {
           "titulo": "Alcance de la comparación",
           "texto": "La línea base del mismo encargo carece de una medición real. El otro experimento de ARQ-404 utiliza un producto y un modelo distintos. Electricidad y revisión humana: no medido."
+        },
+        {
+          "titulo": "Serie asistida · encargo distinto",
+          "texto": "Qwen3.5 4B y Qwen2.5-Coder 7B: seis intentos, 804,04 s, 95.984 tokens reportados y 0 € de API. El orquestador corrigió accesibilidad, validación, actualización y arnés. La valoración 14/25 corresponde a esa serie."
         }
       ],
       "guion": [
-        "0–3 min · Resumen ejecutivo, motivación y alcance de la prueba.",
-        "3–6 min · Ahorro esperado, costes que faltan por medir y supuestos de retorno.",
-        "6–10 min · Arquitectura, selección del motor, aislamiento, recuperación y publicación en GitHub.",
-        "10–14 min · Recorrido en la Oficina, teclado, móvil y pruebas del artefacto.",
-        "14–18 min · Tabla de resultados, límites de la comparación, siguiente experimento y decisión humana."
+        "0–2 min · Contexto y valor",
+        "2–5 min · Del ticket al motor y a la entrega",
+        "5–8 min · Demo en vivo",
+        "8–11 min · Evidencia de ambas series y calidad",
+        "11–14 min · Seguridad, coste real y cuota",
+        "14–16 min · Decisión y siguiente paso"
       ]
     }
   ]
