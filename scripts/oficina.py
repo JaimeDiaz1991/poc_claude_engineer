@@ -87,9 +87,9 @@ PAGINA = RAIZ / "oficina" / "index.html"
 COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css", "presentacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "innovacion.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "presentacion.js", "innovacion.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -2554,10 +2554,10 @@ class Manejador(BaseHTTPRequestHandler):
 
 
 def catalogo_innovacion() -> dict:
-    """Combina las fichas locales de la Oficina con las distribuidas por el canal."""
+    """Combina las fichas locales, las del canal y las del laboratorio, de la más reciente a la más antigua."""
     carpeta = PAGINA.parent / "innovacion"
     fichas = {}
-    for nombre in ("catalogo.json", "catalogo-canal.json"):
+    for nombre in ("catalogo.json", "catalogo-canal.json", "catalogo-laboratorio.json"):
         ruta = carpeta / nombre
         if not ruta.is_file():
             continue
@@ -2571,7 +2571,7 @@ def catalogo_innovacion() -> dict:
                 archivos = list(dict.fromkeys(previa.get("archivos", []) + ficha.get("archivos", [])))
                 ficha = {**previa, **ficha, "archivos": archivos}
             fichas[clave] = ficha
-    return {"schema_version": 1, "experimentos": list(fichas.values())}
+    return {"schema_version": 1, "experimentos": sorted(fichas.values(), key=lambda f: f.get("fecha", ""), reverse=True)}
 
 
 def archivos_innovacion() -> dict[str, tuple[Path, str]]:
@@ -2588,7 +2588,7 @@ def archivos_innovacion() -> dict[str, tuple[Path, str]]:
         clave = ficha["id"]
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", clave):
             continue
-        for nombre in ficha["archivos"]:
+        for nombre in ficha.get("archivos", []):
             if nombre in tipos:
                 rutas[f"/innovacion/{clave}/{nombre}"] = (carpeta / clave / nombre, tipos[nombre])
             if nombre == "index.html":

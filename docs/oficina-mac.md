@@ -164,6 +164,24 @@ La portada resume las entregas de hoy, de esta semana y de este mes, cada una fr
 
 La captura usa el volcado real de Jira de `tests/datos/`, con el consumo y el log locales. Los títulos se toman del log del despachador; los que no constan allí salen como «sin dato».
 
+## Innovación (ARQ-404 y ARQ-406)
+
+La vista `#innovacion` enseña los experimentos del laboratorio: la pregunta de cada uno, qué dejó y qué se decidió. «Ver qué pasó» abre su presentación: cinco escenas (por qué, qué probamos, qué pasó, qué costó y qué decidimos) que se reproducen como un vídeo, se pausan y se recorren con los botones o las flechas del teclado, también a pantalla completa. No arranca sola. Las perspectivas de negocio, técnica, demo y decisión solo aparecen si la ficha las trae.
+
+![Presentación de un experimento en la Oficina](img/oficina-innovacion.png)
+
+Las fichas salen de los catálogos de `oficina/innovacion/`, que el servidor junta y ordena por fecha: `catalogo-laboratorio.json` (los del registro de decisiones), `catalogo-canal.json` (los del canal de GitHub) y, si existe, `catalogo.json` (los que solo están en este Mac). Una ficha sin `historia` abre en la primera perspectiva que tenga. Para añadir la presentación de un experimento, copia una y cambia:
+
+| Campo | Qué poner |
+|---|---|
+| `id`, `ticket`, `titulo`, `fecha`, `ficha` | Identificador en minúsculas, clave de Jira, nombre corto, fecha del registro y ruta de su ficha |
+| `pregunta`, `leccion`, `siguiente` | Qué se quería saber, qué se aprendió y qué toca ahora, en una frase cada una y sin jerga |
+| `decision_registro`, `puntos` | Los mismos que en `docs/innovacion/registro-decisiones.md`; `pendiente` y `null` si aún no se ha decidido o puntuado. `puntos_nota` (opcional) avisa de que la nota es provisional o simulada |
+| `relacionados` | Otros tickets del registro que cuenta la misma presentación (opcional) |
+| `historia` | Las cuatro primeras escenas: `momento`, `titulo`, `texto` y, si ayuda, un gráfico. La de la decisión se crea sola |
+
+Cada escena admite un gráfico: `pasos` (lista), `casillas` (`logradas` de `total`), `barras` (`unidad` y `valores`; `referencia` marca un tope) o `cifras`. Las cifras salen de la ficha; un valor `null` se lee «No medido». `tests/test_presentacion_innovacion.py` falla si una fila del registro no tiene presentación o no coincide con ella. El código está en `oficina/innovacion.js` y `oficina/presentacion.js`.
+
 ## Actualización en pantalla (ARQ-275)
 
 Cuando ya hay una instantánea de Jira, la Oficina puede servirla mientras refresca

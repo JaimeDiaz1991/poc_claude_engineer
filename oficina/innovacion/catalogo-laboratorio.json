@@ -1,0 +1,538 @@
+{
+  "schema_version": 1,
+  "experimentos": [
+    {
+      "id": "arq-380",
+      "ticket": "ARQ-380",
+      "titulo": "Comprobar antes de lanzar",
+      "fecha": "2026-12-28",
+      "pregunta": "¿Se pueden evitar reintentos que no pueden salir bien?",
+      "decision_registro": "ajustar",
+      "puntos": 22,
+      "leccion": "En simulación, comprobar antes de empezar evita repetir un trabajo que no puede salir bien.",
+      "siguiente": "Probarlo con un motor y una cuota reales.",
+      "ficha": "docs/innovacion/poc/ARQ-380-relevo-capacidades-e2e.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Reintentar no arregla un permiso que falta",
+          "texto": "Algunas pruebas necesitan abrir un servidor local. Si el entorno no lo permite, repetirlas gasta sin arreglar nada."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Una comprobación previa, sobre seis casos simulados",
+          "texto": "No se lanzó ningún motor: es una simulación.",
+          "pasos": [
+            "Mirar si el motor puede ejecutar la prueba",
+            "Si no puede, proponer otro o esperar",
+            "Contar reintentos evitados y falsos aprobados"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Dos de los seis casos se ahorran un reintento inútil",
+          "texto": "Ninguna prueba sin ejecutar se dio por buena.",
+          "cifras": [
+            {
+              "valor": "2 de 6",
+              "etiqueta": "casos con un reintento evitado"
+            },
+            {
+              "valor": "0",
+              "etiqueta": "aprobados falsos"
+            }
+          ]
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "No gastó modelo",
+          "texto": "La cuota real queda sin medir.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Gastado",
+                "valor": 0
+              },
+              {
+                "nombre": "Tope",
+                "valor": 0.3,
+                "referencia": true
+              }
+            ]
+          }
+        }
+      ],
+      "puntos_nota": "en simulación"
+    },
+    {
+      "id": "arq-107",
+      "ticket": "ARQ-107",
+      "titulo": "Lo previsto frente a lo gastado",
+      "fecha": "2026-12-26",
+      "pregunta": "¿Sabemos cuándo un ticket cuesta más de lo previsto?",
+      "decision_registro": "ajustar",
+      "puntos": 18,
+      "leccion": "El informe sirve para mirar. Todavía no hay base para que bloquee tickets.",
+      "siguiente": "Exportar los presupuestos de Jira y medir cuántos tickets se pueden comparar.",
+      "ficha": "docs/innovacion/poc/ARQ-107-informe-desviaciones.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Se sabía lo gastado, no si era lo previsto",
+          "texto": "Había coste por ticket y por talla, pero nada lo comparaba con su presupuesto."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Un informe que cruza las dos cifras",
+          "texto": "La meta era poder comparar al menos el 80 % de los tickets.",
+          "pasos": [
+            "Leer el gasto de cada ticket",
+            "Buscar su presupuesto en Jira",
+            "Calcular la desviación por ticket y talla"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "El cálculo funciona, pero faltaron los presupuestos",
+          "texto": "Se probó con datos de ejemplo. La ejecución no tenía permiso para leer los presupuestos de Jira.",
+          "cifras": [
+            {
+              "valor": "283",
+              "etiqueta": "tickets con su gasto registrado"
+            },
+            {
+              "valor": null,
+              "etiqueta": "tickets comparables (meta: 80 %)"
+            }
+          ]
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Se pasó del tope",
+          "texto": "Costó 0,17 $eq más de lo acordado.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Gastado",
+                "valor": 1.17
+              },
+              {
+                "nombre": "Tope",
+                "valor": 1.0,
+                "referencia": true
+              }
+            ]
+          }
+        }
+      ],
+      "relacionados": [
+        "ARQ-108"
+      ]
+    },
+    {
+      "id": "arq-176",
+      "ticket": "ARQ-176",
+      "titulo": "Un agente en vez de dos",
+      "fecha": "2026-12-20",
+      "pregunta": "¿Rinde igual un solo agente que planificador y programador?",
+      "decision_registro": "ajustar",
+      "puntos": 18,
+      "leccion": "El agente único está listo para usarse, pero sigue apagado hasta que se mida.",
+      "siguiente": "Hacer la comparación en ARQ-258 y activarlo solo si no baja la calidad.",
+      "ficha": "docs/innovacion/poc/ARQ-176-fusionar-planificador-programador.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Dos agentes seguidos se repiten el contexto",
+          "texto": "Uno solo podría ahorrar traspasos, coste y tiempo."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Crear el agente único y compararlo",
+          "texto": "La comparación prevista usa seis tickets de referencia, con tres repeticiones o más por opción.",
+          "pasos": [
+            "Crear el agente «constructor»",
+            "Dejarlo disponible, pero apagado",
+            "Compararlo con el equipo actual"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "El agente existe; la comparación no se hizo",
+          "texto": "Costaba más de lo que permitía el tope, así que no hay cifras de ahorro.",
+          "cifras": [
+            {
+              "valor": null,
+              "etiqueta": "diferencia de coste"
+            },
+            {
+              "valor": null,
+              "etiqueta": "diferencia de calidad"
+            }
+          ]
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Compararlos costaba cinco veces el tope",
+          "texto": "Por eso se paró antes de gastar en ella.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Gastado en comparar",
+                "valor": 0
+              },
+              {
+                "nombre": "Tope",
+                "valor": 1.8,
+                "referencia": true
+              },
+              {
+                "nombre": "Comparación completa",
+                "valor": 9,
+                "nota": "estimado"
+              }
+            ]
+          }
+        }
+      ],
+      "puntos_nota": "provisional"
+    },
+    {
+      "id": "arq-19",
+      "ticket": "ARQ-19",
+      "titulo": "Con y sin skills",
+      "fecha": "2026-12-20",
+      "pregunta": "¿Compensan las guías que leen los agentes?",
+      "decision_registro": "ajustar",
+      "puntos": null,
+      "leccion": "Un solo ticket no basta para decidir qué guías se quedan.",
+      "siguiente": "Repetirlo con entre 3 y 5 tickets comparables.",
+      "ficha": "docs/innovacion/poc/ARQ-19-skills.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Las skills ayudan, pero también ocupan contexto",
+          "texto": "Son guías que el agente lee antes de trabajar. No sabíamos si compensan lo que cuestan."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "El mismo ticket, hecho dos veces",
+          "texto": "Mismo punto de partida y mismas instrucciones.",
+          "pasos": [
+            "Una vez con tres skills",
+            "Otra vez sin ellas",
+            "Comparar coste y tests"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Con skills costó algo más; las dos pasaron los tests",
+          "texto": "Es un solo ticket, los cambios no fueron iguales y no se comprobó si las skills se llegaron a leer: no permite concluir.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Con skills",
+                "valor": 0.036
+              },
+              {
+                "nombre": "Sin skills",
+                "valor": 0.028
+              }
+            ]
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Muy por debajo del tope",
+          "texto": "Es el gasto aproximado de todas las ejecuciones.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Gastado",
+                "valor": 0.09
+              },
+              {
+                "nombre": "Tope",
+                "valor": 5,
+                "referencia": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "arq-126",
+      "ticket": "ARQ-126",
+      "titulo": "Menos contexto por ticket",
+      "fecha": "2026-12-19",
+      "pregunta": "¿Se abaratan los tickets medianos dando menos contexto?",
+      "decision_registro": "ajustar",
+      "puntos": 18,
+      "leccion": "Está escrito cómo medirlo y qué resultado bastaría: un 25 % menos de coste sin que los tests en verde a la primera caigan más de 10 puntos.",
+      "siguiente": "Ejecutar las dos opciones con tickets de referencia.",
+      "ficha": "docs/innovacion/poc/ARQ-126-contexto-reducido-tallas-m.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Se lee mucho más de lo que se escribe",
+          "texto": "Por cada token escrito, los agentes releían unos 56 de contexto."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Tres formas de hacer el mismo ticket",
+          "texto": "Solo cambia una cosa cada vez.",
+          "pasos": [
+            "Como ahora",
+            "Con un plan corto",
+            "Con plan corto y contexto recortado"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "La prueba está diseñada, no ejecutada",
+          "texto": "Todavía no se sabe si ahorra.",
+          "cifras": [
+            {
+              "valor": "1,3–1,5 $eq",
+              "etiqueta": "cuesta hoy un ticket mediano"
+            },
+            {
+              "valor": "1,0 $eq o menos",
+              "etiqueta": "es la meta"
+            },
+            {
+              "valor": null,
+              "etiqueta": "con menos contexto"
+            }
+          ]
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Falta gastar la parte importante",
+          "texto": "El tope es de esta ficha. Ejecutar la prueba necesita hasta 4,5 $eq más.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Gastado",
+                "valor": null
+              },
+              {
+                "nombre": "Tope",
+                "valor": 0.6,
+                "referencia": true
+              },
+              {
+                "nombre": "Ejecutar la prueba",
+                "valor": 4.5,
+                "nota": "máximo"
+              }
+            ]
+          }
+        }
+      ],
+      "puntos_nota": "provisional"
+    },
+    {
+      "id": "arq-191",
+      "ticket": "ARQ-191",
+      "titulo": "Ponerle tope a Codex",
+      "fecha": "2026-12-15",
+      "pregunta": "¿Se puede cortar a Codex antes de que gaste de más?",
+      "decision_registro": "ajustar",
+      "puntos": 16,
+      "leccion": "Codex informa del gasto mientras trabaja y acepta que lo paren. Falta probarlo en un ticket completo.",
+      "siguiente": "Probar un ticket de ejemplo de principio a fin.",
+      "ficha": "docs/innovacion/poc/ARQ-191-codex-app-server.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Codex solo decía lo gastado al terminar",
+          "texto": "Así no había forma de parar cerca del tope."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Escuchar el gasto en directo y pedirle que pare",
+          "texto": "Primero con pruebas simuladas y después con una ejecución corta real.",
+          "pasos": [
+            "Leer los tokens mientras trabaja",
+            "Calcular el coste",
+            "Pedirle que pare"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "El corte funcionó",
+          "texto": "Codex paró y el gasto quedó contado. No se probó un ticket completo.",
+          "cifras": [
+            {
+              "valor": "18.345",
+              "etiqueta": "tokens contados antes de parar"
+            },
+            {
+              "valor": "44",
+              "etiqueta": "pruebas simuladas superadas"
+            }
+          ]
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Menos de un céntimo, a precio de API",
+          "texto": "No es un cargo real: la suscripción de ChatGPT no se factura así. Los intentos anteriores no dejaron un coste medible.",
+          "barras": {
+            "unidad": "USD",
+            "valores": [
+              {
+                "nombre": "Equivalente en API",
+                "valor": 0.0021
+              },
+              {
+                "nombre": "Tope",
+                "valor": 0.3,
+                "referencia": true
+              }
+            ]
+          }
+        }
+      ],
+      "puntos_nota": "preliminar"
+    },
+    {
+      "id": "arq-40",
+      "ticket": "ARQ-40",
+      "titulo": "Vigilar versiones",
+      "fecha": "2026-12-13",
+      "pregunta": "¿Hace falta un agente para saber si algo se queda viejo?",
+      "decision_registro": "adoptar",
+      "puntos": 21,
+      "leccion": "Una comprobación sencilla cubre el hueco sin gastar cuota: no hacía falta un agente.",
+      "siguiente": "Pasarla al resumen semanal, en un ticket aparte.",
+      "ficha": "docs/innovacion/poc/ARQ-40-vigilancia-versiones.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Tres versiones no las vigilaba nadie",
+          "texto": "Claude Code en CI, wrangler y Pyodide se fijan a mano, y Dependabot no las ve."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Un script en lugar de un agente",
+          "texto": "Solo lee y compara; no actualiza nada.",
+          "pasos": [
+            "Leer la versión fijada",
+            "Buscar la última publicada",
+            "Avisar si son distintas"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Las tres quedaron vigiladas, y las tres eran distintas de la última",
+          "texto": "Antes no se vigilaba ninguna.",
+          "casillas": {
+            "logradas": 3,
+            "total": 3,
+            "etiqueta": "versiones vigiladas"
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Un segundo y ningún modelo",
+          "texto": "El gasto de preparar la prueba no consta en su ficha.",
+          "cifras": [
+            {
+              "valor": "1 s",
+              "etiqueta": "aprox. por comprobación"
+            },
+            {
+              "valor": "Sin IA",
+              "etiqueta": "para comparar versiones"
+            },
+            {
+              "valor": null,
+              "etiqueta": "gasto de la prueba"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "arq-38",
+      "ticket": "ARQ-38",
+      "titulo": "Radar de novedades",
+      "fecha": "2026-12-10",
+      "pregunta": "¿Puede un agente seguir las novedades de IA por poco dinero?",
+      "decision_registro": "ajustar",
+      "puntos": 20,
+      "leccion": "Vigilar las novedades sale barato, pero hay que comprobar cada fecha en su fuente.",
+      "siguiente": "Exigir fechas verificadas antes de automatizarlo.",
+      "ficha": "docs/innovacion/poc/ARQ-38-agente-radar.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Nadie seguía las novedades de forma ordenada",
+          "texto": "No había ningún informe."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Un agente que solo lee y propone",
+          "texto": "Cinco propuestas como mucho y menos de 0,10 $eq por informe.",
+          "pasos": [
+            "Leer fuentes oficiales",
+            "Escribir un informe breve",
+            "Medir coste y propuestas útiles"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Dos informes y siete propuestas, dentro del coste previsto",
+          "texto": "Muchas fechas no eran fiables y los precios no se comprobaron en la fuente.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Informe 1",
+                "valor": 0.07,
+                "nota": "4 propuestas"
+              },
+              {
+                "nombre": "Informe 2",
+                "valor": 0.03,
+                "nota": "3 propuestas"
+              },
+              {
+                "nombre": "Máximo por informe",
+                "valor": 0.1,
+                "referencia": true
+              }
+            ]
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Menos de la cuarta parte del tope",
+          "texto": "Es una estimación hecha con el contador de la sesión.",
+          "barras": {
+            "unidad": "$eq",
+            "valores": [
+              {
+                "nombre": "Gastado",
+                "valor": 0.14
+              },
+              {
+                "nombre": "Tope",
+                "valor": 0.6,
+                "referencia": true
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
