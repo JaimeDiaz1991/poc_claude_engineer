@@ -96,6 +96,10 @@ def output_schema_for(fase: str) -> dict[str, object]:
             "required": [*textos, "pasa", "comprobado"], "additionalProperties": False,
         }}}
         required = list(props)
+    elif fase == "diagnostico":
+        props = {"causa": {"type": "string"}, "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+                 "receta": {"type": "string", "enum": ["devolver", "ninguna"]}, "propuesta": {"type": "string"}}
+        required = list(props)
     elif fase == "correccion":
         props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado", "rechazado"]},
                  "resumen": {"type": "string"}, "motivo": {"type": "string"},
@@ -148,7 +152,7 @@ def _interior_wrapper_shell(command: str) -> str:
     except ValueError:
         return command
     if (len(parts) == 3 and parts[0] in {"/bin/zsh", "/bin/bash"}
-            and parts[1] == "-lc"):
+            and parts[1] in {"-lc", "-c"}):
         return parts[2]
     return command
 
@@ -282,6 +286,9 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
     elif fase == "validacion":
         if not isinstance(data.get("escenarios"), list) or not data["escenarios"]:
             raise GuardError("Codex no devolvió los escenarios validados")
+    elif fase == "diagnostico":
+        if not isinstance(data.get("causa"), str) or not data["causa"].strip():
+            raise GuardError("Codex no devolvió un diagnóstico")
     elif fase == "correccion":
         if data.get("resultado") not in ("ok", "bloqueado", "rechazado"):
             raise GuardError("Codex devolvió un resultado de corrección desconocido")
@@ -313,11 +320,12 @@ def web_search_para(contexto: Mapping[str, object]) -> str:
 
 
 def _start_sanitized_app_server(tmpdir: Path | None = None,
-                                web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+                                web_search: str = WEB_SEARCH_POR_DEFECTO,
+                                python_bin: Path | None = None) -> Any:
     entorno = codex_child_environment()
     if tmpdir is not None:
         entorno.update({"TMPDIR": str(tmpdir), "TMP": str(tmpdir), "TEMP": str(tmpdir)})
-    return start_local_app_server(env=entorno, web_search=web_search)
+    return start_local_app_server(env=entorno, web_search=web_search, python_bin=python_bin)
 
 
 VENTANAS_CUOTA = {300: "sesion", 10080: "semana"}  # duración en minutos → ventana
@@ -465,10 +473,11 @@ class CodexAppServerAdapter(AdaptadorMotor):
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
         self._cwd = Path(cwd or Path.cwd()).resolve()
 
-    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO,
+                  python_bin: Path | None = None) -> Any:
         if self._process_factory:
             return self._process_factory()
-        return _start_sanitized_app_server(tmpdir, web_search)
+        return _start_sanitized_app_server(tmpdir, web_search, python_bin)
 
     def _version_cli(self) -> str:
         if not self._binary_exists():
@@ -611,7 +620,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
         respuesta_cruda = ""
         try:
             web_search = web_search_para(contexto)
-            proceso = self._arrancar(tmpdir, web_search)
+            proceso = self._arrancar(tmpdir, web_search, contexto.get("python_bin"))
             probe = self._probe_factory(proceso)
             pedido, esfuerzo = contexto.get("modelo"), contexto.get("esfuerzo")  # ARQ-309
             thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search,

@@ -90,6 +90,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import fcntl
+import fnmatch
 import hashlib
 import json
 import math
@@ -97,6 +98,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import statistics
@@ -112,7 +114,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import atender_pr  # noqa: E402
@@ -136,6 +138,7 @@ import vigia  # noqa: E402
 import estado_ticket  # noqa: E402
 import resolutor  # noqa: E402
 import runtime_descartado  # noqa: E402
+import diagnostico  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
@@ -242,6 +245,7 @@ class Proyecto:
     rutas_riesgo_alto: tuple = ()
     checks: tuple = config_proyecto.CHECKS_POR_DEFECTO
     fusion_automatica: bool = False
+    e2e: object = None
     local: bool = False                                  # ARQ-352: solo se atiende si se nombra
 
     @property
@@ -260,7 +264,7 @@ def construir_proyectos(config: "config_proyecto.ConfigProyecto", env: Mapping[s
 
     return {p.clave: Proyecto(p.clave, ruta(p), p.web, p.tests, p.publicacion, p.en_actions, p.bloques, p.autonomia,
                                p.spec_xs_sin_aprobacion, p.preview, p.rutas_riesgo_alto, p.checks,
-                               p.fusion_automatica, p.local)
+                               p.fusion_automatica, p.e2e, p.local)
             for p in config.proyectos}
 
 
@@ -518,7 +522,7 @@ def con_cuota_codex(p: "Presupuesto", motor: Optional[str] = None) -> "Presupues
     limites = leer_limites_codex()
     faltan = [n for n in ("sesion", "semana") if n not in limites]
     if faltan:
-        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}); sigo como hasta ahora.")
+        log(f"Codex: no pude leer la cuota ({', '.join(faltan)}).")
     return replace(p, cuota_codex=limites) if limites else p
 
 
@@ -642,8 +646,15 @@ def inicio_semana(ahora: dt.datetime, reinicio: tuple) -> dt.datetime:
     return base if base <= ahora else base - dt.timedelta(days=7)
 
 
+def registros_claude(registros: Iterable[dict]) -> list[dict]:
+    """Las filas anteriores al atributo motor son de Claude. Codex usa USD, no $eq."""
+    return [r for r in registros if (r.get("motor") or "claude") == "claude"]
+
+
 def gastado(registros: list[dict], desde: dt.datetime) -> float:
-    return sum(r.get("coste", 0.0) for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde)
+    """Consumo del presupuesto de Claude en $eq (no suma dólares nativos de Codex)."""
+    return sum(r.get("coste", 0.0) for r in registros_claude(registros)
+               if dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
 def coste_contra_tope(r: dict) -> float:
@@ -670,14 +681,26 @@ MIN_TOPE_VUELTA = 0.05  # $eq: con menos remanente no se lanza una vuelta
 MIN_TOPE_VUELTA_CODEX = 0.20  # su reserva en curso es 0,128 $: con menos se cortaría al empezar
 
 
+def tope_correccion(talla: Talla) -> float:
+    """ARQ-353: las correcciones tienen el tope de la talla siguiente; la construcción, el de la suya.
+    Sin ese margen, un ticket que gasta casi todo al construir deja su PR en rojo y parado (BOLO-154).
+    Se aplica como proporción, así vale también para una talla con el tope escalado. L no tiene siguiente."""
+    orden = list(TALLAS.values())
+    i = next((n for n, x in enumerate(orden) if x.nombre == talla.nombre), None)
+    if i is None or i + 1 == len(orden):
+        return talla.tope
+    return talla.tope * orden[i + 1].tope / orden[i].tope
+
+
 def tope_restante(t: dict, talla: Talla, registros: list[dict]) -> float:
-    """Tope de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil.
+    """Tope de correcciones de la talla menos lo ya gastado en el ticket; ErrorTope si no queda presupuesto útil.
     ARQ-314: si queda algo pero menos del mínimo de corrección, se reserva el mínimo."""
     desde = dt.datetime.fromisoformat(t.get("inicio_ticket") or t.get("inicio") or dt.datetime.min.isoformat())
-    restante = talla.tope - gastado_en_ticket(registros, t["clave"], desde)
+    tope = tope_correccion(talla)
+    restante = tope - gastado_en_ticket(registros, t["clave"], desde)
     if restante <= MIN_TOPE_VUELTA:
         raise ErrorTopeSinLanzar(f"Tope de la talla {talla.nombre} agotado antes de corregir "
-                                 f"({talla.tope - restante:.2f} de {talla.tope:.2f} $eq gastados en {t['clave']}).")
+                                 f"({tope - restante:.2f} de {tope:.2f} $eq gastados en {t['clave']}).")
     minimo = minimo_correccion()
     if restante < minimo:
         log(f"{t['clave']}: quedan {restante:.2f} $eq del tope {talla.nombre}, menos que el mínimo para corregir: "
@@ -700,7 +723,7 @@ def muestras(registros: list[dict], talla: Talla, n: int = 10) -> list[dict]:
     por_clave = {}
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
         if r.get("talla") == talla.nombre and not r.get("limite") and (r.get("coste") or 0) > 0 \
-                and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") \
+                and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion", "diagnostico") \
                 and r.get("motor") != "opencode":  # coste 0 de opencode no calibra
             por_clave[r.get("clave")] = r
     ultimas = sorted(por_clave.values(), key=lambda r: r.get("inicio", ""))[-n:]
@@ -727,7 +750,7 @@ def aviso_talla(registros: list[dict], talla: Talla) -> None:
     # Un mismo ticket reintentado: muestras() lo cuenta una vez, así que se mira sin deduplicar
     veces = Counter(str(r.get("clave")) for r in registros
                     if r.get("talla") == talla.nombre and not r.get("limite")
-                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion") and coste_contra_tope(r) >= talla.tope)
+                    and r.get("fase") not in ("correccion", "refinado", "retrospectiva", "validacion", "diagnostico") and coste_contra_tope(r) >= talla.tope)
     for clave, n in veces.items():
         if n >= 2:
             log(f"Aviso: posible talla mal asignada ({talla.nombre}): {clave} llegó al tope {n} veces.")
@@ -834,14 +857,23 @@ def texto_cuota_real(p: Presupuesto) -> str:
     return "cuota real (" + ", ".join(partes) + ")"
 
 
+def _intentos_de_la_racha(registros: list[dict]) -> list[dict]:
+    return [r for r in registros if r.get("fase") not in ("retrospectiva", "validacion", "diagnostico")
+            and r.get("resultado") != "espera"]
+
+
 def fallos_seguidos(registros: list[dict]) -> int:
     """ARQ-165: fallos al final del consumo (anotar_resultado escribe resultado «fallo»)."""
     n = 0
-    for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if r.get("fase") in ("retrospectiva", "validacion") or r.get("resultado") == "espera":
-            continue  # ARQ-312: apartar un ticket ni suma ni reinicia la racha
+    for r in sorted(_intentos_de_la_racha(registros), key=lambda r: r.get("inicio", "")):
         n = n + 1 if r.get("resultado") == "fallo" else 0
     return n
+
+
+def _ultimo_inicio(registros: list[dict]) -> Optional[dt.datetime]:
+    """Cuándo empezó la última ejecución. Un diagnóstico (ARQ-320) no pone en descanso a los tickets."""
+    return max((dt.datetime.fromisoformat(r["inicio"]) for r in registros if r.get("fase") != "diagnostico"),
+               default=None)
 
 
 def espera_por_fallos(registros: list[dict], p: Presupuesto) -> tuple[str, Optional[dt.datetime]]:
@@ -849,7 +881,7 @@ def espera_por_fallos(registros: list[dict], p: Presupuesto) -> tuple[str, Optio
     n = fallos_seguidos(registros)
     if not n:
         return "", None
-    ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
+    ultimo = _ultimo_inicio(_intentos_de_la_racha(registros))
     if n >= FALLOS_PARA_CORTE:
         return (f"{MOTIVO_DESCANSO}: corte por fallos ({n} seguidos, pausa de {PAUSA_POR_FALLOS // 60} min)",
                 ultimo + dt.timedelta(seconds=PAUSA_POR_FALLOS))
@@ -861,10 +893,10 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
     solo con gasto ya medido que va saliendo de las ventanas y con reinicios conocidos. None si
     no hay nada que esperar o si no se libera nunca (el ticket no cabe ni con la ventana vacía).
     """
-    medio = coste_estimado(talla, registros)
+    medio = coste_estimado(talla, registros_claude(registros))
     momentos = []
-    if registros:
-        ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
+    ultimo = _ultimo_inicio(registros)
+    if ultimo:
         if (ahora - ultimo).total_seconds() < p.descanso:
             momentos.append(ultimo + dt.timedelta(seconds=p.descanso))
     _, hasta = espera_por_fallos(registros, p)
@@ -893,7 +925,7 @@ def cuando_cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Pres
             continue
         exceso = gastado(registros, desde) + medio - limite
         acumulado = 0.0
-        for r in sorted((r for r in registros if dt.datetime.fromisoformat(r["inicio"]) >= desde),
+        for r in sorted((r for r in registros_claude(registros) if dt.datetime.fromisoformat(r["inicio"]) >= desde),
                         key=lambda r: r["inicio"]):
             acumulado += r.get("coste", 0.0)
             if acumulado >= exceso:
@@ -935,14 +967,14 @@ def cabe(talla: Talla, registros: list[dict], ahora: dt.datetime, p: Presupuesto
     freno = freno_cuota(p, ahora)
     if freno:
         return False, con_liberacion(freno[0], talla, registros, ahora, p)
-    if registros:
-        ultimo = max(dt.datetime.fromisoformat(r["inicio"]) for r in registros)
+    ultimo = _ultimo_inicio(registros)
+    if ultimo:
         if (ahora - ultimo).total_seconds() < p.descanso:
             return False, con_liberacion(MOTIVO_DESCANSO, talla, registros, ahora, p)
         motivo, hasta = espera_por_fallos(registros, p)
         if hasta and ahora < hasta:
             return False, con_liberacion(motivo, talla, registros, ahora, p)
-    medio = coste_estimado(talla, registros)
+    medio = coste_estimado(talla, registros_claude(registros))
     v = ventanas_desde(ahora, p)
     limites = (
         ("día", v["dia"], tope_dia(registros, ahora, p), None),
@@ -979,7 +1011,7 @@ def estado_presupuesto(registros: list[dict], ahora: dt.datetime, p: Presupuesto
 
 def frenos_tope_diario(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> list[str]:
     """ARQ-241: topes diarios de tickets agotados, contados como en `aplicar_topes_diarios`."""
-    iniciados = tickets_iniciados_hoy([r for r in registros if r.get("motor") != "opencode"], ahora)
+    iniciados = tickets_iniciados_hoy(registros_claude(registros), ahora)
     topes = [("total", len(iniciados), p.tope_diario_total)]
     topes += [(f"de {proyecto}", sum(proyecto_de_clave(c) == proyecto for c in iniciados), limite)
               for proyecto, limite in sorted(p.tope_diario_por_proyecto.items())]
@@ -989,9 +1021,9 @@ def frenos_tope_diario(registros: list[dict], ahora: dt.datetime, p: Presupuesto
             for nombre, n, limite in topes if limite is not None and n >= limite]
 
 
-def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto, con_topes: bool = True) -> str:
+def freno_actual(registros: list[dict], ahora: dt.datetime, p: Presupuesto, con_topes: bool = False) -> str:
     """Freno de ritmo que manda ahora más los topes diarios de tickets agotados (ARQ-241).
-    `con_topes=False` cuando no se aplican (Nitro u opencode)."""
+    Los llamadores optan por los topes con `con_topes=True`; se omiten en Nitro y opencode."""
     ritmo = _freno_ritmo(registros, ahora, p)
     topes = frenos_tope_diario(registros, ahora, p) if con_topes else []
     if not topes:
@@ -1103,7 +1135,7 @@ def leer_salida_claude(log_agente: Path) -> dict:
 # Fallo de red al hablar con la API (DNS, conexión cortada): transitorio, no es culpa del ticket.
 MAX_REINTENTOS_RED = 3  # fallos de red seguidos antes de bloquear el ticket
 MAX_FALLOS_SEGUIDOS = 2  # ARQ-259: intentos fallidos seguidos antes de exigir intervención humana
-FASES_SIN_INTENTO = ("refinado", "retrospectiva", "validacion", "correccion")  # no cuentan como intento
+FASES_SIN_INTENTO = ("refinado", "retrospectiva", "validacion", "correccion", "diagnostico")  # no cuentan como intento
 MAX_FALLOS_MOTOR = 2  # ARQ-227: fallos seguidos de causa «motor» con los que no se cogen más tickets
 MAX_REINTENTOS_MOTOR = 3  # fallos de motor seguidos de un mismo ticket (con otros en verde) antes de bloquearlo
 _PATRON_RED = re.compile(r"connection_failed|enotfound|eai_again|econnreset|econnrefused|etimedout|"
@@ -1729,7 +1761,8 @@ def recalcular_version(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
 
 def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha: str,
                                 fusionar: Callable[[str, dict], str],
-                                al_cambiar_sha: Callable[[str], None]) -> str:
+                                al_cambiar_sha: Callable[[str], None],
+                                antes_recalcular: Optional[Callable[[], None]] = None) -> str:
     """Fusiona con `fusionar(sha, extra)`; si la versión del PR ya está ocupada, la recalcula y
     vuelve a esperar los checks del SHA nuevo. Sin t["version"] no comprueba nada."""
     for intento in range(VUELTAS_VERSION + 1):
@@ -1751,6 +1784,8 @@ def fusionar_con_version_propia(t: dict, ruta: Path, rama: str, url_pr: str, sha
             if not automerge_parado(estado) or intento == VUELTAS_VERSION:
                 raise ErrorRevisionHumana(f"{e}. No se recalculó la versión (auto-merge sin confirmar o "
                                           f"demasiados intentos). PR: {url_pr}") from e
+            if antes_recalcular is not None:
+                antes_recalcular()  # espera temporal antes de modificar el SHA, no revisión humana
             log(f"{e}: recalculo VERSION en {url_pr}.")
             try:
                 sha = recalcular_version(t, ruta, rama, url_pr)
@@ -2882,8 +2917,8 @@ def proyecto_de_clave(clave: str) -> str:
 
 def aplicar_topes_diarios(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                           p: Presupuesto) -> list[dict]:
-    """El tope es de Claude: lo que hizo opencode (coste 0) no gasta cupo."""
-    iniciados = tickets_iniciados_hoy([r for r in registros if r.get("motor") != "opencode"], ahora)
+    """El tope es de Claude: otros motores no gastan su cupo."""
+    iniciados = tickets_iniciados_hoy(registros_claude(registros), ahora)
     conteo = {}
     for clave in iniciados:
         proyecto = proyecto_de_clave(clave)
@@ -4715,6 +4750,17 @@ def tokens_de_codex(uso) -> dict:
             "razonamiento": contadores.get("reasoning")}
 
 
+def _python_de_pruebas(clave: str) -> Optional[Path]:
+    proyecto = TODOS_LOS_PROYECTOS.get(clave.split("-", 1)[0])
+    for orden in proyecto.tests if proyecto else ():
+        ejecutable, *argumentos = shlex.split(orden)
+        ruta = Path(ejecutable).expanduser()
+        if (ruta.is_absolute() and ruta.name in {"python", "python3"}
+                and argumentos[:2] in (["-m", "pytest"], ["-m", "unittest"])):
+            return ruta.parent
+    return None
+
+
 def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float, log_agente: Path,
                     resultado: Path, *, fase: str = "completa", vuelta: int = 0,
                     origen: Optional[str] = None) -> dict:
@@ -4738,6 +4784,7 @@ def _ejecutar_motor(t: dict, ruta: Path, prompt: str, talla: Talla, tope: float,
                 "vuelta": vuelta, "origen": origen}
     if motor == "codex":
         contexto.update({"rol": "programador", "cwd": str(ruta), "avisar": log, "anotar_modelo": log,
+                         "python_bin": _python_de_pruebas(t["clave"]),
                          **ajuste_codex(fase, talla.nombre)})
     normalizado = adaptador.ejecutar(
         roles=contrato.roles, prompt=prompt, presupuesto_usd=tope,
@@ -4893,7 +4940,10 @@ SECCIONES_REGLAS_CODEX = ("Ficheros que no se tocan", "Ante dudas")
 
 def plantilla_codex(modo: str) -> str:
     resto, _, validacion = RUTA_PROMPT_CODEX.read_text(encoding="utf-8").partition(MARCADOR_VALIDACION)
-    return validacion.strip("\n") + "\n" if modo == "validacion" else plantilla_de(resto, modo)
+    if modo == "validacion":
+        return validacion.strip("\n") + "\n"
+    skill = RAIZ_DESPACHADOR / ".claude/skills/python-testing/SKILL.md"
+    return plantilla_de(resto, modo).replace("{skill_python}", str(skill))
 
 
 def guia_codex(clave: str) -> str:
@@ -5205,7 +5255,7 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
     anotar_estado(t, "verificacion", "verificando la corrección", motivo=t["_motivo_correccion"])
-    verificar_fn(ruta)
+    avisar_e2e(t, verificar_fn(ruta) or "")
     t.pop("_hallazgos_pendientes", None)
     comentar_info(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
                          + (f"\n\nHallazgos rechazados:\n{texto_rechazos}" if texto_rechazos else ""))
@@ -5231,7 +5281,7 @@ def verificar_con_correccion(t: dict, ruta: Path, *, verificar_fn: Optional[Call
                 anotar_estado(t, "verificacion", "verificando la corrección", motivo=t.get("_motivo_correccion"))
             try:
                 integrar_antes_de_verificar(t, ruta)
-                return verificar_fn(ruta)
+                return avisar_e2e(t, verificar_fn(ruta) or "")
             except (ErrorLimiteUso, ErrorGuardarrailes, ErrorRed):
                 raise
             except RuntimeError as e:
@@ -5393,7 +5443,7 @@ def motor_empezado(clave: str, registros: list[dict]) -> str:
     if fijado := motor_fijado(clave):
         return fijado
     for r in reversed(registros):
-        if (r.get("clave") == clave and r.get("fase") not in ("validacion", "retrospectiva", "refinado")
+        if (r.get("clave") == clave and r.get("fase") not in ("validacion", "retrospectiva", "refinado", "diagnostico")
                 and r.get("motor") in MOTORES_DESPACHADOR):
             return "" if r.get("devuelto_motor") else r["motor"]
     return ""
@@ -5418,6 +5468,31 @@ def motor_fuera(motor: str, ahora: dt.datetime) -> str:
     return "" if diagnostico.disponible else diagnostico.detalle
 
 
+def preparar_motor_auto(motor: str, presupuesto: Presupuesto, ahora: dt.datetime,
+                        nitro: bool = False) -> tuple[Presupuesto, str]:
+    """ARQ-355: disponibilidad del motor en auto, incluida cuota de Codex verificable en ambas ventanas.
+
+    La lectura no inicia turnos. No se reutiliza una cuota antigua ni se considera que un dato ausente
+    sea cuota disponible. Un modo explícito mantiene su política anterior.
+    """
+    # Una lectura de Codex nunca condiciona al siguiente motor.
+    presupuesto = replace(presupuesto, cuota_codex=None)
+    fuera = motor_fuera(motor, ahora)
+    if fuera or motor != "codex":
+        return presupuesto, fuera
+    p = con_cuota_codex(presupuesto, motor)
+    sin_dato = []
+    for clave in ("sesion", "semana"):
+        ventana = (p.cuota_codex or {}).get(clave)
+        pct = ventana.get("pct") if isinstance(ventana, Mapping) else None
+        if (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                or not 0 <= pct <= 100):
+            sin_dato.append(clave)
+    if sin_dato:
+        return p, f"cuota de Codex no verificable ({', '.join(sin_dato)})"
+    return p, freno_codex(p, ahora, nitro)
+
+
 def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: dt.datetime,
                 excluidos: frozenset[str] = frozenset()) -> tuple[Optional[dict], str, str, bool]:
     """ARQ-291: primer motor de config.motores_auto con un ticket que pueda hacer.
@@ -5428,14 +5503,15 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
     for motor in sorted(config.motores_auto, key=lambda m: m in frenados):
-        fuera = motor_fuera(motor, ahora)
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
         if fuera:
             motivos.append(f"{motor}: {fuera}")
+            log(f"Motor auto: {motor}: {fuera}")
             hay_espera = True
             continue
         os.environ["DESPACHADOR_MOTOR"] = motor  # las fases posteriores leen el motor real
         espera: dict = {}
-        t = siguiente_ticket(registros, con_cuota_codex(presupuesto, motor), ahora, nitro=nitro, salida=espera,
+        t = siguiente_ticket(registros, p_motor, ahora, nitro=nitro, salida=espera,
                              exigir_spec=True, sin_cuota_claude=motor != "claude", excluidos=excluidos, motor=motor,
                              opencode_frenado=opencode_frenado(config, registros, ahora, motor))
         if t is None:
@@ -5688,7 +5764,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         anotar_estado(t, "verificacion", "verificando tests y commit")
         if not sh("git", "status", "--porcelain", cwd=ruta):  # con cambios sueltos, lo cuenta verificar
             integrar_main(ruta)  # ARQ-238
-        verificar(ruta)
+        avisar_e2e(t, verificar(ruta))
         verificado = True
         version, url_pr = publicar_pr_abierto(t, ruta, rama, datos)
         final = "ok"  # el PR ya existe: un fallo de Jira no debe descartarlo
@@ -5774,13 +5850,130 @@ def ejecutar_tests(ruta: Path) -> None:
         sh(*args, cwd=ruta, timeout=900)
 
 
-def verificar(ruta: Path) -> None:
+# ARQ-243: e2e previos al PR. `*` de fnmatch también cruza carpetas.
+E2E_RUTAS = ("web/*", "*/web/*", "web-pyodide/*", "*/web-pyodide/*", "worker/*", "tokens/*", "*.html", "*.css")
+E2E_TIEMPO_MAX = 900
+_E2E_SPEC = re.compile(r"(^|/)e2e/.+\.(spec|test)\.[cm]?[jt]sx?$")
+_E2E_TESTS_EN_ROJO = re.compile(r"^\s*\d+ failed\b", re.M)
+# Sin navegador no hay prueba aunque Playwright los cuente como fallidos
+_E2E_SIN_NAVEGADOR = re.compile(r"Executable doesn't exist|Host system is missing dependencies")
+_E2E_SIN_ENTORNO = re.compile(r"EADDRINUSE|EPERM.*listen|listen EPERM|is already used|config\.webServer|"
+                              r"command not found|Cannot find (module|package) '@playwright")
+
+
+def config_e2e(ruta: Path) -> Optional[dict]:
+    """Opciones `e2e` del proyecto; sin ellas, el script `test:e2e` de package.json. None: no hay e2e."""
+    proyecto = TODOS_LOS_PROYECTOS.get(ruta.name.split("-")[0])
+    declarado = proyecto.e2e if proyecto else None
+    if declarado is False:
+        return None
+    opciones = dict(declarado or ())
+    if "comando" not in opciones:
+        try:
+            scripts = json.loads((ruta / "package.json").read_text()).get("scripts") or {}
+        except (OSError, ValueError, AttributeError):
+            scripts = {}
+        if "test:e2e" in scripts:
+            opciones["comando"] = "npm run test:e2e"
+        elif declarado is None:
+            return None
+        else:
+            opciones["comando"] = "npx --no-install playwright test"
+    return opciones
+
+
+def seleccionar_e2e(cambiados: list[str], opciones: dict) -> Optional[list[str]]:
+    """None: no cambia la interfaz. []: todos los e2e. Lista: solo esos ficheros.
+    Se acota solo si `cubren` explica TODOS los ficheros de interfaz; ante la duda, todos."""
+    interfaz = [f for f in cambiados if not _E2E_SPEC.search(f) and not f.endswith(".md")
+                and any(fnmatch.fnmatch(f, p) for p in opciones.get("rutas", E2E_RUTAS))]
+    if not interfaz:
+        return None
+    specs = {f for f in cambiados if _E2E_SPEC.search(f)}
+    for fichero in interfaz:
+        cubren = [s for patron, lista in opciones.get("cubren", ()) if fnmatch.fnmatch(fichero, patron) for s in lista]
+        if not cubren:
+            return []
+        specs.update(cubren)
+    return sorted(specs)
+
+
+def correr_e2e(args: list[str], ruta: Path, tiempo_max: int) -> tuple[Optional[int], str]:
+    """(código, salida); código None si se agota el tiempo. La salida va a un fichero y se cierra todo el
+    grupo de procesos: un servidor huérfano no puede dejar colgado al despachador."""
+    entorno = {k: v for k, v in os.environ.items() if k != "JIRA_API_TOKEN"}
+    entorno["CI"] = "1"  # sin reutilizar un servidor ajeno ya levantado (otro worktree)
+    with tempfile.TemporaryFile("w+", errors="replace") as salida:
+        proceso = subprocess.Popen(args, cwd=ruta, env=entorno, stdin=subprocess.DEVNULL, stdout=salida,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        codigo = None
+        try:
+            codigo = proceso.wait(timeout=tiempo_max)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if codigo is None:
+                for senal, espera in ((signal.SIGINT, 10), (signal.SIGKILL, 10)):
+                    try:
+                        os.killpg(proceso.pid, senal)
+                        proceso.wait(timeout=espera)
+                    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+                        pass
+        salida.seek(0)
+        return codigo, salida.read()
+
+
+def ejecutar_e2e(ruta: Path, *, correr: Optional[Callable] = None) -> str:
+    """ARQ-243: e2e relacionados con lo cambiado. Un fallo lanza RuntimeError (vuelta de corrección);
+    devuelve "" si pasan o no tocan, o el motivo por el que no se pudieron ejecutar (aviso ARQ-125)."""
+    opciones = config_e2e(ruta)
+    if opciones is None:
+        return ""
+    cambiados = sh("git", "diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=ruta).splitlines()
+    specs = seleccionar_e2e(cambiados, opciones)
+    if specs is None:
+        return ""
+    specs = [s for s in specs if (ruta / s).is_file() and not s.startswith("-")]  # borrados o mal escritos
+    args = shlex.split(opciones["comando"])
+    if specs:
+        args += (["--"] if args[:2] == ["npm", "run"] else []) + specs
+    tiempo_max = opciones.get("tiempo_max", E2E_TIEMPO_MAX)
+    correr = correr or correr_e2e
+    try:
+        if (ruta / "package-lock.json").exists() and not (ruta / "node_modules").exists():
+            sh("npm", "ci", cwd=ruta, timeout=900)
+        codigo, salida = correr(args, ruta, tiempo_max)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+        return f"no se pudo lanzar `{opciones['comando']}`: {str(e)[:300]}"
+    if codigo == 0:
+        return ""
+    if codigo is None:
+        return f"`{opciones['comando']}` superó el tiempo máximo ({tiempo_max} s)"
+    sin_entorno = _E2E_SIN_NAVEGADOR.search(salida) or (
+        not _E2E_TESTS_EN_ROJO.search(salida) and (codigo == 127 or _E2E_SIN_ENTORNO.search(salida)))
+    if sin_entorno:
+        return f"el entorno no permite ejecutar `{opciones['comando']}` (código {codigo})"
+    raise RuntimeError(f"Falló `{' '.join(args[:4])}` (e2e, código {codigo}):\n{resumir_salida_tests(salida.strip())}")
+
+
+def avisar_e2e(t: dict, motivo: str) -> None:
+    """Aviso de ARQ-125 cuando el despachador no pudo ejecutar los e2e: no cuenta como éxito pleno."""
+    if not motivo or not isinstance(motivo, str) or t.get("_e2e_avisado"):
+        return
+    t["_e2e_avisado"] = t["e2e_sin_ejecutar"] = True
+    log(f"⚠️ {t['clave']}: pruebas e2e SIN EJECUTAR: {motivo}")
+    comentar_info(t["clave"], f"⚠️ Aviso: pruebas e2e SIN EJECUTAR antes del PR (no se marca como éxito): {motivo}")
+
+
+def verificar(ruta: Path) -> str:
+    """Devuelve el motivo por el que los e2e no se pudieron ejecutar ("" si no hay aviso)."""
     exigir_guardarrailes(ruta)
     if sh("git", "status", "--porcelain", cwd=ruta):
         raise RuntimeError("El agente dejó cambios sin commit:\n" + sh("git", "status", "--short", cwd=ruta))
     if sh("git", "rev-list", "--count", "origin/main..HEAD", cwd=ruta) == "0":
         raise RuntimeError("El agente no hizo ningún commit en la rama.")
     ejecutar_tests(ruta)
+    return ejecutar_e2e(ruta)
 
 
 TOPE_VALIDACION = 0.40  # $eq por validación
@@ -5930,7 +6123,7 @@ def validar_con_opencode(copia: Path, datos: str, log_agente: Path) -> str:
 
 
 def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Path,
-                      medida: Optional[dict] = None) -> tuple[str, float, Optional[str]]:
+                      medida: Optional[dict] = None, python_bin: Optional[Path] = None) -> tuple[str, float, Optional[str]]:
     """Valida con Codex en su sandbox. Devuelve (JSON de escenarios, coste en $, versión de la CLI).
     Sin veredicto, lanza. En `medida` deja modelo, factor de tope y tokens, también si el turno falla."""
     quitar_config_de_rama(copia, CONFIG_RAMA_CODEX)
@@ -5938,7 +6131,7 @@ def validar_con_codex(copia: Path, prompt: str, resultado: Path, log_agente: Pat
     r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
         roles=("revisor",), prompt=prompt, presupuesto_usd=tope,
         contexto={"rol": "revisor", "fase": "validacion", "cwd": copia, "resultado": resultado, "avisar": log, "anotar_modelo": log,
-                  **ajuste_codex("validacion", "")})
+                  "python_bin": python_bin, **ajuste_codex("validacion", "")})
     version = (r.metadatos or {}).get("version_cli")
     if medida is not None:
         metadatos = r.metadatos or {}
@@ -6065,7 +6258,7 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
                     raise RuntimeError("Codex no admite validación de preview con red desactivada")
                 log(f"Validando {t['clave']} con Codex (log: {log_agente})")
                 texto, coste, version = validar_con_codex(copia, prompt_codex_validacion(datos, con_npm), resultado,
-                                                          log_agente, medida)
+                                                          log_agente, medida, _python_de_pruebas(t["clave"]))
                 salida_json = {"total_cost_usd": coste, "version_cli": version}
             else:
                 # Sin ajustes del proyecto: la rama no puede dar instrucciones ni hooks a quien la valida
@@ -6428,18 +6621,27 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
             return "en pausa por límite de uso"
         auto = bool(t.get("modo_auto"))
         motor = t.get("motor") or motor_de(os.environ)
-        fuera = motor_fuera(motor, ahora) if auto else ("vetado a mano" if motor == "claude" and claude_vetado() else "")
+        if auto and motor not in cargar_config().motores_auto:
+            return f"{motor}: fuera de motores_auto"
+        nitro = nitro_activo()
+        p_motor, fuera = (preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else
+                          (presupuesto, "vetado a mano" if motor == "claude" and claude_vetado() else ""))
         if fuera:
             return f"{motor}: {fuera}"
         if motor == "opencode" and not elegibles_para_motor([t], "opencode"):
             return "el ticket no es apto para opencode"
-        cabe_ya, motivo = cabe(t["talla"], registros, ahora, con_cuota_codex(presupuesto, motor) if auto else presupuesto,
-                               nitro=nitro_activo(),
+        # La talla del PR puede venir calibrada con muestras de otros motores. Para admitir Claude,
+        # parte de la talla canónica y calibra solo con su historial dentro de cabe().
+        talla = t["talla"]
+        if motor == "claude":
+            talla = TALLAS.get(f"talla-{talla.nombre.lower()}", talla)
+        cabe_ya, motivo = cabe(talla, registros, ahora, p_motor,
+                               nitro=nitro,
                                sin_cuota_claude=motor != "claude" if auto else sin_limites_claude(os.environ))
         return freno_motor(registros) or ("" if cabe_ya else motivo)
 
     try:
-        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle)  # ARQ-323: antes que nada
+        atender_pr.fusionar_listos(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)  # ARQ-323
         atender_pr.atender_prs(sys.modules[__name__], detalle=detalle, puede_modelo=puede_modelo)
     except ErrorVetoClaude:
         log("Claude vetado a mano: no atiendo más PR con Claude.")
@@ -7364,7 +7566,7 @@ def freno_motor(registros: list[dict]) -> str:
         desde = ""
     racha: list[dict] = []
     for r in sorted(registros, key=lambda r: r.get("inicio", "")):
-        if (r.get("inicio", "") <= desde or r.get("fase") in ("retrospectiva", "validacion")
+        if (r.get("inicio", "") <= desde or r.get("fase") in ("retrospectiva", "validacion", "diagnostico")
                 or r.get("resultado") in (None, "espera", "limite")):
             continue
         racha = racha + [r] if r.get("resultado") == "fallo" and r.get("causa_fallo") == "motor" else []
@@ -7601,7 +7803,7 @@ def anotar_resultado(t: dict, resultado: str, verificado: bool, previos: list[di
     try:
         propio = [r for r in leer_consumo(CONSUMO)
                   if r.get("clave") == t["clave"] and r.get("inicio") == t["inicio"]]
-        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") and not r.get("devuelto_motor") and r.get("fase") not in ("refinado", "retrospectiva", "validacion")
+        repetido = any(r.get("clave") == t["clave"] and not r.get("limite") and not r.get("devuelto_motor") and r.get("fase") not in ("refinado", "retrospectiva", "validacion", "diagnostico")
                        for r in previos)
         verde = bool(verificado and not repetido and not t.get("vueltas")
                      and propio and propio[-1].get("rondas_revisor", 0) <= 1)
@@ -7883,7 +8085,8 @@ def _anotar_resolutor(a: "resolutor.Accion", resultado: str) -> None:
     with (LOGS / "resolutor.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                             "ticket": a.ticket, "causa": a.causa, "receta": a.receta, "intento": a.intento,
-                            "resultado": resultado, "evento": a.evento, "huella": a.huella},
+                            "resultado": resultado, "evento": a.evento, "huella": a.huella,
+                            **({"motivo": diagnostico.limpiar(a.motivo)} if a.motivo else {})},
                            ensure_ascii=False) + "\n")
 
 
@@ -7923,7 +8126,7 @@ def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> 
             # de otro bloqueo o de una persona, y ante la duda no se toca.
             if (c.get("author") or {}).get("accountId") != cuenta:
                 break
-            if texto.startswith(("🔁 Retrospectiva", MARCA_VIGIA)):
+            if texto.startswith(("🔁 Retrospectiva", MARCA_DIAGNOSTICO, MARCA_VIGIA)):
                 continue
             if texto.startswith("⛔"):
                 fecha = _fecha_jira(c.get("created"))
@@ -8047,6 +8250,250 @@ def resolver_atascos(simular: bool = False) -> list:
     return acciones
 
 
+# --- ARQ-320: diagnóstico con modelo de los fallos sin receta -------------------------------
+MARCA_DIAGNOSTICO = "🩺 Diagnóstico"
+
+
+def _historial_diagnostico() -> list[dict]:
+    try:
+        texto = (LOGS / "diagnostico.jsonl").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []  # cualquier otro error se propaga: sin historial no hay tope
+    lineas = []
+    for linea in texto.splitlines():
+        try:
+            dato = json.loads(linea)
+        except ValueError:
+            continue
+        if isinstance(dato, dict):
+            lineas.append(dato)
+    return lineas
+
+
+def _anotar_diagnostico(ahora: dt.datetime, **campos) -> None:
+    LOGS.mkdir(parents=True, exist_ok=True)
+    with (LOGS / "diagnostico.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"fecha": ahora.isoformat(timespec="seconds"), **campos}, ensure_ascii=False) + "\n")
+
+
+def _registro_del_ticket(clave: str) -> str:
+    logs = sorted(LOGS.glob(f"{clave}-*.log"), key=lambda r: r.stat().st_mtime)
+    if not logs:
+        return ""
+    with logs[-1].open("rb") as f:
+        f.seek(max(0, logs[-1].stat().st_size - 4 * diagnostico.MAX_TEXTO))
+        return f.read().decode("utf-8", errors="replace")
+
+
+def _modelo_diagnostico(motor: str, prompt: str, tope: float, carpeta: Path, ahora: dt.datetime,
+                        medida: dict) -> str:
+    """Una respuesta del motor, sin herramientas, en una carpeta vacía. En `medida` deja coste, modelo y
+    tokens, también si falla."""
+    if motor == "claude":
+        modelo, esfuerzo, extra = claude_de_fase("diagnostico")
+        medida.update(modelo=modelo, esfuerzo=esfuerzo)
+        aislar = ["--setting-sources", "user"] if "--setting-sources" in opciones_cli() else []
+        r = subprocess.run(
+            ["claude", "-p", prompt, "--model", modelo, "--max-budget-usd", f"{tope:.2f}", "--permission-prompts",
+             "none", "--disallowedTools", *retrospectiva.SIN_HERRAMIENTAS, "--output-format", "json",
+             "--strict-mcp-config", *aislar, *extra],
+            cwd=carpeta, capture_output=True, text=True, timeout=600,
+            env=entorno_claude(os.environ, "diagnostico", None))
+        salida = json.loads(r.stdout)
+        medida.update(coste=salida.get("total_cost_usd"), tokens=gasto.tokens_de_claude(salida))
+        if salida.get("api_error") == "usage_limit_reached":
+            raise error_limite_uso(str(salida.get("result") or ""), "claude", ahora)
+        if r.returncode != 0 or salida.get("is_error"):
+            raise RuntimeError(f"claude terminó con código {r.returncode} ({salida.get('subtype')})")
+        return str(salida.get("result") or "")
+    if motor == "codex":
+        resultado = carpeta / "diagnostico.json"
+        r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
+            roles=("revisor",), prompt=prompt, presupuesto_usd=presupuesto_efectivo_motor("codex", tope),
+            contexto={"rol": "revisor", "fase": "diagnostico", "cwd": carpeta, "resultado": resultado})
+        medida.update(coste=r.coste_usd, modelo=(r.metadatos or {}).get("modelo"), tokens=tokens_de_codex(r.uso))
+        if (r.salida or {}).get("api_error") == "usage_limit_reached":
+            raise error_limite_uso(str(r.error), "codex", ahora)
+        if r.estado != "ok":
+            raise RuntimeError(f"Codex falló: {r.error}")
+        return resultado.read_text(encoding="utf-8")
+    if config_en_superiores(carpeta):
+        raise RuntimeError("hay config de opencode en carpetas superiores")
+    permisos = {"*": "deny"}
+    (carpeta / "opencode.json").write_text(json.dumps(
+        {"$schema": "https://opencode.ai/config.json", "permission": permisos,
+         "agent": {"diagnostico": {"mode": "primary", "permission": permisos}}}) + "\n")
+    with open(carpeta / "salida.jsonl", "w+", encoding="utf-8", errors="replace") as salida:
+        r, inicio = correr_opencode(
+            subprocess.run, aislar_validador(["opencode", "run", "--standalone", "--format", "json", "-m",
+                                              MODELO_OPENCODE, "--agent", "diagnostico", prompt], sys.platform),
+            salida, "diagnostico", cwd=carpeta, env=entorno_validador_opencode(os.environ))
+        salida.flush()
+        salida.seek(inicio)
+        texto = salida.read()
+    if r.returncode != 0:
+        raise RuntimeError(f"opencode terminó con código {r.returncode}")
+    return texto_final_opencode(texto.splitlines())
+
+
+def _llamar_diagnostico(t: dict, motivo: str, huella: str, motor: str, tope: float,
+                        ahora: dt.datetime) -> None:
+    """Apunta la llamada ANTES de hacerla (cuenta para el tope aunque falle), el resultado y el gasto."""
+    clave = t["clave"]
+    _anotar_diagnostico(ahora, estado="llamada", ticket=clave, huella=huella)
+    medida: dict = {}
+    datos, fallo, limite = {}, "", None
+    try:
+        with tempfile.TemporaryDirectory(prefix="diagnostico-") as vacio:
+            texto = _modelo_diagnostico(motor, diagnostico.prompt(motivo, _registro_del_ticket(clave)), tope,
+                                        Path(vacio), ahora, medida)
+        datos = diagnostico.interpretar(texto)
+    except ErrorLimiteUso as e:
+        fallo, limite = "usage_limit_reached", e
+    except Exception as e:  # noqa: BLE001
+        fallo = str(e)[:200]
+        log(f"El diagnóstico de {clave} no se pudo completar: {fallo}")
+    unidad, fuente, micro = _coste_gasto(motor, medida.get("coste"), tope)
+    anotar_consumo(CONSUMO, {"inicio": ahora.isoformat(timespec="seconds"), "clave": clave, "fase": "diagnostico",
+                             "motor": motor, "modelo": medida.get("modelo"), "limite": bool(limite),
+                             "coste": 0 if motor == "opencode" else round(float(
+                                 tope if medida.get("coste") is None else medida["coste"]), 4)})
+    _apuntar_gasto(t, origen="diagnostico", motor_pagador=motor, fase="diagnostico",
+                   modelo=medida.get("modelo"), esfuerzo=medida.get("esfuerzo"), tokens=medida.get("tokens"),
+                   coste_nativo_micro=micro, unidad=unidad, fuente=fuente,
+                   resultado="limite" if limite else ("error" if fallo else "ok"), causa=fallo or None)
+    if limite:
+        _anotar_diagnostico(ahora, estado="limite", ticket=clave, huella=huella)
+        raise limite
+    _anotar_diagnostico(ahora, estado="resultado", ticket=clave, huella=huella, diagnostico=datos)
+
+
+def _ticket_propuesto(clave: str, huella: str, d: dict) -> None:
+    """Uno por huella (abierto o cerrado). Va como «manual»: lo ha redactado un modelo a partir de un log."""
+    etiqueta = f"diag-{huella}"
+    if api("GET", "/rest/api/3/search/jql", params={
+            "jql": f'project IN ({", ".join(PROYECTOS)}) AND labels = "{etiqueta}"',
+            "fields": "labels", "maxResults": "1"})["issues"]:
+        return
+    jira("issue", "create", "--no-input", "-tTask", "-p", proyecto_de_clave(clave),
+         "-s", f"Propuesta del diagnóstico: {' '.join(d['causa'].split())[:120]}",
+         "-b", f"Sale del diagnóstico de {clave}. Texto de un modelo: comprobar antes de hacerlo.\n\n"
+               f"Causa: {d['causa']}\n\nPropuesta: {d['propuesta']}",
+         f"-l{estimar_talla.PREFIJO_PROPUESTA}s", "-lmanual", f"-l{etiqueta}")
+
+
+def _aplicar_diagnostico(entrada: dict, huella: str, d: dict, resolutor_previo: list[dict]) -> str:
+    clave, evento = entrada["ticket"], entrada.get("evento") or ""
+    hacer = diagnostico.accion(d)
+    devueltos = sum(1 for h in resolutor_previo
+                    if h.get("ticket") == clave and h.get("receta") == "devolver" and h.get("resultado") == "ok")
+    nota = "Lo revisa una persona."
+    # El tope del resolutor y el bloqueo por intentos fallidos seguidos no los levanta un modelo
+    if hacer == "devolver" and (entrada.get("resultado") != "sin receta" or devueltos >= resolutor.MAX_DEVOLUCIONES
+                                or "intentos fallidos seguidos" in entrada["motivo"] or pr_abierto_de(clave)
+                                or reintento_vivo(validador.leer_reintento(LOGS, clave))):
+        hacer = "persona"
+    if hacer == "devolver":
+        jira("issue", "edit", clave, "--label", f"-{ETIQUETA_BLOQUEO}", "--no-input")
+        _anotar_resolutor(resolutor.Accion(clave, "devolver", None, devueltos + 1, evento=evento), "ok")
+        nota = "Devuelto a la cola."
+    elif hacer == "ticket":
+        _ticket_propuesto(clave, huella, d)
+        nota = f"Hay un ticket propuesto (etiqueta diag-{huella})."
+    causa = d.get("causa") or "el modelo no dio un diagnóstico válido."
+    comentar(clave, f"{MARCA_DIAGNOSTICO} (modelo)\n\nCausa: {causa}\n"
+                    f"Receta: {d.get('receta') or 'ninguna'}\n"
+                    + (f"Propuesta: {d['propuesta']}\n" if d.get("propuesta") else "") + nota)
+    return hacer
+
+
+def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime,
+                       presupuesto: Presupuesto, nitro: bool) -> tuple[str, Presupuesto]:
+    """Motor que puede diagnosticar ahora y su presupuesto; vacío si hay que esperar. Respeta el veto a
+    Claude, las pausas y, en auto, la cuota verificable de Codex (ARQ-291/355)."""
+    if ETIQUETA_OPENCODE in etiquetas or not auto:
+        motor = motor_auxiliar({"motor": "opencode" if ETIQUETA_OPENCODE in etiquetas else None})
+        if (motor == "claude" and claude_vetado()) or (motor == "opencode" and not ollama_responde()):
+            return "", presupuesto
+        return motor, presupuesto
+    for motor in config.motores_auto:
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
+        if not fuera:
+            return motor, p_motor
+        log(f"Diagnóstico: {motor}: {fuera}")
+    return "", presupuesto
+
+
+def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict], ahora: dt.datetime,
+                        presupuesto: "Presupuesto", en_pausa: bool, auto: bool = False) -> bool:
+    """Diagnostica los «sin receta» pendientes. False si se topó con el límite de uso (ya hay pausa); en modo
+    auto solo se pausa ese motor y la pasada sigue con los demás."""
+    maximo, tope = config.diagnostico["max_dia"], config.diagnostico["tope"]
+    if en_pausa or not maximo or freno_motor(registros):
+        return True
+    try:
+        previo = _historial_resolutor()
+        historial = _historial_diagnostico()
+        aplicados = {(h.get("ticket"), h.get("evento")) for h in historial if h.get("estado") == "aplicado"}
+        pendientes = {(h["ticket"], h.get("evento") or ""): h for h in previo
+                      if h.get("receta") == "sin_receta" and h.get("motivo")}
+        pendientes = [h for k, h in pendientes.items() if k not in aplicados]
+        cuenta = api("GET", "/rest/api/3/myself")["accountId"] if pendientes else None
+    except Exception as e:  # noqa: BLE001
+        log(f"Diagnóstico: no pude preparar los pendientes: {e}")
+        return True
+    for entrada in pendientes:
+        clave, evento = entrada["ticket"], entrada.get("evento") or ""
+        try:
+            issue = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "status,labels,assignee"})
+            actual = _datos_atasco(issue, cuenta, None)
+            etiquetas = set(actual["etiquetas"])
+            if (actual["estado"] != "por_hacer" or ETIQUETA_BLOQUEO not in etiquetas
+                    or etiquetas & resolutor.ETIQUETAS_INTOCABLES or actual.get("fecha") != evento
+                    or ETIQUETA_SEGURIDAD in etiquetas):  # ARQ-242: su detalle no sale del Mac
+                _anotar_diagnostico(ahora, estado="aplicado", ticket=clave, evento=evento, accion="descartado")
+                continue
+            huella = diagnostico.huella(entrada["motivo"])
+            historial = _historial_diagnostico()
+            estados = [h.get("estado") for h in historial
+                       if h.get("huella") == huella and h.get("estado") in ("llamada", "limite")]
+            if not estados or estados[-1] == "limite":
+                hoy = ahora.date().isoformat()
+                if sum(1 for h in historial if h.get("estado") == "llamada"
+                       and str(h.get("fecha", "")).startswith(hoy)) >= maximo:
+                    continue  # tope del día: queda pendiente para mañana
+                nitro = nitro_activo()
+                motor, p_motor = _motor_diagnostico(config, etiquetas, auto, ahora, presupuesto, nitro)
+                if not motor:
+                    continue
+                if motor != "opencode":
+                    cabe_ya, _ = cabe(TALLAS["talla-xs"], leer_consumo(CONSUMO), ahora, p_motor,
+                                      nitro=nitro, sin_cuota_claude=auto and motor == "codex")
+                    if not cabe_ya:
+                        continue
+                t = {"clave": clave, "etiquetas": sorted(etiquetas), "motor": motor}
+                _llamar_diagnostico(t, entrada["motivo"], huella, motor, tope, ahora)
+                historial = _historial_diagnostico()
+            datos = next((h.get("diagnostico") or {} for h in reversed(historial)
+                          if h.get("huella") == huella and h.get("estado") == "resultado"), {})
+            hecho = _aplicar_diagnostico(entrada, huella, datos, previo)
+            _anotar_diagnostico(ahora, estado="aplicado", ticket=clave, evento=evento, accion=hecho)
+            log(f"Diagnóstico: {clave} · {hecho}")
+        except ErrorLimiteUso as e:
+            ruta_pausa = ruta_pausa_motor(e.motor) if auto else PAUSA
+            ruta_pausa.write_text(e.hasta.isoformat(timespec="minutes"))
+            anotar_limite(e, clave, dt.datetime.now())
+            log(f"LÍMITE DE USO de {e.motor} al diagnosticar: pausa hasta {e.hasta:%Y-%m-%d %H:%M}.")
+            if not auto:
+                return False
+        except OSError as e:
+            log(f"Diagnóstico: no puedo usar el registro, paro: {e}")
+            return True
+        except Exception as e:  # noqa: BLE001 - un ticket no corta los demás
+            log(f"Diagnóstico: falló {clave}: {e}")
+    return True
+
+
 def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
@@ -8165,6 +8612,10 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
+    if "--simular" not in sys.argv:
+        if not diagnosticar_fallos(config, registros, ahora, presupuesto, en_pausa, auto):
+            return 0
+        registros = leer_consumo(CONSUMO)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
         _marca("pausa", "Claude vetado a mano" if veto else f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
         return intentar_con_opencode(config, registros, ahora)
@@ -8522,9 +8973,16 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
                 continue
             if not elegibles_para_motor([t], m):
                 continue
-            if auto and (m not in config.motores_auto or motor_fuera(m, ahora)
-                         or (m == "codex" and freno_codex(con_cuota_codex(presupuesto_de_config(config), m), ahora))):
-                continue
+            if auto:
+                if m not in config.motores_auto:
+                    continue
+                # ARQ-355: no reintroducir por coste un Codex que auto descartó por cuota desconocida.
+                if m == "codex":
+                    _, fuera = preparar_motor_auto(m, presupuesto_de_config(config), ahora, nitro_activo())
+                else:
+                    fuera = motor_fuera(m, ahora)
+                if fuera:
+                    continue
             if m == "opencode" and not apto_opencode(t.get("etiquetas"), t.get("descripcion")):
                 continue
             try:

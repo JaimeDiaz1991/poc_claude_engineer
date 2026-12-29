@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+import config_despachador
 import horarios
 import informe_consumo
 
@@ -72,7 +73,7 @@ def motor(logs: Path) -> str:
 
 def motores_auto(ruta: Path = Path(__file__).resolve().parent.parent / "config" / "despachador.json") -> list:
     try:
-        return json.loads(ruta.read_text()).get("motores_auto", ["claude", "opencode"])
+        return json.loads(ruta.read_text()).get("motores_auto", list(config_despachador.MOTORES_AUTO_POR_DEFECTO))
     except (OSError, ValueError, AttributeError):
         return []
 

@@ -408,7 +408,11 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                         corregir(t, ruta, _hallazgos(d, proyecto, pr, ruta, rojos, review), intentos + 1,
                                  "checks" if rojos else "revisión")
                     poner_al_dia(d, t, ruta, pr)
-                    if any(c["name"] == validador.CONTEXTO for c in rojos):
+                    # ARQ-353: con conflicto no se miran los rojos, pero si la validación estaba en rojo y el
+                    # programador acaba de tocar el código, hay que validar: copiar el rojo lo deja sin salida
+                    if any(c["name"] == validador.CONTEXTO for c in rojos) or (
+                            dificil and validador.CONTEXTO in pr.get("rojos", [])
+                            and not _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_incompleta")):
                         sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
                         d.esperar_cabeza(pr["url"], ruta, sha)
                         t["validacion"] = d.validar(t, ruta, sha)[0]
@@ -588,7 +592,7 @@ def motivo_freno(datos: dict) -> str:
     return f"{datos['cuentan']} PR abiertos (límite {limite}), no cojo tickets nuevos: {cuales}"
 
 
-def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
+def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict, puede_modelo: Optional[Callable] = None) -> bool:
     """Puerta de riesgo y fusión de un PR listo. True si quedó fusionado (y gasta el turno del proyecto)."""
     clave, url, rama = pr["clave"], pr["url"], pr["headRefName"]
     ruta = _abrir_worktree(d, proyecto, clave, rama)
@@ -615,10 +619,20 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
             def revalidar(nuevo: str) -> None:
                 d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo)
 
+            def antes_recalcular() -> None:
+                # ARQ-355: solo si cambiar VERSION obliga a validar de nuevo con un modelo.
+                if (puede_modelo is not None and t.get("modo_auto") and t.get("validacion") == "ok"
+                        and d.tiene_criterios(t.get("descripcion"))
+                        and d.config_proyecto.url_preview(proyecto, int(pr["number"]))):
+                    motivo = puede_modelo(t)
+                    if motivo:
+                        raise RuntimeError(f"revalidación tras recalcular VERSION en espera: {motivo}")
+
+            extra = {"antes_recalcular": antes_recalcular} if puede_modelo is not None else {}
             # con_permiso: un fallo deja el PR abierto; nunca lo cierra ni borra la rama
             sha_merge = d.fusionar_con_version_propia(
                 t, ruta, rama, url, sha, lambda actual, mas: d.fusionar_con_puerta(
-                    url, ruta, actual, rama, checks_requeridos=requeridos, con_permiso=True, **mas), revalidar)
+                    url, ruta, actual, rama, checks_requeridos=requeridos, con_permiso=True, **mas), revalidar, **extra)
         except d.ErrorRevisionHumana as e:
             incompleta = "validacion_incompleta" in t
             if incompleta:  # ARQ-349: Jira debe listar los escenarios que faltan
@@ -647,7 +661,7 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict) -> bool:
         _cerrar_worktree(d, proyecto, ruta)
 
 
-def fusionar_listos(d, *, detalle: Callable) -> None:
+def fusionar_listos(d, *, detalle: Callable, puede_modelo: Optional[Callable] = None) -> None:
     """Como mucho una fusión por proyecto y pasada: cada una deja desfasados a los demás PR."""
     estado, registro = _leer_estado(d), _leer_registro(d.LOGS)
     for proyecto in d.PROYECTOS.values():
@@ -672,7 +686,7 @@ def fusionar_listos(d, *, detalle: Callable) -> None:
                 anotar_registro(d.LOGS, pr["url"], apartado=f"ticket {apartado[0]}" if apartado else "")
                 if apartado:
                     continue
-                if _fusionar(d, proyecto, pr, t, registro[pr["url"]]):
+                if _fusionar(d, proyecto, pr, t, registro[pr["url"]], puede_modelo):
                     break
             except d.ErrorLimiteUso:
                 raise

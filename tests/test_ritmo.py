@@ -493,7 +493,7 @@ class TestTopesYPesosDiarios(unittest.TestCase):
         registros = [reg(T(2026, 12, 19, 1), 0.1, "ARQ-1"),
                      {**reg(T(2026, 12, 19, 2), 0.1, "BOLO-2"), "fase": "refinado"}]
         p = d.Presupuesto(tope_diario_total=2)
-        self.assertEqual(d.freno_actual(registros, self.AHORA, p),
+        self.assertEqual(d.freno_actual(registros, self.AHORA, p, con_topes=True),
                          "tope diario de tickets total (2 de 2); se libera mañana a las 00:00")
         self.assertEqual(d.freno_actual(registros[:1], self.AHORA, p), "ninguno")
         self.assertEqual(d.freno_actual(registros, self.AHORA, p, con_topes=False), "ninguno")
@@ -502,7 +502,7 @@ class TestTopesYPesosDiarios(unittest.TestCase):
         registros = [reg(T(2026, 12, 19, 1), 0.1, "ARQ-1"),
                      {**reg(T(2026, 12, 19, 2), 0.0, "BOLO-2"), "motor": "opencode"}]
         p = d.Presupuesto(tope_diario_total=12, tope_diario_por_proyecto={"ARQ": 1, "BOLO": 1})
-        self.assertEqual(d.freno_actual(registros, self.AHORA, p),
+        self.assertEqual(d.freno_actual(registros, self.AHORA, p, con_topes=True),
                          "tope diario de tickets de ARQ (1 de 1); se libera mañana a las 00:00")
 
     # Líneas reales de logs/consumo.jsonl (ARQ-239), recortadas a los campos que se leen.
@@ -517,20 +517,19 @@ class TestTopesYPesosDiarios(unittest.TestCase):
 
     def test_freno_tope_con_muestras_reales(self):
         p = d.Presupuesto(tope_diario_total=4, tope_diario_por_proyecto={"ARQ": 3})
-        self.assertEqual(d.freno_actual(self.MUESTRAS, T(2026, 12, 26, 12), p),
-                         "tope diario de tickets total (4 de 4); se libera mañana a las 00:00 | "
+        self.assertEqual(d.freno_actual(self.MUESTRAS, T(2026, 12, 26, 12), p, con_topes=True),
                          "tope diario de tickets de ARQ (3 de 3); se libera mañana a las 00:00")
         solo_opencode = d.Presupuesto(tope_diario_total=1)
         self.assertEqual(d.frenos_tope_diario(self.MUESTRAS, T(2026, 12, 17, 20), solo_opencode), [])
 
     def test_freno_tope_a_cero_no_promete_liberacion(self):
         p = d.Presupuesto(tope_diario_total=0)
-        self.assertEqual(d.freno_actual([], self.AHORA, p),
+        self.assertEqual(d.freno_actual([], self.AHORA, p, con_topes=True),
                          "tope diario de tickets total (0 de 0); no se libera hasta cambiar tope_diario")
 
     def test_freno_tope_se_suma_a_otro_freno(self):
         p = d.Presupuesto(tope_diario_total=1, cuota_sesion_pct=99)
-        texto = d.freno_actual([reg(T(2026, 12, 19, 1), 0.1)], self.AHORA, p)
+        texto = d.freno_actual([reg(T(2026, 12, 19, 1), 0.1)], self.AHORA, p, con_topes=True)
         self.assertIn("cuota real", texto)
         self.assertIn(" | tope diario de tickets total (1 de 1)", texto)
 

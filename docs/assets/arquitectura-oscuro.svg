@@ -102,7 +102,7 @@
 <rect x="744" y="334" width="168" height="84" rx="4" fill="#2a2931" stroke="#f08a4f" stroke-width="1.5"/>
 <text x="828" y="362" font-size="10.5" fill="#f08a4f" font-weight="700" text-anchor="middle" letter-spacing=".8">MOTOR IA</text>
 <text x="828" y="381" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Codex</text>
-<text x="828" y="398" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">elección explícita</text>
+<text x="828" y="398" font-size="12.5" fill="#b0adbb" font-weight="400" text-anchor="middle">preferido en Auto</text>
 <rect x="740" y="484" width="188" height="84" rx="4" fill="#2a2931" stroke="#a9a5b8" stroke-width="1.5" stroke-dasharray="6 4"/>
 <text x="834" y="512" font-size="10.5" fill="#a9a5b8" font-weight="700" text-anchor="middle" letter-spacing=".8">GIT</text>
 <text x="834" y="531" font-size="15" fill="#ecebf0" font-weight="650" text-anchor="middle">Repo del producto</text>

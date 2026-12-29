@@ -48,7 +48,7 @@ Las áreas y sus documentos están en `IMPACTO`, dentro de [`scripts/documentaci
 | **Sale de** | Contratos, tallas, agentes, workflows, configuración y registros de consumo | Alguien que entiende el porqué |
 | **Se queda viejo cuando** | Nunca sin que falle el CI | Cambia el significado de algo: lo señala `impacto`, lo decide quien revisa |
 
-Los diagramas de componentes son un dibujo hecho a mano en código: el generador toma de las fuentes los motores, tallas e importes, pero **una pieza nueva del núcleo hay que añadirla en [`diagramas.py`](../scripts/diagramas.py)**.
+Los diagramas de componentes son un dibujo hecho a mano en código: el generador toma de las fuentes los motores, tallas e importes, y el orden `motores_auto` de la configuración para indicar si Codex se prefiere en Auto, pero **una pieza nueva del núcleo hay que añadirla en [`diagramas.py`](../scripts/diagramas.py)**.
 
 La instantánea de consumo se actualiza cuando interesa publicar cifras nuevas. Al hacerlo, el test señala qué números del texto han cambiado.
 

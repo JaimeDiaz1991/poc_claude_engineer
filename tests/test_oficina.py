@@ -2,6 +2,7 @@
 import datetime as dt
 import re
 import sys
+import threading
 from pathlib import Path
 
 from tests import pagina_oficina
@@ -1414,7 +1415,6 @@ def test_atencion_bloqueado_y_dependiente_dice_de_quien():
           dict(base, clave="A-2")]
     assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]
 
-
 @pytest.mark.parametrize("topes", [{"tope_diario_total": 1}, {"tope_diario_por_proyecto": {"A": 1}}])
 def test_cola_no_anuncia_como_siguiente_lo_frenado_por_el_tope_diario(topes):
     ahora = dt.datetime(2026, 12, 19, 8, 6)
@@ -1429,3 +1429,27 @@ def test_cola_no_anuncia_como_siguiente_lo_frenado_por_el_tope_diario(topes):
     assert "se libera mañana a las 00:00" in c["esperando"][0]["motivo"]
     libre = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, con_topes=False)
     assert libre["siguiente"] == "A-2"
+
+def test_el_estado_sirve_la_cache_mientras_jira_tarda(monkeypatch):
+    consultando, terminar = threading.Event(), threading.Event()
+    sello = oficina.time.time() - 31
+    cerrojo = threading.Lock()
+    monkeypatch.setattr(oficina, "_cache", {"t": sello, "tickets": [], "consumo": "anterior", "freno": ""})
+    monkeypatch.setattr(oficina, "_cerrojo", cerrojo)
+    monkeypatch.setattr(oficina, "leer_consumo", lambda: ("nuevo", ""))
+
+    def consultar_jira():
+        consultando.set()
+        terminar.wait(3)
+        return []
+
+    monkeypatch.setattr(oficina, "leer_tickets", consultar_jira)
+    try:
+        assert oficina._snapshot_tickets()["consumo"] == "anterior"
+        assert consultando.wait(2)
+        assert oficina._snapshot_tickets()["consumo"] == "anterior"
+    finally:
+        terminar.set()
+        assert cerrojo.acquire(timeout=3)
+        cerrojo.release()
+    assert oficina._snapshot_tickets()["consumo"] == "nuevo"
