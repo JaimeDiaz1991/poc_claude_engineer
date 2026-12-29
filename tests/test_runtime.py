@@ -197,6 +197,23 @@ class TestActualizarRuntime(unittest.TestCase):
         self.assertEqual(self.reinicios(), ["kickstart -k gui/%d/dev.agentes-lab.oficina" % os.getuid()])
         self.assertIn("[runtime] oficina actualizada a v1.0.0", self.log())
 
+    def test_anota_revisado_y_respeta_la_copia_fijada(self):
+        import json
+        self.instalar_oficina_antigua()
+        self.actualizar()
+        manifiesto = json.loads((self.oficina / "instalada.json").read_text())
+        self.assertEqual(manifiesto["version"], "1.0.0")
+        (self.oficina / "FIJADA").touch()
+        self.publicar("v1.0.1")
+        self.actualizar()
+        self.assert_oficina_en("v1.0.0")
+        revisado = json.loads((self.logs / "oficina-revisado.json").read_text())
+        self.assertEqual(revisado["version"], "1.0.1")
+        anotado = '{"commit": "abc", "version": "1.2.0"}'  # «revisar» de algo más nuevo
+        (self.logs / "oficina-revisado.json").write_text(anotado)
+        self.actualizar()
+        self.assertEqual((self.logs / "oficina-revisado.json").read_text(), anotado)
+
     def test_runtime_al_dia_y_oficina_atrasada(self):
         self.actualizar()
         self.instalar_oficina_antigua()

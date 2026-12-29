@@ -20,6 +20,7 @@ Plantilla: `config/proyecto.ejemplo.json`. Se valida al arrancar; las claves des
 | `proyectos[].cloudflare` | no | `worker`, `directorio`, `carpeta` (subcarpeta del repo desde la que se monta y despliega; `directorio` es relativo a ella), `secreto_token`, `secreto_cuenta` (nombres `CLOUDFLARE_*`). Sin `worker`/`directorio` manda `wrangler.jsonc` |
 | `proyectos[].autonomia` | no | Entero 0-3 (por defecto 1): 0 solo propone, 1 PR para humano, 2 auto-merge por riesgo bajo, 3 auto-merge salvo riesgo alto. Ver [flujo-de-trabajo.md](flujo-de-trabajo.md) |
 | `proyectos[].rutas_riesgo_alto` | no | Patrones extra (`fnmatch`) que hacen un PR de riesgo alto; ver `FACTORY_RULES.md` |
+| `proyectos[].e2e` | no | e2e que se ejecutan antes del PR si cambia la interfaz (ARQ-243; ver `despachador.md`). `false` los apaga; sin la clave se usa el script `test:e2e` de `package.json`. Objeto opcional: `comando`, `rutas` (patrones `fnmatch` de interfaz), `tiempo_max` (segundos, por defecto 900) y `cubren` (`{patrón: [specs]}`) |
 | `proyectos[].fusion_automatica` | no | `true`: el despachador fusiona también riesgo medio y alto no reservado si todo está en verde (ARQ-321). Por defecto `false` |
 | `proyectos[].spec_xs_sin_aprobacion` | no | Booleano (por defecto `false`): la spec propuesta para un ticket `talla-xs` se aprueba sola (`spec-ok`) |
 | `proyectos[].en_actions` | no | `true` si lo atiende el despachador en GitHub Actions (`DESPACHADOR_EN_ACTIONS=1`) |
@@ -38,6 +39,11 @@ La Oficina puede [añadir proyectos](oficina-mac.md#añadir-un-proyecto-arq-352)
 - El resto toma los valores por defecto de la tabla. La autonomía 1 y `fusion_automatica: false` son fijas: para cambiarlas, o para usar otros campos, pasa el proyecto a `config/proyecto.json`.
 - Si la clave está en los dos sitios, vale `config/proyecto.json`. Un fichero roto se ignora entero, con aviso en el log y en la Oficina, y no se sobrescribe.
 - `config_proyecto.cargar()` (Actions, documentación generada, tests) no los ve; el despachador, la Oficina, `doctor.py` y `sprint.py` usan `cargar_con_locales()`.
+
+Cuando una orden de pruebas configura un `python` o `python3` de ruta absoluta
+con `-m pytest` o `-m unittest`, Codex usa el directorio de ese intérprete
+para la implementación, la corrección y la validación. El entorno de pruebas
+debe estar instalado en el equipo que ejecuta la factoría, como en THERMO.
 
 ## Prompts y propiedad
 

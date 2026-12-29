@@ -208,3 +208,18 @@ def test_un_pr_ilegible_no_tapa_a_los_demas(monkeypatch, tmp_path):
     avisos = _gh(monkeypatch, [_pr("roto"), _pr("a")], {"a": "0.112.0"})
     assert d.version_de_partida(tmp_path, "0.111.0", "mia") == "0.112.0"
     assert "roto" in avisos[0]
+
+
+def test_espera_motor_antes_de_cambiar_version_y_sha(monkeypatch):
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: pytest.fail("no debe cambiar la rama"))
+    def fusionar(sha, extra):
+        raise d.ErrorVersionOcupada("ocupada")
+    def espera():
+        raise RuntimeError("revalidación en espera por cuota")
+    t = {"version": "1.1.0"}
+    with pytest.raises(RuntimeError, match="revalidación en espera por cuota") as e:
+        d.fusionar_con_version_propia(t, Path("."), "r", URL, "sha", fusionar,
+                                     lambda sha: pytest.fail("no debe revalidar"), antes_recalcular=espera)
+    assert type(e.value) is RuntimeError
+    assert t["version"] == "1.1.0" and t["pr_abierto"] == (URL, "r")

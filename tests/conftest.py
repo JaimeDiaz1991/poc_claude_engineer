@@ -105,6 +105,8 @@ def sin_resolutor(request, monkeypatch):
         for modulo in (despachador, getattr(request.module, "d", None)):
             if modulo is not None:
                 monkeypatch.setattr(modulo, "resolver_atascos", lambda simular=False: [], raising=False)
+                if request.module.__name__.split(".")[-1] != "test_diagnostico":
+                    monkeypatch.setattr(modulo, "diagnosticar_fallos", lambda *a: True, raising=False)
 
 
 @pytest.fixture(autouse=True)

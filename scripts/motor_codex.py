@@ -96,6 +96,10 @@ def output_schema_for(fase: str) -> dict[str, object]:
             "required": [*textos, "pasa", "comprobado"], "additionalProperties": False,
         }}}
         required = list(props)
+    elif fase == "diagnostico":
+        props = {"causa": {"type": "string"}, "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+                 "receta": {"type": "string", "enum": ["devolver", "ninguna"]}, "propuesta": {"type": "string"}}
+        required = list(props)
     elif fase == "correccion":
         props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado", "rechazado"]},
                  "resumen": {"type": "string"}, "motivo": {"type": "string"},
@@ -148,7 +152,7 @@ def _interior_wrapper_shell(command: str) -> str:
     except ValueError:
         return command
     if (len(parts) == 3 and parts[0] in {"/bin/zsh", "/bin/bash"}
-            and parts[1] == "-lc"):
+            and parts[1] in {"-lc", "-c"}):
         return parts[2]
     return command
 
@@ -215,6 +219,28 @@ def _salida_test_exitosa(runner: str, output: str) -> bool:
     return counters.get("tests", 0) >= 1 and counters.get("pass", 0) >= 1 and counters.get("fail") == 0
 
 
+def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]]) -> str:
+    """Diagnóstico seguro: solo identifica runner y motivo, nunca imprime comando ni salida."""
+    runner = _tipo_comando_test(command)
+    if runner is None:
+        return "tipo=desconocido; motivo=comando_no_compatible"
+    try:
+        esperado = _comando_normalizado(command)
+    except ValueError:
+        return f"tipo={runner}; motivo=comando_mal_formado"
+    mismo = [event for event in eventos if isinstance(event, dict)
+             and isinstance(event.get("command"), str)
+             and _tipo_comando_test(event["command"]) is not None
+             and _comando_normalizado(event["command"]) == esperado]
+    if not mismo:
+        return f"tipo={runner}; motivo=evento_verificable_ausente"
+    if not any(event.get("status") == "completed" for event in mismo):
+        return f"tipo={runner}; motivo=ejecucion_no_completada"
+    if not any(type(event.get("exit_code")) is int and event["exit_code"] == 0 for event in mismo):
+        return f"tipo={runner}; motivo=codigo_salida_no_cero_o_ausente"
+    return f"tipo={runner}; motivo=salida_sin_resumen_exitoso"
+
+
 def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                              command_executions: list[dict[str, object]] | None = None
                              ) -> dict[str, object]:
@@ -258,11 +284,13 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                 coincidencia = next((index for index, event in enumerate(eventos_disponibles)
                                      if _evento_test_coincide(event, esperado)), None)
                 if coincidencia is None:
-                    raise GuardError("falta evidencia app-server de un comando de prueba exitoso")
+                    diagnostico = _diagnostico_evidencia_test(command, eventos_disponibles)
+                    raise GuardError(f"evidencia app-server rechazada ({diagnostico})")
                 evento = eventos_disponibles.pop(coincidencia)
                 if (not isinstance(evento, dict) or not isinstance(evento.get("output"), str)
                         or not _salida_test_exitosa(runner, evento["output"])):
-                    raise GuardError("la salida de pruebas no acredita que se ejecutaran y pasaran")
+                        raise GuardError(f"la salida de pruebas no acredita éxito "
+                                     f"(tipo={runner}; motivo=salida_sin_resumen_exitoso)")
             texto = f"{data['resumen']}\n{data['hallazgos']}".casefold()
             if _RESULTADO_OK_CONTRADICCIONES.search(texto):
                 raise GuardError("Codex aprobó una tarea que describe bloqueo o falta de verificación")
@@ -282,6 +310,9 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
     elif fase == "validacion":
         if not isinstance(data.get("escenarios"), list) or not data["escenarios"]:
             raise GuardError("Codex no devolvió los escenarios validados")
+    elif fase == "diagnostico":
+        if not isinstance(data.get("causa"), str) or not data["causa"].strip():
+            raise GuardError("Codex no devolvió un diagnóstico")
     elif fase == "correccion":
         if data.get("resultado") not in ("ok", "bloqueado", "rechazado"):
             raise GuardError("Codex devolvió un resultado de corrección desconocido")
@@ -313,11 +344,12 @@ def web_search_para(contexto: Mapping[str, object]) -> str:
 
 
 def _start_sanitized_app_server(tmpdir: Path | None = None,
-                                web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+                                web_search: str = WEB_SEARCH_POR_DEFECTO,
+                                python_bin: Path | None = None) -> Any:
     entorno = codex_child_environment()
     if tmpdir is not None:
         entorno.update({"TMPDIR": str(tmpdir), "TMP": str(tmpdir), "TEMP": str(tmpdir)})
-    return start_local_app_server(env=entorno, web_search=web_search)
+    return start_local_app_server(env=entorno, web_search=web_search, python_bin=python_bin)
 
 
 VENTANAS_CUOTA = {300: "sesion", 10080: "semana"}  # duración en minutos → ventana
@@ -465,10 +497,11 @@ class CodexAppServerAdapter(AdaptadorMotor):
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
         self._cwd = Path(cwd or Path.cwd()).resolve()
 
-    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO,
+                  python_bin: Path | None = None) -> Any:
         if self._process_factory:
             return self._process_factory()
-        return _start_sanitized_app_server(tmpdir, web_search)
+        return _start_sanitized_app_server(tmpdir, web_search, python_bin)
 
     def _version_cli(self) -> str:
         if not self._binary_exists():
@@ -611,7 +644,7 @@ class CodexAppServerAdapter(AdaptadorMotor):
         respuesta_cruda = ""
         try:
             web_search = web_search_para(contexto)
-            proceso = self._arrancar(tmpdir, web_search)
+            proceso = self._arrancar(tmpdir, web_search, contexto.get("python_bin"))
             probe = self._probe_factory(proceso)
             pedido, esfuerzo = contexto.get("modelo"), contexto.get("esfuerzo")  # ARQ-309
             thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search,

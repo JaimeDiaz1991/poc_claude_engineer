@@ -52,7 +52,7 @@ def test_auto_admitido_en_entorno_y_fichero(tmp_path):
 
 def test_config_motores_auto(tmp_path):
     base = json.loads((Path(d.__file__).parents[1] / "config" / "despachador.json").read_text())
-    assert base["motores_auto"] == ["claude", "opencode"]
+    assert base["motores_auto"] == ["codex", "claude", "opencode"]
     ruta = tmp_path / "c.json"
     for valor in ([], ["claude", "claude"], ["auto"], "claude"):
         ruta.write_text(json.dumps({**base, "motores_auto": valor}))
@@ -131,6 +131,46 @@ def test_siguiente_ticket_filtra_el_fijado(monkeypatch, tmp_path):
     assert vistos == []
     d.siguiente_ticket(motor="claude")
     assert [c["clave"] for c in vistos] == ["ARQ-1"]
+
+
+@pytest.mark.parametrize("motor_local", ["codex", "opencode"])
+@pytest.mark.parametrize("cuota", [True, False])
+@pytest.mark.parametrize("etiquetas", [["web"], []])
+def test_auto_web_y_cuota(monkeypatch, tmp_path, motor_local, cuota, etiquetas):
+    monkeypatch.undo()
+    mensajes = []
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+    monkeypatch.setattr(d, "log", mensajes.append)
+    monkeypatch.setattr(d, "motores_frenados", lambda *a: {})
+    monkeypatch.setattr(d, "opencode_frenado", lambda *a: False)
+    monkeypatch.setattr(d, "nitro_activo", lambda: False)
+    config = SimpleNamespace(motores_auto=("claude", motor_local))
+    monkeypatch.setattr(d, "preparar_motor_auto", lambda motor, p, *a: (
+        p, "sin cuota" if motor == "claude" and not cuota else ""))
+    monkeypatch.setattr(d, "preflight_ticket_motor", lambda *a, **k: None)
+    if not etiquetas:
+        reserva = d.ruta_reserva_web("ARQ-1")
+        reserva.parent.mkdir()
+        reserva.touch()
+    issues = [{"key": "ARQ-1", "fields": {"labels": etiquetas}},
+              {"key": "ARQ-2", "fields": {"labels": []}}]
+    monkeypatch.setattr(d, "api", lambda metodo, *a, **k: {"issues": issues} if metodo == "GET"
+                        else pytest.fail("La selección no modifica Jira"))
+    monkeypatch.setattr(d, "dependencias_textuales_pendientes", lambda *a: [])
+    for nombre in ("filtrar_main_en_rojo", "aplicar_definicion_de_listo", "aplicar_topes_diarios",
+                   "elegibles_para_motor"):
+        monkeypatch.setattr(d, nombre, lambda candidatos, *a, **k: candidatos)
+    monkeypatch.setattr(d, "elegir_ticket", lambda candidatos, *a: (candidatos[0], "") if candidatos else (None, ""))
+    monkeypatch.setattr(d, "_detalle_ticket", lambda t, *a: {**t, "talla": d.TALLAS["talla-s"]})
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "auto")
+
+    registros = [{"clave": "ARQ-1", "motor": motor_local}]
+    t, motor, _, _ = d.elegir_auto(config, registros, d.Presupuesto(), AHORA)
+    assert (t["clave"], motor) == (("ARQ-1", "claude") if cuota else ("ARQ-2", motor_local))
+    if not cuota:
+        assert any("ARQ-1" in m and motor_local in m and "web en vivo" in m for m in mensajes)
+    monkeypatch.setenv("DESPACHADOR_MOTOR", motor_local)
+    assert d.siguiente_ticket()["clave"] == "ARQ-1"
 
 
 def test_oficina_auto_y_veto(tmp_path):
@@ -226,7 +266,7 @@ def test_tope_validacion_riesgo_y_ci_iguales_con_cualquier_motor(monkeypatch, tm
     talla = d.TALLAS["talla-s"]
     t = {"clave": "ARQ-1", "motor": motor, "talla": talla, "inicio": AHORA.isoformat(),
          "validacion": "fallo", "validacion_nota": "n"}
-    assert d.tope_restante(t, talla, []) == talla.tope
+    assert d.tope_restante(t, talla, []) == d.tope_correccion(talla)
     # la validación rechazada deja el PR abierto y publica el check en rojo, que es lo que frena el CI
     publicados = []
     monkeypatch.setattr(d.validador, "publicar_status", lambda f, r, sha, estado, nota: publicados.append(estado))
@@ -307,3 +347,106 @@ def test_guardian_en_auto_no_da_por_pausado_por_claude(monkeypatch, tmp_path):
     assert not guardian.en_pausa(tmp_path, AHORA)
     monkeypatch.setattr(guardian, "motores_auto", lambda: ["claude"])
     assert guardian.en_pausa(tmp_path, AHORA)
+
+
+CONFIG_CODEX = SimpleNamespace(motores_auto=("codex", "claude", "opencode"))
+
+
+def cuota(sesion=0, semana=0):
+    return {"sesion": {"pct": sesion}, "semana": {"pct": semana}}
+
+
+def test_codex_preferido_relee_cuota_y_recupera_prioridad(entorno, monkeypatch):
+    ventanas = iter([cuota(10, 10), cuota(85, 10), cuota(10, 60), cuota(10, 10)])
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: next(ventanas))
+    motores = [d.elegir_auto(CONFIG_CODEX, [], d.Presupuesto(), AHORA)[1] for _ in range(4)]
+    assert motores == ["codex", "claude", "claude", "codex"]
+    assert [m for m, _, _ in entorno] == motores  # no consulta tickets de Codex durante la reserva
+
+
+@pytest.mark.parametrize("dato", [{}, {"sesion": {"pct": 0}}, cuota(-1, 0), cuota(float("nan"), 0), cuota(True, 0)])
+def test_cuota_desconocida_o_invalida_no_reclama_codex(entorno, monkeypatch, dato):
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: dato)
+    p = d.Presupuesto(cuota_codex=cuota())  # ni siquiera reutiliza una lectura anterior
+    _, motor, _, _ = d.elegir_auto(CONFIG_CODEX, [], p, AHORA)
+    assert motor == "claude" and [m for m, _, _ in entorno] == ["claude"]
+
+
+def test_codex_sin_cuota_y_claude_vetado_no_lanza_claude(entorno, monkeypatch):
+    d.VETO_CLAUDE.touch()
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 80))
+    t, motor, _, _ = d.elegir_auto(CONFIG_CODEX, [], d.Presupuesto(), AHORA)
+    assert t["motor"] == motor == "opencode"
+    assert [m for m, _, _ in entorno] == ["opencode"]
+
+
+def test_codex_sin_dato_y_sin_alternativa_explica_espera(entorno, monkeypatch):
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {})
+    t, motor, motivo, espera = d.elegir_auto(SimpleNamespace(motores_auto=("codex",)), [], d.Presupuesto(), AHORA)
+    assert (t, motor, espera) == (None, "", True)
+    assert "cuota de Codex no verificable" in motivo and not entorno
+    assert d.os.environ["DESPACHADOR_MOTOR"] == "auto"
+
+
+def test_nitro_no_salva_cuota_desconocida_ni_agotada(entorno, monkeypatch):
+    monkeypatch.setattr(d, "nitro_activo", lambda: True)
+    ventanas = iter([cuota(99, 99), cuota(100, 99), {}])
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: next(ventanas))
+    assert [d.elegir_auto(CONFIG_CODEX, [], d.Presupuesto(), AHORA)[1] for _ in range(3)] == [
+        "codex", "claude", "claude"]
+
+
+def test_diagnostico_auto_respeta_cuota_y_veto(entorno, monkeypatch):
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 10))
+    assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False)[0] == "codex"
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {})
+    assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False)[0] == "claude"
+    d.VETO_CLAUDE.touch()
+    assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False)[0] == "opencode"
+
+
+def test_preflight_fallido_codex_no_sondea_cuota(entorno, monkeypatch):
+    monkeypatch.setattr(d, "motor_fuera", lambda motor, ahora: "app-server caído" if motor == "codex" else "")
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: pytest.fail("no debe sondear sin app-server"))
+    assert d.elegir_auto(CONFIG_CODEX, [], d.Presupuesto(), AHORA)[1] == "claude"
+
+
+def test_coste_no_reintroduce_codex_sin_cuota(entorno, monkeypatch):
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {})
+    monkeypatch.setattr(d, "presupuesto_de_config", lambda c: d.Presupuesto())
+    monkeypatch.setattr(d, "_vigilar_enrutado", lambda *a: True)
+    monkeypatch.setattr(d.enrutado_coste, "estadisticas", lambda *a: {
+        m: {"eur_por_pr": 1.0, "exito_primera": 90} for m in ("claude", "codex")})
+    monkeypatch.setattr(d.enrutado_coste, "comparable", lambda s, *_: s is not None)
+    monkeypatch.setattr(d.enrutado_coste, "elegir", lambda s, a, c, m: c[0] if c else a)
+    monkeypatch.setattr(d, "elegibles_para_motor", lambda c, m: c)
+    config = SimpleNamespace(motores_auto=("codex", "claude"),
+                             enrutado_coste={"activo": True, "min_muestras": 1})
+    t = {"clave": "ARQ-1", "motor": "claude", "modo_auto": True, "talla": d.TALLAS["talla-s"]}
+    d.aplicar_enrutado_coste(t, config, AHORA)
+    assert t["motor"] == "claude"
+
+
+def test_presupuesto_codex_no_contamina_otro_motor(entorno):
+    p, fuera = d.preparar_motor_auto("claude", d.Presupuesto(cuota_codex=cuota(100, 100)), AHORA)
+    assert fuera == "" and p.cuota_codex is None
+
+
+def test_fallback_claude_no_hereda_gasto_ni_cupo_codex():
+    ahora = AHORA
+    codex = [{"clave": f"ARQ-{i}", "inicio": (ahora - dt.timedelta(hours=i)).isoformat(),
+              "motor": "codex", "coste": 3.99, "factor_tope": 2.0, "talla": "XS"} for i in (1, 2, 3)]
+    claude = {"clave": "ARQ-10", "inicio": (ahora - dt.timedelta(hours=1)).isoformat(),
+              "coste": 0.1, "talla": "XS"}  # fila histórica sin motor
+    registros = codex + [claude]
+    p = d.Presupuesto(dia=4, semana=4, ventana_5h=4, descanso=0, tope_diario_total=2)
+    talla = d.TALLAS["talla-xs"]
+    assert d.gastado(registros, ahora - dt.timedelta(hours=5)) == 0.1
+    assert d.cabe(talla, registros, ahora, p) == d.cabe(talla, [claude], ahora, p) == (True, "ok")
+    assert d.cuando_cabe(talla, registros, ahora, p) is None
+    assert d.freno_actual(registros, ahora, p) == "ninguno"
+    assert d.estado_presupuesto(registros, ahora, p) == d.estado_presupuesto([claude], ahora, p)
+    assert d.aplicar_topes_diarios([{"clave": "ARQ-11"}], registros, ahora, p) == [{"clave": "ARQ-11"}]
+    # La protección común por fallos sigue contando todos los motores.
+    fallidos = [{**r, "resultado": "fallo"} for r in codex]
+    assert d.fallos_seguidos(fallidos) == 3

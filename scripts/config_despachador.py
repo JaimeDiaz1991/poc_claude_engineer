@@ -35,17 +35,18 @@ PERFILES = {
               "cuota_5h": None, "cuota_semana": None},
 }
 PLAN_POR_DEFECTO = "pro"
+MOTORES_AUTO_POR_DEFECTO = ("codex", "claude", "opencode")  # ARQ-355: aprovecha cuota de Codex primero
 CLAVES = ("motores_auto", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
           "nitro_horas", "max_pr_abiertos", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
           "cuentas_revision",
-          "enrutado_coste", "freno_gasto_perdido", "topes_fases",
+          "enrutado_coste", "freno_gasto_perdido", "topes_fases", "diagnostico",
           "cache_ttl", "cache_ttl_fases", "fases", "codex")
 CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
 FASES_CACHE_TTL = ("validacion", "correccion", "retrospectiva")
-FASES_CLAUDE = ("refinado", "validacion", "correccion", "retrospectiva")  # ARQ-316
+FASES_CLAUDE = ("refinado", "validacion", "correccion", "retrospectiva", "diagnostico")  # ARQ-316
 CLAVES_CODEX = ("tallas", "fases")  # ARQ-309
 FASES_CODEX = ("refinado", "validacion", "correccion")
 ESFUERZO_CODEX = re.compile(r"[a-z]+")  # cuáles admite cada modelo lo dice `model/list` en el preflight
@@ -71,6 +72,7 @@ ESFUERZOS = ("low", "medium", "high", "xhigh", "max")  # los que lista `claude -
 
 
 FRENO_POR_DEFECTO = {"activo": False, "umbral_pct": 30, "min_tickets": 5, "dias": 7}
+DIAGNOSTICO_POR_DEFECTO = {"max_dia": 3, "tope": 0.20}  # ARQ-320
 TOPES_FASES_POR_DEFECTO = {"validacion_max": 0.60, "retrospectiva_max": 0.45, "margen": 1.5,
                            "correccion_min": 0.40}  # ARQ-314: mínimo para lanzar una corrección
 
@@ -111,6 +113,7 @@ class Config:
     max_pr_abiertos: Optional[int] = 3  # ARQ-323: null = sin límite
     freno_gasto_perdido: dict = field(default_factory=lambda: dict(FRENO_POR_DEFECTO))  # ARQ-254
     topes_fases: dict = field(default_factory=lambda: dict(TOPES_FASES_POR_DEFECTO))
+    diagnostico: dict = field(default_factory=lambda: dict(DIAGNOSTICO_POR_DEFECTO))  # ARQ-320
     reserva_codex_sesion_pct: float = 15.0  # ARQ-304: % de la ventana de 5 h de Codex que se deja libre
     reserva_codex_semana_pct: float = 40.0  # ARQ-304: ídem de la semanal
     # ARQ-253: elegir motor por coste por PR; apagado por defecto
@@ -119,7 +122,7 @@ class Config:
     cache_ttl_fases: dict = field(default_factory=dict)
     fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
     cuentas_revision: tuple = ()         # ARQ-338: cuentas de GitHub que mandan /cambios y /rechazar
-    motores_auto: tuple = ("claude", "opencode")  # ARQ-291: orden de preferencia del motor «auto»
+    motores_auto: tuple = MOTORES_AUTO_POR_DEFECTO  # ARQ-291: orden de preferencia del motor «auto»
     codex: dict = field(default_factory=dict)  # ARQ-309: {"tallas": …, "fases": …} de Codex
 
 
@@ -361,6 +364,15 @@ def _topes_fases(valor, donde: str) -> dict:
     return datos
 
 
+def _diagnostico(valor, donde: str) -> dict:
+    datos = {**DIAGNOSTICO_POR_DEFECTO, **_objeto(valor, donde, tuple(DIAGNOSTICO_POR_DEFECTO))}
+    datos["max_dia"] = _entero_positivo(datos["max_dia"], f"{donde}.max_dia", cero=True)
+    datos["tope"] = _numero(datos["tope"], f"{donde}.tope")
+    if not 0 < datos["tope"] <= 100:
+        raise ErrorConfig(f"{donde}.tope: tiene que ser un número positivo razonable")
+    return datos
+
+
 def _leer_fichero(ruta: Optional[Path]) -> dict:
     if ruta is None:
         return {}
@@ -450,7 +462,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
 
     tallas = _tallas(datos.get("tallas", {}), f"{ruta}: tallas")
-    motores_auto = datos.get("motores_auto", ["claude", "opencode"])
+    motores_auto = datos.get("motores_auto", list(MOTORES_AUTO_POR_DEFECTO))
     if (not isinstance(motores_auto, list) or not motores_auto
             or any(m not in motores.MOTORES for m in motores_auto) or len(set(motores_auto)) != len(motores_auto)):
         raise ErrorConfig(f"{ruta}: motores_auto debe ser una lista sin repetidos de {', '.join(motores.MOTORES)}")
@@ -509,6 +521,7 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   valores["cuota_5h"], valores["cuota_semana"], talla_auto, notificar, tracker,
                   reserva_sesion, tras_fallo, dia_explicito, tallas, tope_total, topes_proyecto,
                   pesos_proyectos, reintentos_fetch, enfoque, esquema, horas,
+                  diagnostico=_diagnostico(datos.get("diagnostico", {}), f"{ruta}: diagnostico"),
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
                   cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr,
                   fases={k: v for k, v in fases.items() if v}, motores_auto=tuple(motores_auto), codex=codex,
