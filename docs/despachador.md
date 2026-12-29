@@ -209,6 +209,24 @@ Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por def
 - **Consulta web (ARQ-360)**. En auto, la etiqueta `web` reserva el ticket para Claude y el despachador registra el motivo al saltarlo con Codex u opencode. Si Claude no tiene cuota o está fuera de `motores_auto`, el ticket espera en Jira sin etiquetas nuevas y la selección sigue con otros tickets. Si un motor sin acceso en vivo devuelve `aplazado` o `bloqueado` con un motivo que expresa que necesita consultar la web, el despachador lo reserva una vez en `logs/reserva-web/CLAVE` y lo deja en «Tareas por hacer». La reserva tiene prioridad sobre el historial de motor y también se respeta en el enrutado por coste. La elección explícita de motor conserva su comportamiento y los permisos de red y sandbox se mantienen.
 - El tope por ticket, la validación, la puerta de riesgo y el CI no cambian.
 
+## Órdenes en los PR que esperan a una persona (ARQ-338)
+
+En la misma pasada, antes de poner nada al día, `scripts/ordenes_pr.py` lee los comentarios de la conversación (no los de línea ni los de una review) de los PR propios con `revision-humana`. La orden va en la primera línea:
+
+| Orden | Qué hace la factoría |
+|---|---|
+| `/cambios <texto>` | El programador corrige en la misma rama, sube sin `--force`, repite la validación y los checks y vuelve a avisar |
+| `/rechazar <motivo>` | Cierra el PR, guarda los commits en `rescate/` y borra la rama remota. El ticket vuelve a «Tareas por hacer» con `bloqueado` en la conciliación siguiente; el motivo queda en Jira |
+
+No hay orden para aprobar: aprobar es pulsar «Squash and merge».
+
+- Solo valen las cuentas de `cuentas_revision` (`config/despachador.json`; vacía = no se obedece a nadie). El resto se ignora.
+- Los comentarios del despachador llevan la marca oculta `<!-- despachador -->` y nunca son órdenes, aunque use la misma cuenta.
+- Cada comentario se procesa una vez (`logs/atender-pr.json` y la marca `<!-- orden:ID -->` de la respuesta); editarlo no lo repite. La factoría contesta en el PR.
+- Como mucho una orden por proyecto y pasada, en orden de escritura; un `/rechazar` pendiente gana y anula las demás.
+- Sin hueco de modelo, `/cambios` queda pendiente (se avisa una vez). El límite de uso no la consume; el tope del ticket agotado sí. No gasta los 2 intentos de conflictos.
+- **Aviso**: solo cuando el PR es `MERGEABLE`, los checks requeridos están en verde, la validación no ha fallado ni está pendiente y el revisor no pide cambios; una vez por SHA, en el PR y en Jira, con las tres opciones.
+
 ## Integrar `main` antes del PR (ARQ-124)
 **Antes de verificar (ARQ-238).** Al empezar la verificación (y en cada vuelta) el despachador fusiona `origin/main` en la rama. Si choca, deja el merge a medias y lo pasa al programador como vuelta de corrección, con el mismo máximo de vueltas y tope de gasto, y repite los tests; si sigue sin resolver, aborta el merge y bloquea con los commits rescatados. En el camino solo-opencode no hay vueltas de corrección: un conflicto bloquea.
 
