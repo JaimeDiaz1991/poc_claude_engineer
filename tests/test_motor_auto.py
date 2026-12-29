@@ -133,6 +133,46 @@ def test_siguiente_ticket_filtra_el_fijado(monkeypatch, tmp_path):
     assert [c["clave"] for c in vistos] == ["ARQ-1"]
 
 
+@pytest.mark.parametrize("motor_local", ["codex", "opencode"])
+@pytest.mark.parametrize("cuota", [True, False])
+@pytest.mark.parametrize("etiquetas", [["web"], []])
+def test_auto_web_y_cuota(monkeypatch, tmp_path, motor_local, cuota, etiquetas):
+    monkeypatch.undo()
+    mensajes = []
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+    monkeypatch.setattr(d, "log", mensajes.append)
+    monkeypatch.setattr(d, "motores_frenados", lambda *a: {})
+    monkeypatch.setattr(d, "opencode_frenado", lambda *a: False)
+    monkeypatch.setattr(d, "nitro_activo", lambda: False)
+    config = SimpleNamespace(motores_auto=("claude", motor_local))
+    monkeypatch.setattr(d, "preparar_motor_auto", lambda motor, p, *a: (
+        p, "sin cuota" if motor == "claude" and not cuota else ""))
+    monkeypatch.setattr(d, "preflight_ticket_motor", lambda *a, **k: None)
+    if not etiquetas:
+        reserva = d.ruta_reserva_web("ARQ-1")
+        reserva.parent.mkdir()
+        reserva.touch()
+    issues = [{"key": "ARQ-1", "fields": {"labels": etiquetas}},
+              {"key": "ARQ-2", "fields": {"labels": []}}]
+    monkeypatch.setattr(d, "api", lambda metodo, *a, **k: {"issues": issues} if metodo == "GET"
+                        else pytest.fail("La selección no modifica Jira"))
+    monkeypatch.setattr(d, "dependencias_textuales_pendientes", lambda *a: [])
+    for nombre in ("filtrar_main_en_rojo", "aplicar_definicion_de_listo", "aplicar_topes_diarios",
+                   "elegibles_para_motor"):
+        monkeypatch.setattr(d, nombre, lambda candidatos, *a, **k: candidatos)
+    monkeypatch.setattr(d, "elegir_ticket", lambda candidatos, *a: (candidatos[0], "") if candidatos else (None, ""))
+    monkeypatch.setattr(d, "_detalle_ticket", lambda t, *a: {**t, "talla": d.TALLAS["talla-s"]})
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "auto")
+
+    registros = [{"clave": "ARQ-1", "motor": motor_local}]
+    t, motor, _, _ = d.elegir_auto(config, registros, d.Presupuesto(), AHORA)
+    assert (t["clave"], motor) == (("ARQ-1", "claude") if cuota else ("ARQ-2", motor_local))
+    if not cuota:
+        assert any("ARQ-1" in m and motor_local in m and "web en vivo" in m for m in mensajes)
+    monkeypatch.setenv("DESPACHADOR_MOTOR", motor_local)
+    assert d.siguiente_ticket()["clave"] == "ARQ-1"
+
+
 def test_oficina_auto_y_veto(tmp_path):
     import oficina
     ruta = tmp_path / "motor"

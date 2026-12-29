@@ -2003,6 +2003,46 @@ class ErrorEnEspera(RuntimeError):
         self.etiqueta = etiqueta
 
 
+class ErrorRelevoWeb(RuntimeError):
+    """Un motor sin acceso web necesita ceder el ticket a Claude."""
+
+
+def ruta_reserva_web(clave: str) -> Path:
+    return LOGS / "reserva-web" / clave
+
+
+def requiere_claude_web(t: dict) -> bool:
+    return "web" in (t.get("etiquetas") or ()) or ruta_reserva_web(t["clave"]).exists()
+
+
+def exigir_relevo_web(t: dict, datos: dict) -> None:
+    if not t.get("modo_auto") or t.get("motor") not in ("codex", "opencode"):
+        return
+    if datos.get("resultado") not in ("aplazado", "bloqueado") or ruta_reserva_web(t["clave"]).exists():
+        return
+    motivo = str(datos.get("motivo") or "").strip()
+    if re.search(r"\b(?:prohíbe|no|necesit[oa]|necesita|requiere|sin acceso (?:a|para))\s+"
+                 r"(?:(?:puedo|puede|poder)\s+)?(?:consultar|buscar|acceder)\s+"
+                 r"(?:en |a )?(?:la )?web\b", motivo, re.IGNORECASE):
+        raise ErrorRelevoWeb(motivo)
+
+
+def reservar_web(t: dict, error: ErrorRelevoWeb, mover: bool) -> None:
+    clave = t["clave"]
+    ruta = ruta_reserva_web(clave)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with ruta.open("x"):
+        pass
+    if mover:
+        try:
+            jira("issue", "move", clave, T_POR_HACER)
+        except Exception:
+            ruta.unlink()
+            raise
+    log(f"{clave}: reservado para Claude por falta de acceso a la web en {t['motor']}: {error}")
+    _marca("espera", "reservado para Claude por acceso web", clave)
+
+
 def exigir_no_en_espera(datos: dict) -> None:
     """ARQ-312: sin motivo no hay nada que explicar en el ticket y se trata como un fallo corriente."""
     resultado, motivo = datos.get("resultado"), str(datos.get("motivo") or "").strip()
@@ -3302,10 +3342,17 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
     if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
-        ajenos = [c["clave"] for c in candidatos if motor_empezado(c["clave"], registros) not in ("", motor)]
-        if ajenos:
-            log(f"Salto con {motor} tickets empezados por otro motor: {', '.join(ajenos)}"[:300])
-        candidatos = [c for c in candidatos if c["clave"] not in ajenos]
+        propios = []
+        for c in candidatos:
+            if requiere_claude_web(c):
+                if motor != "claude":
+                    log(f"Salto {c['clave']} con {motor} en auto: requiere acceso a la web en vivo (Claude)")
+                    continue
+            elif motor_empezado(c["clave"], registros) not in ("", motor):
+                log(f"Salto {c['clave']} con {motor}: empezado por otro motor")
+                continue
+            propios.append(c)
+        candidatos = propios
     candidatos = filtrar_main_en_rojo(candidatos)
     if exigir_spec:
         candidatos = aplicar_definicion_de_listo(
@@ -4341,10 +4388,11 @@ def texto_final_opencode(lineas) -> str:
     return "".join(partes).strip() if terminado else ""
 
 
-def bloqueo_opencode(texto: str) -> Optional[str]:
+def bloqueo_opencode(texto: str, incluir_aplazado: bool = False) -> Optional[str]:
     """Distingue una decisión explícita de una mención del estado en el informe."""
     patron = (r'(?im)(?:^\s*(?:[-#]+\s*)?(?:(?:veredicto|estado|resultado)\s*:\s*)?'
-              r'|"(?:resultado|estado|veredicto)"\s*:\s*")(RECHAZADO|BLOQUEADO)\b')
+              r'|"(?:resultado|estado|veredicto)"\s*:\s*")'
+              + (r'(RECHAZADO|BLOQUEADO|APLAZADO)\b' if incluir_aplazado else r'(RECHAZADO|BLOQUEADO)\b'))
     decision = re.search(patron, texto.replace("*", "").replace("`", ""))
     return decision.group(1).upper() if decision else None
 
@@ -4354,7 +4402,7 @@ veredicto_revisor = traspasos.veredicto_revisor
 
 def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess.run,
                     fases: Optional[tuple] = None, contexto_plan: str = "",
-                    contexto_hallazgos: str = "") -> dict:
+                    contexto_hallazgos: str = "", ticket_auto: Optional[dict] = None) -> dict:
     """Planificador → programador → revisor; hasta VUELTAS_REVISOR vueltas de corrección.
     Falla si el revisor no se pronuncia o si tras las vueltas aún pide cambios.
     Con `fases` se lanza solo la fase indicada; el contenido persistido sigue aislado en LOGS."""
@@ -4422,6 +4470,13 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
             salida.seek(inicio_fase)
             mensaje = texto_final_opencode(salida)
             salida.seek(fin_fase)
+            if ticket_auto:
+                decision = bloqueo_opencode(mensaje, incluir_aplazado=True)
+                try:
+                    exigir_relevo_web(ticket_auto, {"resultado": (decision or "").lower(), "motivo": mensaje})
+                except ErrorRelevoWeb:
+                    archivar_registro_huerfano(puntero)
+                    raise
             if agente in ("planificador", "programador"):
                 bloqueo = bloqueo_opencode(mensaje)
                 if bloqueo or not mensaje:
@@ -4602,7 +4657,8 @@ def _ejecutar_opencode_legacy(contexto: Mapping[str, object]) -> tuple[Mapping[s
                + json.dumps(encargo, ensure_ascii=False) + guia_factoria(t["clave"])
                + f"\nPruebas del proyecto: {texto_verificacion(t['clave'])}.")
     if fase == "completa":
-        salida_json = lanzar_opencode(mensaje, ruta, log_agente)
+        salida_json = lanzar_opencode(mensaje, ruta, log_agente,
+                                       **({"ticket_auto": t} if t.get("modo_auto") else {}))
     elif fase == "correccion":
         salida_json = lanzar_opencode(mensaje, ruta, log_agente, fases=("programador", "revisor"),
                                       contexto_plan=t.get("plan", ""),
@@ -5136,6 +5192,13 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
     datos = json.loads(resultado.read_text())
+    try:
+        exigir_relevo_web(t, datos)
+    except ErrorRelevoWeb:
+        if estado_codex is not None:
+            # El siguiente motor comienza su propia ejecución. Se conserva el registro de Codex.
+            archivar_registro_huerfano(puntero_codex)
+        raise
     exigir_no_en_espera(datos)
     if datos.get("resultado") != "ok":
         raise RuntimeError("El agente no pudo completar el ticket: " + datos.get("motivo", "sin motivo"))
@@ -8645,7 +8708,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if not t.get("no_disponible"):  # ARQ-294: un ticket saltado no cuenta ni cambia el código de salida
             rc = codigo
             hechos += 1
-        if not t.get("refinar") or codigo:  # tras refinar la spec, el mismo ticket sí puede encadenarse
+        if not t.get("refinar") or codigo or t.get("relevo_web"):
             procesados.add(t["clave"])
         parado = freno_motor(leer_consumo(CONSUMO))
         if parado:
@@ -8750,6 +8813,7 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
                         fase="refinado")
         datos = json.loads(resultado.read_text())
         if isinstance(datos, dict):
+            exigir_relevo_web(t, datos)
             exigir_no_en_espera(datos)
         if not isinstance(datos, dict) or datos.get("resultado") != "ok":
             motivo = datos.get("motivo") if isinstance(datos, dict) else "formato no válido"
@@ -8770,7 +8834,15 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
         final = "limite"
         _marca("pausa", f"Límite de uso con {clave}", clave)
         soltar_por_limite(t, e, mover=False)
+        if t.get("modo_auto") and t.get("motor") == "claude" and requiere_claude_web(t):
+            t["relevo_web"] = True  # excluido de la selección hasta la próxima pasada
+            return 0, True
         return 0, False
+    except ErrorRelevoWeb as e:
+        reservar_web(t, e, mover=False)
+        final = "espera"
+        t["relevo_web"] = True
+        return 0, True
     except ErrorEnEspera as e:
         final = "espera"
         _marca("hecho", f"apartado como {e.etiqueta}", clave)
@@ -8924,7 +8996,8 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
     ajuste = getattr(config, "enrutado_coste", None)
     auto = bool(t.get("modo_auto"))  # ARQ-291: en auto solo entre motores disponibles y sin ticket empezado
     if (not isinstance(ajuste, dict) or not ajuste.get("activo") or t.get("refinar")
-            or (t.get("motor") and not auto) or (auto and motor_empezado(t["clave"], leer_consumo(CONSUMO)))):
+            or (t.get("motor") and not auto)
+            or (auto and (requiere_claude_web(t) or motor_empezado(t["clave"], leer_consumo(CONSUMO))))):
         return
     try:
         ahora = ahora or dt.datetime.now()
@@ -9093,7 +9166,14 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                t["clave"])
         cerrar_turno_reintento(t["clave"], sin_contar=True)
         soltar_por_limite(t, e)
-        return 0, False
+        return 0, bool(t.get("modo_auto") and motor == "claude" and requiere_claude_web(t))
+    except ErrorRelevoWeb as e:
+        try:
+            reservar_web(t, e, mover=True)
+        except Exception as error:
+            bloquear(t, f"No se pudo reservar para Claude: {error}", log_agente)
+            return 1, True
+        final = "espera"
     except ErrorEnEspera as e:
         final = "espera"
         _marca("hecho", f"apartado como {e.etiqueta}", t["clave"])
