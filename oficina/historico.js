@@ -13,11 +13,12 @@ async function calendario(){try{const r=await fetch("/calendario.json?mes="+calM
  }catch(e){texto($("cal-grid"),"No se pudo cargar el calendario");texto($("g-evolucion"),"No se pudo cargar la evolución")}}
 function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.UTC(a,m-1+n,1));calMes=d.toISOString().slice(0,7);calendario()}
 $("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
-// Vistas propias (#consumo, #entregas): el resto de la portada se oculta mientras una está abierta.
-function verVista(){const h=location.hash.slice(1),propia=["consumo","entregas"].includes(h);
- for(const v of ["consumo","entregas"]){const abre=h===v;document.querySelector("main").classList.toggle("ver-"+v,abre);$(v).hidden=!abre;
+// Vistas propias (#consumo, #entregas, #cola, #board): el resto de la portada se oculta mientras una está abierta.
+// ARQ-374: #cola y #board también son vistas; el tablero además sigue en la portada, por eso no se oculta.
+function verVista(){const h=location.hash.slice(1),propia=["consumo","entregas","cola","board"].includes(h);
+ for(const v of ["consumo","entregas","cola","board"]){const abre=h===v;document.querySelector("main").classList.toggle("ver-"+v,abre);if(v!=="board")$(v).hidden=!abre;
   const enlace=document.querySelector(`nav a[href="#${v}"]`);abre?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current")}
- if(propia){h==="consumo"?calendario():pedirEntregas();$("h-"+h).focus({preventScroll:true});scrollTo(0,0)}
+ if(propia){if(h==="consumo")calendario();if(h==="entregas")pedirEntregas();$(h==="board"?"board":"h-"+h).focus({preventScroll:true});scrollTo(0,0)}
  else if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(h))$(h)?.scrollIntoView()}
 addEventListener("hashchange",verVista);
 function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;

@@ -8,7 +8,7 @@
 h1{margin:0 0 8px;font-size:18px}.titulo{color:var(--suave);margin-bottom:2px}
 .mut{color:var(--suave)}
 #atencion,#cola{margin-bottom:10px}#atencion h2,#cola h2{margin:0 0 6px;font-size:15px}#atencion h3{margin:6px 0 2px;font-size:13px}
-#atencion ul,#cola ul{margin:0;padding-left:18px}#atencion button{font:inherit;font-size:12px;padding:2px 9px;border-radius:7px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
+#atencion ul{margin:0;padding-left:18px}#atencion button{font:inherit;font-size:12px;padding:2px 9px;border-radius:7px;border:1px solid var(--borde);background:transparent;color:inherit;cursor:pointer}
 .t i.propuesta{border:1px dashed currentColor;font-style:italic;background:transparent}
 @media(max-width:800px){#board{grid-template-columns:1fr 1fr}#info{grid-template-columns:1fr}}
 body{overflow-wrap:anywhere}
@@ -93,3 +93,14 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 #alta-clave{text-transform:uppercase}
 #alta-estado{margin:6px 0 0;font-weight:600}#alta-estado.mal{color:var(--mal)}
 #control fieldset{min-width:0}#proyectos-locales details{margin-top:var(--e2)}#proyectos-locales summary{min-height:28px;cursor:pointer}#proyectos-locales ul{margin:var(--e1) 0;padding-left:18px}
+/* ARQ-374: vista de cola */
+#cola-filtros{display:flex;flex-wrap:wrap;gap:var(--e3)}#cola-filtros label{display:grid;gap:var(--e1);font-size:var(--t1);color:var(--suave)}
+#cola-filtros input,#cola-filtros select,#cola button{font:inherit;font-size:var(--t2);min-height:32px;padding:0 var(--e2);border:1px solid var(--borde);border-radius:var(--r1);background:var(--tarjeta);color:var(--tinta)}
+#cola-filtros input{width:280px;max-width:100%}
+#cola-total{font-weight:600}
+#cola details{border-top:1px solid var(--linea);padding:var(--e1) 0}#cola summary{min-height:32px;cursor:pointer;font-weight:600;align-content:center}
+#cola ul{list-style:none;margin:0 0 var(--e2);padding:0}#cola li{padding:var(--e2) 0;border-bottom:1px solid var(--linea)}
+#cola li button{display:block;width:100%;text-align:left;border:0;background:none;cursor:pointer}
+#cola dl{display:flex;flex-wrap:wrap;gap:var(--e1) var(--e3);margin:var(--e1) var(--e2) 0;font-size:var(--t1)}#cola dl div{display:flex;gap:var(--e1)}
+#cola dl .motivo{flex-basis:100%}#cola dt{color:var(--suave)}#cola dd{margin:0}
+#cola :focus-visible,#board:focus-visible{outline:3px solid var(--agente);outline-offset:1px}

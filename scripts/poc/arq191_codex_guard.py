@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -361,7 +362,8 @@ def read_events(lines: Iterable[str], protocol: AppServerProtocol):
 
 
 def start_local_app_server(env: Mapping[str, str] | None = None,
-                           web_search: str = WEB_SEARCH_POR_DEFECTO) -> subprocess.Popen[str]:
+                           web_search: str = WEB_SEARCH_POR_DEFECTO,
+                           python_bin: Path | None = None) -> subprocess.Popen[str]:
     """Start only the protocol server; it does not create a model turn."""
     entorno = dict(os.environ if env is None else env)
     origen = Path(entorno.get("CODEX_HOME") or Path.home() / ".codex")
@@ -369,6 +371,16 @@ def start_local_app_server(env: Mapping[str, str] | None = None,
     casa = Path(tempfile.mkdtemp(prefix="codex-factoria-"))
     try:
         entorno["CODEX_HOME"] = str(preparar_codex_home(casa / "home", origen))
+        if python_bin is not None:
+            if not (python_bin / "python3").is_file():
+                raise GuardError(f"No hay python3 en el entorno de pruebas {python_bin}")
+            shell = casa / "shell"
+            shell.mkdir()
+            # macOS path_helper puede reordenar el PATH de un shell de login.
+            perfil = shell / ".zprofile"
+            perfil.write_text(f'export PATH={shlex.quote(str(python_bin))}:"$PATH"\n')
+            entorno.update(ZDOTDIR=str(shell), BASH_ENV=str(perfil))
+            entorno["PATH"] = str(python_bin) + os.pathsep + entorno.get("PATH", os.defpath)
         # stderr a fichero: una tubería que nadie lee se llena y congela el turno
         errores = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
         proceso = subprocess.Popen(codex_command(ajustes, web_search), stdin=subprocess.PIPE, stdout=subprocess.PIPE,

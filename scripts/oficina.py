@@ -53,6 +53,7 @@ import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
+import oficina_copia  # noqa: E402
 import ritmo_entregas  # noqa: E402
 import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
@@ -83,6 +84,7 @@ LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador
 MAX_CUERPO = 1024
 MAX_CUERPO_ACCION = 8192  # ARQ-341: cabe la indicación (1000 caracteres, también escapados)
 PAGINA = RAIZ / "oficina" / "index.html"
+COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
@@ -1048,19 +1050,44 @@ def detalle_ticket(clave: str) -> dict:
             "jira": _url_jira(clave), "pr": pr if pr.startswith("https://") else None}
 
 
+def _refrescar_tickets(sello: float) -> None:
+    consumo, freno = leer_consumo()
+    lote = leer_tickets()
+    proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
+    rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
+             if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
+    if _cache["t"] == sello:  # una acción puede haber invalidado los datos durante la consulta
+        _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
+                      incompleto=getattr(lote, "incompleto", False))
+
+
+def _refrescar_tickets_en_segundo_plano(sello: float) -> None:
+    try:
+        _refrescar_tickets(sello)
+    finally:
+        _cerrojo.release()
+
+
+def _snapshot_tickets() -> dict:
+    sello = _cache["t"]
+    if not sello:
+        with _cerrojo:
+            if not _cache["t"]:
+                _refrescar_tickets(0)
+    elif time.time() - sello > 30 and _cerrojo.acquire(blocking=False):
+        try:
+            threading.Thread(target=_refrescar_tickets_en_segundo_plano, args=(sello,), daemon=True).start()
+        except BaseException:
+            _cerrojo.release()
+            raise
+    return _cache.copy()
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
-    with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
-        if time.time() - _cache["t"] > 30:
-            consumo, freno = leer_consumo()
-            lote = leer_tickets()
-            proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
-            rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
-                     if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
-            _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
-                          incompleto=getattr(lote, "incompleto", False))
-        rojos, incompleto = _cache.get("rojos", set()), _cache.get("incompleto", False)
-        tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
+    cache = _snapshot_tickets()
+    rojos, incompleto = cache.get("rojos", set()), cache.get("incompleto", False)
+    tickets, consumo, freno = list(cache["tickets"]), cache["consumo"], cache["freno"]
     try:
         eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
     except OSError:
@@ -1086,7 +1113,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
-                        "nitro": nitro != 0, "nitro_restante": nitro,
+                        "nitro": nitro != 0, "nitro_restante": nitro, "nitro_aviso": aviso_nitro(),
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex,
                         "veto_claude": VETO_CLAUDE.exists(),
@@ -1103,6 +1130,7 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "runtime": runtime_descartado.leer(motor_cola.LOGS),
+        "copia": oficina_copia.estado_copia(RAIZ, COPIA),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
         "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
@@ -1349,6 +1377,39 @@ def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -
         return d.nitro_restante(ruta or NITRO, ahora, config_path=CONFIG_DESPACHADOR, limpiar=False)
     except d.config_despachador.ErrorConfig:
         return 0
+
+
+def aviso_nitro(config_path: Optional[Path] = None) -> Optional[str]:
+    """Texto de la confirmación de Nitro según la configuración; None si no se puede leer (ARQ-372)."""
+    d = motor_cola
+    try:
+        c = d.config_despachador.cargar(config_path or CONFIG_DESPACHADOR, {}, ritmo=d.LOGS / "ritmo.json")
+    except (d.config_despachador.ErrorConfig, OSError, ValueError):
+        return None
+    if c.nitro_horas is None:
+        caducidad = "No caduca: seguirá activo hasta que lo desactives."
+    else:
+        horas, minutos = divmod(max(1, round(c.nitro_horas * 60)), 60)
+        duracion = " ".join(f"{n} {u}" for n, u in ((horas, "h"), (minutos, "min")) if n)
+        caducidad = f"Se apaga solo {'a los' if not horas else 'a la' if horas == 1 else 'a las'} {duracion}."
+    topes = [f"{c.tope_diario_total} tickets al día en total"] if c.tope_diario_total is not None else []
+    topes += [f"{n} al día en {p}" for p, n in c.tope_diario_por_proyecto.items() if n is not None]
+    ignora = ["el presupuesto de ritmo (día, ventana de 5 h y semana)",
+              f"la reserva de cuota de Claude (sesión {c.reserva_sesion_pct:g} %, semana {c.reserva_pct:g} %)",
+              f"la reserva de Codex (5 h {c.reserva_codex_sesion_pct:g} %, semana {c.reserva_codex_semana_pct:g} %)",
+              "el descanso entre tickets y tras fallo", "con Claude, el corte por fallos seguidos"]
+    if topes:
+        ignora.append(f"el tope diario de tickets ({', '.join(topes)})")
+    vigente = ["el tope de gasto por ticket", "la pausa por límite real de uso", "la pausa manual", "las franjas horarias",
+               "el enfoque y los pesos por proyecto",
+               "las ventanas de Codex al 100 %", "el corte por fallos seguidos con opencode o Codex",
+               "el freno por fallos del motor", "los bloqueos y dependencias", "la puerta de riesgo y el CI"]
+    if c.max_pr_abiertos is not None:
+        vigente.append(f"el máximo de {c.max_pr_abiertos} PR abiertos")
+    if c.pausa_sesion_interactiva:
+        vigente.append("la pausa por sesión interactiva")
+    return (f"Modo Nitro. {caducidad}\n\nSe ignoran: {'; '.join(ignora)}.\n\n"
+            f"Siguen vigentes: {'; '.join(vigente)}.\n\n¿Activarlo?")
 
 
 def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
@@ -1911,6 +1972,10 @@ class Servidor(ThreadingHTTPServer):
     """La página pide unos 20 ficheros a la vez; con la cola de 5 por defecto se cortan conexiones."""
     request_queue_size = 128
 
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
+
 
 class Manejador(BaseHTTPRequestHandler):
     def end_headers(self):
@@ -2188,6 +2253,9 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:  # incluye JSON roto y UnicodeDecodeError
             self.send_error(400)
+            return
+        if datos["activo"] and aviso_nitro() is None:  # sin configuración no hay confirmación fiable
+            self.send_error(409)
             return
         cambiar_nitro(datos["activo"])
         cuerpo = json.dumps({"nitro": datos["activo"]}).encode()

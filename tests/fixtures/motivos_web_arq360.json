@@ -1,0 +1,5 @@
+{
+  "ARQ-329": "El ticket exige contrastar el esquema vigente antes de escribir el adaptador y el encargo prohíbe consultar la web. Falta una copia local de la referencia oficial para verificar la subida, las consultas de assets y posts, y la mutación createPost, incluido el soporte de texto alternativo.",
+  "BOLO-259": "La instrucción de no buscar en la web impide completar la consulta oficial que exige el ticket. Faltan capturas o extractos verificables de las webs y redes oficiales de los artistas, los recintos y las ticketeras que permitan confirmar preventas, venta general, límites por persona, canales autorizados, reventa oficial y fechas de anuncio.",
+  "BOLO-260": "La instrucción de no consultar la web impide completar el contraste requerido. Faltan extractos verificables de las fuentes oficiales que permitan comprobar las preventas, la apertura de venta general, los límites por persona, los puntos de venta, la reventa oficial y las fechas de anuncio."
+}
