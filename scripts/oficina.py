@@ -2469,22 +2469,16 @@ class Manejador(BaseHTTPRequestHandler):
         elif ruta == "/innovacion/catalogo.json":
             cuerpo, tipo = json.dumps(catalogo_innovacion()).encode(), "application/json"
         elif ruta.startswith("/innovacion/"):
-            archivo = re.fullmatch(
-                r"/innovacion/([a-z][a-z0-9-]{0,39}/"
-                r"(?:index\.html|codigo\.txt|encargo\.txt|ajuste\.txt|entrega\.txt|pruebas\.cjs|README\.md|evidencia\.json|verificacion\.txt))",
-                ruta,
-            )
-            carpeta = PAGINA.parent / "innovacion"
-            fichero = carpeta / archivo[1] if archivo else None
-            es_codigo = fichero is not None and fichero.name == "codigo.txt"
-            if es_codigo:
-                fichero = fichero.with_name("index.html")
-            if fichero is None or not fichero.resolve().is_relative_to(carpeta) or not fichero.is_file():
+            archivo = archivos_innovacion().get(ruta)
+            if archivo is None:
+                self.send_error(404)
+                return
+            fichero, tipo = archivo
+            carpeta = (PAGINA.parent / "innovacion").resolve()
+            if not fichero.resolve().is_relative_to(carpeta) or not fichero.is_file():
                 self.send_error(404)
                 return
             cuerpo = fichero.read_bytes()
-            tipos = {"index.html": "text/html; charset=utf-8", "evidencia.json": "application/json"}
-            tipo = tipos.get(fichero.name if not es_codigo else "codigo.txt", "text/plain; charset=utf-8")
         elif ruta in ESTATICOS:
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
         elif re.fullmatch(r"/ticket/[A-Z][A-Z0-9]+-\d+\.json", ruta):
@@ -2532,6 +2526,26 @@ def catalogo_innovacion() -> dict:
             raise ValueError(f"Versión de catálogo no compatible: {nombre}")
         fichas.update((ficha["id"], ficha) for ficha in datos["experimentos"])
     return {"schema_version": 1, "experimentos": list(fichas.values())}
+
+
+def archivos_innovacion() -> dict[str, tuple[Path, str]]:
+    """Construye las rutas servibles a partir del catálogo local aprobado."""
+    carpeta = PAGINA.parent / "innovacion"
+    html = "text/html; charset=utf-8"
+    texto = "text/plain; charset=utf-8"
+    tipos = {"index.html": html, "evidencia.json": "application/json", "encargo.txt": texto,
+             "ajuste.txt": texto, "pruebas.cjs": texto, "README.md": texto, "verificacion.txt": texto}
+    rutas = {}
+    for ficha in catalogo_innovacion()["experimentos"]:
+        clave = ficha["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", clave):
+            continue
+        for nombre in ficha["archivos"]:
+            if nombre in tipos:
+                rutas[f"/innovacion/{clave}/{nombre}"] = (carpeta / clave / nombre, tipos[nombre])
+            if nombre == "index.html":
+                rutas[f"/innovacion/{clave}/codigo.txt"] = (carpeta / clave / nombre, texto)
+    return rutas
 
 
 def main() -> None:

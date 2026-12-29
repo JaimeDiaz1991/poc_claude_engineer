@@ -16,7 +16,7 @@ test('HTML tiene elemento output', () => {
     assert.ok(output, 'No se encontró el elemento output');
 });
 
-const scriptRegex = /<script>([\s\S]*?)<\/script>/;
+const scriptRegex = /<script>([\s\S]*?)<\/script>/i;
 const scriptMatch = html.match(scriptRegex);
 const script = scriptMatch ? scriptMatch[1] : '';
 

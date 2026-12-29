@@ -63,5 +63,9 @@
       "tokens_entrada": 1392,
       "tokens_salida": 1468
     }
-  ]
+  ],
+  "publicacion": {
+    "sha256_pruebas_cjs": "181dc365354f0df9febebd3757d39096a43e7e1384064e61f245f8c948640c07",
+    "ajuste": "Se añadió la bandera i a la expresión regular que lee el script del HTML. La huella original de Qwen permanece en sha256."
+  }
 }
