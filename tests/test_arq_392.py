@@ -235,7 +235,7 @@ def test_existentes_intactas_token_ausente_y_marcador_inyectado(tmp_path, capsys
     assert TOKEN not in salidas + str(capsys.readouterr()) + json.dumps(gh.issues)
 
 
-def test_referencias_solo_informan(tmp_path):
+def test_referencias_anotan_anomalias(tmp_path):
     refs = tmp_path / "refs.json"
     refs.write_text(json.dumps({"prs": [{"branch": "ARQ-1-x", "state": "open"}], "branches": ["ARQ-77-y"]}))
     assert ejecutar(preparar(tmp_path, BASICOS), GitHubFalso(), "--referencias", str(refs)) == 0
@@ -274,3 +274,31 @@ def test_id_numerico_y_reabierta_no_se_cierra(tmp_path):
     escrituras = len(gh.escrituras)
     assert ejecutar(args, gh, *APLICAR) == 0
     assert len(gh.issues) == 2 and len(gh.escrituras) == escrituras
+
+
+def test_referencias_reales_se_resuelven_sin_cambiarlas(tmp_path):
+    # Muestras reales de ramas, rutas y asuntos de commit de este repo (sin datos personales)
+    refs = {
+        "prs": [{"branch": "ARQ-392-p0-2-importador-privado-jira-github-dry", "state": "open"}],
+        "branches": ["main", "feature/arq-999"],
+        "worktrees": [{"path": "agentes-lab-worktrees/agentes-lab-b2054f4ac2e5/local/ARQ-330"},
+                      "agentes-arq-338"],
+        "commits": [{"message": "ARQ-330: versión de 34b34f715aab: 1.203.0 (#410)"}],
+    }
+    ruta = tmp_path / "refs.json"
+    ruta.write_text(json.dumps(refs))
+    args = preparar(tmp_path, [ticket(330, "done"), ticket(338), ticket(392)])
+    gh = GitHubFalso()
+
+    def resolver(*extra):
+        assert ejecutar(args, gh, "--referencias", str(ruta), *extra) == 0
+        plan = json.loads((tmp_path / "salida/plan.json").read_text())
+        assert [r["referencia"] for r in plan["referencias"]] == sum(refs.values(), [])
+        return [[(c["clave"], c["destino"], c.get("numero")) for c in r["claves"]] for r in plan["referencias"]]
+
+    archivado = [("ARQ-330", "archivado", None)]
+    resto = [[], [("ARQ-999", "desconocida", None)], archivado]
+    assert resolver() == [[("ARQ-392", "pendiente", None)], *resto, [("ARQ-338", "pendiente", None)], archivado]
+    assert gh.escrituras == []
+    assert ("ARQ-999", "referencia_clave_desconocida") in excepciones(tmp_path)
+    assert resolver(*APLICAR) == [[("ARQ-392", "issue", 2)], *resto, [("ARQ-338", "issue", 1)], archivado]

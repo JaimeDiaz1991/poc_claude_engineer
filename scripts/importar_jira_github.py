@@ -293,6 +293,7 @@ def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
             raise Abortar("mapping de otro repositorio o versión")
     issues = listar_issues(cliente, repo) if cliente else []
     hechas = {}  # clave -> (issue, es del importador)
+    dudosas = set()  # con excepción de identidad: no sirven para resolver referencias
 
     def anotar_mapa(clave, issue):
         mapa["items"][clave] = {"number": issue["number"], "url": issue.get("html_url"), "state": issue["state"]}
@@ -305,6 +306,7 @@ def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
             codigo = "mapping_sin_marcador"
         if codigo:
             anotar(clave, codigo)
+            dudosas.add(clave)
         nueva, truncado = render(r, cfg)
         accion = "existente" if issue else "omitir" if codigo else "crear"
         if not cliente and clave in mapa["items"]:
@@ -341,8 +343,9 @@ def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
         if not codigo:
             hechas[clave] = (issue, propia)
 
+    resueltas = {k: v for k, v in mapa["items"].items() if k not in dudosas}
     if not (opciones.apply and opciones.fase == "historico"):
-        return
+        return resueltas
     for clave, (issue, propia) in hechas.items():
         if not propia:  # las existentes no se comentan ni modifican nunca
             continue
@@ -355,32 +358,54 @@ def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
         if lineas and RELACIONES not in issue["body"]:
             cuerpo = issue["body"] + RELACIONES + "\n".join(lineas)
             cliente.pedir("PATCH", f"/repos/{repo}/issues/{issue['number']}", {"body": cuerpo[:MAX_CUERPO]})
+    return resueltas
 
 
 # --- Referencias ---
 
 def revisar_referencias(ruta, registros, proyectos, anotar):
-    """Solo informa: no ejecuta git ni renombra ramas o worktrees."""
+    """Relaciona cada referencia, tal cual llega, con sus claves. No ejecuta git ni renombra nada."""
     datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
-    patron = re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, proyectos))})-\d+(?!\d)")
-    prs = Counter()
+    claves_re = "|".join(map(re.escape, proyectos))
+    patron = re.compile(rf"(?<![A-Za-z0-9])(?:{claves_re})-\d+(?!\d)", re.I)
+    canonicas = {p.upper(): p for p in proyectos}
+    prs, referencias = Counter(), []
     for tipo in ("prs", "branches", "worktrees", "commits"):
         for item in datos.get(tipo, []):
             texto = item if isinstance(item, str) else " ".join(
                 str(item.get(k, "")) for k in ("branch", "title", "message", "path"))
-            claves = set(patron.findall(texto))
-            for clave in sorted(claves):
+            claves = sorted({f"{canonicas[p.upper()]}-{n}" for p, n in
+                             (m.rsplit("-", 1) for m in patron.findall(texto))})
+            referencias.append({"tipo": tipo, "referencia": item, "claves": claves})
+            for clave in claves:
                 if len(claves) > 1:
                     anotar(clave, "referencia_multiple")
                 if clave not in registros:
                     anotar(clave, "referencia_clave_desconocida")
                 elif tipo == "prs":
                     prs[clave] += 1
-                    if registros[clave]["estado"] == "done" and str(item.get("state", "")).lower() == "open":
+                    estado_pr = "" if isinstance(item, str) else str(item.get("state", "")).lower()
+                    if registros[clave]["estado"] == "done" and estado_pr == "open":
                         anotar(clave, "hecha_con_pr_abierto")
     for clave, veces in prs.items():
         if veces > 1:
             anotar(clave, "referencia_multiple")
+    return referencias
+
+
+def resolver(referencias, registros, proyectos, issues):
+    """Sustituye cada clave por su destino: issue conocida, pendiente, archivado o desconocida."""
+    def destino(clave):
+        r = registros.get(clave)
+        if not r:
+            return {"clave": clave, "destino": "desconocida"}
+        base = {"clave": clave, "estado": r["estado"],
+                "repo": proyectos[r["t"]["fields"]["project"]["key"]]["repo_issues"]}
+        if clave in issues:
+            return {**base, "destino": "issue", "numero": issues[clave]["number"], "url": issues[clave]["url"]}
+        return {**base, "destino": "pendiente" if r["materializar"] else "archivado"}
+
+    return [{**ref, "claves": [destino(c) for c in ref["claves"]]} for ref in referencias]
 
 
 # --- CLI ---
@@ -427,7 +452,7 @@ def ejecutar(opciones, transporte, dormir, entorno):
         fallos.append(("TOTAL", "recuentos_no_configurados"))
     bloqueado = any(c in ("estado_desconocido", "recuento_distinto", "recuentos_no_configurados")
                     for _, c in fallos)
-    excepciones, acciones = [], []
+    excepciones, acciones, referencias, issues = [], [], [], {}
 
     def anotar(clave, codigo_fallo):
         fila = {"clave": clave, "codigo": codigo_fallo, "fase": opciones.fase}
@@ -437,7 +462,7 @@ def ejecutar(opciones, transporte, dormir, entorno):
     for fallo in fallos:
         anotar(*fallo)
     if opciones.referencias:
-        revisar_referencias(opciones.referencias, registros, cfg["_proyectos"], anotar)
+        referencias = revisar_referencias(opciones.referencias, registros, cfg["_proyectos"], anotar)
     opciones.salida.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -453,7 +478,7 @@ def ejecutar(opciones, transporte, dormir, entorno):
             for repo in repos:
                 propios = {k: r for k, r in registros.items() if r["materializar"] and r["estado"]
                            and cfg["_proyectos"][r["t"]["fields"]["project"]["key"]]["repo_issues"] == repo}
-                procesar_repo(cliente, repo, propios, cfg, opciones, anotar, acciones)
+                issues.update(procesar_repo(cliente, repo, propios, cfg, opciones, anotar, acciones))
     finally:
         # También tras un fallo parcial queda constancia de lo ocurrido
         (opciones.salida / "excepciones.jsonl").write_text(
@@ -461,7 +486,8 @@ def ejecutar(opciones, transporte, dormir, entorno):
     guardar(opciones.salida / "plan.json", {
         "fase": opciones.fase, "apply": opciones.apply, "bloqueado": bloqueado,
         "destino": "no verificado" if opciones.sin_red else "verificado",
-        "recuentos": contar(registros), "resumen": Counter(a["accion"] for a in acciones), "acciones": acciones})
+        "recuentos": contar(registros), "resumen": Counter(a["accion"] for a in acciones), "acciones": acciones,
+        "referencias": resolver(referencias, registros, cfg["_proyectos"], issues)})
     print(f"{'apply' if opciones.apply else 'dry-run'}: {len(acciones)} tickets, {len(excepciones)} excepciones")
     return 1 if bloqueado else 0
 

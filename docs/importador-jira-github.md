@@ -77,8 +77,12 @@ repositorio en `mapping-org__tracker.json`:
 ## Referencias históricas
 
 `--referencias` recibe `{"prs": [{"branch": "...", "title": "...", "state": "open"}], "branches": [],
-"worktrees": [{"path": "...", "branch": "..."}], "commits": [{"message": "..."}]}`. Solo se informa:
-no se ejecuta git ni se renombra nada.
+"worktrees": [{"path": "...", "branch": "..."}], "commits": [{"message": "..."}]}`. Las claves se reconocen
+sin distinguir mayúsculas. No se ejecuta git ni se renombra nada.
+
+La resolución queda en `plan.json`, en `referencias`: cada entrada conserva `tipo` y la `referencia` original
+y añade sus `claves` (lista vacía si no contiene ninguna), cada una con su `destino`: `issue` (con `repo`,
+`numero` y `url`), `pendiente` (se materializará), `archivado` (finalizado, sin issue) o `desconocida`.
 
 ## Informes
 
