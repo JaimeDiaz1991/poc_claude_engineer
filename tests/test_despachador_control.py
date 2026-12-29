@@ -13,7 +13,7 @@ CONTROL = RAIZ / "scripts" / "despachador-control.sh"
 @unittest.skipUnless(shutil.which("zsh"), "hace falta zsh")
 class TestIntervaloControl(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(prefix="control__")
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         self.home = self.base / "home"
@@ -61,7 +61,9 @@ class TestIntervaloControl(unittest.TestCase):
         plist = self.home / "Library/LaunchAgents/dev.agentes-lab.guardian.plist"
         r = self.run_control("encender")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("__", plist.read_text())
+        contenido = plist.read_text()
+        for marcador in ("__HOME__", "__PYTHON__"):
+            self.assertNotIn(marcador, contenido)
         self.assertIn(f"bootstrap gui/{os.getuid()} {plist}", (self.base / "launchctl.log").read_text())
         r = self.run_control("apagar")
         self.assertEqual(r.returncode, 0, r.stderr)
