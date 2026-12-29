@@ -16,12 +16,14 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
-
-import senales
-import validador
 from pathlib import Path
 from typing import Callable, Optional
+
+import ordenes_pr
+import senales
+import validador
 
 FIRMA = "por el despachador de agentes."  # la llevan los dos cuerpos de PR del despachador
 ESTADO = "atender-pr.json"
@@ -79,10 +81,14 @@ def pr_del_ticket(d, proyecto, clave: str) -> Optional[dict]:
     return None
 
 
-def candidatos(d, proyecto) -> list[dict]:
+def abiertos(d, proyecto) -> list[dict]:
+    return _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS)
+
+
+def candidatos(d, proyecto, prs: Optional[list] = None) -> list[dict]:
     """PR propios que chocan, tienen un check rojo o cambios pedidos, el más cercano a fusionarse primero."""
     lista = []
-    for pr in _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS):
+    for pr in abiertos(d, proyecto) if prs is None else prs:
         clave = clave_propia(pr, proyecto.clave)
         if not clave or pr.get("mergeable") not in ("MERGEABLE", "CONFLICTING"):
             continue  # UNKNOWN: GitHub aún lo está calculando
@@ -471,15 +477,21 @@ def continuar(d, proyecto, pr: dict, t: dict, ruta: Path, corregir: Optional[Cal
 
 
 def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optional[Callable] = None) -> None:
-    """Como mucho un PR por proyecto. Nunca lanza salvo ErrorLimiteUso."""
+    """Órdenes y avisos (ordenes_pr) y, como mucho, un PR por proyecto. Nunca lanza salvo ErrorLimiteUso."""
     corregir = corregir or d.corregir_con_programador
     estado = _leer_estado(d)
     try:
         for proyecto in d.PROYECTOS.values():
             try:
-                for pr in _propios(d, proyecto):  # también los verdes: pudieron perder el rojo en un push anterior
+                prs = abiertos(d, proyecto)
+                for pr in _propios(d, proyecto, prs):  # también los verdes: pudieron perder el rojo en un push anterior
                     arrastrar_validacion(d, proyecto, pr, estado)
-                lista = candidatos(d, proyecto)
+                if ordenes_pr.atender(d, sys.modules[__name__], proyecto, prs, estado, detalle, corregir,
+                                      puede_modelo):
+                    continue  # la orden gasta el turno del proyecto
+                lista = candidatos(d, proyecto, prs)
+            except d.ErrorLimiteUso:
+                raise
             except Exception as e:
                 d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
                 continue
@@ -547,8 +559,8 @@ def _situacion(d, proyecto, pr: dict) -> tuple[str, str]:
     return "listo para fusionar", "listo"
 
 
-def _propios(d, proyecto) -> list[dict]:
-    prs = _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS)
+def _propios(d, proyecto, prs: Optional[list] = None) -> list[dict]:
+    prs = abiertos(d, proyecto) if prs is None else prs
     return [{**pr, "clave": k} for pr in prs if (k := clave_propia(pr, proyecto.clave))]
 
 
