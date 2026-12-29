@@ -148,8 +148,9 @@ def test_un_ci_ilegible_se_rechaza_con_su_motivo(e, roto):
 @pytest.mark.parametrize("jira, codigo, motivo", [
     (_http(404), 409, "No existe"), (_http(401), 502, "Jira"), (OSError("sin red"), 502, "Jira"),
     ({"key": "NUEVA", "name": "x"}, 409, "NUEVA"), ({}, 502, "Jira"), ([], 502, "Jira")],
-    # ids a mano: en Python 3.9, pytest no puede nombrar un HTTPError sin cuerpo (KeyError: 'file')
-    ids=["404", "401", "sin-red", "otra-clave", "objeto-vacio", "lista"])
+<<<<<<< HEAD
+    # IDs explícitos: en Python 3.9, pytest no puede nombrar un HTTPError sin cuerpo (KeyError: 'file').
+    ids=["http-404", "http-401", "sin-red", "clave-distinta", "objeto-vacio", "lista-vacia"])
 def test_la_clave_tiene_que_existir_en_jira(e, jira, codigo, motivo):
     e.jira = jira
     estado, res = e.alta()
