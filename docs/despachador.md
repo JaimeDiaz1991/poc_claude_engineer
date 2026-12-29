@@ -136,6 +136,8 @@ Cómo funciona: el job `buscar` (solo Python) ejecuta `--simular` y publica `hay
 
 **Arranque sin modelo**. OpenCode sale a veces con `provider.no-route` («Model unavailable») porque empieza antes de cargar el proveedor de Ollama. Si aún no había hecho nada, el despachador repite el arranque hasta 2 veces (también en el validador). Cualquier otro fallo no se repite.
 
+**Evidencia del revisor de opencode (ARQ-358)**. En cada llamada al revisor (también tras una corrección o al reanudar), el despachador obtiene `git diff origin/main...HEAD`, ejecuta los tests del proyecto y añade ambos al mensaje, recortados si son largos. Si el diff está vacío no llama al revisor y el ticket falla con «el programador no hizo cambios». Si todo lo que bloquea es que «falta» el diff o la salida de los tests, repite la revisión una vez; si insiste, es un fallo del motor (el ticket vuelve a la cola, ver ARQ-227). Un bloqueo con algún hallazgo sobre el código sigue bloqueando. La detección es por frases, así que una queja redactada de otra forma cuenta como hallazgo normal.
+
 **Contrato de traspasos (ARQ-189)**. Claude y OpenCode entregan plan y hallazgos con las mismas reglas (`validar_traspaso` en `scripts/traspasos.py`): texto no vacío, de 200.000 caracteres como máximo y sin credenciales; la última línea de los hallazgos es el veredicto, con las reglas del párrafo siguiente. Si se incumple, se muestra el diagnóstico y la fase no se confirma; `completada` exige `APROBADO`. Los registros validados llevan `contrato: 1` y se vuelven a comprobar al reanudar; los anteriores se reanudan como antes. Codex queda fuera.
 
 **Veredicto de OpenCode (ARQ-186)**. Cada rol se ejecuta en una sesión independiente. El despachador recoge el último mensaje completo del asistente en JSONL, descarta las salidas de herramientas y guarda el plan y los hallazgos de cada ejecución. El revisor trabaja en modo de lectura. La última línea debe indicar `APROBADO` (`OK`), `CAMBIOS NECESARIOS` (`CAMBIOS`) o `BLOQUEADO`. Se admite el prefijo `Veredicto:` y una línea `Skills usadas: …` después. Una respuesta incompleta, ausente o contradictoria impide publicar. Cada corrección se revisa de nuevo.
@@ -198,13 +200,32 @@ Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por def
 - Si prefieres no gastar nada de Claude, activa «Vetar Claude» en Oficina o configura `motores_auto` sin `claude`; no se altera automáticamente un veto existente. El modo auto conserva las pausas de cada motor y los tickets ya empezados. ARQ-310 sigue siendo el canario real pendiente.
 
 - Un motor queda fuera si está vetado, en pausa por límite de uso, no pasa el preflight o no tiene ningún ticket que admita su contrato (tallas y prioridades; no se exige `motor-opencode`). Claude respeta además su presupuesto. Si no queda ninguno no se reclama nada y el latido dice por qué.
-- El log («Motor: X (auto)») y `logs/consumo.jsonl` registran el motor real.
+- Tras el enrutado por coste, el log («Motor: X (auto)»), el campo `motor` de `logs/latido.json` y `logs/consumo.jsonl` registran el motor efectivo del ticket.
 - **Ticket empezado**: su motor queda en `logs/motor-ticket/CLAVE` hasta que termina (y, sin ese fichero, se deduce de `logs/consumo.jsonl`, también tras un fallo); si se suelta por límite, veto o red, solo lo retoma ese motor (aunque Claude esté vetado, espera).
 - **Pausas**: `logs/pausa-hasta` es la de Claude; un límite de otro motor en `auto` se anota en `logs/pausa-hasta-<motor>` y no pausa a Claude.
 - **Veto**: el botón «Vetar Claude» del panel «Control» crea `logs/veto-claude`; solo una persona lo quita (con confirmación). Mientras exista, el despachador no lanza Claude para construir, validar, corregir ni en la retrospectiva (con motor `claude` solo avanza la alternativa `motor-opencode`). Un veto puesto durante la vuelta de correcciones de una review deja el PR abierto, igual que el límite de uso: el reintento bloquea hasta resolverlo a mano. Un veto antes de validar contra la preview deja el PR para revisión humana. Un ticket ligado a un motor que ya no está en `motores_auto` espera: añade ese motor a la lista o vuelve a un modo manual. Borrar `logs/motor-ticket/CLAVE` no basta, porque el motor también se deduce de `logs/consumo.jsonl`. No cubre la revisión de PR en GitHub Actions (`revision-claude`) ni la evaluación manual (`scripts/evaluar_factoria.py`).
 - **PR abiertos**: en `auto`, al poner al día un PR (o corregirlo) se usa el motor con el que se empezó el ticket (`logs/motor-ticket/` o `logs/consumo.jsonl`); si está fuera, el PR espera.
 - El enrutado por coste (ARQ-253) solo elige entre motores disponibles de `motores_auto`; un motor frenado por gasto perdido (ARQ-254) se prueba el último.
+- **Consulta web (ARQ-360)**. En auto, la etiqueta `web` reserva el ticket para Claude y el despachador registra el motivo al saltarlo con Codex u opencode. Si Claude no tiene cuota o está fuera de `motores_auto`, el ticket espera en Jira sin etiquetas nuevas y la selección sigue con otros tickets. Si un motor sin acceso en vivo devuelve `aplazado` o `bloqueado` con un motivo que expresa que necesita consultar la web, el despachador lo reserva una vez en `logs/reserva-web/CLAVE` y lo deja en «Tareas por hacer». La reserva tiene prioridad sobre el historial de motor y también se respeta en el enrutado por coste. La elección explícita de motor conserva su comportamiento y los permisos de red y sandbox se mantienen.
 - El tope por ticket, la validación, la puerta de riesgo y el CI no cambian.
+
+## Órdenes en los PR que esperan a una persona (ARQ-338)
+
+En la misma pasada, antes de poner nada al día, `scripts/ordenes_pr.py` lee los comentarios de la conversación (no los de línea ni los de una review) de los PR propios con `revision-humana`. La orden va en la primera línea:
+
+| Orden | Qué hace la factoría |
+|---|---|
+| `/cambios <texto>` | El programador corrige en la misma rama, sube sin `--force`, repite la validación y los checks y vuelve a avisar |
+| `/rechazar <motivo>` | Cierra el PR, guarda los commits en `rescate/` y borra la rama remota. El ticket vuelve a «Tareas por hacer» con `bloqueado` en la conciliación siguiente; el motivo queda en Jira |
+
+No hay orden para aprobar: aprobar es pulsar «Squash and merge».
+
+- Solo valen las cuentas de `cuentas_revision` (`config/despachador.json`; vacía = no se obedece a nadie). El resto se ignora.
+- Los comentarios del despachador llevan la marca oculta `<!-- despachador -->` y nunca son órdenes, aunque use la misma cuenta.
+- Cada comentario se procesa una vez (`logs/atender-pr.json` y la marca `<!-- orden:ID -->` de la respuesta); editarlo no lo repite. La factoría contesta en el PR.
+- Como mucho una orden por proyecto y pasada, en orden de escritura; un `/rechazar` pendiente gana y anula las demás.
+- Sin hueco de modelo, `/cambios` queda pendiente (se avisa una vez). El límite de uso no la consume; el tope del ticket agotado sí. No gasta los 2 intentos de conflictos.
+- **Aviso**: solo cuando el PR es `MERGEABLE`, los checks requeridos están en verde, la validación no ha fallado ni está pendiente y el revisor no pide cambios; una vez por SHA, en el PR y en Jira, con las tres opciones.
 
 ## Integrar `main` antes del PR (ARQ-124)
 **Antes de verificar (ARQ-238).** Al empezar la verificación (y en cada vuelta) el despachador fusiona `origin/main` en la rama. Si choca, deja el merge a medias y lo pasa al programador como vuelta de corrección, con el mismo máximo de vueltas y tope de gasto, y repite los tests; si sigue sin resolver, aborta el merge y bloquea con los commits rescatados. En el camino solo-opencode no hay vueltas de corrección: un conflicto bloquea.
@@ -381,10 +402,11 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 Solo cuando el resolutor deja un bloqueo como `sin_receta` (con su motivo en `logs/resolutor.jsonl`), `diagnosticar_fallos` pregunta al motor activo (`scripts/diagnostico.py`).
 
 - **Cuándo**: después de la pausa manual, la franja, el freno por fallos del motor, la pausa por límite de uso y la cuota. Con `--simular` no se llama.
-- **Motor** (ARQ-291): con Claude vetado espera; en modo «auto» usa el primer motor disponible de `motores_auto`, y un límite de uso pausa solo ese motor.
+- **Motor** (ARQ-291/356): el veto impide llamar a Claude. En Auto se comprueba la disponibilidad y el presupuesto de cada opción de `motores_auto`; si Claude no cabe, se prueba el siguiente motor respetando el descanso común. Un límite de uso pausa solo ese motor.
 - **Seguridad** (ARQ-242): los tickets con `seguridad` no se diagnostican.
 - **Una vez por huella**: la causa normalizada (sin fechas, claves, SHA, rutas temporales ni números, salvo el código HTTP). Otro ticket con la misma huella reutiliza el resultado.
 - **Topes**: `diagnostico.max_dia` (3; `0` lo apaga) y `diagnostico.tope` (0,20 $eq por llamada). La llamada se apunta antes de hacerla; agotado el día, el fallo espera. Un límite de uso pausa el despachador y no resuelve la huella. Modelo y esfuerzo de Claude: `fases.diagnostico`. El gasto va al libro con fase `diagnostico` y no cuenta como intento del ticket.
+- El diagnóstico de Codex en USD nativos queda registrado como consumo. Si la fila carece de `factor_tope`, ese importe no se suma al gasto imputable al tope del ticket en $eq.
 - **Solo lectura**: sin herramientas y en una carpeta vacía (Codex: su sandbox sobre esa carpeta, sin red). Recibe el motivo del bloqueo y el final del último registro del ticket, sin secretos ni correos y marcados como datos.
 - **Resultado** (esquema cerrado): `causa`, `confianza`, `receta` (`devolver` o `ninguna`) y `propuesta`. Ejecuta el código, no el modelo: `devolver` respeta las etiquetas intocables, el máximo de devoluciones, los PR abiertos y el bloqueo por intentos fallidos seguidos. Cualquier otra acción acaba en un único ticket por huella (`talla-propuesta-s`, `manual`, `diag-<huella>`). Una respuesta inválida queda para una persona.
 - El ticket recibe un comentario «🩺 Diagnóstico» con la causa. Registro: `logs/diagnostico.jsonl`.
