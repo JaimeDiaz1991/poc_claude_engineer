@@ -87,9 +87,9 @@ PAGINA = RAIZ / "oficina" / "index.html"
 COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "innovacion.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -2466,6 +2466,25 @@ class Manejador(BaseHTTPRequestHandler):
             cuerpo, tipo = json.dumps(datos).encode(), "application/json"
         elif ruta == "/factoria":
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
+        elif ruta == "/innovacion/catalogo.json":
+            cuerpo, tipo = json.dumps(catalogo_innovacion()).encode(), "application/json"
+        elif ruta.startswith("/innovacion/"):
+            archivo = re.fullmatch(
+                r"/innovacion/([a-z][a-z0-9-]{0,39}/"
+                r"(?:index\.html|codigo\.txt|encargo\.txt|ajuste\.txt|entrega\.txt|pruebas\.cjs|README\.md|evidencia\.json|verificacion\.txt))",
+                ruta,
+            )
+            carpeta = PAGINA.parent / "innovacion"
+            fichero = carpeta / archivo[1] if archivo else None
+            es_codigo = fichero is not None and fichero.name == "codigo.txt"
+            if es_codigo:
+                fichero = fichero.with_name("index.html")
+            if fichero is None or not fichero.resolve().is_relative_to(carpeta) or not fichero.is_file():
+                self.send_error(404)
+                return
+            cuerpo = fichero.read_bytes()
+            tipos = {"index.html": "text/html; charset=utf-8", "evidencia.json": "application/json"}
+            tipo = tipos.get(fichero.name if not es_codigo else "codigo.txt", "text/plain; charset=utf-8")
         elif ruta in ESTATICOS:
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
         elif re.fullmatch(r"/ticket/[A-Z][A-Z0-9]+-\d+\.json", ruta):
@@ -2485,6 +2504,12 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", tipo)
         self.send_header("Cache-Control", "no-store")
+        if ruta.startswith("/innovacion/"):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "sandbox allow-scripts allow-forms; default-src 'none'; "
+                             "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                             "form-action 'none'; frame-ancestors 'self'; base-uri 'none'")
         if etiqueta:
             self.send_header("ETag", etiqueta)
         self.end_headers()
@@ -2492,6 +2517,21 @@ class Manejador(BaseHTTPRequestHandler):
 
     def log_message(self, *a):  # silencio
         pass
+
+
+def catalogo_innovacion() -> dict:
+    """Combina las fichas locales de la Oficina con las distribuidas por el canal."""
+    carpeta = PAGINA.parent / "innovacion"
+    fichas = {}
+    for nombre in ("catalogo.json", "catalogo-canal.json"):
+        ruta = carpeta / nombre
+        if not ruta.is_file():
+            continue
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        if datos["schema_version"] != 1:
+            raise ValueError(f"Versión de catálogo no compatible: {nombre}")
+        fichas.update((ficha["id"], ficha) for ficha in datos["experimentos"])
+    return {"schema_version": 1, "experimentos": list(fichas.values())}
 
 
 def main() -> None:

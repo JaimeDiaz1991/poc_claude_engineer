@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "experimentos": [
+    {
+      "id": "arq-404-canal",
+      "ticket": "ARQ-404",
+      "tracker_issue": 175,
+      "titulo": "Qwen Code por GitHub",
+      "fecha": "2026-12-29",
+      "estado": "Generado y verificado en el Mac · recomendación: iterar",
+      "metricas": [
+        {
+          "titulo": "Intento funcional",
+          "valor": "137,22 s"
+        },
+        {
+          "titulo": "Entrada / salida",
+          "valor": "1.528 / 1.539 tokens"
+        },
+        {
+          "titulo": "Coste incremental de API",
+          "valor": "0 €"
+        },
+        {
+          "titulo": "Trabajo acumulado del cliente",
+          "valor": "364,49 s · 5 intentos"
+        }
+      ],
+      "negocio": [
+        {
+          "titulo": "Cuándo aporta valor la inferencia local",
+          "texto": "La hipótesis es que un modelo local puede resolver cambios web acotados mientras evita cargos de inferencia. El experimento reutiliza el Mac, Ollama y la Oficina instalados."
+        },
+        {
+          "titulo": "Cuándo aporta valor la inferencia local",
+          "texto": "El retorno depende de cuánto tiempo de revisión ahorre. Supuestos para calcularlo: mismo caso y criterios de aceptación, tiempo humano comparable y tarifa interna acordada. El coste incremental de API puede medirse aparte del coste de electricidad y del mantenimiento."
+        }
+      ],
+      "flujo": [
+        "Solicitud y aprobación en GitHub privado",
+        "Cerrojo y checkpoint del despachador",
+        "Inferencia en Ollama local",
+        "Node y Chromium",
+        "Demo en la Oficina"
+      ],
+      "tecnica": [
+        {
+          "titulo": "Canal",
+          "texto": "La cola operativa sigue en Jira. El trabajo de innovación entra por una issue privada autorizada. El mismo despachador usa su cerrojo y registra cada intento antes de invocar el motor."
+        },
+        {
+          "titulo": "Motor y seguridad",
+          "texto": "Cliente Qwen Code 0.34.0 (Apache 2.0) y modelo Qwen3 8B en Ollama, vía HTTP en 127.0.0.1. El encargo y el código se limitan a datos sintéticos. La demo se sirve con una política de contenido restrictiva y marco aislado."
+        },
+        {
+          "titulo": "Reproducción",
+          "texto": "Invocación para el canario: python3 scripts/despachador.py --innovacion-github 175. Las evidencias privadas del intento se guardan bajo el directorio de registros del despachador."
+        }
+      ],
+      "demo": [
+        {
+          "titulo": "Recorrido del conversor",
+          "texto": "Recorrido previsto: introducir 100 en el campo asociado a su etiqueta visible, activar Convertir y comprobar 212 °F. Repetir con teclado y en una pantalla de 390 px."
+        },
+        {
+          "titulo": "Evidencia funcional",
+          "texto": "5 pruebas Node y recorrido en Chromium de escritorio (1440 px) y móvil (390 px), con teclado, tres conversiones y entrada vacía."
+        },
+        {
+          "titulo": "Detalle observado",
+          "texto": "El HTML generado muestra 0 °F antes de la primera conversión, aunque el campo contiene 0 °C. Al convertir, muestra 32 °F."
+        }
+      ],
+      "archivos": [
+        "encargo.txt",
+        "index.html",
+        "pruebas.cjs",
+        "README.md",
+        "evidencia.json",
+        "verificacion.txt"
+      ],
+      "comparativa": [
+        {
+          "motor": "Qwen Code · Qwen3 8B",
+          "tiempo": "137,22 s del quinto intento; 364,49 s acumulados",
+          "tokens": "1.528 entrada + 1.539 salida",
+          "resultado": "5/5 Node y recorrido en dos anchos"
+        },
+        {
+          "motor": "Línea base del mismo encargo",
+          "tiempo": null,
+          "tokens": null,
+          "resultado": "Sin medición equivalente"
+        }
+      ],
+      "decision": [
+        {
+          "titulo": "Lectura",
+          "texto": "La adaptación conserva la comprobación de accesibilidad del dorado-3 y añade conversión observable. La duración solo admite comparación directa con una ejecución real sobre la misma adaptación."
+        },
+        {
+          "titulo": "Recomendación",
+          "texto": "Iterar en I+D y mantener pendiente la decisión humana de incorporación."
+        },
+        {
+          "titulo": "Alcance de la comparación",
+          "texto": "La línea base del mismo encargo carece de una medición real. El otro experimento de ARQ-404 utiliza un producto y un modelo distintos. Electricidad y revisión humana: no medido."
+        }
+      ],
+      "guion": [
+        "0–3 min · Resumen ejecutivo, motivación y alcance de la prueba.",
+        "3–6 min · Ahorro esperado, costes que faltan por medir y supuestos de retorno.",
+        "6–10 min · Arquitectura, selección del motor, aislamiento, recuperación y publicación en GitHub.",
+        "10–14 min · Recorrido en la Oficina, teclado, móvil y pruebas del artefacto.",
+        "14–18 min · Tabla de resultados, límites de la comparación, siguiente experimento y decisión humana."
+      ]
+    }
+  ]
+}

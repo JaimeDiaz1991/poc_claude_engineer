@@ -15,8 +15,9 @@ function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.U
 $("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
 // Vistas propias (#consumo, #entregas, #cola, #board): el resto de la portada se oculta mientras una está abierta.
 // ARQ-374: #cola y #board también son vistas; el tablero además sigue en la portada, por eso no se oculta.
-function verVista(){const h=location.hash.slice(1),propia=["consumo","entregas","cola","board"].includes(h);
- for(const v of ["consumo","entregas","cola","board"]){const abre=h===v;document.querySelector("main").classList.toggle("ver-"+v,abre);if(v!=="board")$(v).hidden=!abre;
+const VISTAS_OFICINA=["consumo","entregas","cola","board","innovacion"];
+function verVista(){const h=location.hash.slice(1).split("/")[0],propia=VISTAS_OFICINA.includes(h);
+ for(const v of VISTAS_OFICINA){const abre=h===v;document.querySelector("main").classList.toggle("ver-"+v,abre);if(v!=="board")$(v).hidden=!abre;
   const enlace=document.querySelector(`nav a[href="#${v}"]`);abre?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current")}
  if(propia){if(h==="consumo")calendario();if(h==="entregas")pedirEntregas();$(h==="board"?"board":"h-"+h).focus({preventScroll:true});scrollTo(0,0)}
  else if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(h))$(h)?.scrollIntoView()}

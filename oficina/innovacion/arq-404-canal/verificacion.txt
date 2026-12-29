@@ -1,0 +1,19 @@
+✔ HTML tiene label asociado (0.315083ms)
+✔ HTML tiene elemento output (0.042667ms)
+✔ celsiusAFahrenheit(0) es 32 (0.043ms)
+✔ celsiusAFahrenheit(100) es 212 (0.0255ms)
+✔ celsiusAFahrenheit(-40) es -40 (0.0325ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3.698083
+
+Chromium · Oficina → Innovación → ARQ-404 → demo
+1440 px · OK · 0, 100 y -40 °C con ratón, etiqueta asociada y vacío sin resultado.
+390 px · OK · 0, 100 y -40 °C con teclado, etiqueta asociada y sin desbordamiento.
+Límite observado: 0 °F visible antes de pulsar Convertir; tras pulsarlo, 0 °C convierte a 32 °F.
+CI remoto y publicación de la versión: pendientes.

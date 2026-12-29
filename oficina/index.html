@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="/saco.css">
 <link rel="stylesheet" href="/portada.css">
 <link rel="stylesheet" href="/entregas.css">
+<link rel="stylesheet" href="/innovacion.css">
 </head>
 <body>
 <div id="desconexion" role="alert" hidden style="padding:12px;border:2px solid #e97c31;border-radius:10px">
@@ -26,7 +27,7 @@
 <p id="copia" class="mut">Copia servida: sin dato</p>
 <div id="avisocopia" hidden role="status" style="margin:6px 0;padding:6px 12px;border:2px solid var(--motor);border-radius:8px;overflow-wrap:anywhere"></div>
 <nav aria-label="Secciones de la Oficina">
- <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a><a href="#entregas">Entregas</a>
+ <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a><a href="#entregas">Entregas</a><a href="#innovacion">Innovación</a>
 </nav>
 <div class="acciones">
 <button id="pausar" type="button" title="El despachador no coge tickets nuevos durante 3 horas">⏸ Pausar 3 h</button>
@@ -35,6 +36,11 @@
 </div>
 <ul id="chips" aria-label="Fuera de lo normal"></ul>
 <main>
+<section id="innovacion" aria-labelledby="h-innovacion" hidden>
+<h2 id="h-innovacion" tabindex="-1">Innovación</h2>
+<p class="mut">Experimentos de I+D y decisiones de la factoría</p>
+<div id="innovacion-contenido"></div>
+</section>
 <section id="portada" aria-labelledby="ticket">
 <div id="saludo"></div>
 <p id="entregas-linea">Entregas: sin dato</p>
@@ -217,6 +223,7 @@
 <script src="/decisiones.js"></script>
 <script src="/acciones.js"></script>
 <script src="/alta.js"></script>
+<script src="/innovacion.js"></script>
 <script src="/arranque.js"></script>
 </body>
 </html>
