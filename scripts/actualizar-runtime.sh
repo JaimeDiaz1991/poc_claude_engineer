@@ -50,6 +50,16 @@ oficina_fallo() {
 
 actualizar_oficina() {
   [ -d "$OFICINA" ] || return 0
+  # ARQ-373: el tag verificado es el checkout revisado más reciente que la Oficina compara con su copia
+  COMMIT="$(git -C "$REPO" rev-parse "$ULTIMO^{commit}")"
+  # Solo avanza: no pisa una anotación de la misma versión o posterior (p. ej. «oficina-control.py revisar»).
+  PREVIA="$(sed -n 's/.*"version": *"\([0-9.]*\)".*/\1/p' "$LOGS/oficina-revisado.json" 2>/dev/null || true)"
+  if [ "$PREVIA" != "${ULTIMO#v}" ] && \
+     [ "$(printf '%s\n%s\n' "$PREVIA" "${ULTIMO#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "${ULTIMO#v}" ]; then
+    { printf '{"commit":"%s","version":"%s","revisado":"%s"}\n' "$COMMIT" "${ULTIMO#v}" "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+      > "$LOGS/oficina-revisado.json"; } 2>>"$LOG" || log "aviso: no se pudo anotar el checkout revisado"
+  fi
+  [ -e "$OFICINA/FIJADA" ] && return 0   # copia puesta a mano (oficina-control.py actualizar o revertir)
   [ "$(cat "$OFICINA/VERSION" 2>/dev/null || true)" = "$ULTIMO" ] && return 0
   mkdir "$TMP/oficina" 2>>"$LOG" || { oficina_fallo "no se pudo preparar la copia"; return 0; }
   { git -C "$REPO" archive "$ULTIMO" scripts config oficina | tar -xf - -C "$TMP/oficina"; } 2>>"$LOG" \
@@ -58,6 +68,9 @@ actualizar_oficina() {
   launchctl kickstart -k "gui/$(id -u)/dev.agentes-lab.oficina" >>"$LOG" 2>&1 \
     || { oficina_fallo "falla el reinicio del servicio"; return 0; }
   echo "$ULTIMO" 2>>"$LOG" > "$OFICINA/VERSION" || { oficina_fallo "no se pudo escribir VERSION"; return 0; }
+  { printf '{"commit":"%s","version":"%s","instalada":"%s"}\n' "$COMMIT" "${ULTIMO#v}" "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+    > "$OFICINA/instalada.json"; } 2>>"$LOG" || log "aviso: no se pudo escribir instalada.json"
+  rm -rf "$OFICINA/.anterior"   # la copia de reversión quedó atrás: que «revertir» no vuelva a algo viejo
   log "oficina actualizada a $ULTIMO"
 }
 
