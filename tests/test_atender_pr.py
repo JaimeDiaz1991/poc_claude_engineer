@@ -141,6 +141,61 @@ def m(tmp_path, monkeypatch):
     return Mundo(tmp_path, monkeypatch)
 
 
+def test_rama_en_worktree_activo_se_salta_sin_rescate_y_sin_repetir_aviso(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    (activo / "trabajo-humano.txt").write_text("no tocar\n")
+
+    m.atender()
+    m.atender()
+
+    assert (activo / "trabajo-humano.txt").read_text() == "no tocar\n"
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+    assert sum("espero para atender" in linea for linea in m.logs) == 1
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert estado[pr["url"]]["worktree_ocupado"] == {
+        "rama": pr["headRefName"], "ruta": str(activo), "head": m.punta(1)}
+
+    git(m.repo, "worktree", "remove", "--force", str(activo))
+    llamadas = []
+    with monkeypatch.context() as contexto:
+        contexto.setattr(atender_pr, "_atender", lambda *args: llamadas.append(args[2]["url"]) or False)
+        m.atender()
+    assert llamadas == [pr["url"]]
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert not estado[pr["url"]].get("worktree_ocupado")
+
+
+def test_abrir_worktree_vuelve_a_comprobar_antes_de_rescatar_rama(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    monkeypatch.setattr(d, "rescatar_rama", lambda *a, **k: pytest.fail("no debe crear rescate"))
+
+    with pytest.raises(atender_pr.ErrorWorktreeOcupado, match="ya está en uso"):
+        atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert git(activo, "branch", "--show-current") == pr["headRefName"]
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+
+
+def test_abrir_worktree_reutiliza_su_propio_worktree_activo(m, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    destino = m.raiz / "ARQ-1-pr"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(destino),
+        f"origin/{pr['headRefName']}")
+    (destino / "checkpoint.txt").write_text("conservar\n")
+
+    abierto = atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert abierto == destino
+    assert (destino / "checkpoint.txt").read_text() == "conservar\n"
+    assert git(destino, "branch", "--show-current") == pr["headRefName"]
+
+
 @pytest.mark.parametrize("decision", ["", "REVIEW_REQUIRED"])
 def test_solo_version_se_integra_y_sube_sin_modelo(m, decision):
     m.pr(1, {"VERSION": "1.0.1\n", "a.txt": "a\n"}, reviewDecision=decision)
