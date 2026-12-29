@@ -219,6 +219,28 @@ def _salida_test_exitosa(runner: str, output: str) -> bool:
     return counters.get("tests", 0) >= 1 and counters.get("pass", 0) >= 1 and counters.get("fail") == 0
 
 
+def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]]) -> str:
+    """Diagnóstico seguro: solo identifica runner y motivo, nunca imprime comando ni salida."""
+    runner = _tipo_comando_test(command)
+    if runner is None:
+        return "tipo=desconocido; motivo=comando_no_compatible"
+    try:
+        esperado = _comando_normalizado(command)
+    except ValueError:
+        return f"tipo={runner}; motivo=comando_mal_formado"
+    mismo = [event for event in eventos if isinstance(event, dict)
+             and isinstance(event.get("command"), str)
+             and _tipo_comando_test(event["command"]) is not None
+             and _comando_normalizado(event["command"]) == esperado]
+    if not mismo:
+        return f"tipo={runner}; motivo=evento_verificable_ausente"
+    if not any(event.get("status") == "completed" for event in mismo):
+        return f"tipo={runner}; motivo=ejecucion_no_completada"
+    if not any(type(event.get("exit_code")) is int and event["exit_code"] == 0 for event in mismo):
+        return f"tipo={runner}; motivo=codigo_salida_no_cero_o_ausente"
+    return f"tipo={runner}; motivo=salida_sin_resumen_exitoso"
+
+
 def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                              command_executions: list[dict[str, object]] | None = None
                              ) -> dict[str, object]:
@@ -262,11 +284,13 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                 coincidencia = next((index for index, event in enumerate(eventos_disponibles)
                                      if _evento_test_coincide(event, esperado)), None)
                 if coincidencia is None:
-                    raise GuardError("falta evidencia app-server de un comando de prueba exitoso")
+                    diagnostico = _diagnostico_evidencia_test(command, eventos_disponibles)
+                    raise GuardError(f"evidencia app-server rechazada ({diagnostico})")
                 evento = eventos_disponibles.pop(coincidencia)
                 if (not isinstance(evento, dict) or not isinstance(evento.get("output"), str)
                         or not _salida_test_exitosa(runner, evento["output"])):
-                    raise GuardError("la salida de pruebas no acredita que se ejecutaran y pasaran")
+                        raise GuardError(f"la salida de pruebas no acredita éxito "
+                                     f"(tipo={runner}; motivo=salida_sin_resumen_exitoso)")
             texto = f"{data['resumen']}\n{data['hallazgos']}".casefold()
             if _RESULTADO_OK_CONTRADICCIONES.search(texto):
                 raise GuardError("Codex aprobó una tarea que describe bloqueo o falta de verificación")
