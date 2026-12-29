@@ -54,3 +54,16 @@ Los checkpoints privados viven en `logs/innovacion-github/<trabajo>/<intento>/es
 - Para un nuevo intento tras `completado`, `bloqueado` o `revision_manual`, inspeccionar primero la evidencia local y comprobar que el intento anterior se publicó en GitHub. Después editar la misma issue y aumentar `intento` en uno. Mantener la etiqueta de entrada y el mismo motor. Publicar una nueva confirmación con el intento actualizado. La confirmación anterior solo autoriza su propio intento.
 
 Si hay un comentario remoto de la factoría para el intento y falta su checkpoint, el canal se abstiene de ejecutarlo. Recuperar el registro privado del Mac y reconciliar la issue antes de rearmar.
+
+## Canario en el LaunchAgent existente
+
+Mientras la versión instalada todavía carezca del canal, el mismo LaunchAgent puede usar
+`innovacion-launchd.sh RUNTIME CHECKOUT_REVISADO PYTHON COMMIT` como `ProgramArguments` a través de `/bin/bash`.
+El lanzador ejecuta primero el actualizador del runtime. Comprueba el commit del canario y que sus archivos
+confirmados siguen intactos. Ejecuta solo el sondeo de innovación en ese checkout, con el mismo cerrojo, las pausas
+y los registros existentes. Un turno sin encargo vuelve al despachador instalado, que conserva su configuración local
+de proyectos. Cuando se instala una versión que ya incluye el canal, el lanzador vuelve a usar solo ese runtime.
+
+Mantener la etiqueta `dev.agentes-lab.despachador`, el intervalo, el entorno y el directorio de trabajo del plist.
+Conservar una copia del plist previo para revertir. Retirar `innovacion-github.activo` desactiva el canario y deja
+el ciclo normal en la siguiente pasada. El instalador convencional del despachador puede regenerar el plist.

@@ -415,3 +415,22 @@ def test_aprobacion_sin_node_id_no_autoriza(monkeypatch):
     monkeypatch.setattr(gh, "_api", api)
     assert not gh.aprobado(canal.encargo_de(datos))
     api.assert_called_once()
+
+
+@pytest.mark.parametrize("atendido, salida", [(False, 3), (True, 0)])
+def test_sondeo_solicita_turno_sin_atender_jira(monkeypatch, tmp_path, atendido, salida):
+    monkeypatch.setattr(despachador, "LOGS", tmp_path)
+    monkeypatch.setattr(despachador.sys, "platform", "darwin")
+    monkeypatch.setattr(despachador.sys, "argv", ["despachador.py", "--sondear-innovacion-github"])
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    (tmp_path / canal.ACTIVACION).touch()
+    monkeypatch.setattr(despachador, "motivo_de_pausa", lambda *_: "")
+    monkeypatch.setattr(despachador, "resolver_motor", lambda *_: pytest.fail("El sondeo entró en la cola Jira"))
+
+    def sondeo(logs, scripts, *, numero, fd_cerrojo):
+        assert numero is None
+        assert fd_cerrojo is not None
+        return atendido
+
+    monkeypatch.setattr(canal, "procesar", sondeo)
+    assert despachador.main_con_latido() == salida

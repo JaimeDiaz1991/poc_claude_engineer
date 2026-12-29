@@ -8222,7 +8222,7 @@ def motivo_de_pausa(config: config_despachador.Config, momento: dt.datetime, aho
 def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """Ejecuta main() y deja el latido; si hay excepción lo escribe como «error» y la relanza."""
     if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular", "--atascos",
-                                   "--innovacion-github")):
+                                   "--innovacion-github", "--sondear-innovacion-github")):
         return main(reloj)
     import traceback
     inicio = dt.datetime.now()
@@ -8795,6 +8795,8 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
     innovacion = atender_innovacion_github(momento, fd_cerrojo)
     if innovacion is not None:
         return innovacion
+    if "--sondear-innovacion-github" in sys.argv:
+        return 3  # Sin turno de innovación. El LaunchAgent puede continuar con su runtime habitual.
 
     if "--simular" not in sys.argv:
         _resolver_gasto_humano()
