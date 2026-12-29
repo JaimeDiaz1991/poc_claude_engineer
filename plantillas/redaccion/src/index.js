@@ -1,5 +1,6 @@
 import { crear, detalle, listar, transitar } from "./piezas.js";
 import { ErrorApi, invalido } from "./validacion.js";
+import { revisar } from "./juez.js";
 
 const MAX_CUERPO = 64 * 1024;
 const MIN_TOKEN = 32;
@@ -52,8 +53,14 @@ async function enrutar(request, env, ahora) {
     case "GET piezas": return responder(200, await listar(env.DB, Object.fromEntries(url.searchParams)));
     case "POST piezas": return responder(201, { pieza: await crear(env.DB, await cuerpo(request), ahora) });
     case "GET piezas/:id": return responder(200, await detalle(env.DB, id));
+    case "POST piezas/:id/revision":
+      return responder(200, await revisar(env.DB, id, await cuerpo(request), {
+        ahora, evaluar: env.EVALUAR_REVISION, modelo: env.MODELO_REVISION,
+      }));
     case "POST piezas/:id/transiciones":
-      return responder(200, { pieza: await transitar(env.DB, id, await cuerpo(request), { ahora, modo }) });
+      return responder(200, { pieza: await transitar(env.DB, id, await cuerpo(request), {
+        ahora, modo, exigeRevision: env.EVALUAR_REVISION !== undefined,
+      }) });
     default: throw new ErrorApi(404, "ruta_desconocida", "la ruta o el método no existen");
   }
 }
