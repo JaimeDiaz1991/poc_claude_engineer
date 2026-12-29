@@ -58,6 +58,34 @@ Autorizado por una persona el 25/12/2026. Apagado por defecto; encendido solo en
 
 ## Lecciones de la factoría
 
+- Si un test falla igual en origin/main, no gastes en él las vueltas de corrección del ticket: anótalo como fallo previo, con la evidencia, para tratarlo en un ticket aparte. (ARQ-241)
+
+- En la validación de aceptación, un escenario que requiera un modelo o servicio real no permitido y no muestre defectos se marca «no verificable» (pendiente de revisión humana y visible en el PR), no «fallo», y por sí solo no lanza reintentos ni bloquea el ticket. (ARQ-102)
+
+- En la validación de aceptación, un escenario que no pueda ejecutarse sin un modelo o servicio real no permitido, y sin defecto observado, se marca «no verificable» (pendiente de una persona, visible en el PR), no «fallo», y no dispara por sí solo correcciones ni bloqueo. (ARQ-102)
+
+- Si todos los escenarios de aceptación fallidos son «No comprobable» por requerir fusión, un PR real u otro repo, no se relanza al programador: se anotan como comprobación posterior y el PR pasa a una persona. (ARQ-255)
+
+- Al retomar una rama conservada, integra main antes de revisar y juzga solo los cambios desde el ancestro común; no declares «corregido» sin un commit nuevo: si no hay nada que cambiar, dilo y explica por qué. (ARQ-237)
+
+- Validación de aceptación: lo listado en «Fuera de alcance» no genera escenarios; un «No comprobado» por esa exclusión nunca cuenta como fallo ni lanza reintentos del programador. (ARQ-295)
+
+- Validación de aceptación: crea escenarios solo a partir de los criterios de aceptación vigentes; nada listado en «Fuera de alcance» es un escenario ni puede dar fallo, bloqueo o reintento, y «no comprobable» por estar excluido se anota solo como pendiente. (ARQ-295)
+
+- Antes de gastar en corregir un fallo de validación, comprueba que el escenario corresponde a un criterio de aceptación vigente; si está fuera de alcance o es posterior a la fusión, no lances la corrección y déjalo como pendiente para una persona. (ARQ-295)
+
+- Validación de aceptación: genera los escenarios desde la descripción vigente del ticket; lo declarado fuera de alcance o posterior a la fusión se anota como pendiente y nunca cuenta como escenario fallido. (ARQ-295)
+
+- Al bloquear un ticket por validación de aceptación, adjunta por cada escenario fallido su nombre, resultado esperado, resultado obtenido y el commit validado, sin secretos ni datos del producto. (ARQ-102)
+
+- Antes de reintentar un ticket bloqueado, comprueba que su registro de ejecución incompleta corresponde al worktree actual; si no, archívalo (sin borrarlo) y anota el motivo del fallo original. (ARQ-236)
+
+- Antes de reintentar un ticket desbloqueado, si su registro de ejecución incompleta no corresponde al worktree actual, archívalo (sin borrarlo) e inicia una ejecución limpia en vez de volver a bloquear. (ARQ-131)
+
+- Si la validación de aceptación falla, el motivo del bloqueo debe incluir el nombre de cada escenario fallido, el resultado esperado y el obtenido, sin datos sensibles, para que pueda corregirse y analizarse. (ARQ-250)
+
+- Si el ticket trocea o mueve un fichero existente, antes de dar el trabajo por terminado haz `git fetch`, integra origin/main, traslada a los ficheros nuevos lo que main haya cambiado en el original y repite las pruebas. (ARQ-274)
+
 - Confirma cada checkpoint (planificada, implementada, revisada, completada) en una llamada propia y en orden, y confirma «revisada» solo después de ejecutar la revisión del diff por separado; nunca agrupes dos checkpoints en un mismo comando. (ARQ-178)
 
 - Antes de confirmar el checkpoint final, integra origin/main en la rama, resuelve en la propia sesión los conflictos que aparezcan y vuelve a pasar los tests, para que el bloqueo por conflicto no llegue a la fase de publicación. (ARQ-100)

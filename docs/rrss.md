@@ -27,7 +27,7 @@ Las pruebas usan dos marcas ficticias, verifican aislamiento de fuentes, desacti
 
 ## Worker «redaccion»: el estado de cada pieza (ARQ-326)
 
-`plantillas/redaccion/` es la base del motor de redes: un Worker de Cloudflare con una base D1 que guarda cada pieza, por qué estado va y quién la movió. Es una plantilla: la factoría no la despliega ni la carga en ningún ticket, e `init-proyecto.py` no la copia. **Todavía no publica nada**; tiene ya la pausa y los topes (ARQ-328), y el publicador, el juez y Telegram llegan en ARQ-329 a ARQ-334.
+`plantillas/redaccion/` es la base del motor de redes: un Worker de Cloudflare con una base D1 que guarda cada pieza, por qué estado va y quién la movió. Es una plantilla: la factoría no la despliega ni la carga en ningún ticket, e `init-proyecto.py` no la copia. **Todavía no publica nada**; tiene ya la pausa y los topes (ARQ-328) y la revisión de piezas; el publicador y Telegram se incorporan por separado.
 
 `rrss.py` prepara el borrador de una pieza; el Worker lleva su vida posterior. No se llaman entre sí, y la clave de idempotencia de cada uno es distinta.
 
@@ -92,12 +92,33 @@ Todas las rutas, también `/salud`, exigen `Authorization: Bearer <TOKEN_SERVICI
 | `POST /piezas` | Alta en `detectada`: `id`, `tipo`, `pilar`, `actor` y, opcionales, `hecho_id`, `fuentes`, `caduca_en`, `coste`. Repetir un `id` da 409 `ya_existe` |
 | `POST /piezas/:id/transiciones` | `estado`, `version` (la que has visto) y `actor`; opcionales `motivo`, `coste` y `cambios` con los campos de la tabla anterior. Para `publicada`, además `canal` y `post_id` |
 | `GET /piezas?estado=…` | Piezas de un estado por orden de `id`; `limite` (1 a 100, por defecto 50) y `despues_de` para la página siguiente |
-| `GET /piezas/:id` | La pieza y sus eventos |
+| `GET /piezas/:id` | La pieza, sus eventos y sus revisiones |
+| `POST /piezas/:id/revision` | Revisa la versión renderizada y devuelve `pieza`, `revision` y `nivel` |
 | `GET /salud` | Comprueba la base y devuelve el modo, si hay pausa y cuántas piezas hay por estado |
 | `GET /control/pausa` | `{"pausa": true\|false, "evento": …}`, con el último cambio o `null` |
 | `POST /control/pausa` | `pausa` (`true` o `false`), `actor` y, opcional, `motivo`. Devuelve lo mismo que el `GET` |
 
 Los errores son `{"error": "<código>", "mensaje": "…"}`. `actor` lo declara quien llama: el token identifica al servicio, no a la persona, así que hoy el Worker no puede probar que una aprobación sea humana. No des el token a nada que no deba poder aprobar.
+
+### Revisar una pieza
+
+El servicio autenticado aporta estos datos a `POST /piezas/:id/revision`. El Worker usa el caption, las fuentes y la referencia al medio que ya están guardados en la pieza.
+
+| Campo | Formato |
+|---|---|
+| `version` | Versión renderizada que se solicita revisar |
+| `perfil` | `marca` y `hojaPersonaje` como texto, `hosts` como lista de nombres exactos en minúsculas y `zonaHoraria` IANA |
+| `hecho` | `id` igual a `hecho_id`, `texto` canonizado por el producto, `fuentes` como lista de URL y `fecha` con segundos y offset de la zona del perfil, por ejemplo `2030-01-02T12:00:00+01:00` |
+| `assets` | Lista de objetos con `id` y `propio`. Debe incluir el `media_r2` y todos los recursos usados deben declararse propios |
+| `fotogramas` | Tres objetos `{ imagen, texto }` con referencias distintas a imágenes ya extraídas y su texto. El adaptador resuelve las referencias de imagen del producto |
+
+El verificador compara cifras, precios, fechas y horas como expresiones textuales completas. Comprueba las palabras que empiezan en mayúscula dentro de cada frase contra el hecho, la marca y la hoja de personaje. Es una comprobación léxica, por lo que el hecho debe expresar los datos en el mismo formato que el caption. También comprueba la fecha futura, la procedencia declarada de los assets y el host exacto de cada enlace.
+
+El producto inyecta la función `EVALUAR_REVISION` al llamar a `atender` o usa `revisar(db, id, entrada, { ahora, evaluar, modelo })` directamente. El modelo por defecto es Sonnet y se puede configurar con `MODELO_REVISION`. Opus se rechaza. Con adaptador configurado, la transición genérica a `revisada` exige pasar por esta revisión. La función recibe `fase`, `modelo`, `instrucciones`, `datos` como cadena JSON separada y `herramientas: []`. Devuelve JSON textual. El adaptador debe conservar esa separación y mantener desactivadas las herramientas.
+
+La fase `rubrica` pide cinco enteros de 1 a 5: exactitud, marca, riesgo legal, claridad del gancho sin audio y aporte propio. Riesgo legal de 1 o 2 lleva a `rechazada`. Las demás notas bajas son avisos. La fase `visual` devuelve tres booleanos, `personaje`, `legible` y `sinTextoInesperado`, que deben cumplirse en los tres fotogramas. Un fallo de datos o visual devuelve la pieza a `redactada` con motivo. A partir del segundo fallo visual de la misma pieza, la respuesta devuelve `nivel: 0`. La revisión favorable pasa a `revisada` y un error de modelo deja la pieza en `renderizada` para reintentar.
+
+La migración `0002_revisiones.sql` crea `revisiones` por `pieza_id` y `version`. Guarda la nota y los avisos en JSON, el modelo, el coste en USD (NULL si se desconoce), la fecha UTC y el indicador de fallo visual. Cada reintento de la misma versión actualiza su registro. Una decisión con cambio de estado se guarda en la misma transacción que la transición y su evento. Los códigos de aviso se pueden presentar con los catálogos de la plantilla en español e inglés.
 
 ### Publicar sin duplicar
 

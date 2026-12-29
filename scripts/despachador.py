@@ -118,6 +118,7 @@ from typing import Callable, Iterable, Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los módulos de scripts/
 import atender_pr  # noqa: E402
+import ordenes_pr  # noqa: E402
 import config_despachador  # noqa: E402
 import validador  # noqa: E402
 import riesgo  # noqa: E402
@@ -664,9 +665,12 @@ def coste_contra_tope(r: dict) -> float:
 
 
 def gastado_en_ticket(registros: list[dict], clave: str, desde: dt.datetime) -> float:
-    """Lo gastado en un ticket desde su primera ejecución (la completa y las vueltas de corrección)."""
+    """Gasto imputable al tope del ticket. El diagnóstico Codex sin factor está en USD nativos."""
     return sum(coste_contra_tope(r) for r in registros
-               if r.get("clave") == clave and dt.datetime.fromisoformat(r["inicio"]) >= desde)
+               if r.get("clave") == clave
+               and not (r.get("fase") == "diagnostico" and r.get("motor") == "codex"
+                        and not r.get("factor_tope"))
+               and dt.datetime.fromisoformat(r["inicio"]) >= desde)
 
 
 class ErrorTope(RuntimeError):
@@ -5565,7 +5569,7 @@ def tope_calibrado(fase: str, defecto: float) -> float:
         return defecto
 
 
-def motores_frenados(config, registros: list[dict], ahora: dt.datetime) -> dict:
+def motores_frenados(config, registros: list[dict], ahora: dt.datetime, *, solo_lectura: bool = False) -> dict:
     """ARQ-254: {motor: % perdido} frenados. Un fallo aquí nunca detiene el despacho."""
     try:
         def avisar(texto: str) -> None:
@@ -5576,7 +5580,7 @@ def motores_frenados(config, registros: list[dict], ahora: dt.datetime) -> dict:
         activo = config.freno_gasto_perdido["activo"]
         return freno_gasto.evaluar(config.freno_gasto_perdido,
                                    gasto.leer_libro(LOGS / "gasto") if activo else [],
-                                   registros, LOGS / "freno-gasto.json", ahora, avisar)
+                                   registros, LOGS / "freno-gasto.json", ahora, avisar, solo_lectura=solo_lectura)
     except Exception as err:
         log(f"No pude evaluar el freno por gasto perdido: {err}")
         return {}
@@ -5722,7 +5726,6 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
             hay_espera = True
             continue
         t["motor"], t["modo_auto"] = motor, True
-        log(f"Motor: {motor} (auto)")
         return t, motor, "", True
     os.environ["DESPACHADOR_MOTOR"] = MODO_AUTO
     return None, "", "; ".join(motivos), hay_espera
@@ -5823,7 +5826,7 @@ def publicar_pr_abierto(t: dict, ruta: Path, rama: str, datos: dict) -> tuple[st
     anotar_estado(t, "pr", "PR abierto")
     comentario = revision_opencode.cuerpo_comentario(datos["veredicto"], sha, str(datos.get("resumen", "")))
     try:
-        sh("gh", "pr", "comment", url_pr, "--body", comentario, cwd=ruta)
+        sh("gh", "pr", "comment", url_pr, "--body", f"{comentario}\n\n{ordenes_pr.MARCA}", cwd=ruta)
     except Exception as error:
         # Claude puede revisar normalmente; si agotó cuota, el fallback falla cerrado sin este comentario.
         log(f"No pude publicar el comentario de revisión local en {url_pr}: {error}")
@@ -5845,7 +5848,8 @@ def publicar_pr_opencode(t: dict, ruta: Path, rama: str, version: str, url_pr: s
         # Tras recalcular solo cambian VERSION y la integración de main: el veredicto se ata al SHA nuevo
         veredicto, resumen = t["revision_local"]
         sh("gh", "pr", "comment", url_pr, "--body",
-           revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen), cwd=ruta)
+           revision_opencode.cuerpo_comentario(veredicto, sha_nuevo, resumen)
+           + f"\n\n{ordenes_pr.MARCA}", cwd=ruta)
 
     proyecto = TODOS_LOS_PROYECTOS.get(t.get("clave", "").split("-")[0])
     # ARQ-321: lo reservado espera también por esta vía; ARQ-352: y un proyecto local, siempre
@@ -6714,7 +6718,8 @@ def anotar_fallo_validacion(t: dict, ruta: Path, rama: str, url_pr: str) -> str:
         log(f"No pude guardar el reintento de validación de {t['clave']}: {e}")
     try:
         sh("gh", "pr", "comment", url_pr, "--body",
-           f"🧪 La validación de aceptación no se superó. Escenarios que fallan:\n\n{detalle}", cwd=ruta)
+           f"🧪 La validación de aceptación no se superó. Escenarios que fallan:\n\n{detalle}\n\n{ordenes_pr.MARCA}",
+           cwd=ruta)
     except Exception as e:
         log(f"No pude comentar en el PR {url_pr}: {e}")
     return detalle
@@ -6976,7 +6981,7 @@ def puerta_de_riesgo(t: dict, ruta: Path, rama: str, url_pr: str) -> None:
         raise ErrorRevisionHumana(f"👤 Revisión humana necesaria: {url_pr}\n{por_que}.\n"
                                   f"Riesgo {nivel}: {'; '.join(motivos)}\n"
                                   + (f"Sin comprobar:\n{pendientes}\n" if pendientes else "") +
-                                  "Fusiona (o cierra) el PR: el despachador actualizará el ticket en su siguiente pasada.")
+                                  "Todavía no hagas nada: aviso cuando los checks estén en verde y se pueda fusionar.")
 
 
 class ErrorVersionPendiente(ErrorRevisionHumana):
@@ -7429,7 +7434,8 @@ def _fusionar_con_revision(t: dict, ruta: Path, rama: str, url_pr: str, estado: 
             except ErrorSinCambios as s:
                 try:  # el despachador no puede forzar otro veredicto: deja la justificación en el PR
                     sh("gh", "pr", "comment", url_pr, "--body",
-                       f"El despachador no ha cambiado nada tras la revisión.\n\n{str(s)[:1500]}", cwd=ruta)
+                       f"El despachador no ha cambiado nada tras la revisión.\n\n{str(s)[:1500]}\n\n{ordenes_pr.MARCA}",
+                       cwd=ruta)
                 except Exception as err:
                     log(f"No pude comentar en el PR {url_pr}: {err}")
                 raise
@@ -8172,7 +8178,7 @@ def _marca(resultado: str, motivo: str = "", ticket: str = "") -> None:
 
 
 def escribir_latido(inicio: dt.datetime, resultado: str, motivo: str = "", ticket: str = "", traza: str = "",
-                    ruta: Optional[Path] = None, fin: Optional[dt.datetime] = None) -> None:
+                    ruta: Optional[Path] = None, fin: Optional[dt.datetime] = None, motor: str = "") -> None:
     """ARQ-163: latido atómico (tmp + replace) de la pasada. Nunca propaga errores."""
     ruta = ruta or LATIDO
     try:
@@ -8183,6 +8189,8 @@ def escribir_latido(inicio: dt.datetime, resultado: str, motivo: str = "", ticke
              "fin": (fin or dt.datetime.now()).isoformat(timespec="seconds"),
              "resultado": resultado, "motivo": (motivo or "")[:300], "ticket": ticket or "",
              "version": version, "traza": (traza or "")[-1500:]}
+    if motor:
+        datos["motor"] = motor
     try:
         ruta.parent.mkdir(parents=True, exist_ok=True)
         tmp = ruta.with_name(ruta.name + ".tmp")
@@ -8226,7 +8234,8 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     except (SystemExit, KeyboardInterrupt):
         raise
     except Exception as e:
-        escribir_latido(inicio, "error", f"{type(e).__name__}: {e}", _PASADA.get("ticket", ""), traceback.format_exc())
+        escribir_latido(inicio, "error", f"{type(e).__name__}: {e}", _PASADA.get("ticket", ""),
+                        traceback.format_exc(), motor=_PASADA.get("motor", ""))
         if previo != "error":
             try:
                 import informe_consumo
@@ -8236,7 +8245,8 @@ def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
                 pass
         raise
     resultado = _PASADA.get("resultado") or ("sin_tickets" if rc == 0 else "error")
-    escribir_latido(inicio, resultado, _PASADA.get("motivo", ""), _PASADA.get("ticket", ""))
+    escribir_latido(inicio, resultado, _PASADA.get("motivo", ""), _PASADA.get("ticket", ""),
+                    motor=_PASADA.get("motor", ""))
     if resultado == "error" and previo != "error":
         try:
             import informe_consumo
@@ -8593,20 +8603,31 @@ def _aplicar_diagnostico(entrada: dict, huella: str, d: dict, resolutor_previo: 
 
 
 def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime,
-                       presupuesto: Presupuesto, nitro: bool) -> tuple[str, Presupuesto]:
-    """Motor que puede diagnosticar ahora y su presupuesto; vacío si hay que esperar. Respeta el veto a
+                       presupuesto: Presupuesto, nitro: bool, registros: list[dict]) -> str:
+    """Motor que puede diagnosticar ahora; vacío si hay que esperar. Respeta el veto a
     Claude, las pausas y, en auto, la cuota verificable de Codex (ARQ-291/355)."""
-    if ETIQUETA_OPENCODE in etiquetas or not auto:
+    if ETIQUETA_OPENCODE in etiquetas and auto:
+        opciones = ("opencode",)
+    elif not auto:
         motor = motor_auxiliar({"motor": "opencode" if ETIQUETA_OPENCODE in etiquetas else None})
         if (motor == "claude" and claude_vetado()) or (motor == "opencode" and not ollama_responde()):
-            return "", presupuesto
-        return motor, presupuesto
-    for motor in config.motores_auto:
-        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
+            return ""
+        if motor == "opencode":
+            return motor
+        opciones = (motor,)
+    else:
+        opciones = config.motores_auto
+    for motor in opciones:
+        p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else (presupuesto, "")
         if not fuera:
-            return motor, p_motor
+            ok, fuera = cabe(TALLAS["talla-xs"], registros, ahora, p_motor,
+                             nitro=nitro, sin_cuota_claude=auto and motor != "claude")
+            if ok:
+                return motor
         log(f"Diagnóstico: {motor}: {fuera}")
-    return "", presupuesto
+        if fuera.startswith(MOTIVO_DESCANSO):
+            break
+    return ""
 
 
 def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict], ahora: dt.datetime,
@@ -8648,14 +8669,10 @@ def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict]
                        and str(h.get("fecha", "")).startswith(hoy)) >= maximo:
                     continue  # tope del día: queda pendiente para mañana
                 nitro = nitro_activo()
-                motor, p_motor = _motor_diagnostico(config, etiquetas, auto, ahora, presupuesto, nitro)
+                motor = _motor_diagnostico(config, etiquetas, auto, ahora, presupuesto, nitro,
+                                           leer_consumo(CONSUMO))
                 if not motor:
                     continue
-                if motor != "opencode":
-                    cabe_ya, _ = cabe(TALLAS["talla-xs"], leer_consumo(CONSUMO), ahora, p_motor,
-                                      nitro=nitro, sin_cuota_claude=auto and motor == "codex")
-                    if not cabe_ya:
-                        continue
                 t = {"clave": clave, "etiquetas": sorted(etiquetas), "motor": motor}
                 _llamar_diagnostico(t, entrada["motivo"], huella, motor, tope, ahora)
                 historial = _historial_diagnostico()
@@ -9206,6 +9223,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
     t["modelo"], t["ajustes"] = config.modelo, config.tallas
     aplicar_enrutado_coste(t, config)
     motor = t.get("motor") or motor_de(os.environ)
+    _PASADA.update(motor=motor, ticket=t["clave"])
+    log(f"Motor: {motor} ({'auto' if t.get('modo_auto') else 'logs/motor'})")
     falta_aprobacion(t)  # marca el ticket de seguridad antes del primer comentario
     try:
         preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope,
