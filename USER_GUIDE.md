@@ -62,7 +62,7 @@ En macOS, launchd ejecuta el runtime verificado de la factoría. Una pasada pued
 
 **Entrega.** El motor trabaja en un worktree con los prompts del runtime. El despachador comprueba tests y aplica las puertas de validación y riesgo. Las rutas reservadas quedan para una persona. El permiso explícito `fusion_automatica` permite otros cambios de riesgo medio o alto bajo todas sus condiciones. Consulta las [puertas y excepciones](docs/despachador.md#fusión-automática-con-rutas-reservadas-arq-321).
 
-**Publicación y cierre.** Con `publicar.yml`, el PR de versión se abre tras fusionar el PR de código (ARQ-322). Sin ese workflow, el flujo autónomo con publicación puede versionar en la rama del ticket. La ruta autónoma con publicación registra la versión en Jira tras la entrega. Con revisión o publicación humana aplica el [cierre por autonomía](docs/publicacion.md).
+**Publicación y cierre.** En el flujo autónomo con publicación, el modo `actions` y los repos con `publicar.yml` difieren la versión a otro PR tras fusionar el código (ARQ-322), salvo en modo `deploy-ci`. En `deploy-ci`, y en los demás casos sin versión diferida, el despachador sube `VERSION` en la rama del ticket antes de abrir el PR. La ruta autónoma con publicación registra la versión en Jira tras la entrega. Con revisión o publicación humana aplica el [cierre por autonomía](docs/publicacion.md).
 
 **Recuperación.** Comprueba Jira, el PR y el SHA de los checks. El reconciliador reutiliza el PR propio que cumpla las condiciones de ARQ-337. Si se agotan sus intentos, interviene sobre el PR existente tras revisar el motivo del bloqueo. Si la publicación falla después de fusionar, consulta el run antes de relanzarla. Sigue la [guía de diagnóstico](docs/diagnostico-oficina.md).
 

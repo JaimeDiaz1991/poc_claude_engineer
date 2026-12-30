@@ -98,7 +98,7 @@ El cerrojo impide dos pasadas a la vez. Un PR propio recuperable conserva rama y
 
 ## Límites conocidos
 
-- **No hay relevo general entre motores.** Claude y opencode comparten el registro de checkpoints, así que un ticket marcado puede pasar de uno a otro (lo cubre un test; no hay un caso real registrado). Codex no puede retomar un trabajo a medias, y Auto no cambia de motor a mitad de un ticket. En tickets nuevos sí elige automáticamente la alternativa disponible. Pendiente en ARQ-206.
+- **El relevo general entre motores sigue pendiente (ARQ-206).** Auto elige entre motores disponibles para tickets nuevos y suele conservar la afinidad de los que ya han empezado. Si Codex u OpenCode devuelven un aplazamiento o un bloqueo y el despachador detecta que necesitan acceso web, registra una reserva para Claude aunque el ticket carezca de la etiqueta `web`. En la siguiente pasada, Auto puede elegir Claude si está habilitado y pasa sus controles, incluso con afinidad previa de otro motor. Claude y OpenCode comparten el registro de checkpoints y un ticket marcado puede pasar de uno a otro según las condiciones descritas arriba.
 - **La vía automática de OpenCode exige los checks `tests` y `revision-claude` y limita el diff a los ficheros declarados.** La puerta de riesgo se aplica con `fusion_automatica` o en proyectos añadidos desde Oficina. Las rutas reservadas requieren aprobación humana conforme a [las reglas de la factoría](../../FACTORY_RULES.md) y a la [política de fusión](../despachador.md#fusión-automática-con-rutas-reservadas-arq-321).
 - **Un checkpoint parcial de Codex exige recuperación manual**: su turno es único y solo se confirma al final.
 - **En GitHub Actions no hay continuidad**: `logs/` desaparece con cada ejecución.

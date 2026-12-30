@@ -46,8 +46,10 @@ de motor, afinidad, veto, preflight, pausas, cuota y presupuesto. El modo fijo t
 El despachador reclama, ejecuta el motor, verifica los tests y abre el PR. La validación de aceptación y la puerta
 de riesgo tienen excepciones en la vía automática de OpenCode. Autonomía, checks y política del proyecto determinan
 quién fusiona. Las rutas reservadas requieren una persona, también con `fusion_automatica` (ver `FACTORY_RULES.md`).
-En repos con `publicar.yml`, la versión se asigna en otro PR tras fusionar el código (Bug: parche, resto: menor).
-En repos sin ese workflow, el flujo autónomo con publicación puede subir `VERSION` en la rama del ticket. Consulta
+En el flujo autónomo con publicación, la versión se asigna en otro PR tras fusionar el código cuando el modo
+es `actions` o el repositorio tiene `publicar.yml` y el modo es distinto de `deploy-ci`. En `deploy-ci` se sube
+`VERSION` en la rama del ticket antes de abrir el PR, incluso si existe `publicar.yml`. En los demás casos sin
+versión diferida también se sube en la rama del ticket (Bug: parche, resto: menor). Consulta
 `docs/publicacion.md` para despliegue, release y cierre. Si falla la publicación tras fusionar, queda «En curso»
 con `bloqueado` hasta resolver la publicación.
 
