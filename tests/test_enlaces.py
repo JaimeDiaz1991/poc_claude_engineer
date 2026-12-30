@@ -35,7 +35,7 @@ def test_solo_cuenta_blocks_entrante():
 
 
 def test_siguiente_ticket_salta_el_bloqueado(monkeypatch, capsys):
-    def api(metodo, ruta, cuerpo=None, params=None):
+    def api(metodo, ruta, cuerpo=None, params=None, **_):
         if ruta.endswith("/search/jql"):
             assert "issuelinks" in params["fields"]
             return {"issues": [
@@ -89,7 +89,7 @@ def test_claves_citadas_acepta_descripcion_adf():
 
 
 def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
-    def api(metodo, ruta, cuerpo=None, params=None):
+    def api(metodo, ruta, cuerpo=None, params=None, **_):
         if ruta.endswith("/search/jql"):
             return {"issues": [
                 {"key": "BOLO-157", "fields": {"labels": ["talla-s"], "description": "Depende de ARQ-9"}},
@@ -107,7 +107,7 @@ def test_siguiente_ticket_salta_dependencia_solo_en_texto(monkeypatch, capsys):
 def test_siguiente_ticket_ignora_epica_padre_citada_en_descripcion(monkeypatch):
     llamadas = []
 
-    def api(metodo, ruta, cuerpo=None, params=None):
+    def api(metodo, ruta, cuerpo=None, params=None, **_):
         llamadas.append(ruta)
         if ruta.endswith("/search/jql"):
             return {"issues": [{"key": "BOLO-145", "fields": {

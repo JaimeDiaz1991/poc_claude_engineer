@@ -1095,7 +1095,7 @@ def test_prevision_paridad(monkeypatch, motor, ultimo, dia, esperado):
     monkeypatch.setattr(d, "motor_de", lambda env: motor)
     monkeypatch.setattr(d, "_detalle_ticket", lambda c, registros: c)
 
-    def jira(metodo, ruta, params):
+    def jira(metodo, ruta, params, **_):
         assert metodo == "GET" and ruta.endswith("search/jql")
         return {"issues": pendientes}
 

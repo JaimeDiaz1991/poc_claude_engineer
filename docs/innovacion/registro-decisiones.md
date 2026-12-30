@@ -10,6 +10,7 @@ Una fila por PoC terminada, la más reciente arriba. La ficha de cada una (hipó
 
 | Fecha | PoC | Hipótesis | Total | Gasto / tope ($eq) | Decisión | Ficha |
 |---|---|---|---|---|---|---|
+| 2026-12-30 | ARQ-410 selector Auto | Probar más candidatos y completar la prioridad recupera dos selecciones simuladas de Codex | 20 | 0,00 / 0,00 (simulación) | adoptar con Jira y revisión humana | [ficha](poc/ARQ-410-selector.md) |
 | 2026-12-28 | ARQ-380 relevo por capacidades para E2E | Preflight evita reintentos por bind denegado sin declarar verde una prueba no ejecutada o fallida | 22 (simulación) | 0,00 / 0,30 (cuota real: sin dato) | ajustar: falta verificar cuota y ejecución real dentro del sandbox | [ficha](poc/ARQ-380-relevo-capacidades-e2e.md) |
 | 2026-12-26 | ARQ-108 agente Controlador: revisa la fila de [ARQ-107](poc/ARQ-107-informe-desviaciones.md) | ≥80 % de los tickets del log con desviación calculable | 18 | 1,17 / 1,00 (superado) | ajustar: **solo informar, sin puerta de bloqueo**; cobertura sin medir y sin umbral probado | [ficha](poc/ARQ-107-informe-desviaciones.md#valoración-y-decisión-sobre-el-modo-arq-108-26122026) |
 | 2026-12-26 | ARQ-107 informe de desviaciones previsto vs real | ≥80 % de los tickets del log con desviación calculable | 18 | ver `consumo-agentes` / 1,00 | ajustar: falta medir la cobertura con datos de Jira | [ficha](poc/ARQ-107-informe-desviaciones.md) |
