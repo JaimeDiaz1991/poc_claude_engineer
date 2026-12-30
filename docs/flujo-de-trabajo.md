@@ -1,6 +1,6 @@
 # Flujo de trabajo agéntico
 
-De un ticket de Jira a una versión publicada, sin intervención humana. Lectura: ~8 min.
+De un ticket de Jira a una entrega con las puertas de su proyecto. La pasada puede encadenar tickets en serie según los [límites del inventario](generado/inventario.md#límites-de-encadenado).
 
 El porqué de estas decisiones, con sus fuentes: [buenas prácticas agénticas](buenas-practicas.md).
 
@@ -8,10 +8,10 @@ El porqué de estas decisiones, con sus fuentes: [buenas prácticas agénticas](
 
 ```mermaid
 flowchart LR
-    J[Jira<br/>proyecto ARQ] -->|ticket en Tareas por hacer| D[Despachador<br/>launchd, cada 10 min]
+    J[Jira<br/>proyectos configurados] -->|ticket elegible| D[Despachador<br/>launchd, cada 10 min]
     D -->|crea| W[Worktree local<br/>~/.agentes-lab-worktrees/repo-huella/local/ARQ-N]
     D -->|lanza| M[Motor de IA<br/>claude, opencode o codex]
-    M -->|commits en la rama| W
+    M -->|cambios en la rama| W
     D -->|push + PR| G[GitHub]
     G -->|check tests| A[Actions<br/>ci.yml / publicar.yml]
     A -->|despliega| C[Cloudflare]
@@ -24,7 +24,7 @@ flowchart LR
 | Jira | Fuente de las demandas (tablero configurado en `jira.board` de `config/proyecto.json`) |
 | Despachador | `scripts/despachador.py`, lanzado por launchd cada 10 min |
 | Worktree | Copia aislada del repo para cada ticket |
-| Motor de IA | `claude -p` (por defecto), `opencode` con Ollama local o Codex (experimental). Ver [motores](arquitectura/motores-y-recuperacion.md) |
+| Motor de IA | Selección fija o Auto según [preferencia, disponibilidad y contrato](arquitectura/motores-y-recuperacion.md#cómo-se-elige) |
 | GitHub / Actions | PR, check `tests`, publicación |
 | Cloudflare | Hosting de la web publicada |
 
@@ -79,7 +79,7 @@ stateDiagram-v2
     Finalizada
     PorHacer --> EnCurso: despachador reclama
     EnCurso --> EnRevision: agentes terminan, revisión
-    EnRevision --> Finalizada: PR fusionado y publicado
+    EnRevision --> Finalizada: conciliación según autonomía y publicación
     EnCurso --> PorHacer: fallo (+ etiqueta bloqueado)
     EnRevision --> PorHacer: fallo (+ etiqueta bloqueado)
     Finalizada --> [*]
@@ -92,23 +92,23 @@ stateDiagram-v2
 | `In Review` | En revisión |
 | `Listo` | Finalizada |
 
-La etiqueta `bloqueado` saca el ticket de la cola. Quitarla lo reintenta. También la sacan `manual` (necesita una persona) y `aplazado` (faltan datos o evidencia), que el agente puede declarar con su motivo; no cuentan como fallo.
+Las etiquetas `bloqueado`, `manual` (necesita una persona) y `aplazado` (faltan datos o evidencia) excluyen el ticket de la selección. Antes de retirar `bloqueado`, comprueba el motivo y el estado del PR con la [guía de diagnóstico](diagnostico-oficina.md).
 
 ## 5. De código a producción
 
 ```mermaid
 flowchart TD
-    A[Commits en la rama ARQ-N] --> B[Sube VERSION (con publicar.yml, tras fusionar)<br/>Bug: parche, resto: menor]
-    B --> C[Push + PR]
-    C --> R{Riesgo y autonomía}
-    R -->|puede fusionarse solo| D{Check tests<br/>ruleset de main}
-    R -->|no| P[Una persona fusiona con los checks<br/>en verde y cierra el ticket] --> F
-    D -->|falla| X[Cierra PR, borra rama,<br/>ticket bloqueado con enlace]
+    A[Tests locales y PR de código] --> R{Riesgo y autonomía}
+    R -->|fusión automática permitida| D{Checks y revisión del SHA actual}
+    R -->|revisión humana| P[Persona verifica puertas y fusiona] --> E
+    D -->|falla| X[PR abierto para reconciliación o intervención]
     D -->|pasa| E[Fusión en main]
-    E --> F[publicar.yml]
-    F --> G[tests] --> H[Cloudflare] --> I[tag y release vX.Y.Z]
-    I --> J[fixVersion en Jira + Finalizada]
+    E --> F[PR de versión con publicar.yml]
+    F --> G[Checks y fusión] --> H[Publicación] --> I[Tag y release]
+    I --> J[fixVersion en Jira y cierre]
 ```
+
+El diagrama muestra la publicación con `publicar.yml`. Para los demás caminos y la conciliación del cierre, consulta [Publicación](publicacion.md).
 
 - `main` no admite push directo: exige el check `tests` (job de `ci.yml`, no renombrar).
 - Si no hay ruleset, el despachador espera él mismo a los checks.
@@ -136,16 +136,7 @@ En interactivo, antes de trabajar a mano un ticket pendiente, ponle la etiqueta 
 
 El despachador añade ambas al prompt, también en las vueltas de corrección. El planificador y el revisor las leen; un ticket que contradiga la misión se rechaza y queda comentado y con `bloqueado`.
 
-El nivel `autonomia` de `config/proyecto.json` se valida al cargar (ARQ: 2, BOLO: 1; por defecto 1):
-
-| Nivel | Significado |
-|---|---|
-| 0 | Solo propone |
-| 1 | PR para que lo fusione una persona |
-| 2 | Auto-merge si el riesgo es bajo |
-| 3 | Auto-merge salvo riesgo alto |
-
-El nivel **decide quién fusiona**: el despachador clasifica el riesgo de cada PR y, si no puede fusionarse solo, lo deja abierto con la etiqueta `revision-humana` y el ticket en «En revisión». La tabla completa está en [`FACTORY_RULES.md`](../FACTORY_RULES.md#puerta-de-revisión-por-riesgo). Antes de entregarlo espera a los checks requeridos y a la revisión: si pide cambios sobre el commit actual hace las mismas vueltas de corrección (máximo 2, dentro del tope del ticket), sin activar el auto-merge ni fusionar nunca, y el aviso en Jira dice si está todo en verde o qué falta. Con las vueltas agotadas, el ticket se bloquea y el PR sigue abierto.
+La [política de autonomía y riesgo](../FACTORY_RULES.md#puerta-de-revisión-por-riesgo) decide quién fusiona. Con el permiso ARQ-321 también pueden fusionarse automáticamente ciertos cambios de riesgo medio o alto si pasan todas las puertas. Las rutas reservadas exigen una persona. El PR de revisión humana queda en «En revisión». Si se agotan las correcciones, el ticket se bloquea y el PR sigue abierto.
 
 ## 7. Prerrequisitos y puesta en marcha
 
@@ -154,7 +145,7 @@ El nivel **decide quién fusiona**: el despachador clasifica el riesgo de cada P
 | `jira` (jira-cli) | Con `ARQ` como proyecto por defecto |
 | Token de Jira | En el llavero (servicio `jira-cli`); nunca en archivos |
 | `gh` >= 2.40 | Autenticado |
-| `claude` | Claude Code CLI |
+| CLI del motor | Según el [contrato](../scripts/motores.py) |
 | Secretos de Cloudflare | `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` en el environment `produccion` |
 | Ruleset de `main` | Exige el check `tests` |
 
@@ -162,17 +153,11 @@ Guías: [publicación](publicacion.md#puesta-en-marcha-de-la-publicación-antes-
 
 ## 8. Otros motores de IA
 
-Con `DESPACHADOR_MOTOR=opencode` el despachador usa opencode con un modelo local de Ollama (ARQ-51).
-
-| Se comparte | Cambia |
-|---|---|
-| Jira, worktree, tests, PR, CI y publicación | Tres ejecuciones seguidas (planificador, programador, revisor) en vez de subagentes |
-| Plan y hallazgos explícitos guardados por ejecución en `LOGS/ejecuciones/` | Roles y reglas de los agentes |
-| Roles y reglas de los agentes | Solo tallas XS/S; exige Ollama en `127.0.0.1:11434`; coste 0 |
-
-Los agentes de opencode se generan desde `.claude/agents` con `scripts/sincronizar-agentes.py`.
+En Auto, cada selección usa el [orden configurado](generado/inventario.md#preferencia-en-auto) y respeta disponibilidad y afinidad. En modo fijo se aplica el contrato de ese motor. La [referencia de motores](arquitectura/motores-y-recuperacion.md) explica la vía local de OpenCode, los checkpoints y los límites de recuperación.
 
 ## 9. Cómo usarlo: ejemplo paso a paso
+
+Este ejemplo sigue un proyecto con fusión automática permitida y publicación mediante `publicar.yml`.
 
 ```bash
 jira issue create --no-input -tTask -s "Añadir conversión Kelvin" -b "Soportar K en el conversor"
@@ -182,8 +167,8 @@ python3 scripts/despachador.py --simular       # qué cogería ahora
 ```
 
 1. Creas el ticket (queda en «Tareas por hacer»).
-2. En ≤10 min el despachador lo reclama («En curso») y lanza a los agentes.
-3. Tests verificados → PR → check `tests` → merge.
+2. Cuando el ticket es elegible y hay capacidad, el despachador lo reclama («En curso») y lanza el motor.
+3. Tests verificados → PR → checks y decisión de fusión.
 4. `publicar.yml` despliega y crea la release `vX.Y.Z`.
 5. El ticket pasa a «Finalizada» con esa fixVersion.
 
@@ -191,13 +176,13 @@ python3 scripts/despachador.py --simular       # qué cogería ahora
 
 | Cuándo | Qué verás |
 |---|---|
-| 0–10 min | Nada: espera al siguiente ciclo (o a que haya cuota/horario) |
+| Antes del reclamo | Espera selección y capacidad |
 | Al empezar | Reclamo registrado en el historial de Jira y estado «En curso» |
 | Antes | Comentario con la talla propuesta (XS…XL; los XL no se despachan: pártelos) |
 | Al acabar | Comentario con resumen, coste, veredicto del revisor y tests |
 | Final | «Finalizada» con la versión publicada |
 
-**Si ves `bloqueado`**: el despachador falló o hay un ticket del que depende sin terminar. El comentario explica el motivo (y el enlace al log o al check). Corrige la causa o aclara el ticket y quita la etiqueta para reintentar. Si el PR ya estaba fusionado, relanza la publicación y cierra a mano.
+**Si ves `bloqueado`**, comprueba el motivo en Jira y el PR existente con la [guía de diagnóstico](diagnostico-oficina.md).
 
 ## Definición de «listo» y spec (ARQ-93)
 

@@ -4,13 +4,13 @@ Para quien llega nuevo al proyecto. Resume cómo se trabaja; el detalle está en
 
 ## Qué es este proyecto
 
-Un laboratorio para aprender desarrollo de software agéntico con Claude Code. Como producto de prueba incluye un conversor de temperaturas en `examples/conversor-temperaturas/`: biblioteca Python (`src/`) y PWA estática (`web/`).
+Un laboratorio para aprender desarrollo de software agéntico con Claude Code, Codex y OpenCode. Como producto de prueba incluye un conversor de temperaturas en `examples/conversor-temperaturas/`: biblioteca Python (`src/`) y PWA estática (`web/`).
 
 Todo trabajo sale de un ticket del proyecto Jira `ARQ`. Si no tienes acceso a ese Jira, puedes usar la biblioteca, la web y los tests, y proponer cambios con un PR. Las partes que usan Jira o el despachador necesitan sus propias credenciales y configuración (ver [docs/config-proyecto.md](docs/config-proyecto.md)).
 
 ## Primeros pasos
 
-Necesitas Python 3.11 o superior (lo exige el despachador), Node 22 o superior y, para trabajar con agentes, Claude Code.
+Necesitas Python 3.11 o superior (lo exige el despachador), Node 22 o superior y el CLI del [motor](docs/arquitectura/motores-y-recuperacion.md) que vayas a usar.
 
 ```bash
 python3 -m pip install -r requirements-dev.txt    # pytest
@@ -52,64 +52,23 @@ Para trabajar un ticket a mano. Si vas a hacerlo sobre un ticket pendiente, **po
 5. El `programador` implementa.
 6. El ticket pasa a «En revisión» y el `revisor` lo revisa. Si pide cambios, vuelve al programador (máximo 2 vueltas).
 7. El veredicto y los tests se comentan en el ticket.
-8. Si el revisor aprueba, el orquestador te resume el trabajo, hace commit (`ARQ-N: ...`), sube la rama, abre el PR y cierra el ticket.
+8. Tras el resumen y tu aprobación, el orquestador hace commit (`ARQ-N: ...`), sube la rama y mueve el ticket a «Finalizada» con el enlace al commit o PR y, si ya se publicó, la URL. El cierre interactivo sigue [CLAUDE.md](CLAUDE.md#flujo-de-trabajo-interactivo-orquestación).
 
 ## Flujo autónomo (despachador)
 
-`scripts/despachador.py` convierte los tickets pendientes en PRs sin intervención. En local se lanza cada 10 minutos con launchd (macOS); también puede ejecutarse en GitHub Actions.
+En macOS, launchd ejecuta el runtime verificado de la factoría. Una pasada puede encadenar varios tickets en serie según los [límites del inventario](docs/generado/inventario.md#límites-de-encadenado). GitHub Actions tiene su propio entorno y alcance.
 
-**Qué coge:** el siguiente ticket en «Tareas por hacer» con etiqueta de talla, sin la etiqueta `bloqueado`, sin enlaces «is blocked by» a tickets sin terminar y que quepa en el presupuesto. Manda la prioridad.
+**Entrada y motor.** La cola de Jira se filtra por proyecto, estado, etiquetas de exclusión, talla y spec, dependencias y enfoque. Se aplican prioridad, afinidad, contrato de motor, preflight y frenos. Auto usa la [preferencia configurada](docs/generado/inventario.md#preferencia-en-auto) para trabajos nuevos. El modo fijo sigue las [reglas de su motor](docs/arquitectura/motores-y-recuperacion.md#cómo-se-elige). Tras un límite, Auto pausa el motor afectado y conserva la afinidad del ticket salvo las excepciones documentadas.
 
-**Qué hace:**
+**Entrega.** El motor trabaja en un worktree con los prompts del runtime. El despachador comprueba tests y aplica las puertas de validación y riesgo. Las rutas reservadas quedan para una persona. El permiso explícito `fusion_automatica` permite otros cambios de riesgo medio o alto bajo todas sus condiciones. Consulta las [puertas y excepciones](docs/despachador.md#fusión-automática-con-rutas-reservadas-arq-321).
 
-1. Reclama el ticket y crea un worktree con su rama.
-2. Lanza los agentes con `scripts/prompt-agente.md`, sin esperar aprobaciones.
-3. Verifica los tests y sube `VERSION` (error: parche; el resto: menor).
-4. Un validador independiente comprueba los criterios de aceptación.
-5. Abre el PR y clasifica su riesgo. Si es bajo puede fusionarse solo cuando pasan los checks requeridos (entre ellos `tests`); si es alto, espera a una persona. Nunca fusiona a ciegas.
-6. Publica (en este repo, con `.github/workflows/publicar.yml`: tests, despliegue y release `vX.Y.Z`).
-7. Anota la versión en Jira y cierra el ticket.
+**Publicación y cierre.** Con `publicar.yml`, el PR de versión se abre tras fusionar el PR de código (ARQ-322). Sin ese workflow, el flujo autónomo con publicación puede versionar en la rama del ticket. La ruta autónoma con publicación registra la versión en Jira tras la entrega. Con revisión o publicación humana aplica el [cierre por autonomía](docs/publicacion.md).
 
-**Si algo falla:**
+**Recuperación.** Comprueba Jira, el PR y el SHA de los checks. El reconciliador reutiliza el PR propio que cumpla las condiciones de ARQ-337. Si se agotan sus intentos, interviene sobre el PR existente tras revisar el motivo del bloqueo. Si la publicación falla después de fusionar, consulta el run antes de relanzarla. Sigue la [guía de diagnóstico](docs/diagnostico-oficina.md).
 
-| Situación | Qué pasa | Qué haces tú |
-|---|---|---|
-| Fallo antes de fusionar | El ticket vuelve a «Tareas por hacer» con `bloqueado` y el motivo comentado | Resuelve la causa y quita `bloqueado` |
-| El revisor del PR sigue pidiendo cambios | Ticket bloqueado; el PR y la rama siguen abiertos | Resuélvelo o cierra el PR y borra la rama antes de reintentar |
-| Fallo al publicar, ya fusionado | El ticket queda «En curso» con `bloqueado` | Relanza la publicación y cierra el ticket a mano |
-| Límite de uso de Claude | El ticket vuelve a la cola sin bloquear | Nada: se pausa hasta el reinicio |
+## Gestión de costes y cuota
 
-**Manejo básico:**
-
-```bash
-./scripts/despachador-control.sh encender     # activar
-./scripts/despachador-control.sh apagar       # desactivar
-./scripts/despachador-control.sh pausar 3     # pausa de 3 horas (reanudar para quitarla)
-./scripts/despachador-control.sh log
-python3 scripts/despachador.py --simular      # qué ticket cogería, sin hacer nada
-python3 scripts/despachador.py --estado       # consumo y freno actual
-```
-
-## Gestión de costes: tallas
-
-El coste se mide en `$eq`: el `total_cost_usd` que devuelve `claude -p`. Con suscripción no se paga aparte, pero indica cuánta cuota se consume.
-
-Cada ticket necesita una etiqueta de talla. La talla fija el coste estimado, el tope de gasto y cuántos agentes intervienen:
-
-| Etiqueta | Coste estimado | Tope | Flujo |
-|---|---|---|---|
-| `talla-xs` | 0,25 $eq | 1,00 $eq | Un solo agente, sin subagentes |
-| `talla-s` | 0,55 $eq | 1,80 $eq | Sin planificador, una revisión |
-| `talla-m` | 0,90 $eq | 2,70 $eq | Flujo completo, una vuelta de cambios |
-| `talla-l` | 1,60 $eq | 4,50 $eq | Flujo completo, máximo 2 vueltas |
-| `talla-xl` | — | — | No se despacha: hay que dividirlo |
-
-- **Asignar talla:** si un ticket no tiene, se puede proponer una (`talla-propuesta-x`). Para confirmarla, cámbiala por `talla-x`.
-- **Tope:** si una ejecución lo alcanza, se corta.
-- **Calibración:** con al menos 3 muestras, la estimación pasa a ser la media de los últimos 10 tickets de esa talla, sin superar el tope.
-- **Presupuesto:** además del tope por ticket hay límites por día, por 5 horas y por semana, y una reserva de cuota para tu uso. Se ajustan en `config/despachador.json`.
-- **Skills:** cada talla carga solo las skills que necesita (XS ninguna).
-- **Seguimiento:** `./scripts/despachador-control.sh consumo` muestra el gasto por talla y `python3 scripts/informe_consumo.py` el informe semanal. (`./scripts/resumen-semanal.sh` además genera el informe de sprint y lo comenta en Jira.)
+El coste API equivalente (`$eq`) estima el valor del uso a tarifas de API. La cuota real de suscripción tiene sus propias ventanas, porcentajes y reservas. Consulta los [topes y flujos por talla](docs/generado/inventario.md#tallas) y las [reglas de presupuesto y cuota](docs/ritmo-y-presupuesto.md). `./scripts/despachador-control.sh consumo` muestra el gasto por talla.
 
 ## Cómo contribuir
 
