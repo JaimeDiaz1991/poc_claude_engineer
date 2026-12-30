@@ -120,7 +120,7 @@ El diagrama muestra la publicación con `publicar.yml`. Para los demás caminos 
 |---|---|---|
 | Quién arranca | launchd, cada 10 min | Una persona en una sesión de Claude Code |
 | Aprobación del plan | No | Sí |
-| Push y merge | Despachador | Tras tu visto bueno |
+| Entrega | El despachador sube la rama. La política de autonomía y riesgo determina quién fusiona el PR | Tras tu visto bueno final, el orquestador hace commit, sube la rama y mueve el ticket a «Listo» con el enlace al commit o al PR |
 | Guía | Prompt neutral desde el runtime de factoría | `CLAUDE.md`/`AGENTS.md` del producto |
 
 En interactivo, antes de trabajar a mano un ticket pendiente, ponle la etiqueta `bloqueado` para que el despachador no lo coja.
