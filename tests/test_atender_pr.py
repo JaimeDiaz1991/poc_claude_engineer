@@ -479,6 +479,34 @@ def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
     assert d.ETIQUETA_BLOQUEO in m.jira[0]
 
 
+def test_reanuda_validacion_tras_caducar_claude(m, monkeypatch):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    sha = m.punta(1)
+    url = pr["url"]
+    atender_pr.anotar_registro(d.LOGS, url, sha=sha, validacion="ok")
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar_contra_preview", lambda *a: None)
+    resultado = []
+    monkeypatch.setattr(d, "publicar_validacion", lambda t, ruta, rama, url, sha: resultado.append(sha))
+
+    def caducada(*args):
+        raise d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+
+    monkeypatch.setattr(d, "validar", caducada)
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.validar_pr({}, m.repo, pr["headRefName"], url, sha, desde_cero=True)
+    registro = atender_pr._leer_registro(d.LOGS)[url]
+    assert registro["validacion_auth"] and registro["sha"] is None
+
+    m.atender(motivo="Claude no disponible")
+    assert not resultado and not m.correcciones and not m.jira
+    monkeypatch.setattr(d, "validar", lambda *a: ("ok", []))
+    m.atender()
+    assert resultado == [sha]
+    assert not atender_pr._leer_registro(d.LOGS)[url]["validacion_auth"]
+    assert not m.correcciones and not m.jira
+
+
 def test_validacion_incompleta_no_manda_al_programador(m):  # ARQ-349
     pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
     m.rojo, m.en_main = "validacion-aceptacion", "neutral"
