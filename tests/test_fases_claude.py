@@ -234,6 +234,53 @@ def test_caducidad_del_agente_propaga_el_fallo_y_filtra_el_log(claude_sin_sesion
     assert "inicio" not in ticket
 
 
+def test_codex_arranca_tras_caducidad_de_claude_con_plan(claude_sin_sesion, monkeypatch, tmp_path):
+    clave, rama = "ARQ-409", "ARQ-409-relevo"
+    ruta = tmp_path / clave
+    ruta.mkdir()
+    resultado = tmp_path / "resultado.json"
+    almacen = d.traspasos.AlmacenEjecuciones(tmp_path)
+    ticket = {"clave": clave, "rama": rama, "tipo": "Task", "resumen": "Relevo",
+              "descripcion": "", "comentarios": "", "talla": d.TALLAS["talla-s"], "motor": "claude"}
+    ejecutar = d._ejecutar_motor
+    ejecutar_cli = d.subprocess.run
+    ejecuciones = {}
+
+    def claude_planifica(cmd, **kwargs):
+        estado = almacen.reanudar(clave, rama, str(ruta))
+        ejecuciones["claude"] = estado["execution_id"]
+        almacen.guardar(estado, "planificada", plan="Plan de la primera ejecución", validar=True)
+        return ejecutar_cli(cmd, **kwargs)
+
+    def ejecutar_motor(t, *args, **kwargs):
+        if t["motor"] == "claude":
+            return ejecutar(t, *args, **kwargs)
+        assert t["motor"] == "codex"
+        estado = almacen.reanudar(clave, rama, str(ruta))
+        ejecuciones["codex"] = estado["execution_id"]
+        assert estado["phase"] == "iniciada"
+        resultado.write_text(json.dumps({"resultado": "ok", "plan": "Plan de Codex",
+                                         "veredicto": "APROBADO"}))
+        return {}
+
+    monkeypatch.setattr(d.traspasos, "_snapshot_git", lambda _: ("a" * 40, [], None))
+    monkeypatch.setattr(d.subprocess, "run", claude_planifica)
+    monkeypatch.setattr(d, "_ejecutar_motor", ejecutar_motor)
+    monkeypatch.setattr(d, "exigir_guardarrailes", lambda _: None)
+    monkeypatch.setattr(d, "prevision_coste", lambda _: "")
+    monkeypatch.setattr(d, "puntero_git", lambda _: None)
+    monkeypatch.setattr(d, "confirmar_trabajo_codex", lambda *args: None)
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.lanzar_agente(dict(ticket), ruta, resultado, tmp_path / "claude.log")
+
+    siguiente = {**ticket, "motor": "codex"}
+    datos = d.lanzar_agente(siguiente, ruta, resultado, tmp_path / "codex.log")
+    assert datos["plan"] == "Plan de Codex"
+    assert ejecuciones["codex"] != ejecuciones["claude"]
+    assert almacen.leer(clave, ejecuciones["claude"], rama, str(ruta))["phase"] == "planificada"
+    assert almacen.leer(clave, ejecuciones["codex"], rama, str(ruta))["phase"] == "completada"
+
+
 def test_caducidad_al_validar_preview_no_se_convierte_en_veredicto(claude_sin_sesion, monkeypatch, tmp_path):
     monkeypatch.setattr(d, "motor_auxiliar", lambda t: "claude")
     monkeypatch.setattr(d.validador, "preparar_copia", lambda ruta, sha, destino: destino)

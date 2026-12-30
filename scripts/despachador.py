@@ -5446,8 +5446,8 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                         else f"{t['clave']}-interactive")
             except OSError:
                 rama = f"{t['clave']}-interactive"
-        puntero = almacen.raiz / t["clave"] / "incompleta.json"
-        if puntero.exists():
+        puntero_claude = almacen.raiz / t["clave"] / "incompleta.json"
+        if puntero_claude.exists():
             estado_claude = almacen.reanudar(t["clave"], rama, str(ruta))
         else:
             estado_claude = almacen.iniciar(t["clave"], rama, str(ruta))
@@ -5519,7 +5519,13 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         prompt += NORMA_CHECKPOINTS
     puntero = puntero_git(ruta) if es_codex else None
     t["preparando"] = False  # ARQ-227: desde aquí el agente ya está lanzado
-    salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
+    try:
+        salida_json = _ejecutar_motor(t, ruta, prompt, talla, talla.tope, log_agente, resultado)
+    except ErrorAutenticacionClaude:
+        if estado_claude and puntero_claude.exists():
+            # El siguiente motor abre su propia ejecución. El checkpoint queda para diagnóstico.
+            puntero_claude.replace(carpeta_estado / "interrumpida-autenticacion.json")
+        raise
     if not resultado.exists():
         raise RuntimeError(f"El agente no escribió {resultado.name}. Ver {log_agente}")
     datos = json.loads(resultado.read_text())
