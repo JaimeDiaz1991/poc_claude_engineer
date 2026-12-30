@@ -257,6 +257,10 @@ No hay orden para aprobar: aprobar es pulsar «Squash and merge».
 - Si el agente no delegó en `planificador` o `programador` (`subagent_stats.by_type`), se registra un aviso en el log y en el comentario de Jira.
 - Prueba manual pendiente: un ticket XS con motor claude debe llegar a «completada» (caso de referencia: ARQ-221, PR #153).
 
+**Relevo a Codex (ARQ-416).** Los registros nuevos guardan su motor de origen. Cuando Codex recibe un ticket con un checkpoint incompleto de OpenCode o Claude, guarda los commits, el índice y los cambios sin commit en una rama local `rescate/`. Mueve el worktree antiguo a un directorio hermano `.rescate-CLAVE-ID` para conservar también los archivos ignorados. El puntero `incompleta.json` queda archivado como `interrumpida-cambio-motor.json` en la carpeta de la ejecución, junto al estado y sus artefactos. Codex empieza una ejecución desde `origin/main`.
+
+Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva el registro y el trabajo. Para identificar un checkpoint antiguo de OpenCode se requiere su configuración de roles y un cierre de OpenCode en el libro de gasto dentro del intervalo de ejecución, con un minuto de margen para registrar el cierre. Los registros de origen indeterminado y los propios de Codex conservan el tratamiento anterior. El relevo tampoco cambia cómo se bloquea un ticket al agotar el tiempo.
+
 ## Worktrees persistentes (ARQ-244)
 
 En local, la ruta `~/.agentes-lab-worktrees/<repo>-<huella>/local` se mantiene entre reinicios. La huella de 12 caracteres de SHA-256 sobre la ruta resuelta del checkout distingue repositorios con el mismo nombre. Las carpetas dedicadas pertenecen al usuario y tienen permisos `0700`. El despachador rechaza raíces con contenido ajeno sin marcador válido. En GitHub Actions se mantiene `RUNNER_TEMP`, efímero al job.

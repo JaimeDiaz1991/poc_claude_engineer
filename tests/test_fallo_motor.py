@@ -72,6 +72,22 @@ class TestProcesar(Base):
         self.comprobar_motor(registros)
         self.bloquear.assert_not_called()
 
+    def test_fallo_del_rescate_bloquea_al_primer_intento(self):
+        motivo = "No pude guardar el checkpoint en rescate/"
+        self.worktree.side_effect = d.ErrorRescateCheckpoint(motivo)
+        borrar = mock.Mock()
+        self.parchear(borrar_trabajo_tope=borrar)
+
+        salida, _ = self.procesar()
+
+        self.assertEqual(salida, (1, True))
+        self.assertEqual(d._cerrar_gasto.call_args.args[-1], "registro")
+        self.bloquear.assert_called_once()
+        self.assertEqual(self.bloquear.call_args.args[1], motivo)
+        self.jira.assert_not_called()
+        self.retro.assert_not_called()
+        borrar.assert_not_called()
+
     def test_preflight_anota_motor_sin_tocar_jira(self):
         self.preflight.side_effect = d.contrato_motores.ErrorPreflightMotor("sin CLI")
         salida, registros = self.procesar()

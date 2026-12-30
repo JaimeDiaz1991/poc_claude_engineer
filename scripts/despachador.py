@@ -4100,15 +4100,21 @@ def archivar_registro_huerfano(pendiente: Path) -> None:
     log(f"Registro sin worktree reutilizable: lo archivo en {destino} y empiezo de cero.")
 
 
-def liberar_worktree_ajeno(viejo: Path, rama: str, repo: Path) -> str:
-    """ARQ-313: el registro apunta a un worktree fuera de la raíz actual. Guarda su trabajo (también sin commit)
-    en rescate/<rama>-wip-<sha> y lo retira, liberando la rama. Lanza si algo falla, sin borrar nada."""
+def liberar_worktree_ajeno(viejo: Path, rama: str, repo: Path, *, copia: Optional[Path] = None) -> str:
+    """Guarda el trabajo en rescate/<rama>-wip-<sha> y libera la rama.
+
+    Con copia, conserva el worktree en esa ruta con HEAD desacoplado.
+    """
     viejo = viejo.resolve()
     git_dir, comun = (Path(sh("git", "rev-parse", "--path-format=absolute", opcion, cwd=viejo)).resolve()
                       for opcion in ("--git-dir", "--git-common-dir"))
     raiz_git = Path(sh("git", "rev-parse", "--show-toplevel", cwd=viejo)).resolve()
     if git_dir == comun or raiz_git != viejo or viejo == repo.resolve():
         raise RuntimeError(f"{viejo} no es un worktree secundario de git")
+    if copia is not None:
+        comun_repo = Path(sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)).resolve()
+        if comun != comun_repo:
+            raise RuntimeError(_TEXTOS["rescate_otro_repo"].format(ruta=viejo, repo=repo))
     actual = sh("git", "branch", "--show-current", cwd=viejo)
     if actual != rama:
         raise RuntimeError(f"{viejo} está en la rama «{actual}», no en «{rama}»")
@@ -4129,12 +4135,25 @@ def liberar_worktree_ajeno(viejo: Path, rama: str, repo: Path) -> str:
         sh(*con_indice, "read-tree", "HEAD", cwd=viejo)
         sh(*con_indice, "add", "-A", cwd=viejo)
         sha = instantanea(sh(*con_indice, "write-tree", cwd=viejo), sha, "rescate: trabajo sin commit")
-    destino = f"rescate/{rama}-wip-{sha[:7]}"
-    sh("git", "branch", "-f", destino, sha, cwd=viejo)
+    destino = f"rescate/{rama}-wip-{sha if copia is not None else sha[:7]}"
+    # Para un relevo, conserva cualquier rescate previo con un SHA distinto.
+    if copia is None:
+        sh("git", "branch", "-f", destino, sha, cwd=viejo)
+    elif sh("git", "rev-parse", "--verify", f"refs/heads/{destino}", cwd=viejo, check=False) != sha:
+        sh("git", "branch", destino, sha, cwd=viejo)
     if sh("git", "rev-parse", f"refs/heads/{destino}", cwd=viejo) != sha:
         raise RuntimeError(f"no pude comprobar la copia en {destino}")
-    sh("git", f"--git-dir={comun}", "worktree", "remove", "--force", str(viejo), cwd=comun)
-    log(f"Copia del trabajo de {viejo} en {destino} ({comun}); retiro el worktree antiguo.")
+    if copia is None:
+        sh("git", f"--git-dir={comun}", "worktree", "remove", "--force", str(viejo), cwd=comun)
+        log(f"Copia del trabajo de {viejo} en {destino} ({comun}); retiro el worktree antiguo.")
+    else:
+        # Mover conserva el índice, los ignorados y los metadatos que Git no almacena en un commit.
+        sh("git", "worktree", "move", str(viejo), str(copia), cwd=repo)
+        try:
+            sh("git", "update-ref", "--no-deref", "HEAD", cabeza, cwd=copia)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            sh("git", "worktree", "move", str(copia), str(viejo), cwd=repo)
+            raise
     return destino
 
 
@@ -4176,6 +4195,61 @@ def error_rescate_imposible(rama: str, repo: Path) -> RuntimeError:
         f"4) quita la etiqueta «{ETIQUETA_BLOQUEO}».")
 
 
+def motor_checkpoint(estado: dict, carpeta: Path) -> Optional[str]:
+    if "motor" in estado:
+        return estado["motor"]
+    # El libro antiguo no enlaza el ID del checkpoint. Exige también un artefacto
+    # de esta ejecución y un cierre compatible con el límite de tiempo de OpenCode.
+    if not (carpeta / "opencode-config" / "agents" / "factory-planificador.md").is_file():
+        return None
+    try:
+        actualizado = dt.datetime.fromisoformat(estado["updated_at"]).timestamp()
+        cierres = gasto.leer_libro(LOGS / "gasto")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    cercanos = []
+    for evento in cierres:
+        if not isinstance(evento, dict) or evento.get("ticket") != estado["ticket"] or evento.get("origen") != "cierre":
+            continue
+        try:
+            demora = dt.datetime.fromisoformat(evento["ts"]).timestamp() - actualizado
+        except (ValueError, KeyError, TypeError):
+            continue
+        if 0 <= demora <= TIEMPO_MAX_AGENTE + 60:
+            cercanos.append((demora, evento))
+    if cercanos:
+        primero = min(demora for demora, _ in cercanos)
+        if all(e.get("motor_ticket") == "opencode" for demora, e in cercanos if demora == primero):
+            return "opencode"
+    return None
+
+
+class ErrorRescateCheckpoint(traspasos.ErrorRegistro):
+    """El relevo necesita intervención antes de que pueda reintentarse."""
+
+
+def preparar_relevo_codex(t: dict, ruta: Path, rama: str, repo: Path, pendiente: Path,
+                          carpeta: Path, estado: dict, anterior: Path) -> tuple[Path, str]:
+    copia = anterior.parent / f".rescate-{t['clave']}-{carpeta.name}"
+    try:
+        if ruta.exists() and anterior != ruta.resolve():
+            raise RuntimeError(_TEXTOS["rescate_destino_ocupado"].format(ruta=ruta))
+        git_fetch("main", repo)
+        rescates = t.setdefault("rescates", [])
+        if rama != estado["branch"] and not rescatar_rama(rama, repo, rescates):
+            raise error_rescate_imposible(rama, repo)
+        if anterior.exists():
+            rescates.append(liberar_worktree_ajeno(anterior, estado["branch"], repo, copia=copia))
+        elif not rescatar_rama(estado["branch"], repo, rescates):
+            raise error_rescate_imposible(estado["branch"], repo)
+        pendiente.replace(carpeta / "interrumpida-cambio-motor.json")
+        log(_TEXTOS["rescate_checkpoint_archivado"].format(carpeta=carpeta, rescates=", ".join(rescates), copia=copia))
+        sh("git", "worktree", "add", "-B", rama, str(ruta), "origin/main", cwd=repo)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        raise ErrorRescateCheckpoint(_TEXTOS["rescate_checkpoint_fallo"].format(ruta=anterior, error=e)) from e
+    return ruta, rama
+
+
 def preparar_worktree(t: dict) -> tuple[Path, str]:
     p = proyecto_de(t["clave"])
     rama = f"{t['clave']}-{slug(t['resumen'])}"
@@ -4188,12 +4262,19 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
             if estado.get("ticket") != t["clave"]:
                 raise traspasos.ErrorRegistro(f"el registro incompleto no corresponde a este ticket: {pendiente}")
             anterior = Path(estado["worktree"])
+            ajeno = f"el registro incompleto no corresponde a este worktree: {pendiente}"
+            if anterior.exists() and estado["worktree"] != str(ruta.resolve()) and (
+                    not anterior.is_absolute() or anterior.resolve().is_relative_to(ruta.parent.resolve())):
+                raise traspasos.ErrorRegistro(ajeno)
+            if (t.get("motor") or motor_de(os.environ)) == "codex" and estado.get("phase") in traspasos.FASES:
+                almacen = traspasos.AlmacenEjecuciones(LOGS)
+                carpeta = almacen.ruta(t["clave"], puntero["execution_id"])
+                if motor_checkpoint(estado, carpeta) in ("opencode", "claude"):
+                    estado = almacen.leer(t["clave"], carpeta.name, estado["branch"], str(anterior))
+                    return preparar_relevo_codex(t, ruta, rama, p.repo, pendiente, carpeta, estado, anterior.resolve())
             if not anterior.exists():
                 archivar_registro_huerfano(pendiente)
             elif estado["worktree"] != str(ruta.resolve()):
-                ajeno = f"el registro incompleto no corresponde a este worktree: {pendiente}"
-                if not anterior.is_absolute() or anterior.resolve().is_relative_to(ruta.parent.resolve()):
-                    raise traspasos.ErrorRegistro(ajeno)
                 try:
                     liberar_worktree_ajeno(anterior, estado["branch"], p.repo)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as e:
@@ -4330,8 +4411,8 @@ def ollama_responde(abrir=urllib.request.urlopen) -> bool:
         return False
 
 
-_TEXTOS_AUTH = json.loads((Path(__file__).parent / "locales" / "es.json").read_text(encoding="utf-8"))
-_SESION_CLAUDE = _TEXTOS_AUTH["claude_auth_titulo"]
+_TEXTOS = json.loads((Path(__file__).parent / "locales" / "es.json").read_text(encoding="utf-8"))
+_SESION_CLAUDE = _TEXTOS["claude_auth_titulo"]
 _PATRON_AUTH_CLAUDE = re.compile(
     r"(?im)^\s*(?:(?:API Error: 401\s+)?Failed to authenticate\b|"
     r"Not logged in\b|Please run /login\b)"
@@ -4350,7 +4431,7 @@ def avisar_autenticacion_claude() -> None:
         (LOGS / "claude-auth-pendiente").touch(exist_ok=False)
     except OSError:
         return  # una sola vez hasta observar una sesión válida
-    aviso = _TEXTOS_AUTH["claude_auth_aviso"]
+    aviso = _TEXTOS["claude_auth_aviso"]
     log(f"{_SESION_CLAUDE}. {aviso}")
     try:
         import informe_consumo
@@ -4365,7 +4446,7 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
                            errors="replace", timeout=5)
         estado = json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return contrato_motores.DiagnosticoMotor(False, _TEXTOS_AUTH["claude_auth_sin_estado"])
+        return contrato_motores.DiagnosticoMotor(False, _TEXTOS["claude_auth_sin_estado"])
     if isinstance(estado, dict):
         if estado.get("loggedIn") is False:
             avisar_autenticacion_claude()
@@ -4376,7 +4457,7 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
             except OSError:
                 pass
             return contrato_motores.DiagnosticoMotor(True, "")
-    return contrato_motores.DiagnosticoMotor(False, _TEXTOS_AUTH["claude_auth_sin_estado"])
+    return contrato_motores.DiagnosticoMotor(False, _TEXTOS["claude_auth_sin_estado"])
 
 
 def _diagnosticos_auth_claude(texto: str) -> Iterable[tuple[dict, bool]]:
@@ -4737,7 +4818,7 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
         execution_id = registro["execution_id"]
     else:
         execution_id = str(uuid.uuid4())
-        registro = almacen.iniciar(ticket, rama, str(ruta), execution_id)
+        registro = almacen.iniciar(ticket, rama, str(ruta), execution_id, motor="opencode")
     carpeta = almacen.ruta(registro["ticket"], execution_id)
     plan, hallazgos = carpeta / "plan.md", carpeta / "hallazgos.md"
     config_opencode = preparar_agentes_opencode(carpeta)
@@ -5457,7 +5538,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
         if puntero_claude.exists():
             estado_claude = almacen.reanudar(t["clave"], rama, str(ruta))
         else:
-            estado_claude = almacen.iniciar(t["clave"], rama, str(ruta))
+            estado_claude = almacen.iniciar(t["clave"], rama, str(ruta), motor="claude")
         carpeta_estado = almacen.ruta(t["clave"], estado_claude["execution_id"])
         t["carpeta_ejecucion"] = str(carpeta_estado)
         plan_path, findings_path = carpeta_estado / "plan.md", carpeta_estado / "hallazgos.md"
@@ -5511,7 +5592,7 @@ def lanzar_agente(t: dict, ruta: Path, resultado: Path, log_agente: Path, *,
                 raise traspasos.ErrorRegistro(
                     f"hay un checkpoint Codex parcial ({estado_codex.get('phase')}); requiere recuperación manual")
         else:
-            estado_codex = almacen_codex.iniciar(t["clave"], rama_codex, str(ruta))
+            estado_codex = almacen_codex.iniciar(t["clave"], rama_codex, str(ruta), motor="codex")
     ajuste = ajuste_de(t, talla)
     # Como la plantilla: se lee antes de que el agente pueda modificar sus definiciones
     t["agentes_ajustados"] = agentes_ajustados(ruta, ajuste)
@@ -7916,7 +7997,7 @@ def es_fallo_motor(t: dict, e: BaseException) -> bool:
     """ARQ-227: ¿falló el motor y no el ticket? Un registro de ejecución (traspasos.ErrorRegistro) o
     cualquier fallo mientras se preparaba el worktree o el lanzamiento (t["preparando"]: guardarraíles,
     registro...). La red, el límite de uso, el tope y el estado del ticket tienen su propio trato."""
-    if isinstance(e, (ErrorRed, ErrorLimiteUso, ErrorTope, ErrorRamaPrevia, ErrorEnEspera)):
+    if isinstance(e, (ErrorRed, ErrorLimiteUso, ErrorTope, ErrorRamaPrevia, ErrorEnEspera, ErrorRescateCheckpoint)):
         return False
     return isinstance(e, (traspasos.ErrorRegistro, ErrorMotorRevisor)) or bool(t.get("preparando"))
 
@@ -8288,7 +8369,7 @@ def retrospectiva_de_fallo(t: dict, motivo: str, ruta: Optional[Path], log_agent
 
 
 def fallo_tras_retrospectiva(t: dict, error: Exception, ruta: Optional[Path], log_agente: Path) -> Exception:
-    if not isinstance(error, (ErrorAutenticacionClaude, ErrorRed)) and not es_fallo_motor(t, error):
+    if not isinstance(error, (ErrorAutenticacionClaude, ErrorRed, ErrorRescateCheckpoint)) and not es_fallo_motor(t, error):
         try:
             retrospectiva_de_fallo(t, str(error), ruta, log_agente)
         except ErrorAutenticacionClaude as e:
@@ -8306,7 +8387,7 @@ def devolver_por_autenticacion(t: dict, *, mover: bool) -> None:
         try:
             jira("issue", "move", t["clave"], T_POR_HACER)
         except Exception:
-            log(_TEXTOS_AUTH["claude_auth_error_cola"].format(clave=t["clave"]))
+            log(_TEXTOS["claude_auth_error_cola"].format(clave=t["clave"]))
 
 
 def publicar_lecciones(momento: dt.datetime) -> None:
@@ -9635,7 +9716,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 motivo += f"\n\nLos commits se conservan: el reintento continúa desde la rama {rama}."
         elif t["clave"] in CLAVES_SENSIBLES and ruta is not None and not t.get("url_pr"):
             guardar_trabajo_tope(t, ruta, rama)  # ya aprobado y sin publicar: tampoco se repite
-        else:
+        elif not isinstance(e, ErrorRescateCheckpoint):
             borrar_trabajo_tope(t["clave"])
         if causa != "red" and t["clave"] not in CLAVES_SENSIBLES:
             _traza_datos(t, retrospectiva=fallo, **_traza_datos_publicados(t))
