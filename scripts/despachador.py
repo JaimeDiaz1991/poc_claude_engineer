@@ -4195,21 +4195,90 @@ def error_rescate_imposible(rama: str, repo: Path) -> RuntimeError:
         f"4) quita la etiqueta «{ETIQUETA_BLOQUEO}».")
 
 
+def traza_checkpoint_opencode(ticket: str, actualizado: float) -> bool:
+    margen = TIEMPO_MAX_AGENTE + 60
+    candidatas = []
+    for ruta in LOGS.glob(f"{ticket}-*.log"):
+        try:
+            inicio = dt.datetime.strptime(ruta.stem[len(ticket) + 1:], "%Y%m%d-%H%M%S").timestamp()
+        except ValueError:
+            continue
+        if 0 <= actualizado - inicio <= margen:
+            candidatas.append((inicio, ruta))
+    if not candidatas:
+        return False
+    # Una traza más antigua puede pertenecer a un intento anterior con otro motor.
+    inicio, ruta = max(candidatas)
+    try:
+        with ruta.open(encoding="utf-8", errors="replace") as traza:
+            for linea in traza:
+                try:
+                    evento = json.loads(linea)
+                except ValueError:
+                    continue
+                if not isinstance(evento, dict) or evento.get("type") != "step_start":
+                    continue
+                parte, ts = evento.get("part"), evento.get("timestamp")
+                if (isinstance(parte, dict) and parte.get("type") == "step-start"
+                        and type(ts) is int and inicio * 1000 <= ts <= actualizado * 1000):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def consumo_checkpoint_opencode(ticket: str, actualizado: float) -> bool:
+    try:
+        registros = leer_consumo(CONSUMO)
+    except (OSError, ValueError):
+        return False
+    motores = []
+    for fila in registros:
+        if (not isinstance(fila, dict) or fila.get("clave") != ticket
+                or fila.get("fase") not in (None, "completa")):
+            continue
+        try:
+            inicio = dt.datetime.fromisoformat(fila["inicio"]).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        minutos = fila.get("minutos")
+        # La duración se redondea a décimas. Si no hubo medición, la devolución
+        # puede fijar «inicio» al registrar el fallo, después del checkpoint.
+        medido = (isinstance(minutos, (int, float)) and minutos >= 0
+                  and inicio <= actualizado <= inicio + minutos * 60 + 4)
+        devuelto = (fila.get("devuelto_motor") is True
+                    and 0 <= inicio - actualizado <= TIEMPO_MAX_AGENTE + 60)
+        if medido or devuelto:
+            motores.append(fila.get("motor"))
+    return bool(motores) and all(motor == "opencode" for motor in motores)
+
+
 def motor_checkpoint(estado: dict, carpeta: Path) -> Optional[str]:
     if "motor" in estado:
         return estado["motor"]
-    # El libro antiguo no enlaza el ID del checkpoint. Exige también un artefacto
-    # de esta ejecución y un cierre compatible con el límite de tiempo de OpenCode.
-    if not (carpeta / "opencode-config" / "agents" / "factory-planificador.md").is_file():
-        return None
     try:
         actualizado = dt.datetime.fromisoformat(estado["updated_at"]).timestamp()
+        ticket = estado["ticket"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if (carpeta / "opencode-config" / "agents" / "factory-planificador.md").is_file():
+        cierre = cierre_checkpoint_opencode(ticket, actualizado)
+        if cierre is not None:
+            return "opencode" if cierre else None
+        if traza_checkpoint_opencode(ticket, actualizado):
+            return "opencode"
+    return "opencode" if consumo_checkpoint_opencode(ticket, actualizado) else None
+
+
+def cierre_checkpoint_opencode(ticket: str, actualizado: float) -> Optional[bool]:
+    """Indica si el primer cierre cercano respalda OpenCode, o si falta el cierre."""
+    try:
         cierres = gasto.leer_libro(LOGS / "gasto")
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         return None
     cercanos = []
     for evento in cierres:
-        if not isinstance(evento, dict) or evento.get("ticket") != estado["ticket"] or evento.get("origen") != "cierre":
+        if not isinstance(evento, dict) or evento.get("ticket") != ticket or evento.get("origen") != "cierre":
             continue
         try:
             demora = dt.datetime.fromisoformat(evento["ts"]).timestamp() - actualizado
@@ -4219,8 +4288,7 @@ def motor_checkpoint(estado: dict, carpeta: Path) -> Optional[str]:
             cercanos.append((demora, evento))
     if cercanos:
         primero = min(demora for demora, _ in cercanos)
-        if all(e.get("motor_ticket") == "opencode" for demora, e in cercanos if demora == primero):
-            return "opencode"
+        return all(e.get("motor_ticket") == "opencode" for demora, e in cercanos if demora == primero)
     return None
 
 

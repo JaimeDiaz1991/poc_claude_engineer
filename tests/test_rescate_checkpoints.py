@@ -35,6 +35,7 @@ def repo(tmp_path):
     raiz = tmp_path / "wt"
     raiz.mkdir()
     with mock.patch.object(d, "LOGS", tmp_path / "logs"), mock.patch.object(d, "proyecto_de", return_value=proyecto), \
+            mock.patch.object(d, "CONSUMO", tmp_path / "logs" / "consumo.jsonl"), \
             mock.patch.object(d, "preparar_raiz_worktrees", return_value=raiz):
         yield repo
 
@@ -220,15 +221,15 @@ def test_codex_conserva_checkpoint_si_no_puede_mover_el_worktree(repo):
     assert git(ruta, "branch", "--show-current") == rama
 
 
-# Proyección de los dos registros y cierres reales del 30/12/2026, sin rutas ni textos de agentes.
+# Proyección de registros, cierres y trazas reales del 30/12/2026, sin rutas ni textos de agentes.
 MUESTRAS_OPENCODE = json.loads(
     (Path(__file__).parent / "fixtures" / "checkpoints_opencode_arq414_415.json").read_text(encoding="utf-8")
 )
 
 
 @pytest.mark.parametrize("muestra", MUESTRAS_OPENCODE, ids=["ARQ-414", "ARQ-415"])
-@pytest.mark.parametrize("cierre_disponible", [True, False])
-def test_codex_atribuye_checkpoint_antiguo_por_el_libro(repo, muestra, cierre_disponible):
+@pytest.mark.parametrize("fuente", ["libro", "traza", "traza_anterior", "sin_evidencia"])
+def test_codex_atribuye_checkpoint_antiguo(repo, muestra, fuente):
     estado = dict(muestra["estado"])
     ticket = {"clave": estado["ticket"], "resumen": "algo", "motor": "codex"}
     ruta, rama = d.preparar_worktree(ticket)
@@ -241,7 +242,7 @@ def test_codex_atribuye_checkpoint_antiguo_por_el_libro(repo, muestra, cierre_di
     (carpeta / "estado.json").write_text(json.dumps(estado))
     d.preparar_agentes_opencode(carpeta)
     assert (carpeta / muestra["config_opencode"]).exists()
-    if cierre_disponible:
+    if fuente == "libro":
         cierre = dict(muestra["cierre"])
         # El libro original usa hora local de Madrid. La prueba puede ejecutarse en otra zona.
         instante = d.dt.datetime.fromisoformat(cierre["ts"] + "+01:00")
@@ -249,12 +250,54 @@ def test_codex_atribuye_checkpoint_antiguo_por_el_libro(repo, muestra, cierre_di
         libro = d.LOGS / "gasto" / "2026-W52.jsonl"
         libro.parent.mkdir()
         libro.write_text(json.dumps(cierre) + "\n")
+    if fuente in ("traza", "traza_anterior"):
+        traza = muestra["traza"]
+        inicio = d.dt.datetime.fromisoformat(traza["inicio"]).astimezone()
+        (d.LOGS / f"{ticket['clave']}-{inicio:%Y%m%d-%H%M%S}.log").write_text(
+            json.dumps(traza["evento"]) + "\n")
+        if fuente == "traza_anterior":
+            posterior = inicio + d.dt.timedelta(minutes=1)
+            (d.LOGS / f"{ticket['clave']}-{posterior:%Y%m%d-%H%M%S}.log").touch()
     (ruta / "avance.txt").write_text("trabajo recuperable")
     nueva, _ = d.preparar_worktree(ticket)
-    if cierre_disponible:
+    if fuente in ("libro", "traza"):
         assert not puntero.exists()
+        assert (carpeta / "interrumpida-cambio-motor.json").is_file()
+        assert git(nueva, "rev-parse", "HEAD") == git(repo, "rev-parse", "origin/main")
         assert not (nueva / "avance.txt").exists()
         assert git(repo, "show", f"{ticket['rescates'][0]}:avance.txt") == "trabajo recuperable"
     else:
         assert puntero.exists()
         assert (nueva / "avance.txt").read_text() == "trabajo recuperable"
+
+
+@pytest.mark.parametrize("tipo", ["medido", "devuelto", "ajeno"])
+def test_codex_atribuye_checkpoint_antiguo_por_consumo(repo, tipo):
+    # Proyección de una fila real de consumo.jsonl tras un fallo de revisión.
+    muestra = Path(__file__).parent / "fixtures" / "consumo_opencode_bolo258.jsonl"
+    consumo = json.loads(muestra.read_text(encoding="utf-8"))
+    ticket = {"clave": consumo["clave"], "resumen": "algo", "motor": "codex"}
+    ruta, rama = d.preparar_worktree(ticket)
+    almacen = traspasos.AlmacenEjecuciones(d.LOGS)
+    estado = almacen.iniciar(ticket["clave"], rama, str(ruta))
+    carpeta = almacen.ruta(ticket["clave"], estado["execution_id"])
+    inicio = d.dt.datetime.fromisoformat(consumo["inicio"])
+    actualizado = inicio + d.dt.timedelta(minutes=5)
+    estado.update(phase="implementada", plan="Plan", updated_at=actualizado.astimezone().isoformat())
+    (carpeta / "estado.json").write_text(json.dumps(estado))
+    if tipo != "medido":
+        # Si el adaptador no escribió la fila, devolver_por_motor la crea al fallar, sin duración.
+        consumo.pop("minutos")
+        demora = 10 if tipo == "devuelto" else d.TIEMPO_MAX_AGENTE + 61
+        consumo.update(inicio=(actualizado + d.dt.timedelta(seconds=demora)).isoformat(),
+                       devuelto_motor=True)
+    d.CONSUMO.write_text(json.dumps(consumo) + "\n")
+    (ruta / "avance.txt").write_text("trabajo recuperable")
+    nueva, _ = d.preparar_worktree(ticket)
+    if tipo == "ajeno":
+        assert (carpeta.parent / "incompleta.json").is_file()
+        assert (nueva / "avance.txt").is_file()
+    else:
+        assert (carpeta / "interrumpida-cambio-motor.json").is_file()
+        assert not (nueva / "avance.txt").exists()
+        assert git(repo, "show", f"{ticket['rescates'][0]}:avance.txt") == "trabajo recuperable"

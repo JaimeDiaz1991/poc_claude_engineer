@@ -22,7 +22,11 @@
       "resultado": "fallo",
       "fase": "cierre"
     },
-    "config_opencode": "opencode-config/agents/factory-planificador.md"
+    "config_opencode": "opencode-config/agents/factory-planificador.md",
+    "traza": {
+      "inicio": "2026-12-30T17:29:34+01:00",
+      "evento": {"type": "step_start", "timestamp": 1798648209436, "part": {"type": "step-start"}}
+    }
   },
   {
     "puntero": {
@@ -47,6 +51,10 @@
       "resultado": "fallo",
       "fase": "cierre"
     },
-    "config_opencode": "opencode-config/agents/factory-planificador.md"
+    "config_opencode": "opencode-config/agents/factory-planificador.md",
+    "traza": {
+      "inicio": "2026-12-30T18:47:31+01:00",
+      "evento": {"type": "step_start", "timestamp": 1798652883056, "part": {"type": "step-start"}}
+    }
   }
 ]
