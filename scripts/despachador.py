@@ -4378,21 +4378,35 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
     return contrato_motores.DiagnosticoMotor(False, _TEXTOS_AUTH["claude_auth_sin_estado"])
 
 
+def _diagnostico_auth_claude(texto: str) -> tuple[dict, bool]:
+    """Lee tanto el JSON puro como el cuerpo tras el prefijo «API Error: 401»."""
+    i = texto.find("{")
+    try:
+        datos = json.JSONDecoder().raw_decode(texto[i:])[0] if i >= 0 else {}
+    except ValueError:
+        datos = {}
+    if not isinstance(datos, dict):
+        datos = {}
+    error = datos.get("error")
+    es_auth = (
+        bool(_PATRON_AUTH_CLAUDE.search(texto[:i] if datos else texto))
+        or datos.get("api_error") == "authentication_error"
+        or (isinstance(error, dict) and error.get("type") == "authentication_error")
+    )
+    return datos, es_auth
+
+
 def comprobar_autenticacion_claude(codigo: int, *salidas: str) -> None:
     for texto in salidas:
-        texto = texto or ""
-        i = texto.find("{")
-        try:
-            datos = json.JSONDecoder().raw_decode(texto[i:])[0] if i >= 0 else {}
-        except ValueError:
-            datos = {}
-        if not isinstance(datos, dict):
-            datos = {}
-        if (codigo or datos.get("is_error") is True) and (
-            _PATRON_AUTH_CLAUDE.search(texto[:i] if datos else texto)
-            or datos.get("api_error") == "authentication_error"
-            or any(_PATRON_AUTH_CLAUDE.search(str(datos.get(k) or "")) for k in ("error", "result"))
-        ):
+        datos, es_auth = _diagnostico_auth_claude(texto or "")
+        if not codigo and datos.get("is_error") is not True:
+            continue
+        mensajes = [datos.get("error"), datos.get("result")]
+        errores = datos.get("errors")
+        if isinstance(errores, list):
+            mensajes.extend(errores)
+        if es_auth or any(_diagnostico_auth_claude(mensaje)[1]
+                          for mensaje in mensajes if isinstance(mensaje, str)):
             avisar_autenticacion_claude()
             raise ErrorAutenticacionClaude(_SESION_CLAUDE)
 

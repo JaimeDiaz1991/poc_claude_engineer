@@ -186,20 +186,36 @@ def test_fase_sin_real_se_rechaza(tmp_path):
     with pytest.raises(SystemExit):
         ev.main(["ejecutar", "--fase", "validacion", "--salida", str(tmp_path / "s.jsonl")])
 
+@pytest.fixture(params=["incidente", "401-texto", "401-result", "401-errors", "401-json"])
+def respuesta_sin_sesion(request):
+    """Muestra real del incidente y variantes simuladas del 401 de OAuth."""
+    datos_cuenta = "email=persona@example.test\ncredential=valor-simulado"
+    if request.param == "incidente":
+        mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
+        return 1, mensaje + datos_cuenta
+    error = {"type": "error", "error": {"type": "authentication_error", "message": datos_cuenta}}
+    mensaje = "API Error: 401 " + json.dumps(error)
+    if request.param == "401-texto":
+        return 1, mensaje
+    if request.param == "401-result":
+        return 0, json.dumps({"is_error": True, "result": mensaje})
+    if request.param == "401-errors":
+        return 1, json.dumps({"is_error": True, "errors": [mensaje]})
+    return 1, json.dumps({"status": 401, **error})
+
+
 @pytest.fixture
-def claude_sin_sesion(monkeypatch, tmp_path):
-    """Respuesta observada de Claude Code en ARQ-409, sin datos de cuenta."""
-    mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
+def claude_sin_sesion(monkeypatch, tmp_path, respuesta_sin_sesion):
+    codigo, respuesta = respuesta_sin_sesion
     monkeypatch.setattr(d, "LOGS", tmp_path)
 
     def correr(cmd, **kw):
         assert cmd[:2] == ["claude", "-p"]
-        # La cola simulada representa datos de cuenta que jamás se deben persistir.
-        stderr = mensaje + "email=persona@example.test\ncredential=valor-simulado\n"
+        stderr = respuesta
         if "stdout" in kw:
             kw["stdout"].write(stderr)
             stderr = ""
-        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+        return subprocess.CompletedProcess(cmd, codigo, "", stderr)
 
     monkeypatch.setattr(d.subprocess, "run", correr)
     monkeypatch.setattr(d, "opciones_cli", lambda: set())
@@ -262,3 +278,12 @@ def test_caducidad_al_revalidar_version_se_propaga(claude_sin_sesion, monkeypatc
 def test_salida_exitosa_que_cita_el_incidente_no_es_error():
     mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
     d.comprobar_autenticacion_claude(0, json.dumps({"is_error": False, "result": mensaje}))
+
+
+def test_salida_exitosa_que_cita_un_401_no_es_error():
+    mensaje = 'API Error: 401 {"error": {"type": "authentication_error"}}'
+    d.comprobar_autenticacion_claude(0, json.dumps({"is_error": False, "result": mensaje}))
+
+
+def test_un_401_sin_error_de_autenticacion_sigue_siendo_un_error_generico():
+    d.comprobar_autenticacion_claude(1, 'API Error: 401 {"error": {"type": "permission_error"}}')

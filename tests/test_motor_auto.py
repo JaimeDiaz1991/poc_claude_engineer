@@ -554,6 +554,11 @@ def test_sesion_caducada_elige_otro_motor_y_avisa_una_vez(monkeypatch, tmp_path,
     confirmada = True
     assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == "claude"
     assert not (tmp_path / "claude-auth-pendiente").exists()
+    respuesta = 'API Error: 401 {"error": {"type": "authentication_error"}}'
+    with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
+        d.comprobar_autenticacion_claude(1, respuesta)
+    assert len(avisos) == 2
+    assert "claude auth login" in avisos[-1][1]
     confirmada = False
     assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == alternativo
     assert len(avisos) == 2
