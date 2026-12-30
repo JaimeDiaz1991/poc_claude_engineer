@@ -94,6 +94,50 @@ class TestProcesar(Base):
         self.comprobar_motor(d.leer_consumo(self.consumo))
         self.bloquear.assert_not_called()
 
+    def test_preflight_sin_sesion_no_reclama_ni_activa_freno(self):
+        self.preflight.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        salida, registros = self.procesar()
+        self.assertEqual(salida, (0, True))
+        self.comprobar_motor(registros)
+        self.assertTrue(registros[0]["fallo_autenticacion"])
+        self.assertEqual(d.freno_motor(registros * 3), "")
+        self.assertEqual(d.espera_por_fallos(registros, d.Presupuesto()), ("", None))
+        self.jira.assert_not_called()
+        self.bloquear.assert_not_called()
+
+    def test_devuelve_por_autenticacion_sin_limite_de_reintentos(self):
+        self.consumo.write_text("".join(json.dumps(reg(n, devuelto_motor=True)) + "\n" for n in (1, 2)))
+        self.worktree.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        salida, registros = self.procesar()
+        self.assertEqual(salida, (0, True))
+        self.assertTrue(registros[-1]["fallo_autenticacion"])
+        self.jira.assert_called_once_with("issue", "move", "ARQ-1", d.T_POR_HACER)
+        d.cerrar_turno_reintento.assert_called_once_with("ARQ-1", sin_contar=True)
+        self.bloquear.assert_not_called()
+        self.retro.assert_not_called()
+
+    def test_retrospectiva_que_pierde_sesion_devuelve_el_ticket(self):
+        traza = mock.Mock(side_effect=RuntimeError("fallo tras reclamar"))
+        self.worktree.return_value = (self.logs, "ARQ-1-prueba")
+        self.retro.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        self.parchear(_traza=traza, limpiar=mock.Mock())
+        salida, registros = self.procesar()
+        self.assertEqual(salida, (0, True))
+        self.comprobar_motor(registros)
+        self.assertTrue(registros[-1]["fallo_autenticacion"])
+        self.jira.assert_called_once_with("issue", "move", "ARQ-1", d.T_POR_HACER)
+        self.bloquear.assert_not_called()
+
+    def test_refinado_sin_sesion_sigue_pendiente_sin_editar_jira(self):
+        self.worktree.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        t = {"clave": "ARQ-1", "talla": self.talla, "refinar": True}
+        self.assertEqual(d.refinar_ticket(t, self.logs / "a.log", self.logs / "r.json"), (0, True))
+        registros = d.leer_consumo(self.consumo)
+        self.comprobar_motor(registros)
+        self.assertTrue(registros[-1]["fallo_autenticacion"])
+        self.jira.assert_not_called()
+        self.bloquear.assert_not_called()
+
     def test_opencode_anota_motor_sin_bloquear_ni_descartar(self):
         self.worktree.side_effect = d.traspasos.ErrorRegistro("registro incompleto")
         ticket = {"clave": "ARQ-1", "resumen": "x", "talla": self.talla}

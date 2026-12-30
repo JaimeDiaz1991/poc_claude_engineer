@@ -1,6 +1,7 @@
 """ARQ-338: /cambios, /rechazar y aviso de «se puede fusionar», con git temporal y gh simulado."""
 import dataclasses
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,9 +52,11 @@ class MundoOrdenes(Mundo):
             return resultado[0], json.dumps(checks), resultado[2]
         return resultado
 
-    def atender(self, motivo=""):
+    def atender(self, motivo="", antes_de_corregir=None):
         def corregir(t, ruta, hallazgos, vuelta, origen):
             self.correcciones.append(hallazgos)
+            if antes_de_corregir:
+                antes_de_corregir()
             if self.limite:
                 raise self.limite
             escribir(ruta, {"a.txt": f"corregido {len(self.correcciones)}\n"}, "ARQ-1: corrige")
@@ -214,3 +217,58 @@ def test_cambios_sin_validar_no_avisa(m, monkeypatch):
     m.datos["headRefOid"] = m.punta(1)
     m.atender()
     assert not any("fusionar" in texto for _, texto in m.comentarios)
+
+
+@pytest.mark.parametrize("tras_push", [False, True])
+def test_cambios_por_autenticacion_sigue_pendiente_y_se_recupera(m, monkeypatch, tras_push):
+    antes = m.punta(1)
+    m.escribir_comentario("/cambios x")
+    validar = d.validar
+    log = d.LOGS / "correccion.log"
+    ejecutar = subprocess.run
+    aviso = []
+
+    def cli(cmd, **kw):
+        if cmd[:2] != ["claude", "-p"]:
+            return ejecutar(cmd, **kw)
+        kw["stdout"].write(
+            '{"type": "result", "is_error": false, "result": "Salida parcial"}\n'
+            'API Error: 401 {"error": {"type": "authentication_error", '
+            '"message": "persona@example.test credential=valor-simulado"}}\n')
+        return subprocess.CompletedProcess(cmd, 1)
+
+    def caducada(*args):
+        d.ejecutar_claude_con_log(["claude", "-p", "prueba"], log)
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    monkeypatch.setattr(d, "avisar_autenticacion_claude", lambda: aviso.append(True))
+    if tras_push:
+        monkeypatch.setattr(d, "validar", caducada)
+
+    m.atender(antes_de_corregir=None if tras_push else caducada)
+    assert log.read_text().strip() == d._SESION_CLAUDE
+    assert aviso == [True]
+    url = m.datos["url"]
+    estado = atender_pr._leer_estado(d)
+    assert 1 not in estado[url]["ordenes"]
+    assert estado[url]["cambios"] == int(tras_push)
+    assert not m.comentarios
+    assert all("<!-- orden:1 -->" not in respuesta for respuesta in m.respuestas())
+    assert all("example.test" not in respuesta and "valor-simulado" not in respuesta
+               for respuesta in m.respuestas())
+    assert (m.punta(1) != antes) == tras_push
+    if tras_push:
+        assert estado[url]["revalidar_orden"] == 1
+        assert not atender_pr.arrastrar_validacion(d, None, m.datos, estado)
+    m.atender(d._SESION_CLAUDE)
+    assert m.correcciones == ["x"]
+
+    monkeypatch.setattr(d, "validar", validar)
+    m.atender()
+    m.atender()
+    estado = atender_pr._leer_estado(d)[url]
+    assert estado["ordenes"] == [1]
+    assert estado["cambios"] == 1
+    assert "revalidar_orden" not in estado
+    assert m.validados == [m.punta(1)]
+    assert m.correcciones == (["x"] if tras_push else ["x", "x"])
