@@ -60,7 +60,9 @@ def ordenes(comentarios: list[dict], cuentas, hechas) -> list[tuple[int, str, st
 
 def _avisar_fusionable(d, ap, proyecto, pr: dict, datos: dict, comentarios: list[dict], cuentas) -> None:
     sha = pr.get("headRefOid")
-    if not sha or pr.get("mergeable") != "MERGEABLE" or sha in (datos.get("aviso"), datos.get("sin_validar")):
+    if (not sha or pr.get("mergeable") != "MERGEABLE"
+            or sha in (datos.get("aviso"), datos.get("sin_validar"))
+            or ap._leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_auth")):
         return
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
         return  # el programador aún va a subir cambios
@@ -109,23 +111,36 @@ def _rechazar(d, ap, proyecto, pr: dict, motivo: str) -> None:
         _responder(d, proyecto, url, "🤖 PR cerrado, pero no pude borrar la rama: hay que borrarla a mano.")
 
 
-def _cambios(d, ap, proyecto, pr: dict, t: dict, texto: str, datos: dict, corregir: Callable,
-             consumir: Callable) -> None:
+def _cambios(d, ap, proyecto, pr: dict, t: dict, texto: str, datos: dict, ident: int,
+             corregir: Callable, consumir: Callable) -> None:
     """El programador corrige en la misma rama; push sin --force y validación del SHA nuevo."""
     url, rama = pr["url"], pr["headRefName"]
     ruta: Path = ap._abrir_worktree(d, proyecto, pr["clave"], rama)
-    subido = False
+    reanudada = datos.get("revalidar_orden") == ident
+    subido = reanudada
+    fallo_auth = False
+    cambios = datos.get("cambios", 0)
     try:
         ap._sin_automerge(d, pr, ruta)
+        if not reanudada:
+            datos["cambios"] = cambios + 1
         consumir(True)  # antes de lanzar: una pasada interrumpida no repite la orden
         try:
-            antes = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
-            corregir(t, ruta, texto, datos["cambios"], "revisión humana")
             sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
-            if sha == antes:
-                raise d.ErrorSinCambios("No hay ningún commit nuevo.")
-            d.sh("git", "push", "origin", rama, cwd=ruta, timeout=300)  # misma rama, sin --force
-            subido = True
+            if reanudada:
+                anterior = datos["sin_validar"]
+                if sha != anterior and d.sh_resultado(
+                    "git", "merge-base", "--is-ancestor", anterior, sha, cwd=ruta
+                )[0] != 0:
+                    raise RuntimeError(d._TEXTOS_AUTH["claude_auth_orden_sin_cambios"])
+            else:
+                antes = sha
+                corregir(t, ruta, texto, datos["cambios"], "revisión humana")
+                sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
+                if sha == antes:
+                    raise d.ErrorSinCambios("No hay ningún commit nuevo.")
+                d.sh("git", "push", "origin", rama, cwd=ruta, timeout=300)
+                subido = True
             datos["sin_validar"] = sha  # sin aviso hasta validar este SHA
             d.esperar_cabeza(url, ruta, sha)
             t["validacion"] = d.validar(t, ruta, sha)[0]
@@ -133,8 +148,18 @@ def _cambios(d, ap, proyecto, pr: dict, t: dict, texto: str, datos: dict, correg
             d.publicar_validacion(t, ruta, rama, url, sha)
             datos.pop("sin_validar")
             fin = "🤖 Cambios subidos. Te aviso cuando los checks estén en verde."
-        except d.ErrorLimiteUso:
+        except d.ErrorAutenticacionClaude:
+            fallo_auth = True
             if subido:
+                datos["revalidar_orden"] = ident
+            else:
+                datos["cambios"] = cambios
+            consumir(False)
+            raise
+        except d.ErrorLimiteUso:
+            if reanudada:
+                consumir(False)
+            elif subido:
                 _responder(d, proyecto, url, "🤖 Cambios subidos, pero la validación quedó sin hacer por el "
                                              "límite de uso.")
             else:
@@ -154,9 +179,12 @@ def _cambios(d, ap, proyecto, pr: dict, t: dict, texto: str, datos: dict, correg
             fin = ("🤖 Los cambios están subidos, pero la validación no se superó o no se pudo publicar. "
                    "Puedes repetir `/cambios <qué corregir>`."
                    if subido else "🤖 No pude hacer los cambios (detalle en Jira). Repite `/cambios` para reintentar.")
+        if reanudada:
+            datos.pop("revalidar_orden", None)
         consumir(True, fin)
     finally:
-        d.anotar_estado(t, "bloqueado", "espera revisión humana", motivo=f"PR abierto: {url}")
+        if not fallo_auth:
+            d.anotar_estado(t, "bloqueado", "espera revisión humana", motivo=f"PR abierto: {url}")
         ap._cerrar_worktree(d, proyecto, ruta)
 
 
@@ -179,6 +207,8 @@ def atender(d, ap, proyecto, prs: list[dict], estado: dict, detalle: Callable, c
             elif not ejecutada:
                 ejecutada = _ejecutar(d, ap, proyecto, pr, estado, pendientes, comentarios,
                                       detalle, corregir, puede_modelo)
+        except d.ErrorAutenticacionClaude:
+            ejecutada = True  # queda pendiente, sin gastar intento ni lanzar otra orden en el proyecto
         except d.ErrorLimiteUso:
             raise
         except Exception as e:  # noqa: BLE001
@@ -219,10 +249,10 @@ def _ejecutar(d, ap, proyecto, pr, estado, pendientes, comentarios, detalle, cor
     t = detalle(pr["clave"])
     motivo = puede_modelo(t)
     if motivo:
-        d.log(f"{pr['clave']}: /cambios pendiente: {motivo}")
+        if motivo != f"claude: {d._SESION_CLAUDE}":
+            d.log(f"{pr['clave']}: /cambios pendiente: {motivo}")
         acusar("🤖 Recibido `/cambios`: queda pendiente hasta que pueda lanzar al programador.", "pendiente")
         return False
     acusar("🤖 Recibido `/cambios`: el programador se pone con ello.", "recibida")
-    datos["cambios"] = datos.get("cambios", 0) + 1
-    _cambios(d, ap, proyecto, pr, t, d.acotar(texto), datos, corregir, consumir)
+    _cambios(d, ap, proyecto, pr, t, d.acotar(texto), datos, ident, corregir, consumir)
     return True

@@ -175,7 +175,8 @@ def lanzar(monkeypatch, tmp_path, motor, rc=0, salida=None):
     def run(argv, **k):
         visto.update(argv=argv, carpeta=list(k["cwd"].iterdir()))
         if motor == "claude":
-            return SimpleNamespace(returncode=rc, stdout=json.dumps(salida or {"total_cost_usd": 0.03, "result": "R"}))
+            return d.subprocess.CompletedProcess(argv, rc,
+                                                 json.dumps(salida or {"total_cost_usd": 0.03, "result": "R"}), "")
         visto["config"] = json.loads((k["cwd"] / "opencode.json").read_text())
         k["stdout"].write("eventos")
         return SimpleNamespace(returncode=rc)

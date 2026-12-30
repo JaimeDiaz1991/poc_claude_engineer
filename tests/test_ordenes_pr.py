@@ -214,3 +214,42 @@ def test_cambios_sin_validar_no_avisa(m, monkeypatch):
     m.datos["headRefOid"] = m.punta(1)
     m.atender()
     assert not any("fusionar" in texto for _, texto in m.comentarios)
+
+
+@pytest.mark.parametrize("tras_push", [False, True])
+def test_cambios_por_autenticacion_sigue_pendiente_y_se_recupera(m, monkeypatch, tras_push):
+    antes = m.punta(1)
+    m.escribir_comentario("/cambios x")
+    validar = d.validar
+    fallo = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+    if tras_push:
+        def caducada(*args):
+            raise fallo
+
+        monkeypatch.setattr(d, "validar", caducada)
+    else:
+        m.limite = fallo
+
+    m.atender()
+    url = m.datos["url"]
+    estado = atender_pr._leer_estado(d)
+    assert 1 not in estado[url]["ordenes"]
+    assert estado[url]["cambios"] == int(tras_push)
+    assert not m.comentarios
+    assert (m.punta(1) != antes) == tras_push
+    if tras_push:
+        assert estado[url]["revalidar_orden"] == 1
+        assert not atender_pr.arrastrar_validacion(d, None, m.datos, estado)
+    m.atender(d._SESION_CLAUDE)
+    assert m.correcciones == ["x"]
+
+    monkeypatch.setattr(d, "validar", validar)
+    m.limite = None
+    m.atender()
+    m.atender()
+    estado = atender_pr._leer_estado(d)[url]
+    assert estado["ordenes"] == [1]
+    assert estado["cambios"] == 1
+    assert "revalidar_orden" not in estado
+    assert m.validados == [m.punta(1)]
+    assert m.correcciones == (["x"] if tras_push else ["x", "x"])

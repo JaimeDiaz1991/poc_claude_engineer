@@ -185,3 +185,80 @@ def test_las_fases_no_afectan_a_otros_motores(monkeypatch, tmp_path, motor):
 def test_fase_sin_real_se_rechaza(tmp_path):
     with pytest.raises(SystemExit):
         ev.main(["ejecutar", "--fase", "validacion", "--salida", str(tmp_path / "s.jsonl")])
+
+@pytest.fixture
+def claude_sin_sesion(monkeypatch, tmp_path):
+    """Respuesta observada de Claude Code en ARQ-409, sin datos de cuenta."""
+    mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+
+    def correr(cmd, **kw):
+        assert cmd[:2] == ["claude", "-p"]
+        # La cola simulada representa datos de cuenta que jamás se deben persistir.
+        stderr = mensaje + "email=persona@example.test\ncredential=valor-simulado\n"
+        if "stdout" in kw:
+            kw["stdout"].write(stderr)
+            stderr = ""
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    monkeypatch.setattr(d.subprocess, "run", correr)
+    monkeypatch.setattr(d, "opciones_cli", lambda: set())
+    monkeypatch.setattr(d, "avisar_autenticacion_claude", lambda: None)
+
+
+@pytest.mark.parametrize("fase", ["completa", "refinado", "correccion"])
+def test_caducidad_del_agente_propaga_el_fallo_y_filtra_el_log(claude_sin_sesion, tmp_path, fase):
+    log = tmp_path / "agente.log"
+    ticket = {"clave": "ARQ-1", "motor": "claude"}
+    talla = d.TALLAS["talla-s"]
+    with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
+        d._ejecutar_motor(ticket, tmp_path, "prueba", talla, talla.tope,
+                         log, tmp_path / "resultado.json", fase=fase)
+    assert log.read_text().strip() == d._SESION_CLAUDE
+    assert "inicio" not in ticket
+
+
+def test_caducidad_al_validar_preview_no_se_convierte_en_veredicto(claude_sin_sesion, monkeypatch, tmp_path):
+    monkeypatch.setattr(d, "motor_auxiliar", lambda t: "claude")
+    monkeypatch.setattr(d.validador, "preparar_copia", lambda ruta, sha, destino: destino)
+    monkeypatch.setattr(d.validador, "instalar_dependencias", lambda *a: False)
+    monkeypatch.setattr(d.validador, "notas_excluidas", lambda *a: {})
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://preview.example.test")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **kw: (
+        0, d.WORKFLOW_PREVIEW if a[0] == "git" else json.dumps(
+            [{"name": d.CHECK_PREVIEW, "bucket": "pass"}]), ""))
+    ticket = {"clave": "ARQ-1", "motor": "claude", "descripcion": CRITERIOS, "validacion": "ok"}
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.validar_contra_preview(ticket, tmp_path, "https://example.test/owner/repo/pull/1", "abc")
+    assert not ticket.get("validacion_incompleta")
+    assert all("valor-simulado" not in log.read_text() for log in tmp_path.glob("*.log"))
+
+
+def test_caducidad_en_retrospectiva_no_publica_la_respuesta(claude_sin_sesion, monkeypatch, tmp_path):
+    monkeypatch.setattr(d, "motor_auxiliar", lambda t: "claude")
+    monkeypatch.setattr(d, "comentar_info", lambda *a: pytest.fail("No debe comentar en Jira"))
+    with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
+        RETROSPECTIVA({"clave": "ARQ-1"}, "motivo", None, tmp_path / "agente.log")
+
+
+def test_caducidad_al_revalidar_version_se_propaga(claude_sin_sesion, monkeypatch, tmp_path):
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: "sha-nuevo")
+    ticket = {"clave": "ARQ-409", "version": "1.0.1"}
+
+    def fusionar(sha, opciones):
+        assert sha == "sha-anterior"
+        raise d.ErrorVersionOcupada("versión ocupada")
+
+    def revalidar(sha):
+        assert sha == "sha-nuevo"
+        d.ejecutar_claude_con_log(["claude", "-p", "validar"], tmp_path / "revalidacion.log")
+
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.fusionar_con_version_propia(ticket, tmp_path, "rama", "pr", "sha-anterior", fusionar, revalidar)
+    assert ticket["pr_abierto"] == ("pr", "rama")
+
+
+def test_salida_exitosa_que_cita_el_incidente_no_es_error():
+    mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
+    d.comprobar_autenticacion_claude(0, json.dumps({"is_error": False, "result": mensaje}))
