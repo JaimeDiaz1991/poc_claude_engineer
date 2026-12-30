@@ -147,11 +147,61 @@ def _abrir_worktree(d, proyecto, clave: str, rama: str) -> Path:
     d.git_fetch("main", proyecto.repo)
     d.git_fetch(rama, proyecto.repo)
     ruta = d.preparar_raiz_worktrees(proyecto) / f"{clave}-pr"
-    _cerrar_worktree(d, proyecto, ruta)  # restos de una pasada interrumpida
+    ocupacion = _worktree_de_rama(d, proyecto.repo, rama)
+    if ocupacion and Path(ocupacion["ruta"]).resolve() != ruta.resolve():
+        raise ErrorWorktreeOcupado(rama, ocupacion["ruta"], ocupacion["head"])
+    if ocupacion:
+        return ruta  # una pasada anterior dejó el worktree de este PR; se reanuda sin borrarlo
+    _cerrar_worktree(d, proyecto, ruta)  # restos no registrados de una pasada interrumpida
     if not d.rescatar_rama(rama, proyecto.repo):
         raise RuntimeError(f"la rama local {rama} tiene commits que no pude guardar en rescate/")
     d.sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=proyecto.repo)
     return ruta
+
+
+class ErrorWorktreeOcupado(RuntimeError):
+    """La rama del PR ya está abierta en un worktree ajeno; no se debe rescatar ni mover."""
+
+    def __init__(self, rama: str, ruta: str, head: str):
+        self.marca = {"rama": rama, "ruta": ruta, "head": head}
+        super().__init__(f"la rama {rama} ya está en uso en {ruta} (HEAD {head[:12]}); dejo intacto ese worktree")
+
+
+def _worktree_de_rama(d, repo: Path, rama: str) -> Optional[dict]:
+    """Busca una rama en `git worktree list --porcelain` sin modificar registros ni refs."""
+    salida = d.sh("git", "worktree", "list", "--porcelain", cwd=repo)
+    for bloque in salida.strip().split("\n\n"):
+        campos = {}
+        for linea in bloque.splitlines():
+            clave, separador, valor = linea.partition(" ")
+            if separador:
+                campos[clave] = valor
+        if campos.get("branch") == f"refs/heads/{rama}":
+            return {"ruta": campos.get("worktree", ""), "head": campos.get("HEAD", "")}
+    return None
+
+
+def _esperar_worktree(d, proyecto, pr: dict, estado: dict) -> bool:
+    """Aplaza el PR mientras su rama esté ocupada y emite un único aviso por ocupación/HEAD."""
+    ruta_objetivo = d.preparar_raiz_worktrees(proyecto) / f"{pr['clave']}-pr"
+    ocupacion = _worktree_de_rama(d, proyecto.repo, pr["headRefName"])
+    datos = estado.setdefault(pr["url"], {})
+    anterior = datos.get("worktree_ocupado")
+    if ocupacion and Path(ocupacion["ruta"]).resolve() != ruta_objetivo.resolve():
+        marca = {"rama": pr["headRefName"], "ruta": ocupacion["ruta"], "head": ocupacion["head"]}
+        _registrar_worktree_ocupado(d, pr, estado, marca, anterior)
+        return True
+    datos.pop("worktree_ocupado", None)
+    return False
+
+
+def _registrar_worktree_ocupado(d, pr: dict, estado: dict, marca: dict, anterior: Optional[dict] = None) -> None:
+    datos = estado.setdefault(pr["url"], {})
+    anterior = datos.get("worktree_ocupado") if anterior is None else anterior
+    if anterior != marca:
+        d.log(f"{pr['clave']}: espero para atender {pr['url']}; la rama ya está abierta en "
+              f"{marca['ruta']} (HEAD {marca['head'][:12]}).")
+    datos["worktree_ocupado"] = marca
 
 
 def _cerrar_worktree(d, proyecto, ruta: Path) -> None:
@@ -530,12 +580,16 @@ def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optio
             # los que ya fallaron van detrás: uno que siempre falla no tapa a los demás
             for pr in sorted(lista, key=lambda x: estado.get(x["url"], {}).get("fallos", 0)):
                 try:
+                    if _esperar_worktree(d, proyecto, pr, estado):
+                        continue
                     if _atender(d, proyecto, pr, estado, detalle, corregir, puede_modelo):
                         break
                 except d.ErrorAutenticacionClaude:
                     break
                 except d.ErrorLimiteUso:
                     raise
+                except ErrorWorktreeOcupado as e:
+                    _registrar_worktree_ocupado(d, pr, estado, e.marca)
                 except Exception as e:
                     d.log(f"{pr['clave']}: no pude atender {pr['url']}: {e}")
     finally:
