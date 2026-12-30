@@ -35,6 +35,8 @@ def test_generacion_determinista():
 
 @pytest.mark.parametrize("hecho", ["orden_auto", "tickets", "duracion"])
 def test_comprobar_detecta_deriva_operativa(monkeypatch, hecho):
+    # Otros módulos de tests recargan despachador durante la recogida.
+    despachador_activo = doc._despachador()
     if hecho == "orden_auto":
         cargar = config_despachador.cargar
 
@@ -44,9 +46,9 @@ def test_comprobar_detecta_deriva_operativa(monkeypatch, hecho):
 
         monkeypatch.setattr(config_despachador, "cargar", invertir_orden)
     elif hecho == "tickets":
-        monkeypatch.setattr(despachador, "TICKETS_POR_PASADA", despachador.TICKETS_POR_PASADA + 1)
+        monkeypatch.setattr(despachador_activo, "TICKETS_POR_PASADA", despachador_activo.TICKETS_POR_PASADA + 1)
     else:
-        monkeypatch.setattr(despachador, "PASADA_MAX", despachador.PASADA_MAX + timedelta(minutes=1))
+        monkeypatch.setattr(despachador_activo, "PASADA_MAX", despachador_activo.PASADA_MAX + timedelta(minutes=1))
     assert any(p.startswith(f"{doc.INVENTARIO}: desfasado") for p in doc.comprobar())
 
 
