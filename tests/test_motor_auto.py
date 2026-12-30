@@ -554,7 +554,8 @@ def test_sesion_caducada_elige_otro_motor_y_avisa_una_vez(monkeypatch, tmp_path,
     confirmada = True
     assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == "claude"
     assert not (tmp_path / "claude-auth-pendiente").exists()
-    respuesta = 'API Error: 401 {"error": {"type": "authentication_error"}}'
+    respuesta = ('{"type": "result", "is_error": false, "result": "Salida parcial"}\n'
+                 'API Error: 401 {"error": {"type": "authentication_error"}}')
     with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
         d.comprobar_autenticacion_claude(1, respuesta)
     assert len(avisos) == 2
@@ -562,6 +563,24 @@ def test_sesion_caducada_elige_otro_motor_y_avisa_una_vez(monkeypatch, tmp_path,
     confirmada = False
     assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == alternativo
     assert len(avisos) == 2
+
+
+def test_simular_muestra_el_descarte_por_sesion_cerrada_sin_avisar(monkeypatch, tmp_path):
+    logs = []
+    monkeypatch.setattr(d.sys, "argv", ["despachador.py", "--simular"])
+    monkeypatch.setattr(d.shutil, "which", lambda nombre: nombre)
+    monkeypatch.setattr(d.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, '{"loggedIn": false}', ""))
+    monkeypatch.setattr(d, "log", logs.append)
+    monkeypatch.setattr(informe_consumo, "notificar", lambda *a: pytest.fail("Simular no avisa"))
+    d.ADAPTADORES_EJECUCION["legacy-claude"] = SimpleNamespace(
+        diagnosticar=lambda: DIAGNOSTICAR_MOTOR("claude"))
+
+    ticket, motor, _, _ = elegir()
+
+    assert ticket["clave"] == "ARQ-1" and motor == "opencode"
+    assert f"Motor auto: claude: {d._SESION_CLAUDE}" in logs
+    assert not (tmp_path / "claude-auth-pendiente").exists()
 
 
 def test_auth_status_no_verificable_no_expone_la_salida(monkeypatch):

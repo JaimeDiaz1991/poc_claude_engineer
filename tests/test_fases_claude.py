@@ -186,7 +186,8 @@ def test_fase_sin_real_se_rechaza(tmp_path):
     with pytest.raises(SystemExit):
         ev.main(["ejecutar", "--fase", "validacion", "--salida", str(tmp_path / "s.jsonl")])
 
-@pytest.fixture(params=["incidente", "401-texto", "401-result", "401-errors", "401-json"])
+@pytest.fixture(params=["incidente", "401-texto", "401-result", "401-errors", "401-json",
+                        "resultado-401-texto", "resultado-401-json", "resultado-incidente"])
 def respuesta_sin_sesion(request):
     """Muestra real del incidente y variantes simuladas del 401 de OAuth."""
     datos_cuenta = "email=persona@example.test\ncredential=valor-simulado"
@@ -195,6 +196,14 @@ def respuesta_sin_sesion(request):
         return 1, mensaje + datos_cuenta
     error = {"type": "error", "error": {"type": "authentication_error", "message": datos_cuenta}}
     mensaje = "API Error: 401 " + json.dumps(error)
+    if request.param.startswith("resultado-"):
+        previo = json.dumps({"type": "result", "is_error": False, "result": "Salida parcial"}, indent=2)
+        if request.param == "resultado-incidente":
+            muestra = Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt"
+            return 1, previo + "\n" + muestra.read_text() + datos_cuenta
+        if request.param == "resultado-401-json":
+            return 1, previo + "\n" + json.dumps(error, indent=2)
+        return 1, previo + "\n" + mensaje
     if request.param == "401-texto":
         return 1, mensaje
     if request.param == "401-result":
@@ -327,9 +336,10 @@ def test_salida_exitosa_que_cita_el_incidente_no_es_error():
     d.comprobar_autenticacion_claude(0, json.dumps({"is_error": False, "result": mensaje}))
 
 
-def test_salida_exitosa_que_cita_un_401_no_es_error():
+@pytest.mark.parametrize("codigo", [0, 1])
+def test_resultado_sin_error_que_cita_un_401_no_es_fallo_de_autenticacion(codigo):
     mensaje = 'API Error: 401 {"error": {"type": "authentication_error"}}'
-    d.comprobar_autenticacion_claude(0, json.dumps({"is_error": False, "result": mensaje}))
+    d.comprobar_autenticacion_claude(codigo, json.dumps({"is_error": False, "result": mensaje}))
 
 
 def test_un_401_sin_error_de_autenticacion_sigue_siendo_un_error_generico():

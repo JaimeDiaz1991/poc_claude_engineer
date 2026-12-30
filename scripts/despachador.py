@@ -4336,6 +4336,7 @@ _PATRON_AUTH_CLAUDE = re.compile(
     r"(?im)^\s*(?:(?:API Error: 401\s+)?Failed to authenticate\b|"
     r"Not logged in\b|Please run /login\b)"
 )
+_INICIO_JSON_CLAUDE = re.compile(r"(?m)^[ \t]*(?:API Error: 401[ \t]+)?(?=\{)")
 
 
 class ErrorAutenticacionClaude(RuntimeError):
@@ -4378,37 +4379,43 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
     return contrato_motores.DiagnosticoMotor(False, _TEXTOS_AUTH["claude_auth_sin_estado"])
 
 
-def _diagnostico_auth_claude(texto: str) -> tuple[dict, bool]:
-    """Lee tanto el JSON puro como el cuerpo tras el prefijo «API Error: 401»."""
-    i = texto.find("{")
-    try:
-        datos = json.JSONDecoder().raw_decode(texto[i:])[0] if i >= 0 else {}
-    except ValueError:
-        datos = {}
-    if not isinstance(datos, dict):
-        datos = {}
-    error = datos.get("error")
-    es_auth = (
-        bool(_PATRON_AUTH_CLAUDE.search(texto[:i] if datos else texto))
-        or datos.get("api_error") == "authentication_error"
-        or (isinstance(error, dict) and error.get("type") == "authentication_error")
-    )
-    return datos, es_auth
+def _diagnosticos_auth_claude(texto: str) -> Iterable[tuple[dict, bool]]:
+    """Recorre los objetos de la CLI y el texto entre ellos en la salida combinada."""
+    lector = json.JSONDecoder()
+    fin = 0
+    for inicio in _INICIO_JSON_CLAUDE.finditer(texto):
+        if inicio.start() < fin:
+            continue
+        try:
+            datos, siguiente = lector.raw_decode(texto, inicio.end())
+        except ValueError:
+            continue
+        if _PATRON_AUTH_CLAUDE.search(texto, fin, inicio.start()):
+            yield {}, True
+        fin = siguiente
+        error = datos.get("error")
+        yield datos, (
+            datos.get("api_error") == "authentication_error"
+            or (isinstance(error, dict) and error.get("type") == "authentication_error")
+        )
+    if _PATRON_AUTH_CLAUDE.search(texto, fin):
+        yield {}, True
 
 
 def comprobar_autenticacion_claude(codigo: int, *salidas: str) -> None:
     for texto in salidas:
-        datos, es_auth = _diagnostico_auth_claude(texto or "")
-        if not codigo and datos.get("is_error") is not True:
-            continue
-        mensajes = [datos.get("error"), datos.get("result")]
-        errores = datos.get("errors")
-        if isinstance(errores, list):
-            mensajes.extend(errores)
-        if es_auth or any(_diagnostico_auth_claude(mensaje)[1]
-                          for mensaje in mensajes if isinstance(mensaje, str)):
-            avisar_autenticacion_claude()
-            raise ErrorAutenticacionClaude(_SESION_CLAUDE)
+        for datos, es_auth in _diagnosticos_auth_claude(texto or ""):
+            es_error = datos.get("is_error")
+            if not es_auth and (es_error is True or (codigo and es_error is not False)):
+                mensajes = [datos.get("error"), datos.get("result")]
+                errores = datos.get("errors")
+                if isinstance(errores, list):
+                    mensajes.extend(errores)
+                es_auth = any(auth for mensaje in mensajes if isinstance(mensaje, str)
+                              for _, auth in _diagnosticos_auth_claude(mensaje))
+            if es_auth and (codigo or datos):
+                avisar_autenticacion_claude()
+                raise ErrorAutenticacionClaude(_SESION_CLAUDE)
 
 
 def ejecutar_claude_con_log(orden: list[str], log_agente: Path, **opciones) -> subprocess.CompletedProcess:
@@ -5883,7 +5890,7 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
         p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
         if fuera:
             motivos.append(f"{motor}: {fuera}")
-            if fuera != _SESION_CLAUDE:
+            if fuera != _SESION_CLAUDE or "--simular" in sys.argv:
                 log(f"Motor auto: {motor}: {fuera}")
             hay_espera = True
             continue
