@@ -228,9 +228,19 @@ MUESTRAS_OPENCODE = json.loads(
 
 
 @pytest.mark.parametrize("muestra", MUESTRAS_OPENCODE, ids=["ARQ-414", "ARQ-415"])
-@pytest.mark.parametrize("fuente", ["libro", "traza", "traza_anterior", "sin_evidencia"])
+@pytest.mark.parametrize("fuente", [
+    "libro", "traza", "traza_larga", "evento_antiguo", "traza_anterior", "sin_evidencia",
+])
 def test_codex_atribuye_checkpoint_antiguo(repo, muestra, fuente):
     estado = dict(muestra["estado"])
+    traza = muestra["traza"]
+    inicio = d.dt.datetime.fromisoformat(traza["inicio"]).astimezone()
+    if fuente in ("traza_larga", "evento_antiguo"):
+        # Conserva el evento real y ajusta el intervalo de la ejecución para la regresión.
+        evento = d.dt.datetime.fromtimestamp(traza["evento"]["timestamp"] / 1000).astimezone()
+        inicio = evento - d.dt.timedelta(minutes=44)
+        demora = 22 if fuente == "traza_larga" else 62
+        estado["updated_at"] = (evento + d.dt.timedelta(minutes=demora)).isoformat()
     ticket = {"clave": estado["ticket"], "resumen": "algo", "motor": "codex"}
     ruta, rama = d.preparar_worktree(ticket)
     estado.update(worktree=str(ruta), branch=rama, plan="Plan", findings="APROBADO")
@@ -250,9 +260,7 @@ def test_codex_atribuye_checkpoint_antiguo(repo, muestra, fuente):
         libro = d.LOGS / "gasto" / "2026-W52.jsonl"
         libro.parent.mkdir()
         libro.write_text(json.dumps(cierre) + "\n")
-    if fuente in ("traza", "traza_anterior"):
-        traza = muestra["traza"]
-        inicio = d.dt.datetime.fromisoformat(traza["inicio"]).astimezone()
+    if fuente in ("traza", "traza_larga", "evento_antiguo", "traza_anterior"):
         (d.LOGS / f"{ticket['clave']}-{inicio:%Y%m%d-%H%M%S}.log").write_text(
             json.dumps(traza["evento"]) + "\n")
         if fuente == "traza_anterior":
@@ -260,7 +268,7 @@ def test_codex_atribuye_checkpoint_antiguo(repo, muestra, fuente):
             (d.LOGS / f"{ticket['clave']}-{posterior:%Y%m%d-%H%M%S}.log").touch()
     (ruta / "avance.txt").write_text("trabajo recuperable")
     nueva, _ = d.preparar_worktree(ticket)
-    if fuente in ("libro", "traza"):
+    if fuente in ("libro", "traza", "traza_larga"):
         assert not puntero.exists()
         assert (carpeta / "interrumpida-cambio-motor.json").is_file()
         assert git(nueva, "rev-parse", "HEAD") == git(repo, "rev-parse", "origin/main")

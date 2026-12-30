@@ -4196,19 +4196,20 @@ def error_rescate_imposible(rama: str, repo: Path) -> RuntimeError:
 
 
 def traza_checkpoint_opencode(ticket: str, actualizado: float) -> bool:
-    margen = TIEMPO_MAX_AGENTE + 60
     candidatas = []
     for ruta in LOGS.glob(f"{ticket}-*.log"):
         try:
             inicio = dt.datetime.strptime(ruta.stem[len(ticket) + 1:], "%Y%m%d-%H%M%S").timestamp()
         except ValueError:
             continue
-        if 0 <= actualizado - inicio <= margen:
+        if inicio <= actualizado:
             candidatas.append((inicio, ruta))
     if not candidatas:
         return False
     # Una traza más antigua puede pertenecer a un intento anterior con otro motor.
     inicio, ruta = max(candidatas)
+    # El límite se aplica a cada fase. La ejecución completa puede durar más.
+    desde = max(inicio, actualizado - (TIEMPO_MAX_AGENTE + 60))
     try:
         with ruta.open(encoding="utf-8", errors="replace") as traza:
             for linea in traza:
@@ -4220,7 +4221,7 @@ def traza_checkpoint_opencode(ticket: str, actualizado: float) -> bool:
                     continue
                 parte, ts = evento.get("part"), evento.get("timestamp")
                 if (isinstance(parte, dict) and parte.get("type") == "step-start"
-                        and type(ts) is int and inicio * 1000 <= ts <= actualizado * 1000):
+                        and type(ts) is int and desde * 1000 <= ts <= actualizado * 1000):
                     return True
     except OSError:
         return False
