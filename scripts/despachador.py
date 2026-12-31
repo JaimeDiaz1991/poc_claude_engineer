@@ -5881,6 +5881,10 @@ class ErrorSinCambios(RuntimeError):
     """El programador no cambió nada (rechazó todos los hallazgos o no hizo commit)."""
 
 
+class ErrorTestsTrasCorreccion(RuntimeError):
+    """ARQ-414: el programador hizo su commit, pero la verificación posterior falla."""
+
+
 def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, origen: str, *,
                              lanzar: Optional[Callable] = None, verificar_fn: Optional[Callable] = None,
                              correr: Optional[Callable] = None) -> str:
@@ -5932,7 +5936,12 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
     anotar_estado(t, "verificacion", "verificando la corrección", motivo=t["_motivo_correccion"])
-    avisar_e2e(t, verificar_fn(ruta) or "")
+    try:
+        avisar_e2e(t, verificar_fn(ruta) or "")
+    except (ErrorLimiteUso, ErrorGuardarrailes, ErrorRed):
+        raise
+    except RuntimeError as e:
+        raise ErrorTestsTrasCorreccion(str(e)) from e
     t.pop("_hallazgos_pendientes", None)
     comentar_info(t["clave"], f"🤖 Vuelta {vuelta}/{VUELTAS_REVISOR} de corrección ({origen}): {datos.get('resumen', '')}"
                          + (f"\n\nHallazgos rechazados:\n{texto_rechazos}" if texto_rechazos else ""))
@@ -7081,27 +7090,50 @@ def validar(t: dict, ruta: Path, sha: str) -> tuple[str, list[dict]]:
     return estado, fallidos
 
 
+def hallazgos_tests_y_criterios(fallo: Exception, criterios: str) -> str:
+    """ARQ-414: tests en rojo tras corregir la validación, sin perder los criterios que fallaban (acotado)."""
+    cola = "\n\nCriterios de la validación que seguían fallando:\n" + acotar(criterios, MAX_HALLAZGOS // 2)
+    cabecera = resumen_fallo(RuntimeError(""))
+    return cabecera + acotar(str(fallo), MAX_HALLAZGOS - len(cabecera) - len(cola)) + cola
+
+
 def validar_con_correccion(t: dict, ruta: Path, *, validar_fn: Optional[Callable] = None,
                            corregir_fn: Optional[Callable] = None) -> None:
-    """Antes del PR: hasta VUELTAS_REVISOR vueltas del programador. Deja el veredicto en t["validacion"]."""
+    """Antes del PR: hasta VUELTAS_REVISOR vueltas del programador, compartidas entre los fallos de la
+    validación y los tests en rojo que deje una corrección. Deja el veredicto en t["validacion"]."""
     validar_fn = validar_fn or validar
     corregir_fn = corregir_fn or corregir_con_programador
-    for vuelta in range(VUELTAS_REVISOR + 1):
+    vuelta = 0
+    while True:
         t["vuelta_validacion"] = vuelta
         sha = sh("git", "rev-parse", "HEAD", cwd=ruta) if tiene_criterios(t.get("descripcion")) else ""
         estado, fallidos = validar_fn(t, ruta, sha)
         t["validacion"] = estado
         if estado != "fallo" or vuelta == VUELTAS_REVISOR:
             return
-        try:
-            corregir_fn(t, ruta, validador.texto_fallidos(fallidos), vuelta + 1, "validación")
-        except ErrorSinCambios as e:
-            log(f"El programador no cambió nada tras la validación: {e}")
-            return
-        except ErrorTopeSinLanzar as e:  # ARQ-343: los tests están en verde: se publica el PR sin fusionar
-            log(f"{t.get('clave', '?')}: {e}")
-            t["tope_agotado"] = (str(e), validador.texto_fallidos(fallidos))
-            return
+        criterios = validador.texto_fallidos(fallidos)
+        hallazgos, origen, rojo = criterios, "validación", None
+        while True:
+            vuelta += 1
+            try:
+                corregir_fn(t, ruta, hallazgos, vuelta, origen)
+                break  # tests en verde: se repite la validación
+            except ErrorTestsTrasCorreccion as e:
+                if vuelta == VUELTAS_REVISOR:
+                    raise RuntimeError(f"{e}\n(tras {VUELTAS_REVISOR} vueltas de corrección)") from e
+                rojo, hallazgos, origen = e, hallazgos_tests_y_criterios(e, criterios), "tests"
+            except ErrorSinCambios as e:
+                if rojo:  # con tests en rojo no se abre el PR
+                    raise ErrorSinCambios(f"{e}\nLos tests seguían en rojo:\n{rojo}") from e
+                log(f"El programador no cambió nada tras la validación: {e}")
+                return
+            except ErrorTopeSinLanzar as e:
+                if rojo:
+                    raise ErrorTopeSinLanzar(f"{e}\nLos tests seguían en rojo:\n{rojo}") from e
+                # ARQ-343: los tests están en verde: se publica el PR sin fusionar
+                log(f"{t.get('clave', '?')}: {e}")
+                t["tope_agotado"] = (str(e), criterios)
+                return
 
 
 INTENTOS_PREVIEW, PAUSA_PREVIEW = 20, 30  # hasta 10 min esperando el check «preview»
