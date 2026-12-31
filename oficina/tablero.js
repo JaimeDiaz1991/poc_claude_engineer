@@ -58,6 +58,7 @@ function filaCola(t,motivo){
 function pintarCola(){
  const c=S.cola||{siguiente:null,esperando:[]},a=S.atencion||{},esperas=new Map(c.esperando.map(x=>[x.clave,x.motivo]));
  poner($("cola-resumen"),(S.despachador.motor==="opencode"?"<p>El presupuesto de Claude no limita a opencode. Se mantienen los descansos por fallo.</p>":S.freno?`<p>${esc(S.freno.replace(/^Freno actual: /,"Freno: "))}</p>`:"")+
+  (c.tope_informativo?`<p>Tope informativo: ${esc(c.tope_informativo)}.</p>`:"")+
   `<p>Siguiente: <strong>${esc(c.siguiente||"ninguno elegible")}</strong> <span class="mut">${esc(c.motivo||"Previsión con los datos actuales. Puede cambiar antes de la siguiente pasada.")}</span></p>`);
  opciones($("cola-proyecto"),[...new Set(S.tickets.map(t=>proyectoDe(t.clave)))].sort());
  const q=$("cola-buscar").value.trim(),pr=$("cola-proyecto").value,es=$("cola-estado").value,buscado=q.toLocaleLowerCase("es");

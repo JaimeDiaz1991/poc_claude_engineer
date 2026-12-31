@@ -635,6 +635,16 @@ def test_leer_consumo_devuelve_primera_linea_y_freno(monkeypatch):
     assert oficina.leer_consumo() == ("hoy 1.00/6.00 | 5 h 2.00/4.00", "Freno actual: 5 h en $eq (4,50/4,00)")
 
 
+def test_leer_consumo_conserva_aviso_de_tope_no_aplicado_a_opencode(monkeypatch):
+    class R:
+        returncode = 0
+        stdout = ("hoy 1.00/6.00\n"
+                  "Freno actual: tope diario de tickets total (1 de 1); se libera mañana a las 00:00 "
+                  "(no frena con opencode)\n")
+    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **k: R())
+    assert oficina.leer_consumo()[1] == R.stdout.splitlines()[1]
+
+
 def test_estado_expone_freno_cola_y_atencion(monkeypatch):
     ts = oficina.parsear_tickets([_it("A-1", labels=["talla-s"])])
     monkeypatch.setattr(oficina, "leer_tickets", lambda: ts)
@@ -1410,6 +1420,27 @@ def test_atencion_bloqueado_y_dependiente_dice_de_quien():
           dict(base, clave="A-2")]
     assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]
 
+@pytest.mark.parametrize("topes", [{"tope_diario_total": 1}, {"tope_diario_por_proyecto": {"A": 1}}])
+@pytest.mark.parametrize("auto", [False, True])
+def test_cola_no_anuncia_como_siguiente_lo_frenado_por_el_tope_diario(topes, auto, monkeypatch):
+    ahora = dt.datetime(2026, 12, 19, 8, 6)
+    d = oficina.motor_cola
+    monkeypatch.setattr(d, "preflight_ticket_motor", lambda *args, **kwargs: None)
+    ts = oficina.parsear_tickets([_it("A-2", labels=["talla-s", "spec-ok"])])
+    registros = [{"clave": "A-1", "inicio": "2026-12-19T01:00:00", "coste": 0.1, "fase": "refinado"}]
+    p = d.Presupuesto(**topes)
+    c = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, auto=auto)
+    assert c["siguiente"] is None
+    assert c["motivo"].startswith("tope diario de tickets")
+    assert [x["clave"] for x in c["esperando"]] == ["A-2"]
+    assert "se libera mañana a las 00:00" in c["esperando"][0]["motivo"]
+    libre = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, auto=auto, con_topes=False)
+    assert libre["siguiente"] == "A-2"
+    if auto:
+        codex = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora,
+                                         motor="codex", auto=True)
+        assert codex["siguiente"] == "A-2"
+
 def test_el_estado_sirve_la_cache_mientras_jira_tarda(monkeypatch):
     consultando, terminar = threading.Event(), threading.Event()
     sello = oficina.time.time() - 31
@@ -1476,3 +1507,13 @@ def test_sin_configuracion_legible_no_hay_aviso_ni_se_activa_nitro(tmp_path, mon
     assert _post(servidor, "/nitro", '{"activo": true}')[0] == 409 and not oficina.NITRO.exists()
     oficina.cambiar_nitro(True)  # apagarlo sí se puede siempre
     assert _post(servidor, "/nitro", '{"activo": false}')[0] == 200 and not oficina.NITRO.exists()
+
+
+def test_opencode_muestra_tope_agotado_sin_frenar_la_cola():
+    ahora = dt.datetime(2026, 12, 19, 8, 6)
+    r = [{"clave": "AA-8", "inicio": "2026-12-19T01:00:00", "coste": 0.1, "fase": "refinado"}]
+    p = oficina.motor_cola.Presupuesto(tope_diario_total=1)
+    cola = oficina.cola_despachador([_p("AA-1", ["talla-s", "spec-ok"])], motor="opencode",
+                                     presupuesto=p, ahora=ahora, registros=r, ollama=True)
+    assert cola["siguiente"] == "AA-1" and not cola["motivo"]
+    assert "total (1 de 1); se libera mañana a las 00:00" in cola["tope_informativo"]
