@@ -101,5 +101,5 @@ El laboratorio no tiene una cuenta aparte: gasta cuota de Claude como cualquier 
 1. Crea un ticket `ARQ` con la etiqueta `innovacion` y la hipótesis en la descripción.
 2. Copia la [ficha](innovacion/ficha-poc.md), rellena hasta «tope de gasto» y pide visto bueno.
 3. Haz la PoC dentro del tope y anota el resultado.
-4. Puntúa, decide y añade la fila al registro.
+4. Puntúa, decide, añade la fila al registro y cuenta el experimento en [la Oficina](oficina-mac.md#innovación-arq-404-y-arq-406).
 5. Si es `adoptar`, crea el ticket de incorporación.

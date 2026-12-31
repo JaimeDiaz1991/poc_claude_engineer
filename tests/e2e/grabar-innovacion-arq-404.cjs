@@ -3,7 +3,7 @@ const { chromium } = require('playwright');
 
 const oficina = process.argv[2] || 'http://127.0.0.1:8765';
 const carpeta = process.argv[3] || '/tmp/arq404-video';
-const nombre = 'ARQ-404 · Qwen Code por GitHub';
+const nombre = 'Ver qué pasó en ARQ-404, Qwen Code por GitHub';
 
 async function rotulo(pagina, titulo, texto) {
   await pagina.evaluate(({ titulo, texto }) => {
@@ -47,11 +47,12 @@ async function rotulo(pagina, titulo, texto) {
     await ficha.waitFor();
     await mostrar('1 / 5 · Innovación en la Oficina', '¿Puede un motor local resolver un cambio web acotado y devolver evidencia a la factoría?', 12500);
     await ficha.click();
+    await vista('Negocio');
     await mostrar('Negocio', 'Coste de API: 0 €. Electricidad, revisión humana y retorno siguen sin medir.', 11500);
     await vista('Técnica');
     await mostrar('2 / 5 · Del issue a Qwen', 'GitHub privado → despachador con cerrojo → Qwen Code 0.34.0 → Qwen3 8B en Ollama local.', 13500);
     await pagina.getByRole('link', { name: 'Volver al histórico' }).click();
-    await pagina.getByRole('link', { name: 'ARQ-404 · Qwen Code E2E', exact: true }).click();
+    await pagina.getByRole('link', { name: 'Ver qué pasó en ARQ-404, Qwen Code E2E', exact: true }).click();
     await vista('Decisión');
     await mostrar('Otra serie, otro encargo', 'La demo asistida se midió por separado. Sus seis intentos necesitaron intervención humana. No es una línea base equivalente.', 13500);
     await pagina.getByRole('link', { name: 'Volver al histórico' }).click();
