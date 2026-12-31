@@ -21,9 +21,15 @@ async function ordenar(ruta,cuerpo,bien,mal,deshacer){
 $("pausar").onclick=()=>accion($("pausar"),()=>ordenar("/pausar",{horas:3},"Despachador en pausa 3 h","No se pudo pausar",S&&S.despachador.pausa_hasta?null:()=>$("reanudar").click())); // con una pausa previa no hay deshacer: la quitaría entera
 $("reanudar").onclick=()=>accion($("reanudar"),()=>ordenar("/reanudar",undefined,"Pausa quitada","No se pudo reanudar"));
 const ponerNitro=activo=>accion($("nitro"),()=>ordenar("/nitro",{activo},activo?"Modo Nitro activado":"Modo Nitro desactivado","No se pudo cambiar el Modo Nitro",activo?()=>ponerNitro(false):null));
-$("nitro").onclick=()=>{const activo=$("nitro").getAttribute("aria-pressed")!=="true";
- if(activo&&!confirm("Modo Nitro: el despachador ignora el presupuesto de ritmo y puede gastar sin límite diario, semanal ni de ventana. También ignora el tope de tickets. Puede quedar activo sin caducidad. ¿Activarlo?"))return;
- ponerNitro(activo)};
+// ARQ-372: la confirmación la escribe el servidor desde la configuración, recién leída; sin ella no se activa
+let confirmando=false; // un doble clic no abre dos confirmaciones
+async function confirmarNitro(){
+ if(confirmando||$("nitro").dataset.estado==="pendiente")return;
+ confirmando=true;try{await cargar()}finally{confirmando=false}
+ const aviso=$("desconexion").hidden&&S&&S.despachador.nitro_aviso;
+ if(!aviso)return avisar("No puedo leer la configuración: Nitro no se ha activado");
+ if(confirm(aviso))ponerNitro(true)}
+$("nitro").onclick=()=>$("nitro").getAttribute("aria-pressed")==="true"?ponerNitro(false):confirmarNitro();
 const versionados=p=>p.disponibles.filter(k=>!(p.locales||[]).includes(k)); // los añadidos en este Mac solo se atienden si se marcan (ARQ-352)
 function pintarProyectos(p){if(!p)return;
  pintarLocales();

@@ -1,4 +1,5 @@
 """ARQ-274: la Oficina en un Chrome real y sin dependencias (protocolo DevTools por tubería)."""
+import base64
 import datetime as dt
 import fcntl
 import json
@@ -113,7 +114,12 @@ def _sin_entregas(consulta: str) -> dict:
 @pytest.fixture
 def oficina_en_marcha(monkeypatch):
     escena = {"modo": "trabajando", "caida": False, "posts": []}
-    monkeypatch.setattr(oficina, "estado", lambda: _estado(escena["modo"]))
+    def estado():
+        datos = _estado(escena["modo"])
+        datos["despachador"]["nitro_aviso"] = escena.get("aviso_nitro")
+        return datos
+
+    monkeypatch.setattr(oficina, "estado", estado)
     monkeypatch.setattr(oficina, "entregas", _sin_entregas)  # nunca consulta el Jira real
 
     class Simulada(oficina.Manejador):
@@ -144,7 +150,7 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         navegador.orden("Page.navigate", url=url)
         navegador.espera("document.getElementById('ticket')?.textContent.includes('ARQ-1')")
         assert navegador.js("document.querySelectorAll('#board .col').length") == 4
-        assert navegador.js("['salud','saco','prioridad','meter','calendario','sacos','cola','board','log']"
+        assert navegador.js("['salud','saco','prioridad','meter','calendario','sacos','cola','board','eventos']"
                             ".every(i => document.getElementById(i))")
         assert navegador.js("getComputedStyle(document.documentElement).getPropertyValue('--agente') !== ''")
 
@@ -179,6 +185,26 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         navegador.js("document.querySelector('[data-chip=nitro]').click()")
         navegador.espera("document.getElementById('estado').textContent === 'Modo Nitro desactivado'")
         assert escena["posts"][-1] == ("/nitro", "1")
+
+        # ARQ-372: confirma con el texto del servidor; sin él no activa
+        navegador.js("window.__avisos = []; window.confirm = t => { window.__avisos.push(t); return false }")
+        navegador.espera("document.getElementById('nitro').dataset.estado !== 'pendiente'")  # el chip aún repinta
+        navegador.js("document.getElementById('nitro').click()")
+        navegador.espera("document.getElementById('aviso').textContent.includes('no se ha activado')")
+        assert navegador.js("window.__avisos.length") == 0
+        escena["aviso_nitro"] = "Modo Nitro. Se apaga solo a las 3 h."
+        navegador.js("document.getElementById('nitro').click()")
+        navegador.espera("window.__avisos.length === 1")
+        assert navegador.js("window.__avisos[0]") == escena["aviso_nitro"]
+
+        escena["caida"] = True  # un aviso anterior no vale si ya no se puede leer el estado
+        navegador.js("document.getElementById('aviso-texto').textContent = ''")
+        navegador.js("document.getElementById('nitro').click()")
+        navegador.espera("document.getElementById('aviso').textContent.includes('no se ha activado')")
+        assert navegador.js("window.__avisos.length") == 1
+        escena["caida"] = False
+        navegador.js("cargar()")
+        navegador.espera("document.getElementById('desconexion').hidden")
 
         # elegir un motor no envía nada; si el cambio falla, los radios vuelven a lo real
         navegador.js("""const real = window.fetch;
@@ -432,5 +458,106 @@ def test_anadir_un_proyecto_y_ver_que_le_falta(tmp_path, monkeypatch, oficina_en
         navegador.espera("listas.length === 2")
         assert json.loads(navegador.js("listas[1]")) == {"proyectos": ["ARQ", "BOLO", "THERMO"]}
         assert [e for e in navegador.errores if "409" not in str(e)] == []
+    finally:
+        navegador.cerrar()
+
+
+def test_la_vista_de_cola_con_mas_de_140_tickets(tmp_path, oficina_en_marcha, monkeypatch):
+    url, _ = oficina_en_marcha
+    datos = _estado("dormido")
+
+    def ticket(n, **mas):
+        return {"clave": f"{'BOLO' if n % 2 else 'ARQ'}-{n}", "resumen": f"Petición número {n}", "estado": "por_hacer",
+                "talla": "S", "etiquetas": [], "bloqueado": False, "creado": "2026-01-02T10:00:00.000+0100", **mas}
+
+    datos["tickets"] = [ticket(n) for n in range(1, 146)]
+    datos["tickets"][4]["estado"] = "en_curso"
+    datos["cola"] = {"siguiente": "BOLO-9", "motivo": "", "esperando": [
+        {"clave": "ARQ-2", "motivo": "depende de ARQ-4"}, {"clave": "ARQ-4", "motivo": "sin talla"},
+        {"clave": "ARQ-6", "motivo": "Faltan criterios de aceptación para opencode"},
+        {"clave": "ARQ-8", "motivo": "presupuesto agotado"},
+        {"clave": "ARQ-10", "motivo": "Fuera de los primeros 100 resultados del despachador"}]}
+    datos["tickets"][11].update(bloqueado=True, motivo_bloqueo="⛔ roto")  # ARQ-12
+    monkeypatch.setattr(oficina, "estado", lambda: json.loads(json.dumps(datos)))
+    navegador = Navegador(tmp_path / "perfil")
+    try:
+        for ancho, alto in ((390, 844), (949, 905)):
+            navegador.orden("Emulation.setDeviceMetricsOverride", width=ancho, height=alto,
+                            deviceScaleFactor=1, mobile=ancho < 500)
+            navegador.orden("Page.navigate", url="about:blank")
+            navegador.orden("Page.navigate", url=url + "#cola")
+            navegador.espera("document.querySelector('#cola-grupos li') !== null")
+            assert navegador.js("document.documentElement.scrollWidth <= innerWidth")
+            assert navegador.js("!document.getElementById('atencion').checkVisibility()")
+            assert navegador.js("!document.getElementById('board').checkVisibility()")
+            assert navegador.js("document.getElementById('cola-total').textContent") == "145 de 145 tickets"
+            assert navegador.js("document.querySelector('#cola-grupos details').id") == "cola-elegibles"
+            assert navegador.js("document.querySelector('#cola-elegibles li b').textContent") == "BOLO-9"
+            assert navegador.js("document.querySelectorAll('#cola-elegibles li').length") == 20
+        for grupo, clave in (("dependencias", "ARQ-2"), ("persona", "ARQ-4"), ("especificacion", "ARQ-6"),
+                             ("motor", "ARQ-8"), ("marcha", "BOLO-5"),
+                             ("otros", "ARQ-10")):
+            assert navegador.js(f"document.querySelector('#cola-{grupo} li b').textContent") == clave
+        assert "ARQ-12" in navegador.js("document.getElementById('cola-persona').textContent")
+        # todo control tiene nombre y los grupos se abren con teclado sin cerrarse al repintar
+        assert navegador.js("[...document.querySelectorAll('#cola input, #cola select')].every(e => e.labels.length)")
+        navegador.js("document.querySelector('#cola-motor summary').focus()")
+        for tipo in ("keyDown", "keyUp"):
+            navegador.orden("Input.dispatchKeyEvent", type=tipo, key="Enter", code="Enter",
+                            windowsVirtualKeyCode=13, **({"text": "\r"} if tipo == "keyDown" else {}))
+        navegador.espera("document.getElementById('cola-motor').open")
+        navegador.js("pintar()")
+        assert navegador.js("document.getElementById('cola-motor').open")
+        navegador.js("document.querySelector('[data-mas=elegibles]').click()")
+        assert navegador.js("document.querySelectorAll('#cola-elegibles li').length") == 40
+        assert navegador.js("document.activeElement.closest('#cola-elegibles') !== null")
+        for campo, valor in (("cola-proyecto", "ARQ"), ("cola-estado", "por_hacer"), ("cola-buscar", "número 2")):
+            navegador.js(f"{{const e = document.getElementById('{campo}'); e.value = '{valor}'; "
+                         "e.dispatchEvent(new Event('input'))}")
+        assert "Proyecto ARQ · Estado Por hacer" in navegador.js("document.getElementById('cola-activos').textContent")
+        assert navegador.js("document.getElementById('cola-total').textContent").endswith("de 145 tickets")
+        navegador.js("document.getElementById('cola-limpiar').click()")
+        assert navegador.js("document.getElementById('cola-total').textContent") == "145 de 145 tickets"
+        navegador.js("location.hash = 'board'")
+        navegador.espera("document.activeElement.id === 'board'")
+        assert navegador.js("!document.getElementById('atencion').checkVisibility()")
+        assert not navegador.errores
+    finally:
+        navegador.cerrar()
+
+
+def test_la_vista_de_eventos(tmp_path, oficina_en_marcha, monkeypatch):
+    url, _ = oficina_en_marcha
+    muestra = (Path(__file__).parent / "datos" / "eventos_despachador.txt").read_text(encoding="utf-8")
+    log = tmp_path / "despachador.log"
+    log.write_text(muestra * 20 + f"[2026-12-28 23:00:00] PR abierto ARQ-9 → {'x' * 3000}\n", encoding="utf-8")
+    monkeypatch.setattr(oficina, "LOG", log)
+    filas = "document.querySelectorAll('#eventos-lista li').length"
+    navegador = Navegador(tmp_path / "perfil")
+    try:
+        for ancho, alto in ((390, 844), (949, 905)):
+            navegador.orden("Emulation.setDeviceMetricsOverride", width=ancho, height=alto,
+                            deviceScaleFactor=1, mobile=ancho < 500)
+            navegador.orden("Page.navigate", url="about:blank")
+            navegador.orden("Page.navigate", url=url + "#eventos")
+            navegador.espera(f"{filas} === 50")
+            navegador.js("document.querySelector('#eventos-lista details').open = true")
+            assert navegador.js("document.documentElement.scrollWidth <= innerWidth")
+            assert navegador.js("!document.getElementById('board').checkVisibility()")
+            assert "ARQ-9" in navegador.js("document.querySelector('#eventos-lista li').textContent")
+            assert "Última línea" in navegador.js("document.getElementById('eventos-ultima').textContent")
+            if os.environ.get("CAPTURAS"):
+                png = navegador.orden("Page.captureScreenshot")["data"]
+                Path(os.environ["CAPTURAS"], f"eventos-{ancho}.png").write_bytes(base64.b64decode(png))
+        navegador.js("document.getElementById('eventos-mas').click()")
+        navegador.espera(f"{filas} === 100")
+        assert navegador.js("document.querySelector('#eventos-lista details').open")
+        assert navegador.js("document.activeElement.tagName") == "SUMMARY"
+        navegador.js("const s = document.getElementById('eventos-nivel'); s.value = 'error';"
+                     "s.dispatchEvent(new Event('input'))")
+        navegador.espera("document.querySelector('#eventos-lista li:not(.error)') === null")
+        navegador.js("const q = document.getElementById('eventos-q'); q.value = 'zzz-nada';"
+                     "q.dispatchEvent(new Event('input'))")
+        navegador.espera("!document.getElementById('eventos-vacio').hidden")
     finally:
         navegador.cerrar()

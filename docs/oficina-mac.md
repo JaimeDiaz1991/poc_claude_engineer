@@ -17,6 +17,12 @@ mkdir -m 700 "$destino" &&
   ln -s "$HOME/agentes-lab/logs" "$destino/logs"
 ```
 
+Después anota qué commit has copiado, sin dejar de seguir las versiones publicadas:
+
+```sh
+python3.12 "$destino/scripts/oficina-control.py" actualizar --desde "$PWD" --seguir-versiones
+```
+
 Si falla algún paso, revisa el destino antes de continuar. Usa la ruta completa
 del Python 3.12 del despachador si no está en PATH. Evita Python 3.9 del sistema.
 
@@ -36,6 +42,13 @@ Oficina bloquea la selección; el despachador también falla cerrado antes de
 reclamar tickets. La selección se guarda en `logs/motor`; si
 `DESPACHADOR_MOTOR` está definido para el servicio del despachador, ese valor
 mantiene la precedencia.
+
+La previsión en Auto comparte el orden y las comprobaciones de disponibilidad
+del despachador, incluida la lectura de las dos ventanas de Codex sin iniciar
+turnos. Si falta cuota verificable o un motor queda fuera, la cola indica el
+motivo y prueba la siguiente opción. `cola.motor` en `/estado.json` identifica
+el motor previsto para el siguiente ticket cuando se puede determinar. El
+motor efectivo se registra después del enrutado por coste.
 
 El primer arranque puede tardar mientras se consulta Jira. El comando de
 estado comprueba la respuesta y muestra el número de tickets. Si Jira no
@@ -60,6 +73,41 @@ Para usar otra carpeta, define `OFICINA_DESTINO` en el entorno del despachador.
 Si falla la copia o el reinicio, lo anota en el log, no toca `VERSION` y lo
 reintenta en la siguiente pasada; el despachador sigue funcionando. Con el
 servicio desinstalado y la carpeta aún presente, ese aviso se repite.
+
+Si la copia está fijada a mano (ver abajo), no la toca.
+
+## Saber qué sirve y actualizar a mano (ARQ-373)
+
+La cabecera de la página y `copia` en `/estado.json` dicen la versión, el commit y la fecha de instalación
+de lo que sirve el proceso en marcha (lo que no conste, «sin dato»). Aparece un aviso cuando no coincide con
+el último checkout revisado: el último tag verificado que ve `actualizar-runtime.sh`, o el que anotes con
+`revisar`. Se guarda en `logs/oficina-revisado.json`.
+
+Desde cualquier checkout revisado (usa tu Python 3.11 o posterior):
+
+```sh
+# Anota el checkout como revisado, sin copiar nada
+python3.12 scripts/oficina-control.py revisar --desde "$HOME/agentes-lab"
+# Pone la copia en el HEAD de ese checkout y reinicia solo la Oficina
+python3.12 scripts/oficina-control.py actualizar --desde "$HOME/agentes-lab"
+# Vuelve a la copia anterior
+python3.12 scripts/oficina-control.py revertir
+```
+
+- Solo se copia lo **confirmado** en git (`HEAD`); los cambios sin commit se ignoran.
+- No se toca `logs`. Un fichero de `config` que difiera de la versión instalada se conserva y se avisa; los
+  nuevos se añaden. `revertir` devuelve `scripts` y `oficina`, no `config`. Si necesitas la `config` previa,
+  cópiala de `.anterior/config` **antes** de revertir. La actualización automática borra `.anterior`.
+- Solo se escribe en una carpeta propia que ya sea una copia de la Oficina y no un checkout. `--destino`
+  u `OFICINA_DESTINO` eligen otra.
+- Se prepara todo aparte y se intercambian las carpetas; si algo falla, queda como estaba. Si el proceso se
+  mata en pleno intercambio queda `.respaldo`: devuelve a mano sus carpetas al destino y bórrala.
+- El despachador y su proceso en curso no se tocan. No lo lances mientras la Oficina esté fusionando.
+- `actualizar` y `revertir` fijan la copia (fichero `FIJADA`) para que la actualización automática no la pise.
+  Para volver a seguir las versiones: `actualizar --desde <checkout> --seguir-versiones`.
+
+Verificación: `python3.12 scripts/oficina-control.py estado` y
+`curl -s http://127.0.0.1:8765/estado.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["copia"])'`.
 
 ## Ritmo del despachador
 
@@ -104,6 +152,14 @@ En la portada, el gasto es solo la cuota de Claude: cuánto queda de la sesión 
 
 ![Vista de consumo de la Oficina, con datos de ejemplo](img/oficina-consumo.png)
 
+## Cola y tablero (ARQ-374)
+
+«Cola» abre la vista `#cola`: cada ticket con estado, proyecto, talla, antigüedad y bloqueo o dependencia, filtrable por proyecto, estado y texto (con los filtros activos y el total a la vista). Se agrupa por lo que espera: elegibles (el siguiente primero), en marcha, dependencias, especificación, motor o cuota, acción humana, otros y finalizadas (solo las que envía `estado.json`). Los grupos se pliegan y muestran 20 tickets por tanda. Usa los datos ya recibidos, sin peticiones nuevas. «Tablero» (`#board`) muestra solo el tablero; en la portada sigue debajo de «Necesita tu atención».
+
+## Eventos del despachador (ARQ-375)
+
+«Eventos» abre la vista `#eventos`: cada línea de `logs/despachador.log` resumida, con nivel (error, atención, actividad o rutina), tipo, hora, antigüedad, tickets y enlaces; «Detalle técnico» muestra la línea original, con las líneas sin fecha que la siguen. Las trazas de Python salen como errores. Se filtra por nivel, tipo, proyecto, ticket y texto; la rutina (pasadas vacías, saltos) queda oculta salvo que se pida. Carga 50 y «Cargar más antiguos» añade 50 (hasta 5000; más allá, filtra). Los datos salen de `GET /eventos.json?nivel=&tipo=&proyecto=&ticket=&q=&limite=` y se piden cada 5 s solo con la vista abierta. El registro se considera al día si su última línea tiene menos de dos intervalos de pasada; eso no asegura que el despachador esté operativo. Las reglas de clasificación están en `scripts/eventos.py`: un mensaje sin regla sale como «Trabajo» con su texto recortado.
+
 ## Entregas (ARQ-325)
 
 La portada resume las entregas de hoy, de esta semana y de este mes, cada una frente al mismo tramo del periodo anterior (un martes a las 11:00 se compara con el martes anterior hasta las 11:00, en hora de reloj de Madrid). La vista `#entregas` agrupa por día (14), semana (12) o mes (12): entregas separadas en producto y factoría, coste por entrega y mediana del tiempo desde que un agente empieza el ticket hasta que se finaliza (con cuántos casos). Al elegir un periodo salen sus tickets (con enlace a Jira), sus hitos y «Dónde se fue el tiempo»: trabajo (agentes y validaciones según el log, contando como mucho 60 minutos por ejecución), cuota, espera de PR (suma por ticket, puede solaparse) y paradas. Lo que no se sabe, incluido lo anterior a la primera entrega, es «sin dato». Los datos salen de `GET /ritmo-entregas.json?agrupacion=dia|semana|mes&ultimos=1` (definiciones en `docs/evaluar-factoria.md`) y se vuelven a pedir cada minuto. El código está en `oficina/entregas.js`.
@@ -113,6 +169,10 @@ La portada resume las entregas de hoy, de esta semana y de este mes, cada una fr
 La captura usa el volcado real de Jira de `tests/datos/`, con el consumo y el log locales. Los títulos se toman del log del despachador; los que no constan allí salen como «sin dato».
 
 ## Actualización en pantalla (ARQ-275)
+
+Cuando ya hay una instantánea de Jira, la Oficina puede servirla mientras refresca
+los datos en segundo plano. Si la página abre pero fallan los datos, comprueba por
+separado la portada y `/estado.json` en `http://127.0.0.1:8765`.
 
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
 (la ETag no tiene en cuenta `ahora` ni los segundos de Nitro). `oficina/dom.js` actualiza por clave solo lo que

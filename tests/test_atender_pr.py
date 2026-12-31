@@ -141,6 +141,61 @@ def m(tmp_path, monkeypatch):
     return Mundo(tmp_path, monkeypatch)
 
 
+def test_rama_en_worktree_activo_se_salta_sin_rescate_y_sin_repetir_aviso(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    (activo / "trabajo-humano.txt").write_text("no tocar\n")
+
+    m.atender()
+    m.atender()
+
+    assert (activo / "trabajo-humano.txt").read_text() == "no tocar\n"
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+    assert sum("espero para atender" in linea for linea in m.logs) == 1
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert estado[pr["url"]]["worktree_ocupado"] == {
+        "rama": pr["headRefName"], "ruta": str(activo), "head": m.punta(1)}
+
+    git(m.repo, "worktree", "remove", "--force", str(activo))
+    llamadas = []
+    with monkeypatch.context() as contexto:
+        contexto.setattr(atender_pr, "_atender", lambda *args: llamadas.append(args[2]["url"]) or False)
+        m.atender()
+    assert llamadas == [pr["url"]]
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert not estado[pr["url"]].get("worktree_ocupado")
+
+
+def test_abrir_worktree_vuelve_a_comprobar_antes_de_rescatar_rama(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    monkeypatch.setattr(d, "rescatar_rama", lambda *a, **k: pytest.fail("no debe crear rescate"))
+
+    with pytest.raises(atender_pr.ErrorWorktreeOcupado, match="ya está en uso"):
+        atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert git(activo, "branch", "--show-current") == pr["headRefName"]
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+
+
+def test_abrir_worktree_reutiliza_su_propio_worktree_activo(m, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    destino = m.raiz / "ARQ-1-pr"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(destino),
+        f"origin/{pr['headRefName']}")
+    (destino / "checkpoint.txt").write_text("conservar\n")
+
+    abierto = atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert abierto == destino
+    assert (destino / "checkpoint.txt").read_text() == "conservar\n"
+    assert git(destino, "branch", "--show-current") == pr["headRefName"]
+
+
 @pytest.mark.parametrize("decision", ["", "REVIEW_REQUIRED"])
 def test_solo_version_se_integra_y_sube_sin_modelo(m, decision):
     m.pr(1, {"VERSION": "1.0.1\n", "a.txt": "a\n"}, reviewDecision=decision)
@@ -479,6 +534,34 @@ def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
     assert d.ETIQUETA_BLOQUEO in m.jira[0]
 
 
+def test_reanuda_validacion_tras_caducar_claude(m, monkeypatch):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    sha = m.punta(1)
+    url = pr["url"]
+    atender_pr.anotar_registro(d.LOGS, url, sha=sha, validacion="ok")
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar_contra_preview", lambda *a: None)
+    resultado = []
+    monkeypatch.setattr(d, "publicar_validacion", lambda t, ruta, rama, url, sha: resultado.append(sha))
+
+    def caducada(*args):
+        raise d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+
+    monkeypatch.setattr(d, "validar", caducada)
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.validar_pr({}, m.repo, pr["headRefName"], url, sha, desde_cero=True)
+    registro = atender_pr._leer_registro(d.LOGS)[url]
+    assert registro["validacion_auth"] and registro["sha"] is None
+
+    m.atender(motivo="Claude no disponible")
+    assert not resultado and not m.correcciones and not m.jira
+    monkeypatch.setattr(d, "validar", lambda *a: ("ok", []))
+    m.atender()
+    assert resultado == [sha]
+    assert not atender_pr._leer_registro(d.LOGS)[url]["validacion_auth"]
+    assert not m.correcciones and not m.jira
+
+
 def test_validacion_incompleta_no_manda_al_programador(m):  # ARQ-349
     pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
     m.rojo, m.en_main = "validacion-aceptacion", "neutral"
@@ -653,6 +736,51 @@ def test_limite_cuenta_solo_lo_que_puede_avanzar_la_factoria(f):
     assert filas["ARQ-5"]["intentos"] == 2 and filas["ARQ-1"]["depende_de"] == "despachador"
     assert "antiguedad_horas" in filas["ARQ-1"]
     assert atender_pr.motivo_freno(atender_pr.estado_abiertos(d, None)) == ""
+
+
+# ARQ-379: tras fusionar en main, GitHub responde UNKNOWN mientras recalcula los conflictos
+
+RESERVADO = [{"name": "revision-humana"}]
+
+
+def test_seis_pr_reservados_con_unknown_tras_fusionar_no_frenan(f):
+    for n in range(384, 390):
+        f.listo(n, labels=RESERVADO)["mergeable"] = "UNKNOWN"
+    esperas = []
+    datos = atender_pr.estado_abiertos(d, 3, dormir=esperas.append)
+    assert datos["cuentan"] == 0 and atender_pr.motivo_freno(datos) == ""
+    assert {x["depende_de"] for x in datos["prs"]} == {"persona"}
+    assert esperas == [atender_pr.ESPERA_MERGEABLE] * atender_pr.INTENTOS_MERGEABLE
+
+
+@pytest.mark.parametrize("calculado,causa", [("MERGEABLE", "listo para fusionar; reservado a una persona"),
+                                             ("CONFLICTING", "conflicto con main")])
+def test_unknown_se_reconsulta_antes_de_decidir(f, calculado, causa):
+    pr = f.listo(1, labels=RESERVADO)
+    pr["mergeable"] = "UNKNOWN"
+    esperas = []
+
+    def dormir(segundos):
+        esperas.append(segundos)
+        pr["mergeable"] = calculado
+
+    fila = atender_pr.estado_abiertos(d, 3, dormir=dormir)["prs"][0]
+    assert fila["causa"] == causa and len(esperas) == 1
+
+
+@pytest.mark.parametrize("bucket,labels", [("pending", RESERVADO), ("pass", [])])
+def test_unknown_sigue_contando_si_no_es_verde_y_reservado(f, bucket, labels):
+    pr = f.listo(1, labels=labels)
+    pr["mergeable"] = "UNKNOWN"
+    f.m.checks[pr["url"]] = bucket
+    datos = atender_pr.estado_abiertos(d, 0, dormir=lambda _s: None)
+    assert datos["cuentan"] == 1 and datos["prs"][0]["depende_de"] == "ci"
+
+
+def test_unknown_nunca_se_fusiona(f):
+    f.listo(1)["mergeable"] = "UNKNOWN"
+    f.pasada()
+    assert f.fusiones == [] and f.publicados == []
 
 
 def test_con_freno_no_se_coge_ticket(monkeypatch):

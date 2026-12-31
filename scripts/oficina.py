@@ -53,9 +53,11 @@ import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
 import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
+import oficina_copia  # noqa: E402
 import ritmo_entregas  # noqa: E402
 import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
+import eventos as registro_eventos  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 import traspasos  # noqa: E402
@@ -83,11 +85,12 @@ LIMITE_USO = RAIZ / "logs" / "limite.json"  # ARQ-144: lo escribe el despachador
 MAX_CUERPO = 1024
 MAX_CUERPO_ACCION = 8192  # ARQ-341: cabe la indicación (1000 caracteres, también escapados)
 PAGINA = RAIZ / "oficina" / "index.html"
+COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "innovacion.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -508,12 +511,13 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
                      motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
-                     sin_marcar=()) -> dict:
+                     sin_marcar=(), auto=False, opencode_frenado=False) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
     presupuesto = presupuesto or d.Presupuesto()
     local = motor == "opencode"
+    sin_cuota_claude = local or (auto and motor == "codex")
     # ARQ-223: como el despachador (ARQ-174), las épicas nunca entran en la cola.
     orden = sorted((t for t in tickets if t["estado"] == "por_hacer" and not t.get("epica")),
                    key=lambda t: (PRIORIDADES.get(t.get("prioridad"), 2), t["creado"]))
@@ -547,19 +551,33 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
             candidatos.append(candidato)
     siguiente = None
     motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
-    if candidatos and not pausa and (local or not limite):
-        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro, local)
+    if auto:
+        candidatos = [c for c in candidatos
+                      if d.motor_empezado(c["clave"], registros) in ("", motor)
+                      and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
+        if not (nitro or sin_cuota_claude):
+            candidatos = d.aplicar_topes_diarios(candidatos, list(registros), ahora, presupuesto)
+        candidatos = d.aplicar_enfoque(candidatos, d.enfoque_configurado())
+    if candidatos and not pausa and (sin_cuota_claude or not limite):
+        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro,
+                                          sin_cuota_claude, opencode_frenado)
         siguiente = elegido["clave"] if elegido else None
         if elegido:
             motivo = ""
         for c in candidatos:
             talla = d.TALLAS["talla-xs"] if c.get("refinar") else d.talla_de(c["etiquetas"])
-            cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, local)
+            cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, sin_cuota_claude)
             if not cabe:
                 esperando.append({"clave": c["clave"], "motivo": razon})
+        if auto and elegido:
+            talla = d.TALLAS["talla-xs"] if elegido.get("refinar") else d.talla_de(elegido["etiquetas"])
+            try:
+                d.preflight_ticket_motor(motor, talla=talla.nombre, presupuesto_usd=talla.tope)
+            except (ValueError, KeyError) as err:
+                siguiente, motivo = None, str(err)
     # El intento local excepcional nunca refina ni consume presupuesto de Claude.
     sin_presupuesto = candidatos and not siguiente and not motivo.startswith(d.MOTIVO_DESCANSO)
-    if not pausa and not local and (limite or sin_presupuesto):
+    if not auto and not pausa and not local and (limite or sin_presupuesto):
         motivo = limite or motivo
         aptos = d.elegibles_para_motor(
             [c for c in candidatos if c["apto_opencode"] and not c.get("refinar")], "opencode")
@@ -579,26 +597,42 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
     try:
         config = d.config_despachador.cargar(CONFIG_DESPACHADOR, os.environ, ritmo=motor_cola.LOGS / "ritmo.json")
         p = d.con_ajustes_manuales(d.con_ventanas_reales(d.presupuesto_de_config(config), ahora), ahora)
-        if motor == "auto":  # la previsión usa el motor que tocaría ahora
-            hasta_claude = d.leer_pausa(PAUSA)
-            sin_claude = VETO_CLAUDE.exists() or bool(hasta_claude and ahora < hasta_claude)
-            libres = [m for m in config.motores_auto if not (m == "claude" and sin_claude)]
-            motor = libres[0] if libres else "claude"
         pausa = d.motivo_de_pausa(config, ahora.astimezone(), ahora)
         hasta = d.leer_pausa(PAUSA)
         limite = f"Límite de Claude hasta {hasta:%Y-%m-%d %H:%M}" if hasta and hasta > ahora else ""
         if incompleto:
             pausa = "Datos incompletos de Jira. No se puede confirmar el siguiente ticket."
-        elif motor not in MOTORES:
+        registros = d.leer_consumo(d.CONSUMO)
+        opciones = dict(registros=registros, ahora=ahora, nitro=nitro, rojos=rojos,
+                        ollama=ollama, sin_marcar=locales_sin_marcar())
+        if motor == "auto":
+            cola = {"siguiente": None, "esperando": [], "motivo": pausa or d.freno_motor(registros), "motor": None}
+            if cola["motivo"]:
+                return cola
+            frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
+            motivos = []
+            for candidato in sorted(config.motores_auto, key=lambda m: m in frenados):
+                p_motor, fuera = d.preparar_motor_auto(candidato, p, ahora, nitro)
+                if fuera:
+                    motivos.append(f"{candidato}: {fuera}")
+                    continue
+                cola = cola_despachador(tickets, presupuesto=p_motor, motor=candidato, auto=True,
+                                        opencode_frenado=candidato != "opencode" and "opencode" in frenados,
+                                        **opciones)
+                if cola["siguiente"] or cola["motivo"].startswith(d.MOTIVO_DESCANSO):
+                    previsto = candidato if cola["siguiente"] else None
+                    return {**cola, "motor": previsto,
+                            "motivo": " · ".join(filter(None, [previsto, *motivos, cola["motivo"]]))}
+                motivos.append(f"{candidato}: {cola['motivo']}")
+            return {**cola, "motor": None, "motivo": " · ".join(motivos)}
+        if not pausa and motor not in MOTORES:
             pausa = "Motor no válido"
         elif not pausa and motor == "opencode" and not ollama:
             pausa = "Ollama no responde"
         elif not pausa and motor == "codex" and not (codex or {}).get("disponible"):
             detalle = (codex or {}).get("detalle") or "preflight no disponible"
             pausa = f"Codex no disponible: {detalle}"
-        return cola_despachador(tickets, registros=d.leer_consumo(d.CONSUMO), presupuesto=p, ahora=ahora,
-                                motor=motor, pausa=pausa, nitro=nitro, rojos=rojos,
-                                limite=limite, ollama=ollama, sin_marcar=locales_sin_marcar())
+        return cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, limite=limite, **opciones)
     except (OSError, ValueError, KeyError, TypeError):
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
@@ -1017,19 +1051,44 @@ def detalle_ticket(clave: str) -> dict:
             "jira": _url_jira(clave), "pr": pr if pr.startswith("https://") else None}
 
 
+def _refrescar_tickets(sello: float) -> None:
+    consumo, freno = leer_consumo()
+    lote = leer_tickets()
+    proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
+    rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
+             if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
+    if _cache["t"] == sello:  # una acción puede haber invalidado los datos durante la consulta
+        _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
+                      incompleto=getattr(lote, "incompleto", False))
+
+
+def _refrescar_tickets_en_segundo_plano(sello: float) -> None:
+    try:
+        _refrescar_tickets(sello)
+    finally:
+        _cerrojo.release()
+
+
+def _snapshot_tickets() -> dict:
+    sello = _cache["t"]
+    if not sello:
+        with _cerrojo:
+            if not _cache["t"]:
+                _refrescar_tickets(0)
+    elif time.time() - sello > 30 and _cerrojo.acquire(blocking=False):
+        try:
+            threading.Thread(target=_refrescar_tickets_en_segundo_plano, args=(sello,), daemon=True).start()
+        except BaseException:
+            _cerrojo.release()
+            raise
+    return _cache.copy()
+
+
 def estado(ahora: Optional[dt.datetime] = None) -> dict:
     ahora = ahora or dt.datetime.now()
-    with _cerrojo:  # Jira y --estado son lentos: se refrescan como mucho cada 30 s
-        if time.time() - _cache["t"] > 30:
-            consumo, freno = leer_consumo()
-            lote = leer_tickets()
-            proyectos = {t["clave"].rsplit("-", 1)[0] for t in lote if t["estado"] == "por_hacer"}
-            rojos = {k for k, proyecto in motor_cola.TODOS_LOS_PROYECTOS.items()
-                     if k in proyectos and motor_cola.main_en_rojo(proyecto, partial(motor_cola.sh_resultado, timeout=5))}
-            _cache.update(t=time.time(), tickets=lote, consumo=consumo, freno=freno, rojos=rojos,
-                          incompleto=getattr(lote, "incompleto", False))
-        rojos, incompleto = _cache.get("rojos", set()), _cache.get("incompleto", False)
-        tickets, consumo, freno = list(_cache["tickets"]), _cache["consumo"], _cache["freno"]
+    cache = _snapshot_tickets()
+    rojos, incompleto = cache.get("rojos", set()), cache.get("incompleto", False)
+    tickets, consumo, freno = list(cache["tickets"]), cache["consumo"], cache["freno"]
     try:
         eventos = parsear_log(LOG.read_text(errors="replace")[-200_000:])
     except OSError:
@@ -1046,13 +1105,16 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
     registros_consumo, consumo_integro = leer_consumo_seguro(CONSUMO)
     diagnostico_codex = diagnostico_codex_cacheado()
     codex = {"disponible": diagnostico_codex.disponible, "detalle": diagnostico_codex.detalle}
+    cola = _prevision(tickets, ahora, motor, ollama, nitro != 0, rojos, incompleto, codex)
+    if motor == "auto" and cola.get("motor") in ("codex", "opencode"):
+        freno = ""
     return {
         "ahora": ahora.isoformat(timespec="seconds"),
         "despachador": {"modo": d["modo"], "motivo": d["motivo"], "ticket": d["ticket"], "fase": d["fase"],
                         "pendientes": d.get("pendientes"),
                         "ultima_pasada": d["ultimo_ts"].isoformat(timespec="seconds") if d["ultimo_ts"] else None,
                         "siguiente": sig.isoformat(timespec="seconds"), "intervalo": leer_intervalo(), "ritmo": leer_ritmo_actual(), "pausa_hasta": pausa,
-                        "nitro": nitro != 0, "nitro_restante": nitro,
+                        "nitro": nitro != 0, "nitro_restante": nitro, "nitro_aviso": aviso_nitro(),
                         "hoy_desde": leer_hoy_desde(), "sin_tope_diario": SIN_TOPE_DIA.exists(),
                         "motor": motor, "ollama": ollama, "codex": codex,
                         "veto_claude": VETO_CLAUDE.exists(),
@@ -1063,12 +1125,13 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "saco": desglose_saco(registros_consumo),
         "sacos": sacos.sacos(registros_consumo),
         "freno": freno,
-        "cola": _prevision(tickets, ahora, motor, ollama, nitro != 0, rojos, incompleto, codex),
+        "cola": cola,
         "atencion": _atencion_con_pr(tickets),
         "cuota": leer_cuota(),
         "limite": leer_limite(),
         "latido": leer_latido(ahora=ahora, trabajando=d["modo"] == "trabajando"),
         "runtime": runtime_descartado.leer(motor_cola.LOGS),
+        "copia": oficina_copia.estado_copia(RAIZ, COPIA),
         "tickets": tickets,
         "etapa": _etapa_traza(d["ticket"]),
         "viaje": _viaje_seguro(d, tickets, registros_consumo, consumo_integro),
@@ -1076,6 +1139,12 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
+
+
+def eventos_legibles(filtros: dict) -> dict:
+    """ARQ-375: /eventos.json."""
+    proyectos = tuple(PROYECTOS)
+    return registro_eventos.consultar(registro_eventos.cargar(LOG, proyectos), filtros, leer_intervalo(), proyectos)
 
 
 def etiqueta_estado(datos: dict) -> str:
@@ -1315,6 +1384,39 @@ def nitro_restante(ruta: Optional[Path] = None, ahora: Optional[float] = None) -
         return d.nitro_restante(ruta or NITRO, ahora, config_path=CONFIG_DESPACHADOR, limpiar=False)
     except d.config_despachador.ErrorConfig:
         return 0
+
+
+def aviso_nitro(config_path: Optional[Path] = None) -> Optional[str]:
+    """Texto de la confirmación de Nitro según la configuración; None si no se puede leer (ARQ-372)."""
+    d = motor_cola
+    try:
+        c = d.config_despachador.cargar(config_path or CONFIG_DESPACHADOR, {}, ritmo=d.LOGS / "ritmo.json")
+    except (d.config_despachador.ErrorConfig, OSError, ValueError):
+        return None
+    if c.nitro_horas is None:
+        caducidad = "No caduca: seguirá activo hasta que lo desactives."
+    else:
+        horas, minutos = divmod(max(1, round(c.nitro_horas * 60)), 60)
+        duracion = " ".join(f"{n} {u}" for n, u in ((horas, "h"), (minutos, "min")) if n)
+        caducidad = f"Se apaga solo {'a los' if not horas else 'a la' if horas == 1 else 'a las'} {duracion}."
+    topes = [f"{c.tope_diario_total} tickets al día en total"] if c.tope_diario_total is not None else []
+    topes += [f"{n} al día en {p}" for p, n in c.tope_diario_por_proyecto.items() if n is not None]
+    ignora = ["el presupuesto de ritmo (día, ventana de 5 h y semana)",
+              f"la reserva de cuota de Claude (sesión {c.reserva_sesion_pct:g} %, semana {c.reserva_pct:g} %)",
+              f"la reserva de Codex (5 h {c.reserva_codex_sesion_pct:g} %, semana {c.reserva_codex_semana_pct:g} %)",
+              "el descanso entre tickets y tras fallo", "con Claude, el corte por fallos seguidos"]
+    if topes:
+        ignora.append(f"el tope diario de tickets ({', '.join(topes)})")
+    vigente = ["el tope de gasto por ticket", "la pausa por límite real de uso", "la pausa manual", "las franjas horarias",
+               "el enfoque y los pesos por proyecto",
+               "las ventanas de Codex al 100 %", "el corte por fallos seguidos con opencode o Codex",
+               "el freno por fallos del motor", "los bloqueos y dependencias", "la puerta de riesgo y el CI"]
+    if c.max_pr_abiertos is not None:
+        vigente.append(f"el máximo de {c.max_pr_abiertos} PR abiertos")
+    if c.pausa_sesion_interactiva:
+        vigente.append("la pausa por sesión interactiva")
+    return (f"Modo Nitro. {caducidad}\n\nSe ignoran: {'; '.join(ignora)}.\n\n"
+            f"Siguen vigentes: {'; '.join(vigente)}.\n\n¿Activarlo?")
 
 
 def cambiar_nitro(activo: bool, ruta: Optional[Path] = None) -> None:
@@ -1812,7 +1914,7 @@ def leer_latido(ruta: Optional[Path] = None, ahora: Optional[dt.datetime] = None
     viejo = (ahora - fin) > dt.timedelta(minutes=25) and not trabajando
     return {"fin": fin.isoformat(timespec="seconds"), "resultado": c.get("resultado"),
             "motivo": str(c.get("motivo") or "")[:300], "ticket": c.get("ticket") or "",
-            "error": c.get("resultado") == "error", "viejo": viejo}
+            "error": c.get("resultado") == "error", "viejo": viejo, "motor": c.get("motor")}
 
 
 CONSUMO = RAIZ / "logs" / "consumo.jsonl"
@@ -1876,6 +1978,10 @@ def reiniciar_al_acabar() -> None:
 class Servidor(ThreadingHTTPServer):
     """La página pide unos 20 ficheros a la vez; con la cola de 5 por defecto se cortan conexiones."""
     request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
 
 
 class Manejador(BaseHTTPRequestHandler):
@@ -2155,6 +2261,9 @@ class Manejador(BaseHTTPRequestHandler):
         except ValueError:  # incluye JSON roto y UnicodeDecodeError
             self.send_error(400)
             return
+        if datos["activo"] and aviso_nitro() is None:  # sin configuración no hay confirmación fiable
+            self.send_error(409)
+            return
         cambiar_nitro(datos["activo"])
         cuerpo = json.dumps({"nitro": datos["activo"]}).encode()
         self.send_response(200)
@@ -2362,8 +2471,27 @@ class Manejador(BaseHTTPRequestHandler):
                 self.send_error(503)
                 return
             cuerpo, tipo = json.dumps(datos).encode(), "application/json"
+        elif ruta == "/eventos.json":
+            filtros = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            cuerpo, tipo = json.dumps(eventos_legibles(filtros)).encode(), "application/json"
         elif ruta == "/factoria":
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
+        elif ruta == "/innovacion/catalogo.json":
+            cuerpo, tipo = json.dumps(catalogo_innovacion()).encode(), "application/json"
+        elif ruta.startswith("/innovacion/"):
+            archivo = archivos_innovacion().get(ruta)
+            if archivo is None:
+                self.send_error(404)
+                return
+            fichero, tipo = archivo
+            carpeta = (PAGINA.parent / "innovacion").resolve()
+            if not fichero.resolve().is_relative_to(carpeta) or not fichero.is_file():
+                self.send_error(404)
+                return
+            if tipo == "video/webm":
+                self._video_innovacion(fichero)
+                return
+            cuerpo = fichero.read_bytes()
         elif ruta in ESTATICOS:
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
         elif re.fullmatch(r"/ticket/[A-Z][A-Z0-9]+-\d+\.json", ruta):
@@ -2383,13 +2511,99 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", tipo)
         self.send_header("Cache-Control", "no-store")
+        if ruta.startswith("/innovacion/"):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "sandbox allow-scripts allow-forms; default-src 'none'; "
+                             "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                             "form-action 'none'; frame-ancestors 'self'; base-uri 'none'")
         if etiqueta:
             self.send_header("ETag", etiqueta)
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _video_innovacion(self, fichero: Path) -> None:
+        """Sirve el vídeo con rangos de bytes para los controles de reproducción."""
+        with fichero.open("rb") as video:
+            total = os.fstat(video.fileno()).st_size
+            rango = self.headers.get("Range")
+            inicio, fin = 0, total - 1
+            if rango:
+                limites = re.fullmatch(r"bytes=(\d{0,14})-(\d{0,14})", rango)
+                if limites and limites[1]:
+                    inicio = int(limites[1])
+                    if limites[2]:
+                        fin = min(fin, int(limites[2]))
+                elif limites and limites[2] and int(limites[2]) > 0:
+                    inicio = max(0, total - int(limites[2]))
+                else:
+                    inicio = total
+                if inicio > fin:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            cantidad = fin - inicio + 1
+            self.send_response(206 if rango else 200)
+            self.send_header("Content-Type", "video/webm")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(cantidad))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if rango:
+                self.send_header("Content-Range", f"bytes {inicio}-{fin}/{total}")
+            self.end_headers()
+            video.seek(inicio)
+            while cantidad and (bloque := video.read(min(cantidad, 65_536))):
+                self.wfile.write(bloque)
+                cantidad -= len(bloque)
+
     def log_message(self, *a):  # silencio
         pass
+
+
+def catalogo_innovacion() -> dict:
+    """Combina las fichas locales de la Oficina con las distribuidas por el canal."""
+    carpeta = PAGINA.parent / "innovacion"
+    fichas = {}
+    for nombre in ("catalogo.json", "catalogo-canal.json"):
+        ruta = carpeta / nombre
+        if not ruta.is_file():
+            continue
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        if datos["schema_version"] != 1:
+            raise ValueError(f"Versión de catálogo no compatible: {nombre}")
+        for ficha in datos["experimentos"]:
+            clave = ficha["id"]
+            previa = fichas.get(clave)
+            if previa:
+                archivos = list(dict.fromkeys(previa.get("archivos", []) + ficha.get("archivos", [])))
+                ficha = {**previa, **ficha, "archivos": archivos}
+            fichas[clave] = ficha
+    return {"schema_version": 1, "experimentos": list(fichas.values())}
+
+
+def archivos_innovacion() -> dict[str, tuple[Path, str]]:
+    """Construye las rutas servibles a partir del catálogo local aprobado."""
+    carpeta = PAGINA.parent / "innovacion"
+    html = "text/html; charset=utf-8"
+    texto = "text/plain; charset=utf-8"
+    tipos = {"index.html": html, "evidencia.json": "application/json", "encargo.txt": texto,
+             "ajuste.txt": texto, "entrega.txt": texto, "correccion-coder.txt": texto, "pruebas.cjs": texto, "README.md": texto, "verificacion.txt": texto,
+             "presentacion.md": texto, "transcripcion.txt": texto, "video.webm": "video/webm",
+             "subtitulos.vtt": "text/vtt; charset=utf-8"}
+    rutas = {}
+    for ficha in catalogo_innovacion()["experimentos"]:
+        clave = ficha["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", clave):
+            continue
+        for nombre in ficha["archivos"]:
+            if nombre in tipos:
+                rutas[f"/innovacion/{clave}/{nombre}"] = (carpeta / clave / nombre, tipos[nombre])
+            if nombre == "index.html":
+                rutas[f"/innovacion/{clave}/codigo.txt"] = (carpeta / clave / nombre, texto)
+    return rutas
 
 
 def main() -> None:

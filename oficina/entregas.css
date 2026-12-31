@@ -1,5 +1,6 @@
 /* ARQ-325: línea de entregas en la portada y vista #entregas */
 main.ver-entregas>:not(#entregas){display:none!important}
+main.ver-cola>:not(#cola),main.ver-eventos>:not(#eventos),main.ver-board>:not(#board):not(#filtros){display:none!important}
 #entregas-linea{margin:var(--e2) 0 0;font-size:var(--t3)}
 #entregas-linea a{color:inherit;font-weight:600}
 #entregas-linea span{display:inline-block;margin-left:var(--e3)}

@@ -173,7 +173,8 @@ def lanzar(monkeypatch, tmp_path, motor, rc=0, salida=None):
     def run(argv, **k):
         visto.update(argv=argv, carpeta=list(k["cwd"].iterdir()))
         if motor == "claude":
-            return SimpleNamespace(returncode=rc, stdout=json.dumps(salida or {"total_cost_usd": 0.03, "result": "R"}))
+            return d.subprocess.CompletedProcess(argv, rc,
+                                                 json.dumps(salida or {"total_cost_usd": 0.03, "result": "R"}), "")
         visto["config"] = json.loads((k["cwd"] / "opencode.json").read_text())
         k["stdout"].write("eventos")
         return SimpleNamespace(returncode=rc)
@@ -264,6 +265,34 @@ def test_auto_un_limite_solo_pausa_ese_motor(en_auto):
     en_auto["respuesta"] = limite
     assert pasada(auto=True) is True
     assert d.ruta_pausa_motor("claude").exists()
+
+
+@pytest.mark.parametrize("veto", [False, True])
+def test_auto_diagnostica_con_opencode_si_claude_no_puede(en_auto, monkeypatch, veto):
+    cfg = SimpleNamespace(diagnostico=cd.DIAGNOSTICO_POR_DEFECTO, motores_auto=("claude", "opencode"))
+    monkeypatch.setattr(d, "motor_fuera", lambda m, ahora: "vetado a mano" if veto and m == "claude" else "")
+    comprobados = []
+
+    def cabe(*args, sin_cuota_claude, **kwargs):
+        comprobados.append(sin_cuota_claude)
+        return (True, "ok") if sin_cuota_claude else (False, "presupuesto de día")
+
+    monkeypatch.setattr(d, "cabe", cabe)
+    assert d.diagnosticar_fallos(cfg, [], AHORA, d.Presupuesto(), False, True)
+    assert [m for m, _, _ in en_auto["llamadas"]] == ["opencode"]
+    assert comprobados == ([True] if veto else [False, True])
+    assert d.leer_consumo(d.CONSUMO)[-1]["motor"] == "opencode"
+
+
+def test_diagnostico_codex_en_usd_no_reduce_el_tope_de_correccion():
+    # Proyección de un registro real de consumo, con la clave anonimizada.
+    diagnostico_real = {"inicio": "2026-12-27T15:31:48", "motor": "codex",
+                        "fase": "diagnostico", "coste": 0.0265, "clave": "ARQ-1"}
+    claude = {"inicio": "2026-12-27T15:30:01", "motor": "claude", "coste": 0.4, "clave": "ARQ-1"}
+    desde = dt.datetime.fromisoformat(claude["inicio"])
+    assert d.gastado_en_ticket([claude, diagnostico_real], "ARQ-1", desde) == 0.4
+    con_conversion = {**diagnostico_real, "factor_tope": 2}
+    assert d.gastado_en_ticket([claude, con_conversion], "ARQ-1", desde) == pytest.approx(0.41325)
 
 
 def test_ticket_de_seguridad_no_se_diagnostica(motor):

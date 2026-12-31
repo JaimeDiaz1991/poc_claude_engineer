@@ -28,7 +28,24 @@ export async function detalle(db, id) {
   const eventos = await db.prepare(
     "SELECT estado_anterior, estado_nuevo, actor, motivo, hash_contenido, coste, ts "
     + "FROM eventos WHERE pieza_id = ? ORDER BY id").bind(id).all();
-  return { pieza, eventos: eventos.results };
+  const { results } = await db.prepare(
+    "SELECT * FROM revisiones WHERE pieza_id = ? ORDER BY version").bind(id).all();
+  const revisiones = results.map((fila) => ({
+    ...fila, nota: JSON.parse(fila.nota), avisos: JSON.parse(fila.avisos), fallo_visual: Boolean(fila.fallo_visual),
+  }));
+  return { pieza, eventos: eventos.results, revisiones };
+}
+
+export function guardarRevision(db, pieza, revision, ahora, guarda = "1 = 1") {
+  return db.prepare(
+    "INSERT INTO revisiones (pieza_id, version, nota, avisos, modelo, coste, fecha, fallo_visual) "
+    + "SELECT id, version, ?, ?, ?, ?, ?, ? FROM piezas WHERE id = ? AND version = ? "
+    + "AND estado = 'renderizada' AND " + guarda
+    + " ON CONFLICT (pieza_id, version) DO UPDATE SET nota = excluded.nota, avisos = excluded.avisos, "
+    + "modelo = excluded.modelo, coste = excluded.coste, fecha = excluded.fecha, fallo_visual = excluded.fallo_visual")
+    .bind(revision.nota === null ? null : JSON.stringify(revision.nota),
+      JSON.stringify(revision.avisos), revision.modelo, revision.coste, ahora,
+      Number(revision.fallo_visual), pieza.id, pieza.version);
 }
 
 export async function listar(db, { estado, limite = "50", despues_de: despuesDe = "" }) {
@@ -87,7 +104,7 @@ function comprobarRequisitos(pieza, hasta, ahora) {
   if (hasta === "renderizada" && !pieza.media_r2) throw invalido("una pieza renderizada necesita media_r2");
 }
 
-export async function transitar(db, id, datos, { ahora, modo = "aprobacion" }) {
+export async function transitar(db, id, datos, { ahora, modo = "aprobacion", revision, exigeRevision = false }) {
   soloCampos(datos, ["estado", "version", "actor", "motivo", "coste", "cambios", "canal", "post_id"], "la transición");
   const hasta = datos.estado;
   if (!ESTADOS.includes(hasta)) throw invalido("estado no es un estado conocido");
@@ -98,6 +115,9 @@ export async function transitar(db, id, datos, { ahora, modo = "aprobacion" }) {
 
   const actual = await obtener(db, id);
   const desde = actual.estado;
+  if (hasta === "revisada" && exigeRevision && !revision) {
+    throw new ErrorApi(409, "revision_obligatoria", "revision_obligatoria");
+  }
   if (!permitida(desde, hasta)) {
     throw new ErrorApi(409, "transicion_no_permitida", `no se puede pasar de ${desde} a ${hasta}`, { estado: desde });
   }
@@ -152,8 +172,9 @@ export async function transitar(db, id, datos, { ahora, modo = "aprobacion" }) {
       .bind(hasta === "publicada" ? "confirmada" : "fallida", hasta === "publicada" ? nueva.post_id : null, ahora,
         id, actual.version, id, hasta, ...argumentos));
   }
+  if (revision) sentencias.unshift(guardarRevision(db, actual, revision, ahora, guarda));
   const resultados = await db.batch(sentencias);
-  if (resultados[1].meta.changes !== 1) {
+  if (resultados[revision ? 2 : 1].meta.changes !== 1) {
     const reservada = await db.prepare(
       "SELECT 1 AS si FROM publicaciones WHERE pieza_id = ? AND estado = 'reservada'").bind(id).first();
     if (hasta === "publicada" && !reservada) {
