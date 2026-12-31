@@ -87,7 +87,7 @@ def test_leer_nunca_lanza(ahora_real):
             if error:
                 raise error
             return SimpleNamespace(returncode=codigo, stdout=salida())
-        return LEER(ahora_real, ejecutar)
+        return LEER(ahora_real, None, ejecutar)
     assert con()["semana"] == 85.0
     assert con(codigo=1) == {}
     assert con(error=FileNotFoundError()) == {}
@@ -97,7 +97,7 @@ def test_leer_nunca_lanza(ahora_real):
 def test_refrescar_solo_si_es_viejo_y_lo_entiende_el_despachador(tmp_path, monkeypatch, ahora_real):
     ruta, llamadas = tmp_path / "cuota.json", []
 
-    def leer(ahora):
+    def leer(ahora, _env):
         llamadas.append(ahora)
         return cuota_claude.interpretar(salida(), ahora_real)
     monkeypatch.setattr(cuota_claude, "leer", leer)
@@ -114,20 +114,26 @@ def test_lectura_fallida_no_toca_el_fichero_y_conserva_el_reinicio(tmp_path, mon
     previo = {"sesion": 90.0, "reinicio_sesion_ts": 123, "origen": "claude-code", "anotado": "2026-12-30T10:00:00"}
     ruta.write_text(json.dumps(previo))
     assert not cuota_claude.refrescar(ruta, ahora_real)  # el conftest devuelve {}
+    monkeypatch.setattr(cuota_claude, "leer", lambda *_a: {"sesion": 20.0})  # a medias: tampoco
+    assert not cuota_claude.refrescar(ruta, ahora_real)
     assert json.loads(ruta.read_text()) == previo
-    monkeypatch.setattr(cuota_claude, "leer", lambda _a: {"semana": 85.0})
+    monkeypatch.setattr(cuota_claude, "leer", lambda *_a: {"semana": 85.0})
     assert cuota_claude.refrescar(ruta, ahora_real)
     assert json.loads(ruta.read_text())["ultimo_reinicio_sesion_ts"] == 123
 
 
-def test_con_claude_vetado_no_se_llama_a_su_cli(tmp_path, monkeypatch):
+def test_vetado_o_simulando_no_se_llama_a_la_cli_y_va_sin_tokens(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIRA_API_TOKEN", "x")
     monkeypatch.setattr(d, "VETO_CLAUDE", tmp_path / "veto")
     llamadas = []
     monkeypatch.setattr(cuota_claude, "refrescar", lambda *a: llamadas.append(a))
     d.refrescar_cuota_claude(AHORA)
     d.VETO_CLAUDE.touch()
     d.refrescar_cuota_claude(AHORA)
-    assert len(llamadas) == 1
+    d.VETO_CLAUDE.unlink()
+    monkeypatch.setattr(sys, "argv", ["despachador.py", "--simular"])
+    d.refrescar_cuota_claude(AHORA)
+    assert len(llamadas) == 1 and "JIRA_API_TOKEN" not in llamadas[0][2]
 
 
 def test_reserva_baja_hasta_cero():
@@ -158,8 +164,10 @@ def test_frenos_sin_nitro_usan_la_reserva_viva():
     (presupuesto(codex=None), AHORA, ["claude", "codex", "opencode"]),
     (presupuesto(fin_codex=AHORA + dt.timedelta(hours=5)), AHORA, ["codex", "claude", "opencode"]),
 ])
-def test_orden_por_caducidad(p, ahora, orden):
-    assert d.ordenar_por_caducidad(("codex", "claude", "opencode"), p, ahora) == orden
+def test_orden_por_caducidad(p, ahora, orden, tmp_path, monkeypatch):
+    for nombre, ruta in (("LOGS", "."), ("PAUSA", "pausa-hasta"), ("VETO_CLAUDE", "veto-claude")):
+        monkeypatch.setattr(d, nombre, tmp_path / ruta)
+    assert d.orden_auto(("codex", "claude", "opencode"), p, ahora)[0] == orden
 
 
 @pytest.fixture
@@ -196,12 +204,35 @@ def test_auto_gasta_claude_antes_del_reinicio_y_luego_vuelve_a_codex(auto):
 def test_auto_respeta_veto_pausa_y_freno_por_gasto(auto, monkeypatch):
     d.VETO_CLAUDE.touch()
     assert auto.elegir() == "codex"
+    assert not any("va primero" in x for x in auto.lineas)
     d.VETO_CLAUDE.unlink()
     d.PAUSA.write_text((AHORA + dt.timedelta(hours=1)).isoformat())
     assert auto.elegir() == "codex"
     d.PAUSA.unlink()
     monkeypatch.setattr(d, "motores_frenados", lambda *a, **k: {"claude": "gasto"})
     assert auto.elegir() == "codex"
+
+
+def test_oficina_preve_el_mismo_motor(auto, monkeypatch):
+    import oficina
+    monkeypatch.setattr(oficina, "motor_cola", d)  # algún test recarga el módulo
+    monkeypatch.setattr(oficina, "PAUSA", d.PAUSA)
+    monkeypatch.setattr(oficina, "locales_sin_marcar", lambda: set())
+    monkeypatch.setattr(d, "con_ventanas_reales", lambda p, _a: presupuesto(codex=None))
+    monkeypatch.setattr(d, "motivo_de_pausa", lambda *a: "")
+    monkeypatch.setattr(d, "freno_motor", lambda _r: "")
+    monkeypatch.setattr(d, "leer_consumo", lambda _r: [])
+    monkeypatch.setattr(d, "motores_frenados", lambda *a, **k: {})
+    monkeypatch.setattr(oficina, "cola_despachador", lambda *a, **k: {
+        "siguiente": "ARQ-1", "esperando": [], "motivo": ""})
+    for ahora in (AHORA, FIN_CLAUDE + dt.timedelta(minutes=1)):
+        assert oficina._prevision([], ahora, "auto", False, True, set(), False)["motor"] == auto.elegir(ahora)
+
+
+def test_diagnostico_usa_el_mismo_orden(auto, monkeypatch):
+    monkeypatch.setattr(d, "cabe", lambda *a, **k: (True, "ok"))
+    config = SimpleNamespace(motores_auto=("codex", "claude"))
+    assert d._motor_diagnostico(config, set(), True, AHORA, presupuesto(codex=None), True, []) == "claude"
 
 
 def test_config(tmp_path):

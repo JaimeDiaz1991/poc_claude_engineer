@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 ORDEN = ("claude", "-p", "/usage", "--output-format", "json", "--max-turns", "1")
@@ -68,11 +68,12 @@ def interpretar(salida: str, ahora: dt.datetime) -> dict:
     return res
 
 
-def leer(ahora: dt.datetime, ejecutar: Callable = subprocess.run, timeout: float = 30) -> dict:
+def leer(ahora: dt.datetime, env: Optional[Mapping[str, str]] = None, ejecutar: Callable = subprocess.run,
+         timeout: float = 10) -> dict:
     """Cuota de Claude ahora mismo; {} si no hay CLI, sesión o dato. Nunca lanza."""
     try:
         r = ejecutar(ORDEN, capture_output=True, text=True, errors="replace", timeout=timeout,
-                     stdin=subprocess.DEVNULL)
+                     stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return {}
     return interpretar(r.stdout, ahora) if r.returncode == 0 else {}
@@ -96,13 +97,13 @@ def reciente(cuota: dict, ahora: dt.datetime) -> bool:
         return False
 
 
-def refrescar(ruta: Path, ahora: dt.datetime) -> bool:
+def refrescar(ruta: Path, ahora: dt.datetime, env: Optional[Mapping[str, str]] = None) -> bool:
     """Actualiza `ruta` si el dato guardado no es reciente. Devuelve si escribió. Nunca lanza."""
     previo = _leer_json(ruta)
     if reciente(previo, ahora):
         return False
-    datos = leer(ahora)
-    if not datos:
+    datos = leer(ahora, env)
+    if "semana" not in datos:  # una lectura a medias no pisa el dato que haya
         return False
     cuota = dict(datos)
     for clave in ("sesion", "semana"):

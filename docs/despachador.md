@@ -76,7 +76,7 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 
 | Freno | Cuándo frena | Por defecto |
 |---|---|---|
-| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct`. Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq. Tras reiniciarse la sesión sin dato vigente, la ventana de 5 h solo cuenta el gasto posterior a ese último reinicio (hasta 5 h después; `cuota.json` lo conserva en `ultimo_reinicio_sesion_ts`); sin reinicio conocido, ventana móvil de 5 h | 15 % y 40 % |
+| Cuota real | `logs/cuota.json` (origen `claude-code`, de menos de 20 min): sesión >= 100 - `reserva_sesion_pct` o semana >= 100 - `reserva_pct` (que baja al acercarse el reinicio, [ARQ-421](#gastar-primero-la-cuota-que-caduca-arq-421)). Con el dato fresco **sustituye** a los topes en $eq (sesión → día y 5 h; semana → semana; si falta uno de los dos %, su tope en $eq sigue vigente). Con el dato viejo o ausente mandan los topes en $eq. Tras reiniciarse la sesión sin dato vigente, la ventana de 5 h solo cuenta el gasto posterior a ese último reinicio (hasta 5 h después; `cuota.json` lo conserva en `ultimo_reinicio_sesion_ts`); sin reinicio conocido, ventana móvil de 5 h | 15 % y 40 % |
 | Cuota real de Codex | Con motor Codex, lectura en vivo (`account/rateLimits/read`): ventana >= 100 - su reserva; con Nitro, solo al 100 %. Se suma a los demás frenos |
 | Descanso | Entre tickets; tras un fallo, `descanso_tras_fallo_minutos` | 0 y 15 min |
 | Fallos seguidos | 3 fallos seguidos: pausa con la línea «corte por fallos»; con opencode o Codex, también con Nitro. Se mide desde el último fallo contado, sin desplazarlo por tickets aplazados ni validaciones posteriores | 60 min |
@@ -100,7 +100,7 @@ Encadenado: tras HECHO o BLOQUEADO, la misma pasada busca otro ticket mientras l
 
 **El perfil `pro`** (el de por defecto) deja al despachador gastar como mucho 6 $eq al día, 4 $eq en cualquier ventana de 5 h (≈ la mitad de lo que da una ventana) y 35 $eq por semana (≈ 30 % de la cuota semanal); el resto queda para tu uso. Las cifras de `max5` y `max20` son las de `pro` multiplicadas por 5 y por 20: son orientativas, recalíbralas con tu consumo real. En `api` solo hay topes de gasto (día y semana) y no se admite `presupuestos.5h`.
 
-**Hora de reinicio real**: el despachador la lee de Claude en cada pasada ([ARQ-421](#gastar-primero-la-cuota-que-caduca-arq-421)). `reinicio` solo se usa si esa lectura falla. Mírala en Claude, **Ajustes > Uso** (límite semanal), y anótala a mano en `reinicio` como día y hora local en punto (si cae a y pico, redondea hacia arriba). Revísala si cambias de plan.
+**Hora de reinicio real**: con motor `auto` o `claude`, el despachador la lee de Claude en cada pasada, salvo con Claude vetado ([ARQ-421](#gastar-primero-la-cuota-que-caduca-arq-421)). `reinicio` solo se usa si esa lectura falla. Mírala en Claude, **Ajustes > Uso** (límite semanal), y anótala a mano en `reinicio` como día y hora local en punto (si cae a y pico, redondea hacia arriba). Revísala si cambias de plan.
 
 Las variables `DESPACHADOR_PRESUPUESTO_DIA`, `DESPACHADOR_PRESUPUESTO_5H`, `DESPACHADOR_PRESUPUESTO_SEMANA` y `DESPACHADOR_REINICIO` mandan sobre el fichero (útil en Actions), también en `api`: si defines allí la de 5 h o la de reinicio, se aplican.
 
@@ -225,10 +225,10 @@ Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por def
 
 La cuota semanal que sobra al reiniciarse se pierde. Con `aprovechar_cuota_horas` mayor que 0, el despachador la gasta antes.
 
-- **Saber cuánta queda**: al empezar la pasada y al encadenar, `scripts/cuota_claude.py` ejecuta `claude -p /usage`, que no usa el modelo ni gasta cuota, y guarda el resultado en `logs/cuota.json` si el dato tiene más de 5 minutos. Codex se lee con `account/rateLimits/read`. Si una lectura falla, no se inventa nada: ese motor conserva su puesto y su reserva. Con Claude vetado no se llama a su CLI.
+- **Saber cuánta queda**: al empezar la pasada y al encadenar, `scripts/cuota_claude.py` ejecuta `claude -p /usage`, que no usa el modelo ni gasta cuota, y guarda el resultado en `logs/cuota.json` si el dato tiene más de 5 minutos. Codex se lee con `account/rateLimits/read`. Si una lectura falla, no se inventa nada: ese motor conserva su puesto y su reserva. Con Claude vetado o con `--simular` no se llama a la CLI de Claude.
 - **Elegir motor**: en `auto`, un motor con cuota semanal libre que se reinicia dentro del plazo se prueba antes que los demás. Si hay varios, primero el que se reinicia antes. Fuera del plazo manda `motores_auto`. Un motor frenado por gasto perdido sigue al final.
 - **Reserva**: sin Nitro, la reserva semanal baja en proporción al tiempo que falta: `reserva × horas que quedan / aprovechar_cuota_horas`. Llega a 0 en el reinicio. La de la ventana de 5 h no cambia. Con Nitro ya no hay reserva.
-- **Verlo**: el log de cada pasada en `auto` y `python3 scripts/despachador.py --estado` muestran la cuota que queda y el orden de motores.
+- **Verlo**: el log de cada pasada en `auto` y `python3 scripts/despachador.py --estado` muestran la cuota que queda y el orden de motores. La Oficina prevé el siguiente ticket con ese mismo orden.
 
 No cambian el veto a Claude, las pausas por límite, el motor de un ticket ya empezado, los topes por ticket, la puerta de riesgo ni el CI. Tampoco crea trabajo: si no hay tickets que ese motor pueda coger, la cuota se queda sin usar.
 
@@ -240,7 +240,7 @@ No cambian el veto a Claude, las pausas por límite, el motor de un ticket ya em
 | Codex | agotada hasta las 15:43 | queda 34 % | miércoles 6, 03:42 (136 h) |
 
 - Antes: Codex iba siempre primero. A las 15:43 recuperaba su ventana y volvía a adelantar a Claude, aunque a Claude le quedara un día para perder su 15 %.
-- Ahora: a Claude le quedan 28 h, menos de 36, así que va primero hasta agotarse o hasta el viernes a las 16:00. Después Codex recupera el primer puesto. El martes 5 a las 15:42 Codex entra en su propio plazo.
+- Ahora: a Claude le quedan 28 h, menos de 36, así que va primero hasta agotarse o hasta el viernes a las 16:00. Después Codex recupera el primer puesto. El lunes 4 a las 15:42 Codex entra en su propio plazo.
 - Sin Nitro, la reserva de Claude sería del 31,5 % a las 11:40, del 13,3 % el viernes a las 04:00 y del 2,2 % a las 14:00. Ese 15 % libre empezaría a gastarse sobre las 02:30 del viernes.
 
 ## Órdenes en los PR que esperan a una persona (ARQ-338)

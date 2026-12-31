@@ -575,9 +575,18 @@ def caduca_pronto(motor: str, p: "Presupuesto", ahora: dt.datetime) -> Optional[
     return fin if ahora < fin <= ahora + dt.timedelta(hours=p.aprovechar_horas) else None
 
 
-def ordenar_por_caducidad(motores_auto: Iterable[str], p: "Presupuesto", ahora: dt.datetime) -> list[str]:
-    """ARQ-421: primero los motores cuya cuota semanal caduca antes; el resto, en su orden."""
-    return sorted(motores_auto, key=lambda m: caduca_pronto(m, p, ahora) or dt.datetime.max)
+def orden_auto(motores_auto: Iterable[str], p: "Presupuesto", ahora: dt.datetime,
+               frenados: Iterable[str] = ()) -> tuple[list[str], "Presupuesto"]:
+    """ARQ-421: orden en que auto prueba los motores, y `p` con la cuota de Codex leída para decidirlo.
+
+    Primero, los que pierden antes su cuota semanal (sin contar los vetados o en pausa); el resto, en su orden.
+    Un motor frenado por gasto perdido (ARQ-254) va siempre al final. Lo usan el despachador y la Oficina."""
+    orden = list(motores_auto)
+    if p.aprovechar_horas:
+        if "codex" in orden and not p.cuota_codex:
+            p = con_cuota_codex(p, "codex")
+        orden.sort(key=lambda m: (not en_pausa_o_vetado(m, ahora) and caduca_pronto(m, p, ahora)) or dt.datetime.max)
+    return sorted(orden, key=lambda m: m in frenados), p
 
 
 def texto_cuotas(p: "Presupuesto", ahora: dt.datetime) -> str:
@@ -596,9 +605,10 @@ def texto_cuotas(p: "Presupuesto", ahora: dt.datetime) -> str:
 
 
 def refrescar_cuota_claude(ahora: dt.datetime) -> None:
-    """ARQ-421: lee la cuota de Claude si el dato guardado es viejo. Con Claude vetado no se llama a su CLI."""
-    if not claude_vetado():
-        cuota_claude.refrescar(CUOTA_REAL, ahora)
+    """ARQ-421: lee la cuota de Claude si el dato guardado es viejo. Con Claude vetado no se llama a su CLI;
+    con --simular no se escribe nada."""
+    if not claude_vetado() and "--simular" not in sys.argv:
+        cuota_claude.refrescar(CUOTA_REAL, ahora, entorno_agente(os.environ))
 
 
 def momento_de_reinicio(ventana: dict) -> Optional[dt.datetime]:
@@ -6128,6 +6138,11 @@ def motor_del_ticket(clave: str, registros: list[dict]) -> str:
     return motor_empezado(clave, registros) or "claude"
 
 
+def en_pausa_o_vetado(motor: str, ahora: dt.datetime) -> bool:
+    pausa = leer_pausa(ruta_pausa_motor(motor))
+    return bool((motor == "claude" and claude_vetado()) or (pausa and ahora < pausa))
+
+
 def motor_fuera(motor: str, ahora: dt.datetime) -> str:
     """Por qué no se puede usar `motor` ahora, antes de mirar tickets; vacío si está disponible."""
     if motor == "claude" and claude_vetado():
@@ -6204,16 +6219,14 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
 
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
-    orden = list(config.motores_auto)
-    if presupuesto.aprovechar_horas:  # ARQ-421: antes, la cuota semanal que caduca
-        p_cuotas = con_cuota_codex(presupuesto, "codex") if "codex" in orden else presupuesto
-        orden = ordenar_por_caducidad(orden, p_cuotas, ahora)
+    orden, p_cuotas = orden_auto(config.motores_auto, presupuesto, ahora, frenados)
+    if presupuesto.aprovechar_horas:
         log(texto_cuotas(p_cuotas, ahora))
-        primero = min(orden, key=lambda m: m in frenados)
-        if fin := caduca_pronto(primero, p_cuotas, ahora):
-            log(f"Motor auto: {primero} va primero: le queda {100 - semana_de(primero, p_cuotas)[0]:g} % de la "
+        fin = caduca_pronto(orden[0], p_cuotas, ahora)
+        if fin and not en_pausa_o_vetado(orden[0], ahora):
+            log(f"Motor auto: {orden[0]} va primero: le queda {100 - semana_de(orden[0], p_cuotas)[0]:g} % de la "
                 f"semana y se reinicia {texto_momento(fin, ahora)}")
-    for motor in sorted(orden, key=lambda m: m in frenados):
+    for motor in orden:
         if motor in comprobados:
             motivos.append(f"{motor}: {comprobados[motor]}")
             hay_espera = True
@@ -8691,7 +8704,9 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         p = con_cuota_codex(p, resolver_motor(os.environ))
     except ValueError:
         pass
-    p_cuotas = p if p.cuota_codex else con_cuota_codex(p, "codex")
+    registros = leer_consumo(CONSUMO)
+    orden, p_cuotas = orden_auto(config.motores_auto, p, ahora,
+                                 motores_frenados(config, registros, ahora, solo_lectura=True))
     if config.cuota_semana is None:
         reserva = "no se aplica (plan sin cuota)"
     else:
@@ -8707,11 +8722,11 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
     descartada = runtime_descartado.leer(LOGS)
     return "\n".join((
         *((runtime_descartado.texto(descartada),) if descartada else ()),
-        estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
-        "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p),
+        estado_presupuesto(registros, ahora, p),
+        "Freno actual: " + freno_actual(registros, ahora, p),
         f"Reserva: {reserva}",
         texto_cuotas(p_cuotas, ahora),
-        "Orden en auto: " + ", ".join(ordenar_por_caducidad(config.motores_auto, p_cuotas, ahora)),
+        "Orden en auto: " + ", ".join(orden),
         f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
@@ -9195,7 +9210,7 @@ def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: 
             return motor
         opciones = (motor,)
     else:
-        opciones = config.motores_auto
+        opciones = orden_auto(config.motores_auto, presupuesto, ahora)[0]
     for motor in opciones:
         p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else (presupuesto, "")
         if not fuera:

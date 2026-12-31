@@ -611,7 +611,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                 return cola
             frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
             motivos = []
-            for candidato in sorted(config.motores_auto, key=lambda m: m in frenados):
+            for candidato in d.orden_auto(config.motores_auto, p, ahora, frenados)[0]:
                 p_motor, fuera = d.preparar_motor_auto(candidato, p, ahora, nitro)
                 if fuera:
                     motivos.append(f"{candidato}: {fuera}")
@@ -770,7 +770,7 @@ def leer_consumo() -> tuple[str, str]:
     """(primera línea del --estado, línea «Freno actual: …» tal cual la escribe el despachador)."""
     try:
         r = subprocess.run(["python3", str(RAIZ / "scripts" / "despachador.py"), "--estado"],
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=30)  # ARQ-421: lee la cuota de Claude y Codex
         lineas = r.stdout.splitlines() if r.returncode == 0 else []
         return (lineas[0] if lineas else "",
                 next((l for l in lineas if l.startswith("Freno actual: ")), ""))
