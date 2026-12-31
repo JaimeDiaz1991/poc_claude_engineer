@@ -329,13 +329,14 @@ def test_apply_exige_proveedor_explicito(tmp_path, proveedor):
     assert gh.escrituras == []
 
 
-def test_identidad_legada_exige_origen_estructurado():
+@pytest.mark.parametrize("etiqueta", ["source:jira", "jira-import"])
+def test_identidad_legada_exige_origen_estructurado(etiqueta):
     r = imp.inventario(BASICOS, {})[0]["ARQ-2"]
     t = r["t"]
     meta = json.dumps({"schema_version": 1, "source": "jira", "origin_id": t["id"], "key": t["key"], "importador": "arq-392"})
     marca = f"<!-- factory-work-item:v1 jira_id={t['id']} jira_key={t['key']} -->"
     origen = "**Origen:** https://ejemplo.invalid/browse/ARQ-2"
-    issue = {"labels": [{"name": "source:jira"}], "body": f"{marca}\n{origen}\n```json\n{meta}\n```"}
+    issue = {"labels": [{"name": etiqueta}], "body": f"{marca}\n{origen}\n```json\n{meta}\n```"}
     assert imp.buscar([issue], r, "ejemplo.invalid") == (issue, None)
     assert not imp.issue_propia(issue, "ejemplo.invalid")
     assert imp.buscar([issue], r, "otra.invalid") == (None, "sitio_distinto")

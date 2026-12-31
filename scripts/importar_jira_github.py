@@ -257,7 +257,7 @@ def buscar(issues, r, sitio):
         etiquetas_issue = {e.get("name") for e in issue.get("labels", []) if isinstance(e, dict)}
         cabecera = issue["body"].partition("\n```json\n")[0]
         enlaces = re.findall(r"^\*\*Origen:\*\* (https://[^\s]+)$", cabecera, re.MULTILINE)
-        if "source:jira" in etiquetas_issue and len(enlaces) == 1:
+        if etiquetas_issue & {"source:jira", "jira-import"} and len(enlaces) == 1:
             url = urlsplit(enlaces[0])
             if url.path == f"/browse/{t['key']}" and not (url.username or url.password or url.query or url.fragment):
                 origen = url.hostname or ""
