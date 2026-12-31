@@ -121,6 +121,63 @@
         "8–11 min · Evidencia de ambas series y calidad",
         "11–14 min · Seguridad, coste real y cuota",
         "14–16 min · Decisión y siguiente paso"
+      ],
+      "pregunta": "¿Puede un modelo del propio Mac hacer solo una tarea pequeña?",
+      "decision_registro": "pendiente",
+      "puntos": null,
+      "leccion": "Hizo solo un cambio web pequeño, sin pagar API, pero lo consiguió al quinto intento.",
+      "siguiente": "Repetir una tarea equivalente y medir el tiempo humano, el consumo del Mac y la fiabilidad.",
+      "ficha": "docs/innovacion/poc/ARQ-404-qwen-local.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Un modelo local no pasa factura por uso",
+          "texto": "Queríamos saber si un agente que funciona dentro del propio Mac puede resolver cambios web pequeños."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Un conversor de temperaturas, de principio a fin",
+          "texto": "Con datos de ejemplo y sin tocar la cola de trabajo.",
+          "pasos": [
+            "Un modelo Qwen en el Mac hace el código y sus pruebas",
+            "Las pruebas se ejecutan",
+            "Se comprueba en el navegador, también en móvil"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Lo consiguió al quinto intento",
+          "texto": "Dos fallaron antes de empezar, uno agotó el límite de herramientas y otro escribió pruebas que no servían.",
+          "casillas": {
+            "logradas": 1,
+            "al_final": true,
+            "total": 5,
+            "etiqueta": "intentos con una entrega que funciona"
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Nada de API; lo demás no se midió del todo",
+          "texto": "Falta saber cuánta luz y cuánto tiempo de revisión necesitó.",
+          "cifras": [
+            {
+              "valor": "0 €",
+              "etiqueta": "de API"
+            },
+            {
+              "valor": "2 min 17 s",
+              "etiqueta": "el intento que funcionó"
+            },
+            {
+              "valor": "6 min 4 s",
+              "etiqueta": "entre los cinco intentos"
+            },
+            {
+              "valor": null,
+              "etiqueta": "luz y tiempo de revisión"
+            }
+          ]
+        }
       ]
     }
   ]

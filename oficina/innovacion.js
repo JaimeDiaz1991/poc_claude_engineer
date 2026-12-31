@@ -1,10 +1,13 @@
 const VISTAS_INNOVACION = {
+  historia: "Qué pasó",
   negocio: "Negocio", tecnica: "Técnica", demo: "Demo y evidencias", decision: "Decisión",
 };
 let catalogoInnovacion;
+const fechaInnovacion = fecha =>
+  new Date(`${fecha}T12:00:00`).toLocaleDateString("es-ES", {day: "numeric", month: "long", year: "numeric"});
 
-function rutaInnovacion(id, vista = "negocio") {
-  return `#innovacion/${id}/${vista}`;
+function rutaInnovacion(id, vista) {
+  return `#innovacion/${id}${vista ? `/${vista}` : ""}`;
 }
 
 function enlaceInnovacion(url, texto) {
@@ -65,7 +68,8 @@ function decisionesInnovacion(ficha) {
 }
 
 async function verInnovacion() {
-  const [seccion, id, vista = "negocio"] = location.hash.slice(1).split("/");
+  pararPresentacion(); // también al salir de la sección
+  const [seccion, id, pedida] = location.hash.slice(1).split("/");
   if (seccion !== "innovacion") return;
   const panel = $("innovacion-contenido");
   if (!catalogoInnovacion) {
@@ -76,12 +80,14 @@ async function verInnovacion() {
       if (datos.schema_version !== 1 || !Array.isArray(datos.experimentos)) {
         throw new Error("Versión de catálogo no compatible");
       }
-      const listas = ["metricas", "negocio", "tecnica", "flujo", "demo", "archivos", "comparativa", "decision", "guion"];
-      if (datos.experimentos.some(ficha => !ficha || typeof ficha.id !== "string" ||
-          !/^[a-z][a-z0-9-]{0,39}$/.test(ficha.id) || listas.some(campo => !Array.isArray(ficha[campo])))) {
+      // Todas las perspectivas son opcionales: sin contenido no se enseñan. Sin `historia`, la ficha abre en la primera que tenga
+      const opcionales = ["historia", "metricas", "negocio", "tecnica", "flujo", "demo", "archivos", "comparativa", "decision", "guion"];
+      const fichas = datos.experimentos.map(ficha => ({...Object.fromEntries(opcionales.map(campo => [campo, []])), ...ficha}));
+      if (fichas.some(ficha => !/^[a-z][a-z0-9-]{0,39}$/.test(ficha.id) || opcionales.some(campo => !Array.isArray(ficha[campo])) ||
+          (ficha.historia.length && !Object.hasOwn(DECISIONES_INNOVACION, ficha.decision_registro)))) {
         throw new Error("Ficha incompleta");
       }
-      return datos.experimentos;
+      return fichas;
     });
   }
   let fichas;
@@ -95,37 +101,47 @@ async function verInnovacion() {
   }
   if (location.hash !== hash) return;
   const ficha = fichas.find(item => item.id === id);
-  if (!ficha || !Object.hasOwn(VISTAS_INNOVACION, vista)) {
-    const historial = fichas.map(item =>
-      `<li>${enlaceInnovacion(rutaInnovacion(item.id), `${item.ticket} · ${item.titulo}`)}
-         <span class="mut"> · ${esc(item.fecha)} · ${esc(item.estado)}</span></li>`).join("");
+  const vista = pedida ?? Object.keys(VISTAS_INNOVACION).find(clave => ficha?.[clave].length);
+  if (!ficha || !Object.hasOwn(VISTAS_INNOVACION, vista) || !ficha[vista].length) {
+    const historial = fichas.map(item => `<li>${item.historia.length ? selloDecision(item) : "<span></span>"}
+      <div><h4>${esc(item.pregunta ?? item.titulo)}</h4><p>${esc(item.leccion ?? item.estado)}</p>
+        <p class="mut">${esc(item.ticket)} · ${esc(item.titulo)} · ${esc(fechaInnovacion(item.fecha))}${item.historia.length ? ` · ${esc(notaDecision(item))}` : ""}</p></div>
+      <a class="innovacion-ver" href="${rutaInnovacion(item.id)}" aria-label="Ver qué pasó en ${esc(item.ticket)}, ${esc(item.titulo)}">Ver qué pasó</a></li>`).join("");
+    const balance = [["adoptar", "para incorporar"], ["ajustar", "por ajustar"], ["descartar", "sin incorporar"], ["pendiente", "por decidir"]]
+      .map(([decision, rotulo]) => [fichas.filter(item => item.decision_registro === decision).length, rotulo])
+      .filter(([cuantos]) => cuantos).map(([cuantos, rotulo]) => `${cuantos} ${rotulo}`).join(", ");
     panel.innerHTML = `<div class="panel innovacion-ficha"><h3>Histórico de experimentos</h3>
+      ${historial ? `<p class="innovacion-balance">${fichas.length} experimentos${balance ? `: ${balance}` : ""}.</p>` : ""}
       ${id ? '<p>La ficha o vista solicitada no existe.</p>' : ''}
-      ${historial ? `<ul>${historial}</ul>` : '<p>Todavía no hay experimentos registrados.</p>'}</div>`;
+      ${historial ? `<ul class="innovacion-lista">${historial}</ul>` : '<p>Todavía no hay experimentos registrados.</p>'}</div>`;
     return;
   }
 
-  const nav = Object.entries(VISTAS_INNOVACION).map(([clave, nombre]) =>
+  const vistas = Object.entries(VISTAS_INNOVACION).filter(([clave]) => ficha[clave].length);
+  const nav = vistas.map(([clave, nombre]) =>
     `<a href="${rutaInnovacion(id, clave)}"${vista === clave ? ' aria-current="page"' : ""}>${nombre}</a>`).join("");
   const metricas = ficha.metricas.map(({titulo, valor}) =>
     `<div><dt>${esc(titulo)}</dt><dd>${esc(valor ?? "No medido")}</dd></div>`).join("");
   const etapas = vista === "tecnica" ?
     `<ol class="innovacion-ruta" aria-label="Flujo de ejecución">${ficha.flujo.map(paso => `<li>${esc(paso)}</li>`).join("")}</ol>` : "";
-  const cuerpo = vista === "demo" ? evidenciaInnovacion(ficha) : vista === "decision" ?
+  const cuerpo = vista === "historia" ? htmlPresentacion(ficha) : vista === "demo" ? evidenciaInnovacion(ficha) : vista === "decision" ?
     decisionesInnovacion(ficha) : etapas + contenidoInnovacion(ficha[vista]);
   const seguimiento = Number.isSafeInteger(ficha.tracker_issue) && ficha.tracker_issue > 0 ?
     enlaceInnovacion(`https://github.com/JaimeDiaz1991/factory-work-items/issues/${ficha.tracker_issue}`,
       "Seguimiento en el tracker privado") : "";
+  const fichaCompleta = ficha.ficha ?
+    enlaceInnovacion(`https://github.com/JaimeDiaz1991/poc_claude_engineer/blob/main/${ficha.ficha}`, "Ficha completa en GitHub") : "";
   panel.innerHTML = `<article class="panel innovacion-ficha">
     ${enlaceInnovacion("#innovacion", "Volver al histórico")}
-    <h3>${esc(ficha.ticket)} · ${esc(ficha.titulo)}</h3>
-    <p class="mut">${esc(ficha.fecha)} · ${esc(ficha.estado)}</p>
-    ${seguimiento ? `<p>${seguimiento}</p>` : ""}
-    <dl class="innovacion-metricas">${metricas}</dl>
-    <nav class="innovacion-vistas" aria-label="Perspectivas del experimento">${nav}</nav>
-    <h4 id="innovacion-perspectiva" tabindex="-1">${VISTAS_INNOVACION[vista]}</h4>
+    <h3>${esc(ficha.pregunta ?? ficha.titulo)}</h3>
+    <p class="mut">${esc(ficha.ticket)} · ${esc(ficha.titulo)} · ${esc(fechaInnovacion(ficha.fecha))}${ficha.estado ? ` · ${esc(ficha.estado)}` : ""}</p>
+    ${metricas && vista !== "historia" ? `<dl class="innovacion-metricas">${metricas}</dl>` : ""}
+    ${vistas.length > 1 ? `<nav class="innovacion-vistas" aria-label="Perspectivas del experimento">${nav}</nav>` : ""}
+    <h4 id="innovacion-perspectiva" tabindex="-1"${vista === "historia" ? ' class="solo-lector"' : ""}>${VISTAS_INNOVACION[vista]}</h4>
     ${cuerpo}
+    <p>${[fichaCompleta, seguimiento].filter(Boolean).join(" · ")}</p>
     </article>`;
+  if (vista === "historia") montarPresentacion(panel.querySelector(".pase"), ficha);
   $("innovacion-perspectiva").focus({preventScroll: true});
 }
 
