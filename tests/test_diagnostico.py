@@ -271,6 +271,7 @@ def test_auto_un_limite_solo_pausa_ese_motor(en_auto):
 def test_auto_diagnostica_con_opencode_si_claude_no_puede(en_auto, monkeypatch, veto):
     cfg = SimpleNamespace(diagnostico=cd.DIAGNOSTICO_POR_DEFECTO, motores_auto=("claude", "opencode"))
     monkeypatch.setattr(d, "motor_fuera", lambda m, ahora: "vetado a mano" if veto and m == "claude" else "")
+    monkeypatch.setattr(d, "ollama_responde", lambda: True)
     comprobados = []
 
     def cabe(*args, sin_cuota_claude, **kwargs):
