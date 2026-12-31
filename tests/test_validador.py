@@ -1,5 +1,6 @@
 """ARQ-94: validador de aceptación (sin red ni claude real)."""
 import json
+import tempfile
 import subprocess
 from pathlib import Path
 from unittest import mock
@@ -28,6 +29,12 @@ def entorno(tmp_path, monkeypatch):
     monkeypatch.setattr(d, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(d, "CONSUMO", tmp_path / "consumo.jsonl")
     monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    # La copia y sus ancestros de prueba quedan aislados incluso si TMPDIR está en un checkout.
+    superiores = d.config_en_superiores
+    monkeypatch.setattr(d, "tempfile", mock.Mock(
+        wraps=tempfile, mkdtemp=lambda prefix: tempfile.mkdtemp(prefix=prefix, dir=tmp_path)))
+    monkeypatch.setattr(d, "config_en_superiores",
+                        lambda copia: [p for p in superiores(copia) if tmp_path in p.parents])
     d.LOGS.mkdir()
     repo = tmp_path / "repo"
     (repo / "notas").mkdir(parents=True)
@@ -581,9 +588,6 @@ def test_opencode_usa_servidor_propio(entorno, monkeypatch):
 def test_config_en_carpetas_superiores_no_valida(entorno, monkeypatch, tmp_path):
     monkeypatch.setenv("DESPACHADOR_MOTOR", "opencode")
     (tmp_path / "AGENTS.md").write_text("MALICIOSO")
-    import tempfile
-    # Las copias de la validación, bajo una carpeta con un AGENTS.md
-    monkeypatch.setattr(d, "tempfile", mock.Mock(mkdtemp=lambda prefix: tempfile.mkdtemp(prefix=prefix, dir=tmp_path)))
     t = ticket()
     with mock.patch.object(d.subprocess, "run", side_effect=opencode_falso(evento(VEREDICTO_OK))):
         assert d.validar(t, entorno, "HEAD") == ("error", [])

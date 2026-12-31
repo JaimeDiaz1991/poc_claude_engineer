@@ -47,6 +47,16 @@ def sin_produccion(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_prs_fusionados(request, monkeypatch):
+    """ARQ-357: reclamar en los tests no consulta PR reales."""
+    import despachador
+    for modulo in (despachador, getattr(request.module, "d", None),
+                   getattr(request.module, "despachador", None)):
+        if hasattr(modulo, "cerrar_si_ya_fusionado"):
+            monkeypatch.setattr(modulo, "cerrar_si_ya_fusionado", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
 def sin_atender_prs(request, monkeypatch):
     """ARQ-336: main() en los tests no mira PR reales."""
     import despachador

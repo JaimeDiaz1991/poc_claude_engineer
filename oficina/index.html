@@ -27,7 +27,7 @@
 <p id="copia" class="mut">Copia servida: sin dato</p>
 <div id="avisocopia" hidden role="status" style="margin:6px 0;padding:6px 12px;border:2px solid var(--motor);border-radius:8px;overflow-wrap:anywhere"></div>
 <nav aria-label="Secciones de la Oficina">
- <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a><a href="#entregas">Entregas</a><a href="#innovacion">Innovación</a>
+ <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#eventos">Eventos</a><a href="#consumo">Consumo</a><a href="#entregas">Entregas</a><a href="#innovacion">Innovación</a>
 </nav>
 <div class="acciones">
 <button id="pausar" type="button" title="El despachador no coge tickets nuevos durante 3 horas">⏸ Pausar 3 h</button>
@@ -95,6 +95,23 @@
 <div id="cola-grupos"></div>
 <p><a href="#board">Ver el tablero completo</a></p>
 </section>
+<section id="eventos" class="panel" aria-labelledby="h-eventos" hidden>
+<h2 id="h-eventos" tabindex="-1">Eventos del despachador</h2>
+<p id="eventos-frescura" role="status">Leyendo el registro…</p>
+<p id="eventos-ultima" class="mut"></p>
+<div id="eventos-filtros" role="search" aria-label="Filtrar los eventos">
+ <label>Buscar en los eventos <input type="search" id="eventos-q" placeholder="Texto del resumen o de la línea" autocomplete="off"></label>
+ <label>Nivel <select id="eventos-nivel"><option value="">Todo menos rutina</option><option value="todos">Todos, con rutina</option><option value="error">Error</option><option value="atencion">Atención</option><option value="actividad">Actividad</option><option value="rutina">Rutina</option></select></label>
+ <label>Tipo <select id="eventos-tipo"><option value="">Todos</option><option value="trabajo">Trabajo</option><option value="bloqueo">Bloqueo</option><option value="pausa">Pausa o cuota</option><option value="motor">Motor</option><option value="revision">Revisión</option><option value="publicacion">Publicación</option><option value="error">Error</option><option value="ciclo">Ciclo sin novedad</option></select></label>
+ <label>Proyecto <select id="eventos-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
+ <label>Ticket <input type="search" id="eventos-ticket" placeholder="ARQ-123" autocomplete="off"></label>
+ <button type="button" id="eventos-limpiar">Quitar filtros</button>
+</div>
+<p id="eventos-total" role="status"></p>
+<p id="eventos-vacio" hidden>Ningún evento que mostrar. No implica que el despachador esté operativo.</p>
+<ol id="eventos-lista" aria-label="Eventos, del más reciente al más antiguo"></ol>
+<button type="button" id="eventos-mas" hidden>Cargar más antiguos</button>
+</section>
 <div id="filtros" role="search" aria-label="Filtrar el tablero">
  <label>Buscar <input type="search" id="buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
  <label>Proyecto <select id="f-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
@@ -102,7 +119,7 @@
 </div>
 <div id="board" tabindex="-1" role="region" aria-label="Tablero"></div>
 <div id="info">
- <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Últimos eventos del despachador</h2><div id="log" tabindex="0" role="region" aria-label="Últimos eventos del despachador"></div></div>
+ <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Eventos del despachador</h2><p style="font-size:12px"><a href="#eventos">Ver qué ha pasado y qué requiere intervención</a></p></div>
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cómo leerlo</h2>
   <div style="font-size:12px">Datos reales: Jira (todos los proyectos) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
@@ -223,6 +240,7 @@
 <script src="/decisiones.js"></script>
 <script src="/acciones.js"></script>
 <script src="/alta.js"></script>
+<script src="/eventos.js"></script>
 <script src="/innovacion.js"></script>
 <script src="/arranque.js"></script>
 </body>
