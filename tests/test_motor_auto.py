@@ -400,13 +400,14 @@ def test_nitro_no_salva_cuota_desconocida_ni_agotada(entorno, monkeypatch):
         "codex", "claude", "claude"]
 
 
-def test_diagnostico_auto_respeta_cuota_y_veto(entorno, monkeypatch):
+def test_diagnostico_auto_respeta_veto_y_nunca_usa_codex(entorno, monkeypatch):
     monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 10))
-    assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False, []) == "codex"
-    monkeypatch.setattr(d, "leer_limites_codex", lambda: {})
+    monkeypatch.setattr(d, "ollama_responde", lambda: True)
     assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False, []) == "claude"
     d.VETO_CLAUDE.touch()
     assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False, []) == "opencode"
+    monkeypatch.setattr(d, "ollama_responde", lambda: False)
+    assert d._motor_diagnostico(CONFIG_CODEX, set(), True, AHORA, d.Presupuesto(), False, []) == ""
 
 
 def test_preflight_fallido_codex_no_sondea_cuota(entorno, monkeypatch):

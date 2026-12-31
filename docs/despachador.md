@@ -431,15 +431,14 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 
 ## Diagnóstico con modelo de los fallos sin receta (ARQ-320)
 
-Solo cuando el resolutor deja un bloqueo como `sin_receta` (con su motivo en `logs/resolutor.jsonl`), `diagnosticar_fallos` pregunta al motor activo (`scripts/diagnostico.py`).
+Solo cuando el resolutor deja un bloqueo como `sin_receta` (con su motivo en `logs/resolutor.jsonl`), `diagnosticar_fallos` pregunta al motor activo (`scripts/diagnostico.py`), salvo que sea Codex.
 
 - **Cuándo**: después de la pausa manual, la franja, el freno por fallos del motor, la pausa por límite de uso y la cuota. Con `--simular` no se llama.
-- **Motor** (ARQ-291/356): el veto impide llamar a Claude. En Auto se comprueba la disponibilidad y el presupuesto de cada opción de `motores_auto`; si Claude no cabe, se prueba el siguiente motor respetando el descanso común. Un límite de uso pausa solo ese motor.
+- **Motor** (ARQ-291/356): el veto impide llamar a Claude. En Auto se comprueba la disponibilidad y el presupuesto de cada opción de `motores_auto` salvo Codex; si Claude no cabe, se prueba el siguiente motor respetando el descanso común. Un límite de uso pausa solo ese motor.
 - **Seguridad** (ARQ-242): los tickets con `seguridad` no se diagnostican.
 - **Una vez por huella**: la causa normalizada (sin fechas, claves, SHA, rutas temporales ni números, salvo el código HTTP). Otro ticket con la misma huella reutiliza el resultado.
 - **Topes**: `diagnostico.max_dia` (3; `0` lo apaga) y `diagnostico.tope` (0,20 $eq por llamada). La llamada se apunta antes de hacerla; agotado el día, el fallo espera. Un límite de uso pausa el despachador y no resuelve la huella. Modelo y esfuerzo de Claude: `fases.diagnostico`. El gasto va al libro con fase `diagnostico` y no cuenta como intento del ticket.
-- El diagnóstico de Codex en USD nativos queda registrado como consumo. Si la fila carece de `factor_tope`, ese importe no se suma al gasto imputable al tope del ticket en $eq.
-- **Solo lectura**: sin herramientas y en una carpeta vacía (Codex: su sandbox sobre esa carpeta, sin red). Recibe el motivo del bloqueo y el final del último registro del ticket, sin secretos ni correos y marcados como datos.
+- **Solo lectura**: sin herramientas y en una carpeta vacía. Codex queda fuera: su sandbox limita escritura y red, pero no la lectura. Recibe el motivo del bloqueo y el final del último registro del ticket, sin secretos ni correos y marcados como datos.
 - **Resultado** (esquema cerrado): `causa`, `confianza`, `receta` (`devolver` o `ninguna`) y `propuesta`. Ejecuta el código, no el modelo: `devolver` respeta las etiquetas intocables, el máximo de devoluciones, los PR abiertos y el bloqueo por intentos fallidos seguidos. Cualquier otra acción acaba en un único ticket por huella (`talla-propuesta-s`, `manual`, `diag-<huella>`). Una respuesta inválida queda para una persona.
 - El ticket recibe un comentario «🩺 Diagnóstico» con la causa. Registro: `logs/diagnostico.jsonl`.
 - **Límite**: la receta aprendida es la respuesta guardada por huella; no se escriben recetas nuevas en `resolutor.py`.

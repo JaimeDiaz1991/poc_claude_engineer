@@ -8,7 +8,6 @@ import pytest
 import config_despachador as cd
 import despachador as d
 import diagnostico
-import motor_codex
 import resolutor
 from tests.test_resolutor import jira  # noqa: F401 - fixture del Jira falso
 
@@ -100,10 +99,9 @@ def test_sin_cuota_no_llama(motor, monkeypatch):
     assert motor["llamadas"] == []
 
 
-def test_otro_motor_no_usa_claude(motor, monkeypatch):
+def test_con_codex_activo_espera(motor, monkeypatch):
     monkeypatch.setenv("DESPACHADOR_MOTOR", "codex")
-    pasada()
-    assert motor["llamadas"][0][0] == "codex"
+    assert pasada() is True and motor["llamadas"] == [] and motor["comandos"] == []
 
 
 @pytest.mark.parametrize("respuesta", ["no soy json", json.dumps({**BUENO, "extra": "x"}), RuntimeError("caído")])
@@ -181,19 +179,10 @@ def lanzar(monkeypatch, tmp_path, motor, rc=0, salida=None):
         k["stdout"].write("eventos")
         return SimpleNamespace(returncode=rc)
 
-    class Codex:
-        def ejecutar(self, **k):
-            visto.update(k)
-            k["contexto"]["resultado"].write_text("R")
-            return SimpleNamespace(coste_usd=0.04, metadatos={"modelo": "m"}, uso=None, salida=salida or {},
-                                   estado="error" if rc else "ok", error="x")
-
     monkeypatch.setattr(d.subprocess, "run", run)
-    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, "codex-app-server", Codex())
     monkeypatch.setattr(d, "opciones_cli", lambda: "")
     monkeypatch.setattr(d, "config_en_superiores", lambda c: [])
     monkeypatch.setattr(d, "texto_final_opencode", lambda lineas: "R")
-    monkeypatch.setattr(d, "tokens_de_codex", lambda uso: None)
     carpeta = tmp_path / "vacia"
     carpeta.mkdir()
     try:
@@ -217,31 +206,15 @@ def test_opencode_con_todo_denegado(monkeypatch, tmp_path):
     assert visto["config"]["agent"]["diagnostico"]["permission"] == {"*": "deny"}
 
 
-def test_codex_en_carpeta_vacia_y_con_tope(monkeypatch, tmp_path):
-    visto, medida = lanzar(monkeypatch, tmp_path, "codex")
-    assert visto["texto"] == "R" and medida["coste"] == 0.04 and visto["presupuesto_usd"] <= 0.2
-    assert visto["contexto"]["fase"] == "diagnostico" and visto["contexto"]["cwd"] == tmp_path / "vacia"
-
-
-@pytest.mark.parametrize("motor", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("motor", ["claude", "opencode"])
 def test_error_del_motor(monkeypatch, tmp_path, motor):
     assert isinstance(lanzar(monkeypatch, tmp_path, motor, rc=1)[0]["error"], RuntimeError)
 
 
-@pytest.mark.parametrize("motor", ["claude", "codex"])
-def test_limite_de_uso_del_motor(monkeypatch, tmp_path, motor):
-    monkeypatch.setattr(d, "leer_limites_codex", lambda: {})
+def test_limite_de_uso_del_motor(monkeypatch, tmp_path):
     monkeypatch.setattr(d, "log", lambda m: None)
-    visto, _ = lanzar(monkeypatch, tmp_path, motor, salida={"api_error": "usage_limit_reached"})
+    visto, _ = lanzar(monkeypatch, tmp_path, "claude", salida={"api_error": "usage_limit_reached"})
     assert isinstance(visto["error"], d.ErrorLimiteUso)
-
-
-def test_esquema_codex_de_diagnostico(tmp_path):
-    esquema = motor_codex.output_schema_for("diagnostico")
-    assert set(esquema["required"]) == set(diagnostico.CLAVES)
-    motor_codex.validar_y_guardar_salida(json.dumps(BUENO), "diagnostico", tmp_path / "r.json")
-    with pytest.raises(motor_codex.GuardError):
-        motor_codex.validar_y_guardar_salida("{}", "diagnostico", tmp_path / "r.json")
 
 
 @pytest.mark.parametrize("motor,unidad,fuente,micro", [
@@ -276,29 +249,29 @@ def test_con_claude_vetado_espera(motor, monkeypatch):
     assert [x[0] for x in motor["llamadas"]] == ["claude"]
 
 
-@pytest.mark.parametrize("veto,pausa,esperado", [(False, False, "claude"), (True, False, "codex"), (False, True, "codex")])
-def test_auto_usa_el_primer_motor_disponible(en_auto, veto, pausa, esperado):
+@pytest.mark.parametrize("veto,pausa,esperado", [(False, False, ["claude"]), (True, False, []), (False, True, [])])
+def test_auto_nunca_diagnostica_con_codex(en_auto, veto, pausa, esperado):
     if veto:
         d.VETO_CLAUDE.touch()
     if pausa:
         d.PAUSA.write_text((AHORA + dt.timedelta(hours=1)).isoformat(timespec="minutes"))
     pasada(auto=True)
-    assert [x[0] for x in en_auto["llamadas"]] == [esperado]
+    assert [x[0] for x in en_auto["llamadas"]] == esperado
 
 
 def test_auto_un_limite_solo_pausa_ese_motor(en_auto):
-    d.VETO_CLAUDE.touch()
     limite = d.ErrorLimiteUso("límite", AHORA + dt.timedelta(hours=1))
-    limite.motor = "codex"
+    limite.motor = "claude"
     en_auto["respuesta"] = limite
     assert pasada(auto=True) is True
-    assert d.ruta_pausa_motor("codex").exists() and not d.PAUSA.exists()
+    assert d.ruta_pausa_motor("claude").exists()
 
 
 @pytest.mark.parametrize("veto", [False, True])
 def test_auto_diagnostica_con_opencode_si_claude_no_puede(en_auto, monkeypatch, veto):
     cfg = SimpleNamespace(diagnostico=cd.DIAGNOSTICO_POR_DEFECTO, motores_auto=("claude", "opencode"))
     monkeypatch.setattr(d, "motor_fuera", lambda m, ahora: "vetado a mano" if veto and m == "claude" else "")
+    monkeypatch.setattr(d, "ollama_responde", lambda: True)
     comprobados = []
 
     def cabe(*args, sin_cuota_claude, **kwargs):
@@ -327,3 +300,31 @@ def test_ticket_de_seguridad_no_se_diagnostica(motor):
     motor["labels"] = ["bloqueado", "seguridad"]
     pasada()
     assert motor["llamadas"] == [] and motor["comandos"] == [] and motor["comentarios"] == []
+
+
+# Formas reales: motivo de un bloqueo y cola de un log stream-json (sin datos personales; la credencial es
+# inventada y se compone aquí para que no parezca una de verdad).
+MOTIVO_REAL = ("check tests en rojo (https://github.com/org/repo/actions/runs/51905054005/job/160477125080); "
+               "tope agotado, no es un fallo del código: Tope de la talla S agotado antes de corregir "
+               "(1.88 de 1.80 $eq gastados en ARQ-320).")
+LOG_REAL = ('"safety_stops":0,"is_error":false,"num_turns":14,"subtype":"success","api_error_status":null,'
+            '"result":"He resuelto la fusión con `origin/main` y quedó confirmada. {}","ttft_ms":2061')
+FALSA = "abc123" + "noesreal" * 5
+
+
+@pytest.mark.parametrize("linea", [
+    '{\\"token\\": \\"%s\\"}', "Authorization: token %s", '\\"Authorization\\": \\"token %s\\"',
+    "clave AIza%s", "https://api.telegram.org/bot123456789:AA%s/sendMessage"])
+def test_log_real_sin_credenciales(linea):
+    texto = diagnostico.limpiar(LOG_REAL.format(linea % FALSA))
+    assert "noesreal" not in texto and '"num_turns":14' in texto
+
+
+@pytest.mark.parametrize("a,b", [("HTTP 500", "HTTP 503"), ("error 401", "error 429"), ("status 404", "status 429")])
+def test_huella_distingue_codigos_http(a, b):
+    assert diagnostico.huella(a) != diagnostico.huella(b)
+
+
+def test_huella_de_un_motivo_real():
+    otro = MOTIVO_REAL.replace("ARQ-320", "BOLO-9").replace("1.88", "2.01").replace("51905054005", "1")
+    assert diagnostico.huella(MOTIVO_REAL) == diagnostico.huella(otro)

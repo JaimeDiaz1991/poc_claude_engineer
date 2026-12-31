@@ -9143,17 +9143,6 @@ def _modelo_diagnostico(motor: str, prompt: str, tope: float, carpeta: Path, aho
         if r.returncode != 0 or salida.get("is_error"):
             raise RuntimeError(f"claude terminó con código {r.returncode} ({salida.get('subtype')})")
         return str(salida.get("result") or "")
-    if motor == "codex":
-        resultado = carpeta / "diagnostico.json"
-        r = ADAPTADORES_EJECUCION["codex-app-server"].ejecutar(
-            roles=("revisor",), prompt=prompt, presupuesto_usd=presupuesto_efectivo_motor("codex", tope),
-            contexto={"rol": "revisor", "fase": "diagnostico", "cwd": carpeta, "resultado": resultado})
-        medida.update(coste=r.coste_usd, modelo=(r.metadatos or {}).get("modelo"), tokens=tokens_de_codex(r.uso))
-        if (r.salida or {}).get("api_error") == "usage_limit_reached":
-            raise error_limite_uso(str(r.error), "codex", ahora)
-        if r.estado != "ok":
-            raise RuntimeError(f"Codex falló: {r.error}")
-        return resultado.read_text(encoding="utf-8")
     if config_en_superiores(carpeta):
         raise RuntimeError("hay config de opencode en carpetas superiores")
     permisos = {"*": "deny"}
@@ -9249,13 +9238,14 @@ def _aplicar_diagnostico(entrada: dict, huella: str, d: dict, resolutor_previo: 
 
 def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: bool, ahora: dt.datetime,
                        presupuesto: Presupuesto, nitro: bool, registros: list[dict]) -> str:
-    """Motor que puede diagnosticar ahora; vacío si hay que esperar. Respeta el veto a
-    Claude, las pausas y, en auto, la cuota verificable de Codex (ARQ-291/355)."""
+    """Motor que puede diagnosticar ahora; vacío si hay que esperar. Respeta el veto a Claude y las pausas de cada
+    motor (ARQ-291/355). Codex nunca: su sandbox solo limita escritura y red, y podría leer ficheros del equipo
+    siguiendo lo que diga el registro (ARQ-320)."""
     if ETIQUETA_OPENCODE in etiquetas and auto:
         opciones = ("opencode",)
     elif not auto:
         motor = motor_auxiliar({"motor": "opencode" if ETIQUETA_OPENCODE in etiquetas else None})
-        if (motor == "claude" and claude_vetado()) or (motor == "opencode" and not ollama_responde()):
+        if motor == "codex" or (motor == "claude" and claude_vetado()) or (motor == "opencode" and not ollama_responde()):
             return ""
         if motor == "opencode":
             return motor
@@ -9263,7 +9253,11 @@ def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: 
     else:
         opciones = config.motores_auto
     for motor in opciones:
+        if motor == "codex":
+            continue
         p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else (presupuesto, "")
+        if not fuera and motor == "opencode" and not ollama_responde():
+            fuera = "Ollama no responde"
         if not fuera:
             ok, fuera = cabe(TALLAS["talla-xs"], registros, ahora, p_motor,
                              nitro=nitro, sin_cuota_claude=auto and motor != "claude")

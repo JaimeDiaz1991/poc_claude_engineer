@@ -12,11 +12,13 @@ CONFIANZAS = ("alta", "media", "baja")
 
 _SECRETOS = (
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[secreto]"),
-    (re.compile(r"\b(?:ATATT|ATCTT|gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[\w=+/.-]{8,}"), "[secreto]"),
+    (re.compile(r"\b(?:ATATT|ATCTT|gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[\w=+/.-]{8,}"), "[secreto]"),
+    (re.compile(r"\d{6,}:AA[\w-]{30,}"), "[secreto]"),                        # token de bot
     (re.compile(r"\beyJ[\w-]{8,}\.[\w-]+\.[\w-]+"), "[secreto]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w=+/.~-]{8,}"), r"\1 [secreto]"),
-    (re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|authorization)[\w-]*[\"']?\s*[:=]\s*[\"']?)"
-                r"(?!\[secreto\]|bearer|basic)[^\s\"',;]+"), r"\1[secreto]"),
+    (re.compile(r"(?i)(authorization[\\\"']*\s*[:=]\s*[\\\"']*(?:token|apikey)\s+)[^\s\"',;\\]+"), r"\1[secreto]"),
+    (re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|authorization)[\w-]*(?:\\*[\"'])?\s*[:=]\s*(?:\\*[\"'])?)"
+                r"(?!\[secreto\]|bearer|basic)[^\s\"',;\\]+"), r"\1[secreto]"),
     (re.compile(r"(://)[^/\s:@]+:[^/\s@]+@"), r"\1[secreto]@"),
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[correo]"),
 )
@@ -28,7 +30,7 @@ _VARIABLE = (
     re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"),
     re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b"),                         # SHA
     re.compile(r"(?:/private)?/(?:tmp|var/folders)/\S+"),
-    re.compile(r"(?<!http )(?<!status )(?<!error )\d+(?:[.,]\d+)?"),          # el código HTTP sí distingue
+    re.compile(r"(?<!\d)(?<!http )(?<!status )(?<!error )\d+(?:[.,]\d+)?"),          # el código HTTP sí distingue
 )
 
 
