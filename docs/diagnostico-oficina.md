@@ -1,32 +1,16 @@
-# Diagnóstico de Estado de la Oficina: Cola Vacía vs. Bloqueo de OpenCode
+# Diagnóstico operativo de la Oficina
 
-Esta guía está dirigida a usuarios que operan en macOS y necesitan distinguir si la falta de tickets pendientes se debe a una cola vacía o a un estado de bloqueo por el revisor de OpenCode.
+Desde la copia operativa del Mac, consulta el servicio, el tracker, el motor y los PR por separado. El script de control muestra el tag del runtime instalado y ejecuta el informe de consumo desde la copia operativa. Contrasta el tag publicado con la revisión que usa el servicio antes de interpretar una diferencia con tu checkout de desarrollo. [Script de control](../scripts/despachador-control.sh) · [Runtime verificado](despachador.md#runtime-del-despachador).
 
-## Comandos de Consulta Operacionales (Mac)
+| Señal | Fuente de consulta | Interpretación y comprobación |
+|---|---|---|
+| Servicio apagado o runtime desactualizado | `./scripts/despachador-control.sh estado` | Comprueba launchd, guardián y revisión del runtime. El informe `--estado` muestra consumo y freno reportado. Para saber cuántos tickets hay, consulta Jira. |
+| Hay tickets en «Tareas por hacer» o la cola bruta está vacía | Jira, por ejemplo `jira issue list --plain -s "To Do"` para cada proyecto atendido | Confirma el estado en el tracker activo. Una simulación sin candidato puede coexistir con tickets pendientes. |
+| Hay tickets, pero ninguno elegible | `python3 scripts/despachador.py --simular` y `python3 scripts/despachador.py --atascos` | Revisa proyecto, etiquetas, talla y spec, dependencias, enfoque, afinidad y presupuesto. Highest atraviesa el filtro de enfoque. `--atascos` diagnostica ciclos de dependencias. La simulación omite pasos de una pasada real, como reconciliar PR o comprobar Ollama en modo fijo. |
+| Motor elegido no viable | `estado`, `log` y Oficina | Revisa contrato del motor, preflight y autenticación, afinidad, veto y pausa de ese motor. En Auto, Codex necesita datos de cuota real de ambas ventanas (5 h y semanal) y margen según sus reservas. Un dato desconocido no equivale a saldo disponible. |
+| PR pendiente | GitHub y `logs/pr-abiertos.json` si existe y es reciente | Distingue espera de CI o del despachador de revisión humana o intentos agotados. Los PR clasificados como espera de una persona quedan fuera del límite de entrada. Contrasta los checks requeridos y el SHA de la cabeza del PR. |
+| Freno global o pausa | `estado`, `./scripts/despachador-control.sh log`, `logs/latido.json` y Oficina | Distingue pausa manual, franja, sesión interactiva, topes, fallos y límite de PR abiertos. El comando `log` muestra las últimas 40 líneas del registro del despachador. Confirma hora y frescura de la señal. El límite de un motor no diagnostica los demás. |
 
-Para obtener una visión del estado de los tickets, utiliza los siguientes comandos del despachador:
-1. **Ver pendientes:** ./scripts/despachador-control.sh estado
-2. **Revisar un ticket:** ./scripts/despachador-control.sh log
+Estas consultas sirven para diagnosticar sin modificar Jira ni GitHub. La simulación puede actualizar registros locales, incluido el recuento de PR abiertos. Si el ticket tiene `bloqueado`, lee el motivo en Jira y comprueba su PR antes de intervenir. Conserva la rama y el PR existentes. Un PR propio recuperable se retoma sobre la misma rama. Una rama huérfana o un PR ajeno requiere diagnóstico aparte. Verifica la causa antes de actuar sobre `bloqueado`, Nitro o las cuotas. Respeta las reservas, el veto, los permisos y los checks requeridos.
 
-
-
-## Distinción de Estados
-
-**1. Cola Vacía (Estado Normal):**
-*   El comando ./scripts/despachador-control.sh estado no devuelve ningún ticket.
-*   Esto significa que no hay tareas en estado "To Do" en ningún proyecto. La oficina está completa por ahora.
-*   **Acción:** Verificar si se deben crear nuevos tickets.
-
-**2. Bloqueo de OpenCode (Estado Anómalo):**
-*   El ticket existe, pero está etiquetado con `bloqueado`.
-*   El comando ./scripts/despachador-control.sh log muestra el ticket, pero la descripción incluye la etiqueta `bloqueado` y/o tiene un enlace de bloqueo (`is blocked by`).
-*   **Acción:** Consultar los logs (`logs/despachador.log` o `logs/CLAVE-N-*.log`) para entender el motivo del bloqueo.
-
-## Pasos antes de reintentar (Prevención de Duplicación de PR)
-
-1. **Revisar Jira:** Verificar que el ticket esté etiquetado como `bloqueado` y revisar los comentarios para entender la causa.
-2. **Revisar GitHub:** Consultar la URL del PR y el estado del CI (en `.github/workflows/ci.yml`) para ver si el chequeo `tests` ha fallado.
-3. **Revisar Agente:** Revisar el log del agente para confirmar la causa (ej. error de integración, rechazo del planificador).
-
-**Importante:** Nunca reintentar sin entender la causa. Si el PR está abierto, no duplicar tareas; resolver el bloqueo existente o solicitar cambios al revisor.
-
+Fuentes de la lógica implementada: `informe_estado`, `aplicar_enfoque`, `preparar_motor_auto` y `atender_prs_abiertos` en [despachador.py](../scripts/despachador.py), `estado_abiertos` en [atender_pr.py](../scripts/atender_pr.py) y [contratos de motor](../scripts/motores.py). Para las puertas y límites de recuperación, consulta [Despachador](despachador.md#poner-al-día-los-pr-abiertos-arq-336).

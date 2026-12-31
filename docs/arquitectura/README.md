@@ -2,6 +2,12 @@
 
 Qué piezas tiene la factoría, dónde están sus fronteras y qué está construido de verdad. El recorrido de un ticket, paso a paso, está en [flujo de trabajo](../flujo-de-trabajo.md).
 
+## Base de la revisión operativa
+
+La guía de diagnóstico, las instrucciones de agentes, la guía de usuario, la arquitectura, el flujo y la documentación viva se contrastaron con `bbcec71600aaaaab3ca22decf6c8a831b3567d01` (v1.206.0). «Implementado» indica presencia en ese código. En el Mac, la versión efectiva se comprueba en el [runtime](../despachador.md#runtime-del-despachador).
+
+El tracker activo sigue siendo Jira hasta el cutover aprobado. ARQ-413 forma parte del delta de migración de ARQ-394. Los cambios de ARQ-410, ARQ-411 y ARQ-412 quedan pendientes de documentar en sus respectivos PR y de comprobar en una release antes de tratarlos como desplegados.
+
 ## Contexto del sistema
 
 Quién habla con la factoría y qué circula por cada frontera.
@@ -20,7 +26,7 @@ flowchart TB
     persona -->|"fusiona lo delicado"| github
     jira <-->|"tickets · resultado y coste"| factoria
     factoria -->|"prompt con límites"| motores
-    motores -->|"commits en un worktree"| producto
+    motores -->|"cambios en un worktree"| producto
     factoria -->|"rama y PR"| github
     producto --- github
     github -->|"Actions despliega"| nube
@@ -61,17 +67,19 @@ El único acoplamiento es el [contrato de proyecto](../config-proyecto.md). `ini
 
 | Capacidad | Estado | Detalle |
 |---|---|---|
-| Ciclo ticket → versión publicada | Implementado | [Flujo](../flujo-de-trabajo.md) |
+| Ciclo ticket → versión publicada | Implementado según autonomía y puertas del proyecto | [Flujo](../flujo-de-trabajo.md) |
 | Tres motores tras un contrato común | Implementado; Codex, experimental | [Motores](motores-y-recuperacion.md) |
 | Reanudar desde el último checkpoint | Implementado en Claude y opencode, mientras el agente no haya terminado | [Recuperación](motores-y-recuperacion.md#cuando-se-agota-la-cuota) |
 | Topes por ticket, día, 5 h y semana | Implementado | [Costes](../costes.md#palancas-disponibles) |
-| Validación de aceptación independiente | Implementado en el ciclo normal; **no** en la vía automática de opencode | [Despachador](../despachador.md#validación-de-aceptación-arq-94) |
-| Puerta de riesgo | Implementado en el ciclo normal; **no** se aplica en la vía automática de opencode | [Límite conocido](motores-y-recuperacion.md#límites-conocidos) |
+| Validación de aceptación independiente | Implementada en el ciclo normal. La vía de OpenCode sin presupuesto la omite | [Despachador](../despachador.md#validación-de-aceptación-arq-94) |
+| Puerta de riesgo | Implementada en el ciclo normal. En la vía automática de OpenCode aplica con `fusion_automatica` o en proyectos añadidos desde la Oficina | [Límite conocido](motores-y-recuperacion.md#límites-conocidos) |
 | Planificar y programar en un solo agente | Experimental, desactivado (`esquema_agentes`) | [PoC ARQ-176](../innovacion/poc/ARQ-176-informe-comparativo.md) |
 | Coste por rol dentro de una ejecución | Experimental: estimado en Claude, sin dato en Codex | [Detalle](../ritmo-y-presupuesto.md#coste-por-rol-dentro-de-la-ejecución-arq-252-fase-5a) |
-| Relevo general y automático entre los tres motores | Planificado (ARQ-206); hoy solo hacia opencode y con etiqueta | [Límites](motores-y-recuperacion.md#límites-conocidos) |
+| Relevo general y automático entre los tres motores | Pendiente (ARQ-206). Existe una vía limitada entre Claude fijo y OpenCode | [Límites](motores-y-recuperacion.md#límites-conocidos) |
 | Varios tickets en paralelo | Planificado: solo está la base | [Traza](../traza.md#paralelismo-base-preparada) |
-| Selección automática de modelo por coste o calidad | No existe | Se configura a mano por talla y rol |
+| Selección de motor para tickets nuevos en Auto | Implementada | [Preferencia y disponibilidad](../despachador.md#modo-auto-y-veto-a-claude-arq-291) |
+| Enrutado por coste entre motores | Experimental, apagado por defecto | `aplicar_enrutado_coste` en [despachador.py](../../scripts/despachador.py) |
+| Selección automática general de modelos | Pendiente | Los modelos se configuran por motor, talla y rol |
 
 ## Fuentes de verdad
 
@@ -96,5 +104,5 @@ La documentación explica; estos ficheros mandan. El [inventario](../generado/in
 | Un proceso local con ficheros, sin base de datos ni servicio | Simplicidad y coste cero, pero el estado vive en una máquina: en Actions `logs/` no persiste |
 | Orquestación en Python, no en un prompt | Reglas verificables con tests, pero cada paso nuevo es código |
 | Un ticket cada vez, con cerrojo global | Sin carreras ni sorpresas de cuota, pero menos caudal |
-| Worktrees en `/tmp` | Aislamiento barato; un reinicio del sistema pierde lo que no tenga commit ([ADR-217](../adr/ADR-217-worktrees-temporales.md)) |
-| Riesgo alto siempre para una persona | Seguridad; los cambios de la propia factoría esperan a que alguien los fusione |
+| Worktrees locales persistentes | Aislamiento entre tickets y continuidad tras reinicio. `ruta_worktrees` en [despachador.py](../../scripts/despachador.py). [ADR histórico de /tmp](../adr/ADR-217-worktrees-temporales.md) |
+| Rutas reservadas para una persona | El permiso explícito puede cubrir otros cambios de riesgo medio o alto bajo la [política ARQ-321](../despachador.md#fusión-automática-con-rutas-reservadas-arq-321) |

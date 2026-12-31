@@ -2,11 +2,14 @@
 import json
 import re
 import subprocess
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
 
+import config_despachador
 import despachador
 import diagramas
 import documentacion as doc
@@ -28,6 +31,25 @@ def test_documentacion_al_dia():
 
 def test_generacion_determinista():
     assert doc.esperado() == doc.esperado()
+
+
+@pytest.mark.parametrize("hecho", ["orden_auto", "tickets", "duracion"])
+def test_comprobar_detecta_deriva_operativa(monkeypatch, hecho):
+    # Otros módulos de tests recargan despachador durante la recogida.
+    despachador_activo = doc._despachador()
+    if hecho == "orden_auto":
+        cargar = config_despachador.cargar
+
+        def invertir_orden(*args, **kwargs):
+            config = cargar(*args, **kwargs)
+            return replace(config, motores_auto=config.motores_auto[::-1])
+
+        monkeypatch.setattr(config_despachador, "cargar", invertir_orden)
+    elif hecho == "tickets":
+        monkeypatch.setattr(despachador_activo, "TICKETS_POR_PASADA", despachador_activo.TICKETS_POR_PASADA + 1)
+    else:
+        monkeypatch.setattr(despachador_activo, "PASADA_MAX", despachador_activo.PASADA_MAX + timedelta(minutes=1))
+    assert any(p.startswith(f"{doc.INVENTARIO}: desfasado") for p in doc.comprobar())
 
 
 # --- Las cifras del texto salen de la instantánea ---

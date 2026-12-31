@@ -1,0 +1,85 @@
+/* ARQ-406: presentación de los experimentos y su histórico. Tokens de docs/sistema-visual.md */
+.sello { display: inline-block; padding: 2px 10px; border: 2px solid var(--c); border-radius: var(--r3); color: var(--c); font-size: var(--t2); font-weight: 600; white-space: nowrap }
+.sello-adoptar { --c: var(--bien); border-style: double; border-width: 4px }
+.sello-ajustar { --c: var(--agente) }
+.sello-pendiente { --c: var(--persona) }
+.sello-descartar { --c: var(--suave); border-style: dashed }
+.innovacion-balance { font-size: var(--t4); font-weight: 600; margin: var(--e4) 0 0; text-wrap: balance }
+.innovacion-lista { list-style: none; margin: var(--e4) 0 0; padding: 0 }
+.innovacion-lista .sello { justify-self: start }
+.innovacion-lista li { display: grid; grid-template-columns: 8.5rem 1fr auto; gap: var(--e2) var(--e5); align-items: start; padding: var(--e4) 0; border-block-start: 1px solid var(--linea) }
+.innovacion-lista h4 { margin: 0; font-size: var(--t4); font-weight: 600; text-wrap: balance }
+.innovacion-lista p { margin: var(--e1) 0 0; font-size: var(--t3); max-width: 60ch }
+.innovacion-lista .mut { font-size: var(--t2) }
+.innovacion-ver { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--e4); border: 1px solid var(--borde); border-radius: var(--r1); color: inherit; font-weight: 600; text-decoration: none }
+.innovacion-ver:hover { background: var(--marco) }
+
+.pase { container-type: inline-size; display: flex; flex-direction: column; margin: var(--e4) 0; background: var(--marco); border-radius: var(--r2); overflow: hidden }
+.pase-escena { flex: 1; display: flex; flex-direction: column; justify-content: center; min-height: 360px; padding: var(--e6) clamp(var(--e4), 6cqi, 96px) }
+.pase-escena > * { margin: 0; max-width: 60ch }
+.pase-momento { color: var(--suave); font-size: var(--t3) }
+.pase-escena h5 { margin-block: var(--e2) var(--e3); max-width: 24em; font-size: clamp(var(--t4), 3.6cqi, 56px); font-weight: 600; line-height: 1.18; letter-spacing: -.02em; text-wrap: balance }
+.pase-escena > p:not(.pase-momento) { font-size: clamp(var(--t3), 1.9cqi, 28px); text-wrap: pretty }
+.pase-escena > :is(ol, dl, div) { max-width: none; margin-block-start: var(--e5); font-size: clamp(var(--t3), 1.7cqi, 24px) }
+.pase dd { margin: 0 }
+
+.pase-pasos { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--e3); padding: 0; list-style: none; counter-reset: paso }
+.pase-pasos li { counter-increment: paso; padding-block-start: var(--e3); border-block-start: 3px solid var(--agente); font-weight: 550 }
+.pase-pasos li::before { content: counter(paso) ". "; color: var(--agente) }
+.pase-casillas strong { font-size: 2em }
+.pase-casillas p { margin: 0 }
+.pase-casillas > div { display: flex; flex-wrap: wrap; gap: var(--e2); margin-block-start: var(--e3) }
+.pase-casillas span { display: grid; place-items: center; inline-size: 2.6em; block-size: 2.6em; border: 2px solid var(--c); border-radius: var(--r1); font-weight: 700 }
+.pase-casillas .si { --c: var(--bien); background: var(--c); color: var(--sobre) }
+.pase-casillas .no { --c: var(--borde); color: var(--suave); border-style: dashed }
+.pase-barras > div { display: grid; grid-template-columns: minmax(7em, 13em) 1fr; gap: var(--e3); align-items: center; padding-block: var(--e2) }
+.pase-barras dd { display: grid; grid-template-columns: 1fr 10em; gap: 0 var(--e3); align-items: center }
+.pase-barras b, .pase-barras small { grid-column: 2 }
+.pase-barras small { color: var(--suave) }
+.pase-barras .barra { display: block; block-size: 1.1em; background: var(--tarjeta); border-radius: var(--r1); overflow: hidden }
+.pase-barras .barra > span { display: block; block-size: 100%; background: var(--agente); transform-origin: left }
+.pase-barras .referencia .barra > span { background: var(--borde) }
+.pase-cifras { display: flex; flex-wrap: wrap; gap: var(--e4) var(--e7) }
+.pase-cifras > div { display: flex; flex-direction: column-reverse; justify-content: flex-end }
+.pase-cifras dd { font-size: 1.8em; font-weight: 600 }
+.pase-cifras dd.sin { color: var(--suave); font-weight: 400 }
+.pase-cierre { display: flex; flex-wrap: wrap; gap: var(--e4) var(--e7) }
+.pase-cierre > div:last-child { flex: 1 1 16em }
+.pase-cierre dt, .pase-cifras dt { color: var(--suave) }
+.pase-cierre dd { font-weight: 600 }
+
+.pase-marcas { display: flex; gap: var(--e2); margin: 0; padding: 0 clamp(var(--e4), 6cqi, 96px); list-style: none }
+.pase-marcas li { flex: 1 }
+.pase button { font: inherit; color: inherit; cursor: pointer }
+.pase-marcas button { display: flex; flex-direction: column; justify-content: start; inline-size: 100%; min-height: 44px; padding: 0; border: 0; background: none; color: var(--suave); text-align: start }
+.pase-marcas [aria-current] { color: var(--tinta); font-weight: 600 }
+.avance { display: block; inline-size: 100%; flex: none; block-size: 4px; margin-block-end: var(--e2); background: var(--borde); border-radius: 2px; overflow: hidden }
+.avance > span { display: block; block-size: 100%; background: var(--agente); transform: scaleX(0); transform-origin: left }
+.vista .avance > span { transform: none }
+.pase-mandos { display: flex; flex-wrap: wrap; gap: var(--e2); padding: var(--e3) clamp(var(--e4), 6cqi, 96px) var(--e5) }
+.pase-mandos button { min-height: 44px; padding: 0 var(--e4); border: 1px solid var(--borde); border-radius: var(--r1); background: var(--tarjeta) }
+.pase-mandos .principal { min-inline-size: 8em; border-color: var(--tinta); background: var(--tinta); color: var(--fondo); font-weight: 600 }
+.pase-mandos [aria-disabled="true"] { border-style: dashed; color: var(--suave); cursor: default }
+.pase-mandos [data-mando="completa"] { margin-inline-start: auto }
+.pase:fullscreen { margin: 0; border-radius: 0; overflow: auto }
+.pase:fullscreen .pase-escena { flex: 1 0 auto; min-height: 0 }
+
+@container (max-width: 560px) {
+  .pase-escena { min-height: 340px; padding-block: var(--e5) }
+  .pase-barras > div { grid-template-columns: 1fr; gap: var(--e1) }
+  .pase-barras dd { grid-template-columns: 1fr }
+  .pase-barras b, .pase-barras small { grid-column: 1 }
+  .pase-marcas button { font-size: var(--t1); line-height: 1.2 }
+}
+@media (max-width: 620px) { .innovacion-lista .sello { justify-self: start }
+.innovacion-lista li { grid-template-columns: 1fr } .innovacion-lista li > * { justify-self: start } }
+@media(prefers-reduced-motion:no-preference){
+  .pase-escena > * { animation: pase-entra var(--lento) var(--curva) backwards }
+  .pase-escena > :nth-child(3) { animation-delay: 200ms }
+  .pase-escena > :nth-child(4) { animation-delay: 400ms }
+  .pase-escena [style*="--i"] { animation: pase-entra var(--lento) var(--curva) calc(600ms + var(--i) * 350ms) backwards }
+  .pase-barras .barra > span { animation: pase-crece 900ms var(--curva) 900ms backwards }
+}
+@keyframes pase-entra { from { opacity: 0; transform: translateY(10px) } }
+@keyframes pase-crece { from { transform: scaleX(0) } }
+.solo-lector { position: absolute; inline-size: 1px; block-size: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
