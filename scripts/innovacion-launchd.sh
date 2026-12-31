@@ -11,7 +11,8 @@ actualizador="$runtime/scripts/actualizar-runtime.sh"
 # Mismo arranque de la versión publicada. El script se carga antes de mover el runtime.
 bash -c "$(cat "$actualizador")" "$actualizador"
 
-if [ -f "${DESPACHADOR_LOGS:?}/innovacion-github.activo" ] &&
+if [ -n "${DESPACHADOR_LOGS:-}" ] &&
+   [ -f "$DESPACHADOR_LOGS/innovacion-github.activo" ] &&
    [ ! -f "$runtime/scripts/innovacion_github.py" ] &&
    cmp -s "$runtime/config/despachador.json" "$revisado/config/despachador.json" &&
    [ "$(git -C "$revisado" rev-parse --verify HEAD 2>/dev/null)" = "$commit" ] &&

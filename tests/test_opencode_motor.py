@@ -62,7 +62,7 @@ class TestCalibracion(unittest.TestCase):
 
 class TestColaConOpencode(unittest.TestCase):
     def _api(self, etiquetas_por_clave):
-        def api(metodo, ruta, cuerpo=None, params=None):
+        def api(metodo, ruta, cuerpo=None, params=None, **_):
             if ruta.endswith("/search/jql"):
                 return {"issues": [{"key": k, "fields": {"labels": e, "issuelinks": []}}
                                    for k, e in etiquetas_por_clave.items()]}
@@ -634,7 +634,7 @@ class TestColaRealSinCuota(unittest.TestCase):
     def elegir(self, motor, registros=()):
         jira = TestColaConOpencode._api(None, self.COLA)
 
-        def api(metodo, ruta, cuerpo=None, params=None):
+        def api(metodo, ruta, cuerpo=None, params=None, **_):
             return {"accountId": "bot"} if ruta.endswith("/myself") else jira(metodo, ruta, cuerpo, params)
         with mock.patch.object(d, "api", api), mock.patch.object(d, "log"), \
                 mock.patch.object(d, "filtrar_main_en_rojo", lambda c: c), \
@@ -780,7 +780,7 @@ class TestFallbackOpencode(unittest.TestCase):
                                              ["src/a.py"]), ["notas/p.md", "VERSION", "src/c.py"])
 
     def test_cola_solo_opencode(self):
-        def api(metodo, ruta, cuerpo=None, params=None):
+        def api(metodo, ruta, cuerpo=None, params=None, **_):
             if ruta.endswith("/search/jql"):
                 return {"issues": [
                     {"key": "ARQ-1", "fields": {"labels": ["talla-s"], "issuelinks": [], "description": DESC}},

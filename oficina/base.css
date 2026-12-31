@@ -27,7 +27,7 @@ header{display:flex;gap:14px;align-items:stretch;margin-bottom:12px;flex-wrap:wr
 .crew svg{width:44px;display:block;margin:0 auto}
 @media(prefers-reduced-motion:no-preference){.a.on svg{animation:bob .45s infinite alternate}}.a.off svg{opacity:.45;filter:grayscale(.7)}
 .list{margin:0;padding:6px;display:flex;flex-direction:column;gap:5px;max-height:52vh;overflow:auto;list-style:none}
-.list:focus-visible,#log:focus-visible{outline:3px solid var(--agente);outline-offset:2px}
+.list:focus-visible{outline:3px solid var(--agente);outline-offset:2px}
 .t{background:var(--marco);color:var(--tinta);border:1px solid var(--borde);border-radius:6px;padding:4px 7px;font-size:12px;box-shadow:0 1px 3px #0003;list-style:none}
 @media(prefers-reduced-motion:no-preference){.t.act{animation:glow 1s infinite alternate}}
 .t b{margin-right:4px}.t i{font-style:normal;float:right;font-size:10px;background:#0002;border-radius:4px;padding:0 4px}

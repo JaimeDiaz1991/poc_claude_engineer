@@ -2,6 +2,51 @@
   "schema_version": 1,
   "experimentos": [
     {
+      "id": "arq-410",
+      "ticket": "ARQ-410",
+      "titulo": "Recuperar candidatos compatibles en Auto",
+      "fecha": "2026-12-30",
+      "pregunta": "¿Puede el selector encontrar un candidato para Codex si el primero es incompatible o queda otra página?",
+      "decision_registro": "adoptar",
+      "puntos": 20,
+      "leccion": "Probar más candidatos y completar la lectura de la prioridad recuperó dos selecciones simuladas de Codex.",
+      "siguiente": "Mantener la revisión humana y medir el comportamiento con Jira en el canario existente.",
+      "ficha": "docs/innovacion/poc/ARQ-410-selector.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Codex perdía candidatos válidos",
+          "texto": "Un primer ticket incompatible o una página sin candidatos podía dejar a Codex sin trabajo."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "500 selecciones por variante y caso",
+          "texto": "Se simularon Jira y el app-server localmente con Codex como único motor disponible."
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Los dos candidatos se recuperaron",
+          "texto": "El caso paginado necesitó una consulta adicional. El refinado XS usó el ajuste de su fase.",
+          "cifras": [
+            {
+              "valor": "0 de 2",
+              "etiqueta": "selecciones con la base"
+            },
+            {
+              "valor": "2 de 2",
+              "etiqueta": "selecciones con el cambio"
+            }
+          ]
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Cero turnos de modelo en el ensayo",
+          "texto": "La simulación registró 0,00 $eq de API. La latencia real de Jira y el ahorro de cuota siguen sin medir."
+        }
+      ],
+      "puntos_nota": "en simulación"
+    },
+    {
       "id": "arq-380",
       "ticket": "ARQ-380",
       "titulo": "Comprobar antes de lanzar",

@@ -1,6 +1,7 @@
 """ARQ-291: modo de motor «auto» y veto manual a Claude."""
 import datetime as dt
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import config_despachador  # noqa: E402
 import despachador as d  # noqa: E402
 import motores  # noqa: E402
+import informe_consumo  # noqa: E402
+
+DIAGNOSTICAR_MOTOR = d.diagnosticar_motor
 
 AHORA = dt.datetime(2026, 12, 24, 12, 0)
 CONFIG = SimpleNamespace(motores_auto=("claude", "opencode"))
@@ -516,3 +520,75 @@ def test_fallback_claude_no_hereda_gasto_ni_cupo_codex():
     # La protección común por fallos sigue contando todos los motores.
     fallidos = [{**r, "resultado": "fallo"} for r in codex]
     assert d.fallos_seguidos(fallidos) == 3
+
+@pytest.mark.parametrize("alternativo", ["codex", "opencode"])
+def test_sesion_caducada_elige_otro_motor_y_avisa_una_vez(monkeypatch, tmp_path, entorno, alternativo):
+    confirmada = False
+    llamadas, avisos, logs = [], [], []
+
+    def estado(cmd, **kw):
+        assert cmd == ["claude", "auth", "status"]
+        llamadas.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0 if confirmada else 1, json.dumps({
+            "loggedIn": confirmada, "email": "persona@example.test", "credential": "valor-simulado",
+        }), "")
+
+    monkeypatch.setattr(d.shutil, "which", lambda nombre: nombre)
+    monkeypatch.setattr(d.subprocess, "run", estado)
+    monkeypatch.setattr(d, "log", logs.append)
+    monkeypatch.setattr(informe_consumo, "notificar", lambda titulo, aviso, activo: avisos.append((titulo, aviso)))
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {
+        "sesion": {"pct": 1}, "semana": {"pct": 1},
+    })
+    d.ADAPTADORES_EJECUCION["legacy-claude"] = SimpleNamespace(
+        diagnosticar=lambda: DIAGNOSTICAR_MOTOR("claude"))
+    config = SimpleNamespace(motores_auto=("claude", alternativo))
+    for _ in range(2):
+        assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == alternativo
+    assert len(llamadas) == 2 and len(avisos) == 1
+    assert len([linea for linea in logs if d._SESION_CLAUDE in linea]) == 1
+    assert "claude auth login" in avisos[0][1]
+    assert "example.test" not in str((avisos, logs))
+    assert "valor-simulado" not in str((avisos, logs))
+
+    confirmada = True
+    assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == "claude"
+    assert not (tmp_path / "claude-auth-pendiente").exists()
+    respuesta = ('{"type": "result", "is_error": false, "result": "Salida parcial"}\n'
+                 'API Error: 401 {"error": {"type": "authentication_error"}}')
+    with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
+        d.comprobar_autenticacion_claude(1, respuesta)
+    assert len(avisos) == 2
+    assert "claude auth login" in avisos[-1][1]
+    confirmada = False
+    assert d.elegir_auto(config, [], d.Presupuesto(), AHORA)[1] == alternativo
+    assert len(avisos) == 2
+
+
+def test_simular_muestra_el_descarte_por_sesion_cerrada_sin_avisar(monkeypatch, tmp_path):
+    logs = []
+    monkeypatch.setattr(d.sys, "argv", ["despachador.py", "--simular"])
+    monkeypatch.setattr(d.shutil, "which", lambda nombre: nombre)
+    monkeypatch.setattr(d.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, '{"loggedIn": false}', ""))
+    monkeypatch.setattr(d, "log", logs.append)
+    monkeypatch.setattr(informe_consumo, "notificar", lambda *a: pytest.fail("Simular no avisa"))
+    d.ADAPTADORES_EJECUCION["legacy-claude"] = SimpleNamespace(
+        diagnosticar=lambda: DIAGNOSTICAR_MOTOR("claude"))
+
+    ticket, motor, _, _ = elegir()
+
+    assert ticket["clave"] == "ARQ-1" and motor == "opencode"
+    assert f"Motor auto: claude: {d._SESION_CLAUDE}" in logs
+    assert not (tmp_path / "claude-auth-pendiente").exists()
+
+
+def test_auth_status_no_verificable_no_expone_la_salida(monkeypatch):
+    def estado(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, "credential=valor-simulado", "persona@example.test")
+
+    monkeypatch.setattr(d.subprocess, "run", estado)
+    diagnostico = d.diagnosticar_sesion_claude()
+    assert not diagnostico.disponible
+    assert "valor-simulado" not in diagnostico.detalle
+    assert "example.test" not in diagnostico.detalle

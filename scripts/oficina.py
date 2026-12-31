@@ -57,6 +57,7 @@ import oficina_copia  # noqa: E402
 import ritmo_entregas  # noqa: E402
 import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
+import eventos as registro_eventos  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 import traspasos  # noqa: E402
@@ -89,7 +90,7 @@ COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css", "presentacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "presentacion.js", "innovacion.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "presentacion.js", "innovacion.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -1138,6 +1139,12 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
+
+
+def eventos_legibles(filtros: dict) -> dict:
+    """ARQ-375: /eventos.json."""
+    proyectos = tuple(PROYECTOS)
+    return registro_eventos.consultar(registro_eventos.cargar(LOG, proyectos), filtros, leer_intervalo(), proyectos)
 
 
 def etiqueta_estado(datos: dict) -> str:
@@ -2464,6 +2471,9 @@ class Manejador(BaseHTTPRequestHandler):
                 self.send_error(503)
                 return
             cuerpo, tipo = json.dumps(datos).encode(), "application/json"
+        elif ruta == "/eventos.json":
+            filtros = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            cuerpo, tipo = json.dumps(eventos_legibles(filtros)).encode(), "application/json"
         elif ruta == "/factoria":
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
         elif ruta == "/innovacion/catalogo.json":

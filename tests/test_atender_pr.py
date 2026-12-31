@@ -141,6 +141,61 @@ def m(tmp_path, monkeypatch):
     return Mundo(tmp_path, monkeypatch)
 
 
+def test_rama_en_worktree_activo_se_salta_sin_rescate_y_sin_repetir_aviso(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    (activo / "trabajo-humano.txt").write_text("no tocar\n")
+
+    m.atender()
+    m.atender()
+
+    assert (activo / "trabajo-humano.txt").read_text() == "no tocar\n"
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+    assert sum("espero para atender" in linea for linea in m.logs) == 1
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert estado[pr["url"]]["worktree_ocupado"] == {
+        "rama": pr["headRefName"], "ruta": str(activo), "head": m.punta(1)}
+
+    git(m.repo, "worktree", "remove", "--force", str(activo))
+    llamadas = []
+    with monkeypatch.context() as contexto:
+        contexto.setattr(atender_pr, "_atender", lambda *args: llamadas.append(args[2]["url"]) or False)
+        m.atender()
+    assert llamadas == [pr["url"]]
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert not estado[pr["url"]].get("worktree_ocupado")
+
+
+def test_abrir_worktree_vuelve_a_comprobar_antes_de_rescatar_rama(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    monkeypatch.setattr(d, "rescatar_rama", lambda *a, **k: pytest.fail("no debe crear rescate"))
+
+    with pytest.raises(atender_pr.ErrorWorktreeOcupado, match="ya está en uso"):
+        atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert git(activo, "branch", "--show-current") == pr["headRefName"]
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+
+
+def test_abrir_worktree_reutiliza_su_propio_worktree_activo(m, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    destino = m.raiz / "ARQ-1-pr"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(destino),
+        f"origin/{pr['headRefName']}")
+    (destino / "checkpoint.txt").write_text("conservar\n")
+
+    abierto = atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert abierto == destino
+    assert (destino / "checkpoint.txt").read_text() == "conservar\n"
+    assert git(destino, "branch", "--show-current") == pr["headRefName"]
+
+
 @pytest.mark.parametrize("decision", ["", "REVIEW_REQUIRED"])
 def test_solo_version_se_integra_y_sube_sin_modelo(m, decision):
     m.pr(1, {"VERSION": "1.0.1\n", "a.txt": "a\n"}, reviewDecision=decision)
@@ -477,6 +532,34 @@ def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
     assert m.correcciones == [0, 1], m.logs
     assert len(m.comentarios) == 1 and pr["url"] in m.comentarios[0][1]
     assert d.ETIQUETA_BLOQUEO in m.jira[0]
+
+
+def test_reanuda_validacion_tras_caducar_claude(m, monkeypatch):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    sha = m.punta(1)
+    url = pr["url"]
+    atender_pr.anotar_registro(d.LOGS, url, sha=sha, validacion="ok")
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar_contra_preview", lambda *a: None)
+    resultado = []
+    monkeypatch.setattr(d, "publicar_validacion", lambda t, ruta, rama, url, sha: resultado.append(sha))
+
+    def caducada(*args):
+        raise d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+
+    monkeypatch.setattr(d, "validar", caducada)
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.validar_pr({}, m.repo, pr["headRefName"], url, sha, desde_cero=True)
+    registro = atender_pr._leer_registro(d.LOGS)[url]
+    assert registro["validacion_auth"] and registro["sha"] is None
+
+    m.atender(motivo="Claude no disponible")
+    assert not resultado and not m.correcciones and not m.jira
+    monkeypatch.setattr(d, "validar", lambda *a: ("ok", []))
+    m.atender()
+    assert resultado == [sha]
+    assert not atender_pr._leer_registro(d.LOGS)[url]["validacion_auth"]
+    assert not m.correcciones and not m.jira
 
 
 def test_validacion_incompleta_no_manda_al_programador(m):  # ARQ-349

@@ -99,8 +99,9 @@ def test_reproducir_pausar_y_recorrer(tmp_path, oficina_en_marcha):  # noqa: F81
         navegador.js("document.querySelector('[data-escena=\"2\"]').click()")
         assert navegador.js("document.querySelector('.pase-escena').getAnimations({subtree: true}).length") == 0
         # una ficha solo con perspectivas (canal de GitHub) no estropea la sección y abre en la primera que tenga
-        navegador.js("""catalogoInnovacion = catalogoInnovacion.then(fichas => [...fichas, {...fichas[0], id: 'suelta',
-            historia: [], pregunta: undefined, leccion: undefined, ficha: undefined, decision_registro: undefined}]);
+        navegador.js("""catalogoInnovacion = catalogoInnovacion.then(fichas => [...fichas,
+            {...fichas.find(ficha => ficha.id === 'arq-404-canal'), id: 'suelta', historia: [],
+            pregunta: undefined, leccion: undefined, ficha: undefined, decision_registro: undefined}]);
             location.hash = '#innovacion'""")
         navegador.espera(f"document.querySelectorAll('.innovacion-lista li').length === {len(FICHAS) + 1}")
         navegador.js("location.hash = '#innovacion/suelta'")

@@ -69,6 +69,9 @@ def test_humo_de_repo_vacio_a_ticket_publicado(tmp_path, monkeypatch, modo):
     monkeypatch.setattr(despachador, "PROYECTOS", proyectos)
     monkeypatch.setattr(despachador, "TODOS_LOS_PROYECTOS", proyectos)
     monkeypatch.setattr(despachador, "CONSUMO", tmp_path / "consumo.jsonl")
+    worktrees = tmp_path / "worktrees"
+    worktrees.mkdir()
+    monkeypatch.setattr(despachador, "preparar_raiz_worktrees", lambda _p: worktrees)
     monkeypatch.setattr(despachador, "ruta_resultado", lambda clave, sufijo="": tmp_path / "resultado.json")
     monkeypatch.setattr(despachador, "reclamar_seguro", lambda t: True)
     monkeypatch.setattr(despachador, "exigir_sin_rama_previa", lambda rama, cwd: None)
