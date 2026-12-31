@@ -344,18 +344,17 @@ def arquitectura(tema: str, animado: bool, motores: list[dict]) -> str:
 
 # --- 3. Qué pasa si el motor se agota ----------------------------------------------------------
 def recuperacion(tema: str, animado: bool, tallas_local: str) -> str:
-    L = Lienzo(960, 432, tema, animado, "Qué pasa cuando un motor agota su cuota",
-               "Con cuota, el ticket va al motor principal. Si llega el límite de uso, el ticket vuelve a la cola sin bloquearse, "
-               "se conservan worktree y checkpoints, y el despachador pausa hasta el reinicio. Mientras tanto solo avanzan en "
-               "opencode local los tickets que una persona etiquetó. Tras el reinicio se retoma desde el último checkpoint.")
+    L = Lienzo(960, 432, tema, animado, "Claude fijo con una ejecución incompleta",
+               "Si llega el límite de uso, el ticket vuelve a la cola sin bloquearse y conserva worktree y checkpoints. "
+               "La alternativa local depende de la configuración y del ticket. Tras renovar la cuota, Claude puede reanudarlo.")
     c = L.c
-    L.texto(32, 42, "Cuando un motor agota su cuota", 21, peso=700)
-    L.texto(32, 63, "Un trabajo a medias conserva sus fases confirmadas. Pasar a otro motor exige que una persona marque el ticket.",
+    L.texto(32, 42, "Claude fijo con una ejecución incompleta", 21, peso=700)
+    L.texto(32, 63, "El ticket conserva sus fases confirmadas. La alternativa local depende de la configuración y del ticket.",
             13, c["suave"])
     detras = len(L.cuerpo)  # los testigos se pintan aquí, para pasar por detrás de las tarjetas
     L.nodo(32, 150, 160, 88, "externo", "Cola", "Jira: Tareas por hacer")
     L.nodo(262, 150, 176, 88, "puerta", "¿Hay cuota?", "cuota real y topes", rotulo="DECISIÓN")
-    L.nodo(536, 92, 180, 84, "motor", "Claude", "motor por defecto")
+    L.nodo(536, 92, 180, 84, "motor", "Claude", "motor seleccionado")
     L.nodo(536, 226, 180, 84, "motor", "opencode + Ollama", f"local · tallas {tallas_local}")
     L.nodo(786, 92, 142, 84, "dato", "Checkpoints", "y worktree")
     L.nodo(786, 226, 142, 84, "puerta", "PR + CI", "revisión y tests")
@@ -372,11 +371,11 @@ def recuperacion(tema: str, animado: bool, tallas_local: str) -> str:
     L.rotulo(330, 100, "límite de uso: vuelve a la cola, sin «bloqueado»")
     L.rotulo(484, 126, "sí", "end")
     L.rotulo(484, 262, "no", "end")
-    L.rotulo(626, 330, "solo con la etiqueta «motor-opencode»")
+    L.rotulo(626, 330, "si está habilitado y el ticket es apto")
     fases = [("1 · Con cuota", "El ticket va a Claude y confirma cada fase en un checkpoint.", ida + a_claude, "agente"),
              ("2 · Límite de uso", "Vuelve a la cola. Si el agente iba a medias, guarda plan y fase. Pausa.", vuelta, "agente"),
-             ("3 · Durante la pausa", "Solo avanza en local lo que una persona marcó como apto.", ida + a_local, "otro"),
-             ("4 · Tras el reinicio", "Claude retoma el ticket desde la última fase confirmada.", ida + a_claude, "agente")]
+             ("3 · Durante la pausa", "La alternativa local aplica su configuración y filtros.", ida + a_local, "otro"),
+             ("4 · Tras renovar la cuota", "Claude puede retomar desde la última fase confirmada.", ida + a_claude, "agente")]
     D, T = 4.0, 16.0
     for i, (titulo, texto, puntos, _) in enumerate(fases):
         x = 32 + i * 227
