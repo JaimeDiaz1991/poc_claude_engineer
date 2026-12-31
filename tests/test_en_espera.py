@@ -56,6 +56,8 @@ def test_si_la_etiqueta_falla_se_bloquea(jira, monkeypatch):
 ])
 def test_procesar_ticket_no_lo_cuenta_como_fallo(jira, monkeypatch, tmp_path, clave, motivo, resultado, motor):
     monkeypatch.setattr(d, "LOGS", tmp_path)
+    monkeypatch.setattr(d, "motor_fuera", lambda motor, ahora: "")
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {"sesion": {"pct": 0}, "semana": {"pct": 0}})
     vistos = {}
     for nombre in ("preflight_ticket_motor", "aplicar_enrutado_coste", "anotar_presupuesto", "_marca",
                    "anotar_coste_real", "_traza", "exigir_sin_rama_previa", "proponer_division", "limpiar"):
@@ -76,7 +78,8 @@ def test_procesar_ticket_no_lo_cuenta_como_fallo(jira, monkeypatch, tmp_path, cl
     monkeypatch.setattr(d, "_cerrar_gasto", lambda *a: None)
     monkeypatch.setattr(d, "bloquear", mock.Mock(side_effect=AssertionError("no debe bloquear")))
     t = {"clave": clave, "talla": d.TALLAS["talla-s"], "motor": motor, "modo_auto": True}
-    assert d.procesar_ticket(t, mock.Mock(modelo="m", tallas={}), []) == (0, True)
+    config = d.config_despachador.cargar(None, {})
+    assert d.procesar_ticket(t, config, []) == (0, True)
     assert vistos["final"] == "espera"
     if clave == "ARQ-1":
         assert jira["jira"][0][4] == "aplazado"

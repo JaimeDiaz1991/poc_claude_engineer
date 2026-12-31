@@ -106,6 +106,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from itertools import groupby
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -113,6 +114,7 @@ import urllib.request
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from http.client import HTTPException
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional
 
@@ -141,7 +143,7 @@ import resolutor  # noqa: E402
 import runtime_descartado  # noqa: E402
 import diagnostico  # noqa: E402
 import motores as contrato_motores  # noqa: E402
-from motor_codex import CodexAppServerAdapter, leer_limites_codex  # noqa: E402
+from motor_codex import CodexAppServerAdapter, GuardError, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
 import enrutado_coste  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
@@ -1558,7 +1560,7 @@ def con_reintentos(fn: Callable, esperas=None, dormir: Optional[Callable] = None
 
 
 def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None = None,
-        esperas=None, dormir: Optional[Callable] = None):
+        esperas=None, dormir: Optional[Callable] = None, timeout: float = 60):
     url = JIRA + ruta + ("?" + urllib.parse.urlencode(params) if params else "")
     datos = json.dumps(cuerpo).encode() if cuerpo is not None else None
     login = resolver_login(os.environ, leer_config_jira())
@@ -1568,7 +1570,7 @@ def api(metodo: str, ruta: str, cuerpo: dict | None = None, params: dict | None 
         req = urllib.request.Request(url, data=datos, method=metodo, headers={
             "Authorization": f"Basic {cred}", "Accept": "application/json",
             "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             texto = r.read().decode()
         return json.loads(texto) if texto else None
 
@@ -3052,7 +3054,7 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
 def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datetime,
                   p: Presupuesto, nitro: bool = False,
                   sin_cuota_claude: bool = False,
-                  opencode_frenado: bool = False) -> tuple[Optional[dict], str]:
+                  opencode_frenado: bool = False, aceptar=None) -> tuple[Optional[dict], str]:
     """El primero (por prioridad) que cabe en el presupuesto. Si el primero no cabe, prueba con
     los siguientes: así un hueco pequeño se aprovecha con un ticket pequeño."""
     motivo = "no hay tickets con talla"
@@ -3068,7 +3070,10 @@ def elegir_ticket(candidatos: list[dict], registros: list[dict], ahora: dt.datet
             talla = TALLAS["talla-xs"]
         ok, motivo = cabe(talla, registros, ahora, p, nitro, sin_cuota_claude)
         if ok:
-            return c, "ok"
+            rechazo = aceptar(talla, bool(c.get("refinar"))) if aceptar else ""
+            if not rechazo:
+                return c, "ok"
+            motivo = rechazo
         if motivo.startswith(MOTIVO_DESCANSO):
             break
     return None, motivo
@@ -3171,20 +3176,60 @@ VIGIA_ESTADO = LOGS / "vigia.json"
 MARCA_VIGIA = "[vigia-atasco]"
 CICLOS_AVISO = 3                        # aviso en el Mac: atasco global más de 2 pasadas seguidas
 SIN_PENDIENTES = "No hay tickets pendientes."
+PAGINAS_MAX = 20
+PAGINACION_SEGUNDOS = 15
+
+
+class ErrorBusquedaParcial(RuntimeError):
+    """Se interrumpió la lectura antes de conocer toda la cobertura necesaria."""
+
+    def __init__(self):
+        super().__init__(_TEXTOS_DESPACHADOR["selector_busqueda_parcial"])
+
+
+def _paginar(leer_pagina):
+    """El proveedor entrega (elementos, cursor siguiente) y respeta el tiempo restante."""
+    limite = time.monotonic() + PAGINACION_SEGUNDOS
+    cursor = None
+    vistos = set()
+    for _ in range(PAGINAS_MAX):
+        restante = limite - time.monotonic()
+        if restante <= 0:
+            break
+        try:
+            elementos, siguiente = leer_pagina(cursor, restante)
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, RuntimeError) as e:
+            raise ErrorBusquedaParcial from e
+        if time.monotonic() >= limite or siguiente in vistos:
+            break
+        yield from elementos
+        if siguiente is None:
+            return
+        vistos.add(siguiente)
+        cursor = siguiente
+    raise ErrorBusquedaParcial
+
+
+def _issues_jira(params: dict):
+    def leer(cursor, restante):
+        consulta = {**params, "maxResults": "100"}
+        if cursor is not None:
+            consulta["nextPageToken"] = cursor
+        r = api("GET", "/rest/api/3/search/jql", params=consulta, esperas=(), timeout=restante)
+        issues, siguiente = r["issues"], r.get("nextPageToken")
+        if (not isinstance(issues, list) or (siguiente and not isinstance(siguiente, str))
+                or (r.get("isLast") is False and not siguiente)):
+            raise ErrorBusquedaParcial
+        return issues, siguiente or None
+
+    return _paginar(leer)
 
 
 def leer_grafo() -> tuple[dict, dict]:
     """Tickets sin terminar de los proyectos vigilados: (grafo, ids de enlace por (ticket, bloqueador))."""
-    params = {"jql": f"project IN ({', '.join(proyectos_vigilados())}) AND statusCategory != Done",
-              "fields": "status,labels,issuetype,issuelinks", "maxResults": "100"}
-    issues: list[dict] = []
-    while True:
-        r = api("GET", "/rest/api/3/search/jql", params=params)
-        issues += r["issues"]
-        if not r.get("nextPageToken"):
-            break
-        params = {**params, "nextPageToken": r["nextPageToken"]}
-    return vigia.grafo_desde_issues(issues)
+    issues = _issues_jira({"jql": f"project IN ({', '.join(proyectos_vigilados())}) AND statusCategory != Done",
+                          "fields": "status,labels,issuetype,issuelinks"})
+    return vigia.grafo_desde_issues(list(issues))
 
 
 def _diagnostico(grafo: dict) -> dict:
@@ -3201,6 +3246,8 @@ def mensaje_sin_candidatos() -> str:
         if not abiertos:
             return SIN_PENDIENTES
         atasco = _diagnostico(grafo)["atasco"]
+    except ErrorBusquedaParcial as e:
+        return str(e)
     except Exception as e:
         log(f"Vigía: no pude leer los tickets abiertos: {e}")
         return "Nada que despachar (no pude comprobar si quedan tickets abiertos)"
@@ -3318,21 +3365,65 @@ def informe_atascos() -> int:
     return 0
 
 
+def _issues_pendientes():
+    return _issues_jira({"jql": JQL_PENDIENTES,
+                        "fields": "summary,labels,issuelinks,description,priority,issuetype"})
+
+
 def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                      ahora: Optional[dt.datetime] = None, nitro: bool = False,
                      solo_opencode: bool = False, salida: Optional[dict] = None,
                      exigir_spec: bool = False, sin_cuota_claude: bool = False,
                      excluidos: frozenset[str] = frozenset(), motor: Optional[str] = None,
-                     opencode_frenado: bool = False) -> dict | None:
-    """Con solo_opencode (ARQ-35) se eligen los tickets motor-opencode aptos, sin mirar el presupuesto.
-    Con sin_cuota_claude (motor opencode, ARQ-181) no frenan cuota ni presupuesto, sí los fallos.
-    `excluidos`: claves ya procesadas en esta pasada (la búsqueda de Jira tarda en reflejar `bloqueado`).
-    `salida` recibe el motivo de espera (clave «motivo») y si había candidatos."""
-    r = api("GET", "/rest/api/3/search/jql", params={
-        "jql": JQL_PENDIENTES, "fields": "summary,labels,issuelinks,description,priority,issuetype", "maxResults": "100"})
+                     opencode_frenado: bool = False, issues=None, aceptar=None) -> dict | None:
+    """Busca por prioridad completa para preservar el orden y la alternancia entre páginas.
+
+    `excluidos` contiene las claves ya procesadas en la pasada. `salida` comunica la causa de espera.
+    """
+    ahora = ahora or dt.datetime.now()
+    issues = _issues_pendientes() if issues is None else issues
+    # El freno de opencode reordena incluso entre prioridades.
+    grupos = (issues,) if opencode_frenado and not solo_opencode else (
+        grupo for _, grupo in groupby(issues, key=lambda i: (i["fields"].get("priority") or {}).get("name")))
+    espera: dict = {}
+    vistos: set[str] = set()
+    try:
+        for grupo in grupos:
+            tanda = []
+            for i in grupo:
+                if i["key"] not in vistos:
+                    vistos.add(i["key"])
+                    tanda.append(i)
+            estado: dict = {}
+            elegido = _elegir_de_issues(tanda, registros, p, ahora, nitro, solo_opencode, estado,
+                                        exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar)
+            if estado.get("hay_candidatos") or elegido:
+                espera = estado
+            if elegido or (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO):
+                if salida is not None:
+                    salida.update(espera)
+                return _detalle_ticket(elegido, registros) if elegido else None
+    except ErrorBusquedaParcial as e:
+        motivo = str(e)
+        log(motivo)
+        if salida is not None:
+            salida.update(motivo=motivo, parcial=True, hay_candidatos=False)
+        return None
+    if not espera and not solo_opencode and motor is None:
+        mensaje = mensaje_sin_candidatos()
+        log(mensaje)
+        espera["motivo"] = "" if mensaje == SIN_PENDIENTES else mensaje
+    if salida is not None:
+        salida.update(espera)
+    return None
+
+
+def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
+                      exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar):
+    """Aplica las políticas existentes a una tanda ordenable de candidatos."""
     candidatos = []
     saltados: list[str] = []
-    for i in r["issues"]:
+    for i in issues:
         if i["key"] in excluidos or (i["fields"].get("issuetype") or {}).get("name") == "Epic":
             continue
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
@@ -3370,7 +3461,6 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         if salida is not None:
             salida.update(motivo=motivo, hay_candidatos=True)
         return None
-    ahora = ahora or dt.datetime.now()
     antes_topes = len(candidatos)
     if not (nitro or solo_opencode or sin_cuota_claude):
         candidatos = aplicar_topes_diarios(candidatos, list(registros), ahora, p)
@@ -3388,8 +3478,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
                       and ETIQUETA_SEGURIDAD not in c["etiquetas"]]
         if not candidatos:
             return None
-        elegido = alternar_proyecto(candidatos, list(registros), p.pesos_proyectos, ahora)[0]
-        return _detalle_ticket(elegido, registros)
+        return alternar_proyecto(candidatos, list(registros), p.pesos_proyectos, ahora)[0]
     enfoque = enfoque_configurado()
     antes = len(candidatos)
     candidatos = aplicar_enfoque(candidatos, enfoque)
@@ -3400,19 +3489,11 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     if len(candidatos) < total:
         log(f"Con opencode solo se hacen tallas {', '.join(TALLAS_OPENCODE)}: {total - len(candidatos)} ticket(s) esperan a Claude.")
     elegido, motivo = elegir_ticket(candidatos, list(registros), ahora, p, nitro,
-                                    sin_cuota_claude, opencode_frenado)
-    if salida is not None:
-        salida["motivo"], salida["hay_candidatos"] = motivo, bool(candidatos)
-    if elegido is None:
-        if candidatos:
-            log(f"Hay {len(candidatos)} tickets, pero espero: {motivo}.")
-        else:
-            mensaje = mensaje_sin_candidatos()
-            log(mensaje)
-            if salida is not None:  # sin motivo, el latido dice «sin_tickets»
-                salida["motivo"] = "" if mensaje == SIN_PENDIENTES else mensaje
-        return None
-    return _detalle_ticket(elegido, registros)
+                                    sin_cuota_claude, opencode_frenado, aceptar)
+    salida.update(motivo=motivo, hay_candidatos=bool(candidatos))
+    if elegido is None and candidatos:
+        log(f"Hay {len(candidatos)} tickets, pero espero: {motivo}.")
+    return elegido
 
 
 def _detalle_ticket(elegido: dict, registros) -> dict:
@@ -4330,8 +4411,8 @@ def ollama_responde(abrir=urllib.request.urlopen) -> bool:
         return False
 
 
-_TEXTOS_AUTH = json.loads((Path(__file__).parent / "locales" / "es.json").read_text(encoding="utf-8"))
-_SESION_CLAUDE = _TEXTOS_AUTH["claude_auth_titulo"]
+_TEXTOS_DESPACHADOR = json.loads((Path(__file__).parent / "locales" / "es.json").read_text(encoding="utf-8"))
+_SESION_CLAUDE = _TEXTOS_DESPACHADOR["claude_auth_titulo"]
 _PATRON_AUTH_CLAUDE = re.compile(
     r"(?im)^\s*(?:(?:API Error: 401\s+)?Failed to authenticate\b|"
     r"Not logged in\b|Please run /login\b)"
@@ -4350,7 +4431,7 @@ def avisar_autenticacion_claude() -> None:
         (LOGS / "claude-auth-pendiente").touch(exist_ok=False)
     except OSError:
         return  # una sola vez hasta observar una sesión válida
-    aviso = _TEXTOS_AUTH["claude_auth_aviso"]
+    aviso = _TEXTOS_DESPACHADOR["claude_auth_aviso"]
     log(f"{_SESION_CLAUDE}. {aviso}")
     try:
         import informe_consumo
@@ -4365,7 +4446,7 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
                            errors="replace", timeout=5)
         estado = json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return contrato_motores.DiagnosticoMotor(False, _TEXTOS_AUTH["claude_auth_sin_estado"])
+        return contrato_motores.DiagnosticoMotor(False, _TEXTOS_DESPACHADOR["claude_auth_sin_estado"])
     if isinstance(estado, dict):
         if estado.get("loggedIn") is False:
             avisar_autenticacion_claude()
@@ -4376,7 +4457,7 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
             except OSError:
                 pass
             return contrato_motores.DiagnosticoMotor(True, "")
-    return contrato_motores.DiagnosticoMotor(False, _TEXTOS_AUTH["claude_auth_sin_estado"])
+    return contrato_motores.DiagnosticoMotor(False, _TEXTOS_DESPACHADOR["claude_auth_sin_estado"])
 
 
 def _diagnosticos_auth_claude(texto: str) -> Iterable[tuple[dict, bool]]:
@@ -5878,15 +5959,47 @@ def preparar_motor_auto(motor: str, presupuesto: Presupuesto, ahora: dt.datetime
 
 
 def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: dt.datetime,
-                excluidos: frozenset[str] = frozenset()) -> tuple[Optional[dict], str, str, bool]:
+                excluidos: frozenset[str] = frozenset(),
+                comprobados: Optional[dict] = None) -> tuple[Optional[dict], str, str, bool]:
     """ARQ-291: primer motor de config.motores_auto con un ticket que pueda hacer.
-    Devuelve (ticket, motor, motivo de espera, si había candidatos o motores fuera)."""
+    Devuelve (ticket, motor, motivo de espera, si había candidatos o motores fuera).
+    En comprobados, la clave es el motor para fallos globales y la combinación
+    (motor, talla, tope, refinar) para el resto de resultados del preflight."""
     motivos: list[str] = []
     hay_espera = False
     nitro = nitro_activo()
+    comprobados = {} if comprobados is None else comprobados
+    origen = iter(_issues_pendientes())
+    leidos = []
+
+    def recorrer():
+        yield from leidos
+        for issue in origen:
+            leidos.append(issue)
+            yield issue
+
+    def aceptar(talla, refinar):
+        efectiva = talla_calibrada(talla, registros)
+        combinacion = motor, efectiva.nombre, efectiva.tope, refinar
+        if combinacion not in comprobados:
+            try:
+                preflight_ticket_motor(motor, talla=efectiva.nombre, presupuesto_usd=efectiva.tope,
+                                       refinar=refinar)
+            except (contrato_motores.ErrorPreflightCandidato, GuardError) as e:
+                comprobados[combinacion] = str(e)
+            except (ValueError, KeyError) as e:
+                raise contrato_motores.ErrorPreflightMotor(str(e)) from e
+            else:
+                comprobados[combinacion] = ""
+        return comprobados[combinacion]
+
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
     for motor in sorted(config.motores_auto, key=lambda m: m in frenados):
+        if motor in comprobados:
+            motivos.append(f"{motor}: {comprobados[motor]}")
+            hay_espera = True
+            continue
         p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
         if fuera:
             motivos.append(f"{motor}: {fuera}")
@@ -5896,22 +6009,24 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
             continue
         os.environ["DESPACHADOR_MOTOR"] = motor  # las fases posteriores leen el motor real
         espera: dict = {}
-        t = siguiente_ticket(registros, p_motor, ahora, nitro=nitro, salida=espera,
-                             exigir_spec=True, sin_cuota_claude=motor != "claude", excluidos=excluidos, motor=motor,
-                             opencode_frenado=opencode_frenado(config, registros, ahora, motor))
+        try:
+            t = siguiente_ticket(registros, p_motor, ahora, nitro=nitro, salida=espera,
+                                 exigir_spec=True, sin_cuota_claude=motor != "claude", excluidos=excluidos, motor=motor,
+                                 opencode_frenado=opencode_frenado(config, registros, ahora, motor),
+                                 issues=recorrer(), aceptar=aceptar)
+        except (contrato_motores.ErrorPreflightMotor, ErrorAutenticacionClaude) as e:
+            comprobados[motor] = str(e)
+            motivos.append(f"{motor}: {e}")
+            hay_espera = True
+            continue
         if t is None:
             motivo = espera.get("motivo") or ""
             # el descanso entre tickets y el corte por fallos frenan la factoría entera: no se prueba otro
-            if motivo.startswith(MOTIVO_DESCANSO):
+            if espera.get("parcial") or motivo.startswith(MOTIVO_DESCANSO):
+                os.environ["DESPACHADOR_MOTOR"] = MODO_AUTO
                 return None, "", motivo, True
             hay_espera = hay_espera or bool(espera.get("hay_candidatos"))
             motivos.append(f"{motor}: {motivo or 'sin tickets admisibles'}")
-            continue
-        try:
-            preflight_ticket_motor(motor, talla=t["talla"].nombre, presupuesto_usd=t["talla"].tope)
-        except (ValueError, KeyError, ErrorAutenticacionClaude) as e:
-            motivos.append(f"{motor}: {e}")
-            hay_espera = True
             continue
         t["motor"], t["modo_auto"] = motor, True
         return t, motor, "", True
@@ -6101,10 +6216,14 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         return 0
     saltados: set[str] = set()
     while True:  # ARQ-294: si el elegido ya no está disponible, se prueba el siguiente
+        espera: dict = {}
         t = siguiente_ticket(registros, solo_opencode=True, exigir_spec=True,
-                             excluidos=frozenset(saltados))
+                             excluidos=frozenset(saltados), salida=espera)
         if t is None:
-            log("No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S).")
+            if espera.get("parcial"):
+                _marca("espera", espera["motivo"])
+            else:
+                log("No hay tickets motor-opencode aptos (OBJETIVO, FICHEROS y HECHO CUANDO; talla XS o S).")
             return 0
         if salida is not None:
             salida["ticket"] = t["clave"]
@@ -8306,7 +8425,7 @@ def devolver_por_autenticacion(t: dict, *, mover: bool) -> None:
         try:
             jira("issue", "move", t["clave"], T_POR_HACER)
         except Exception:
-            log(_TEXTOS_AUTH["claude_auth_error_cola"].format(clave=t["clave"]))
+            log(_TEXTOS_DESPACHADOR["claude_auth_error_cola"].format(clave=t["clave"]))
 
 
 def publicar_lecciones(momento: dt.datetime) -> None:
@@ -9084,8 +9203,9 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     elif local:
         log("Motor opencode: ignoro presupuesto y cuota de Claude")
     espera: dict = {}
+    comprobados: dict = {}
     if auto:
-        t, _, motivo, hay_espera = elegir_auto(config, registros, presupuesto, ahora)
+        t, _, motivo, hay_espera = elegir_auto(config, registros, presupuesto, ahora, frozenset(), comprobados)
         if t is None and hay_espera:
             espera["motivo"] = motivo
             log(f"Sin motor para ningún ticket: {motivo}")
@@ -9146,7 +9266,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         if not auto:  # en auto la cuota de Codex solo la carga elegir_auto para Codex
             presupuesto = con_cuota_codex(presupuesto)
         if auto:
-            t = elegir_auto(config, registros, presupuesto, ahora, frozenset(procesados))[0]
+            t = elegir_auto(config, registros, presupuesto, ahora, frozenset(procesados), comprobados)[0]
         else:
             t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
                                  exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados),
@@ -9478,12 +9598,23 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         devolver_por_autenticacion(t, mover=False)
         anotar_resultado(t, "fallo", False, registros, "motor")
         return 0, True
-    except (contrato_motores.ErrorPreflightMotor, KeyError) as e:
+    except (contrato_motores.ErrorPreflightMotor, GuardError, KeyError) as e:
         log(f"Preflight de {motor} falló; no reclamo ni ejecuto {t['clave']}: {e}")
         _marca("espera", f"Preflight de {motor}: {e}", t["clave"])
         anotar_fallo_motor(t, f"Preflight de {motor}: {e}")
         anotar_resultado(t, "fallo", False, registros, "motor")
         return 0, False
+    if t.get("modo_auto"):
+        ahora = dt.datetime.now()
+        if motor == "codex":
+            _, fuera = preparar_motor_auto(motor, presupuesto_de_config(config), ahora, nitro_activo())
+        else:
+            fuera = motor_fuera(motor, ahora)
+        if fuera:
+            log(_TEXTOS_DESPACHADOR["selector_motor_en_espera"].format(
+                motor=motor, motivo=fuera, clave=t["clave"]))
+            _marca("espera", f"{motor}: {fuera}", t["clave"])
+            return 0, False
     if t.get("refinar") and t["clave"] in CLAVES_SENSIBLES:  # la spec iría a Jira con el detalle
         apartar(t, ErrorEnEspera("manual", "Ticket de seguridad sin criterios: los escribe una persona."),
                 log_agente, mover=False)

@@ -20,6 +20,7 @@ ROLES_FACTORÍA = ("planificador", "programador", "revisor")
 class DiagnosticoMotor:
     disponible: bool
     detalle: str = ""
+    incompatible_con_ajuste: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,10 @@ class ErrorPreflightMotor(ValueError):
     pass
 
 
+class ErrorPreflightCandidato(ErrorPreflightMotor):
+    """Rechazo acotado a la talla, fase o ajuste solicitado."""
+
+
 CONTRATOS: Mapping[str, ContratoMotor] = MappingProxyType({
     "claude": ContratoMotor(1, "claude", ROLES_FACTORÍA, None, "presupuesto", "legacy-claude"),
     "opencode": ContratoMotor(1, "opencode", ROLES_FACTORÍA, ("XS", "S"), "cero-local", "legacy-opencode", ("highest",)),
@@ -103,9 +108,10 @@ def preflight(nombre: str, *, roles=ROLES_FACTORÍA, talla: str | None = None,
     if faltan:
         raise ErrorPreflightMotor(f"{nombre} no admite los roles: {', '.join(faltan)}")
     if talla is not None and contrato.tallas is not None and talla.upper() not in contrato.tallas:
-        raise ErrorPreflightMotor(f"{nombre} no admite la talla {talla}")
+        raise ErrorPreflightCandidato(f"{nombre} no admite la talla {talla}")
     if diagnostico is not None and not diagnostico.disponible:
-        raise ErrorPreflightMotor(diagnostico.detalle or f"{nombre} no está disponible")
+        error = ErrorPreflightCandidato if diagnostico.incompatible_con_ajuste else ErrorPreflightMotor
+        raise error(diagnostico.detalle or f"{nombre} no está disponible")
     if contrato.coste == "desconocido":
         raise ErrorPreflightMotor(f"{nombre} tiene coste desconocido y no satisface un límite de gasto")
     if presupuesto_usd is not None and (not isfinite(presupuesto_usd) or presupuesto_usd < 0):
