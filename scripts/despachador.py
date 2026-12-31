@@ -9119,6 +9119,8 @@ def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: 
         if motor == "codex":
             continue
         p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else (presupuesto, "")
+        if not fuera and motor == "opencode" and not ollama_responde():
+            fuera = "Ollama no responde"
         if not fuera:
             ok, fuera = cabe(TALLAS["talla-xs"], registros, ahora, p_motor,
                              nitro=nitro, sin_cuota_claude=auto and motor != "claude")
