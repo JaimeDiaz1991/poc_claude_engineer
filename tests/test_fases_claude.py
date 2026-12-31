@@ -51,7 +51,7 @@ def capturar(monkeypatch):
 def test_por_defecto_todo_vacio(tmp_path):
     assert cargar(tmp_path, {}).fases == {}
     ruta = Path(__file__).resolve().parent.parent / "config" / "despachador.json"
-    assert set(json.loads(ruta.read_text())["fases"]) == set(FASES)
+    assert set(json.loads(ruta.read_text())["fases"]) == set(cd.FASES_CLAUDE)
     assert cd.cargar(ruta, {}).fases == {}
 
 
@@ -109,6 +109,7 @@ def test_validacion_comando_y_libro(monkeypatch, tmp_path, ajuste, esperado):
     monkeypatch.setattr(d, "tope_calibrado", lambda *a: 0.5)
     monkeypatch.setattr(d.validador, "preparar_copia", lambda ruta, sha, destino: destino)
     monkeypatch.setattr(d.validador, "instalar_dependencias", lambda *a: False)
+    monkeypatch.setattr(d.validador, "notas_excluidas", lambda *a: {})
     eventos = []
     monkeypatch.setattr(gasto, "apuntar", lambda evento, **kw: eventos.append(evento))
     comandos = capturar(monkeypatch)
@@ -184,3 +185,162 @@ def test_las_fases_no_afectan_a_otros_motores(monkeypatch, tmp_path, motor):
 def test_fase_sin_real_se_rechaza(tmp_path):
     with pytest.raises(SystemExit):
         ev.main(["ejecutar", "--fase", "validacion", "--salida", str(tmp_path / "s.jsonl")])
+
+@pytest.fixture(params=["incidente", "401-texto", "401-result", "401-errors", "401-json",
+                        "resultado-401-texto", "resultado-401-json", "resultado-incidente"])
+def respuesta_sin_sesion(request):
+    """Muestra real del incidente y variantes simuladas del 401 de OAuth."""
+    datos_cuenta = "email=persona@example.test\ncredential=valor-simulado"
+    if request.param == "incidente":
+        mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
+        return 1, mensaje + datos_cuenta
+    error = {"type": "error", "error": {"type": "authentication_error", "message": datos_cuenta}}
+    mensaje = "API Error: 401 " + json.dumps(error)
+    if request.param.startswith("resultado-"):
+        previo = json.dumps({"type": "result", "is_error": False, "result": "Salida parcial"}, indent=2)
+        if request.param == "resultado-incidente":
+            muestra = Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt"
+            return 1, previo + "\n" + muestra.read_text() + datos_cuenta
+        if request.param == "resultado-401-json":
+            return 1, previo + "\n" + json.dumps(error, indent=2)
+        return 1, previo + "\n" + mensaje
+    if request.param == "401-texto":
+        return 1, mensaje
+    if request.param == "401-result":
+        return 0, json.dumps({"is_error": True, "result": mensaje})
+    if request.param == "401-errors":
+        return 1, json.dumps({"is_error": True, "errors": [mensaje]})
+    return 1, json.dumps({"status": 401, **error})
+
+
+@pytest.fixture
+def claude_sin_sesion(monkeypatch, tmp_path, respuesta_sin_sesion):
+    codigo, respuesta = respuesta_sin_sesion
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+
+    def correr(cmd, **kw):
+        assert cmd[:2] == ["claude", "-p"]
+        stderr = respuesta
+        if "stdout" in kw:
+            kw["stdout"].write(stderr)
+            stderr = ""
+        return subprocess.CompletedProcess(cmd, codigo, "", stderr)
+
+    monkeypatch.setattr(d.subprocess, "run", correr)
+    monkeypatch.setattr(d, "opciones_cli", lambda: set())
+    monkeypatch.setattr(d, "avisar_autenticacion_claude", lambda: None)
+
+
+@pytest.mark.parametrize("fase", ["completa", "refinado", "correccion"])
+def test_caducidad_del_agente_propaga_el_fallo_y_filtra_el_log(claude_sin_sesion, tmp_path, fase):
+    log = tmp_path / "agente.log"
+    ticket = {"clave": "ARQ-1", "motor": "claude"}
+    talla = d.TALLAS["talla-s"]
+    with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
+        d._ejecutar_motor(ticket, tmp_path, "prueba", talla, talla.tope,
+                         log, tmp_path / "resultado.json", fase=fase)
+    assert log.read_text().strip() == d._SESION_CLAUDE
+    assert "inicio" not in ticket
+
+
+def test_codex_arranca_tras_caducidad_de_claude_con_plan(claude_sin_sesion, monkeypatch, tmp_path):
+    clave, rama = "ARQ-409", "ARQ-409-relevo"
+    ruta = tmp_path / clave
+    ruta.mkdir()
+    resultado = tmp_path / "resultado.json"
+    almacen = d.traspasos.AlmacenEjecuciones(tmp_path)
+    ticket = {"clave": clave, "rama": rama, "tipo": "Task", "resumen": "Relevo",
+              "descripcion": "", "comentarios": "", "talla": d.TALLAS["talla-s"], "motor": "claude"}
+    ejecutar = d._ejecutar_motor
+    ejecutar_cli = d.subprocess.run
+    ejecuciones = {}
+
+    def claude_planifica(cmd, **kwargs):
+        estado = almacen.reanudar(clave, rama, str(ruta))
+        ejecuciones["claude"] = estado["execution_id"]
+        almacen.guardar(estado, "planificada", plan="Plan de la primera ejecución", validar=True)
+        return ejecutar_cli(cmd, **kwargs)
+
+    def ejecutar_motor(t, *args, **kwargs):
+        if t["motor"] == "claude":
+            return ejecutar(t, *args, **kwargs)
+        assert t["motor"] == "codex"
+        estado = almacen.reanudar(clave, rama, str(ruta))
+        ejecuciones["codex"] = estado["execution_id"]
+        assert estado["phase"] == "iniciada"
+        resultado.write_text(json.dumps({"resultado": "ok", "plan": "Plan de Codex",
+                                         "veredicto": "APROBADO"}))
+        return {}
+
+    monkeypatch.setattr(d.traspasos, "_snapshot_git", lambda _: ("a" * 40, [], None))
+    monkeypatch.setattr(d.subprocess, "run", claude_planifica)
+    monkeypatch.setattr(d, "_ejecutar_motor", ejecutar_motor)
+    monkeypatch.setattr(d, "exigir_guardarrailes", lambda _: None)
+    monkeypatch.setattr(d, "prevision_coste", lambda _: "")
+    monkeypatch.setattr(d, "puntero_git", lambda _: None)
+    monkeypatch.setattr(d, "confirmar_trabajo_codex", lambda *args: None)
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.lanzar_agente(dict(ticket), ruta, resultado, tmp_path / "claude.log")
+
+    siguiente = {**ticket, "motor": "codex"}
+    datos = d.lanzar_agente(siguiente, ruta, resultado, tmp_path / "codex.log")
+    assert datos["plan"] == "Plan de Codex"
+    assert ejecuciones["codex"] != ejecuciones["claude"]
+    assert almacen.leer(clave, ejecuciones["claude"], rama, str(ruta))["phase"] == "planificada"
+    assert almacen.leer(clave, ejecuciones["codex"], rama, str(ruta))["phase"] == "completada"
+
+
+def test_caducidad_al_validar_preview_no_se_convierte_en_veredicto(claude_sin_sesion, monkeypatch, tmp_path):
+    monkeypatch.setattr(d, "motor_auxiliar", lambda t: "claude")
+    monkeypatch.setattr(d.validador, "preparar_copia", lambda ruta, sha, destino: destino)
+    monkeypatch.setattr(d.validador, "instalar_dependencias", lambda *a: False)
+    monkeypatch.setattr(d.validador, "notas_excluidas", lambda *a: {})
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://preview.example.test")
+    monkeypatch.setattr(d, "sh_resultado", lambda *a, **kw: (
+        0, d.WORKFLOW_PREVIEW if a[0] == "git" else json.dumps(
+            [{"name": d.CHECK_PREVIEW, "bucket": "pass"}]), ""))
+    ticket = {"clave": "ARQ-1", "motor": "claude", "descripcion": CRITERIOS, "validacion": "ok"}
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.validar_contra_preview(ticket, tmp_path, "https://example.test/owner/repo/pull/1", "abc")
+    assert not ticket.get("validacion_incompleta")
+    assert all("valor-simulado" not in log.read_text() for log in tmp_path.glob("*.log"))
+
+
+def test_caducidad_en_retrospectiva_no_publica_la_respuesta(claude_sin_sesion, monkeypatch, tmp_path):
+    monkeypatch.setattr(d, "motor_auxiliar", lambda t: "claude")
+    monkeypatch.setattr(d, "comentar_info", lambda *a: pytest.fail("No debe comentar en Jira"))
+    with pytest.raises(d.ErrorAutenticacionClaude, match=d._SESION_CLAUDE):
+        RETROSPECTIVA({"clave": "ARQ-1"}, "motivo", None, tmp_path / "agente.log")
+
+
+def test_caducidad_al_revalidar_version_se_propaga(claude_sin_sesion, monkeypatch, tmp_path):
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: "sha-nuevo")
+    ticket = {"clave": "ARQ-409", "version": "1.0.1"}
+
+    def fusionar(sha, opciones):
+        assert sha == "sha-anterior"
+        raise d.ErrorVersionOcupada("versión ocupada")
+
+    def revalidar(sha):
+        assert sha == "sha-nuevo"
+        d.ejecutar_claude_con_log(["claude", "-p", "validar"], tmp_path / "revalidacion.log")
+
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.fusionar_con_version_propia(ticket, tmp_path, "rama", "pr", "sha-anterior", fusionar, revalidar)
+    assert ticket["pr_abierto"] == ("pr", "rama")
+
+
+def test_salida_exitosa_que_cita_el_incidente_no_es_error():
+    mensaje = (Path(__file__).parent / "fixtures" / "claude_auth_arq409.txt").read_text()
+    d.comprobar_autenticacion_claude(0, json.dumps({"is_error": False, "result": mensaje}))
+
+
+@pytest.mark.parametrize("codigo", [0, 1])
+def test_resultado_sin_error_que_cita_un_401_no_es_fallo_de_autenticacion(codigo):
+    mensaje = 'API Error: 401 {"error": {"type": "authentication_error"}}'
+    d.comprobar_autenticacion_claude(codigo, json.dumps({"is_error": False, "result": mensaje}))
+
+
+def test_un_401_sin_error_de_autenticacion_sigue_siendo_un_error_generico():
+    d.comprobar_autenticacion_claude(1, 'API Error: 401 {"error": {"type": "permission_error"}}')

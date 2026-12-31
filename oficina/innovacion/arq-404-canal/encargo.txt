@@ -1,0 +1,17 @@
+Resuelve una adaptación sintética de dorado-3: Etiquetar el campo de entrada para lectores de pantalla.
+Resultado del banco: label asociado al input en web/. Los únicos datos son temperaturas de ejemplo.
+Punto de partida: <input id="valor" type="number" value="0"> sin etiqueta asociada.
+Genera un HTML completo, autónomo y en español para convertir Celsius a Fahrenheit.
+Incluye <meta name="viewport" content="width=device-width, initial-scale=1"> y un h1 'Conversor de temperatura'.
+Usa <label for="valor">Temperatura en Celsius</label>, input#valor, botón Convertir y <output id="resultado">.
+El botón activa JS con teclado y ratón. Resultado exacto: 32 °F para 0, 212 °F para 100, -40 °F para -40.
+Para un input vacío borra el resultado. Usa una función pura celsiusAFahrenheit(celsius) y úsala desde el botón.
+Usa CSS y JS internos. Pon box-sizing: border-box y una tarjeta con max-width y width: 100%; sin desbordamiento en 390 px.
+Genera pruebas CommonJS válidas para Node 24, archivo pruebas.cjs. Usa require(), nunca import ni import.meta.
+Lee require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.html'), 'utf8').
+Prueba con node:test y node:assert/strict que el HTML tiene el label asociado y el elemento output.
+Extrae el script interno con una regex y usa node:vm con un contexto que simule document.getElementById para evaluar
+celsiusAFahrenheit(0), celsiusAFahrenheit(100) y celsiusAFahrenheit(-40). Sin navegador, DOMParser, jsdom ni dependencias.
+Devuelve exactamente dos bloques delimitados por triple comilla invertida, primero html y después javascript.
+No uses herramientas. No incluyas disculpas, pasos, explicación, pensamientos ni otros bloques.
+/no_think

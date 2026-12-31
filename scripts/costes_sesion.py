@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config_proyecto  # noqa: E402
 import costes  # noqa: E402
 from gasto import repartir_micro  # noqa: E402
 
@@ -301,9 +302,11 @@ def main(argv: Optional[list[str]] = None, api: Optional[Callable] = None) -> in
     if api is None:
         despachador.cargar_token()
         api = despachador.api
-    config = json.loads((RAIZ / "config" / "proyecto.json").read_text())
+    config, aviso = config_proyecto.cargar_con_locales(logs)
+    if aviso:
+        print(f"Aviso: {aviso}")
     desde = min(t["fecha"] for s in sesiones.values() for t in s["turnos"])
-    tickets = leer_tickets(api, [p["clave"] for p in config["proyectos"]], desde - dt.timedelta(days=1))
+    tickets = leer_tickets(api, list(config.claves), desde - dt.timedelta(days=1))
     ejecuciones, sin_asignar, total = repartir(sesiones, {k: t["tramos"] for k, t in tickets.items()}, ventanas)
 
     if args.recuperar:

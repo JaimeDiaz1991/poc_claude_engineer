@@ -110,7 +110,8 @@ def test_checkpoint_no_lee_artefactos_fuera_de_logs_ni_con_credenciales(tmp_path
         checkpoint(estado_path, "planificada", plan)
 
 
-def test_checkpoint_legacy_marca_evidencia_incompleta_y_exige_git_con_evidencia(tmp_path):
+def test_checkpoint_legacy_marca_evidencia_incompleta_y_exige_git_con_evidencia(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent.resolve()))
     almacen = AlmacenEjecuciones(tmp_path / "logs")
     registro = almacen.iniciar("ARQ-212", "ARQ-212-test", tmp_path)
     estado_path = almacen.ruta("ARQ-212", registro["execution_id"]) / "estado.json"

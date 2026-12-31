@@ -1,0 +1,18 @@
+{
+  "entrada_invalida": "Entrada de revisión inválida",
+  "url_no_permitida": "Enlace fuera de la lista permitida",
+  "dato_no_respaldado": "Dato sin respaldo en el hecho",
+  "fecha_no_futura": "Fecha inválida o no futura",
+  "asset_no_propio": "Recurso sin declaración de propiedad",
+  "riesgo_legal": "Riesgo legal elevado",
+  "fallo_visual": "Falló el control visual",
+  "usar_nivel_0": "Usar la plantilla de nivel 0",
+  "respuesta_modelo_invalida": "Respuesta del modelo inválida",
+  "modelo_no_disponible": "Modelo de revisión no disponible",
+  "fotogramas_invalidos": "Se requieren tres fotogramas distintos",
+  "revision_obligatoria": "La pieza requiere pasar por el juez",
+  "exactitud": "Exactitud baja",
+  "marca": "Ajuste a marca bajo",
+  "claridad del gancho sin audio": "Gancho poco claro sin audio",
+  "aporte propio": "Aporte propio bajo"
+}

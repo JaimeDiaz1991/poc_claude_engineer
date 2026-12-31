@@ -36,10 +36,11 @@ Todo en `config/despachador.json`. Solo impiden **arrancar**: un ticket ya en ma
   - Solo noches y fines de semana: `{"permitidas": [{"desde": "00:00", "hasta": "08:00"}, {"dias": ["sab", "dom"]}]}`
   - Fuera del horario laboral: `{"prohibidas": [{"dias": ["lun", "mar", "mie", "jue", "vie"], "desde": "09:00", "hasta": "18:00"}]}`
 - `reserva_pct` (40): parte de la cuota del plan que queda para ti. El tope real de 5 h y de semana es `min(presupuesto, cuota × (1 − reserva_pct/100))`. Cuotas totales estimadas en $eq (5 h / semana): `pro` 8/110, `max5` 40/550, `max20` 160/2200 (extrapoladas); `api` no tiene reserva. Con los presupuestos por defecto y 40 % no recorta nada (`pro`: 4,8 y 66 frente a 4 y 35); actúa si subes los presupuestos o la reserva. Solo cuenta el gasto del despachador, no el tuyo en web o escritorio.
-- **Cuota real de Codex (ARQ-304)**: con `DESPACHADOR_MOTOR=codex`, en cada pasada (y antes de encadenar otro ticket) se leen con `account/rateLimits/read` el % usado y el reinicio de la ventana de 5 h y de la semanal, sin iniciar ningún turno ni gastar cuota; es la misma lectura que usa `scripts/cuadre.py`. `reserva_codex_sesion_pct` (15) y `reserva_codex_semana_pct` (40) son la parte de cada ventana que queda para ti, independientes de las de Claude. Al llegar a la reserva no se reclama ningún ticket ni se marca `bloqueado`, y el latido dice qué ventana es y cuándo se reinicia. El modo Nitro ignora las reservas, pero tampoco reclama con una ventana al 100 %. Si un turno acaba en `usageLimitExceeded`, la pausa usa el reinicio de la API (el texto del error es el respaldo). Si la lectura falla o falta una ventana, se anota en el log y esa ventana no frena. El dato no se escribe en `logs/cuota.json`. La pausa por límite de uso (`logs/pausa-hasta`) es común a todos los motores: un límite semanal de Codex la deja hasta su reinicio aunque se cambie a Claude; bórrala a mano si quieres seguir con otro motor. Los presupuestos en $eq y la cuota real de Claude siguen aplicándose como antes.
+- **Cuota real de Codex (ARQ-304)**: con `DESPACHADOR_MOTOR=codex`, en cada pasada (y antes de encadenar otro ticket), y en cada selección de Codex en Auto se leen con `account/rateLimits/read` el % usado y el reinicio de la ventana de 5 h y de la semanal, sin iniciar ningún turno ni gastar cuota; es la misma lectura que usa `scripts/cuadre.py`. `reserva_codex_sesion_pct` (15) y `reserva_codex_semana_pct` (40) son la parte de cada ventana que queda para ti, independientes de las de Claude. Al llegar a la reserva no se reclama ningún ticket ni se marca `bloqueado`, y el latido dice qué ventana es y cuándo se reinicia. El modo Nitro ignora las reservas, pero tampoco reclama con una ventana al 100 %. Si un turno acaba en `usageLimitExceeded`, la pausa usa el reinicio de la API (el texto del error es el respaldo). Si la lectura falla o falta una ventana, se anota en el log. El modo explícito conserva el comportamiento anterior; Auto (ARQ-355) exige porcentajes válidos para ambas ventanas y prueba el siguiente motor si Codex no tiene cuota verificable. El dato no se escribe en `logs/cuota.json`. En modo Auto, la pausa por límite de Codex se guarda en `logs/pausa-hasta-codex` y no pausa Claude ni opencode; en modo explícito se conserva la pausa común `logs/pausa-hasta`. Los presupuestos en $eq, sus estimaciones de admisión, las alertas semanales y el cupo diario de Claude solo cuentan filas de Claude (incluidas las antiguas sin motor); los USD de Codex no consumen ese presupuesto ni ese cupo. El descanso y los frenos por fallos siguen siendo comunes.
 - `pausa_sesion_interactiva` (`false`): no arranca si hay un `claude` abierto en una terminal (aunque esté inactivo).
 - `enfoque` (`[]`): lista de etiquetas de Jira (p. ej. `["innovacion", "investigacion"]`). Si no está vacía, Claude solo coge tickets con alguna de ellas; los de prioridad Highest y los `arregla-main` pasan siempre, y opencode no se ve afectado. Sirve para dedicar el resto de la cuota semanal a un departamento; `[]` vuelve al reparto normal. Desde la oficina de agentes (sección «Salud del despachador») se elige con casillas y se guarda en `logs/enfoque` (pisa al fichero; «todos» lo anula). La variable `DESPACHADOR_ENFOQUE` (`innovacion,investigacion`, o vacía para quitarlo) pisa al fichero.
 - `aceptar_talla_auto` (`false`): antes de buscar trabajo, el despachador estima la talla de los tickets pendientes sin ninguna etiqueta `talla-*` (heurística sin coste: longitud, puntos de lista, palabras clave, elementos repetidos con número explícito —«para cada uno de los 54 conciertos»— y recuento de escenarios del refinado; `scripts/estimar_talla.py`), les pone `talla-propuesta-x` y comenta el motivo. Confírmala cambiándola a `talla-x`. Con `true`, XS y S se aceptan solas (salvo tickets sin descripción). XL solo se propone, con la recomendación de partirlo. `--estimar` hace únicamente este paso. Además, antes de lanzar al agente, si la estimación supera la talla del ticket, el despachador comenta una propuesta de división con las señales (una vez); no cambia la talla ni detiene el despacho (ARQ-187).
+- Previsión al planificar (`scripts/estimar_coste.py`, ARQ-103): complementa a la heurística anterior. Al lanzar al agente, el despachador le pasa talla, coste (mediana) y rango observado en $eq de los tickets fusionados más parecidos, y la adjunta al comentario del plan. Comparables: palabras en común con el plan y resumen guardados; el coste suma todos los intentos y descarta tickets sin medición completa en $eq. Con menos de 2 comparables lo dice («sin evidencia suficiente»). No cambia etiquetas, topes ni presupuestos. A mano: `python3 scripts/estimar_coste.py CLAVE-N "resumen" "descripción" --logs <carpeta de logs>`.
 - `./scripts/despachador-control.sh pausar 3` / `reanudar`: pausa manual (admite decimales); `reanudar` también levanta la parada por fallos del motor. `estado` muestra consumo, reserva, franja, pausas y sesión.
 
 Los tickets con la etiqueta `manual` (trabajo de una persona) o `aplazado` (en pausa) no se despachan nunca, aunque tengan talla y estén en «Tareas por hacer».
@@ -60,6 +61,8 @@ El despachador rellena en cada ticket de `ARQ` y `BOLO` lo presupuestado y lo ga
 | `Coste real (EUR)` | Suma de las ejecuciones, en EUR imputados |
 | `Cuota real (%)` | Lo mismo como % de la cuota semanal |
 | `Tokens` | Entrada + salida + lectura y creación de caché (domina la lectura de caché) |
+
+**Sumas por épica** (`costes.sumas_por_epica`): un ticket pertenece a la épica que sea su `parent` directo de tipo Epic; si no lo tiene (o su padre es de otro tipo), se agrupa como «sin épica». Cada ticket se convierte a EUR con sus factores congelados antes de sumar. No escribe nada en Jira ni se ejecuta en las pasadas del despachador; los cuadres se comprueban en `tests/test_consistencia_costes.py`.
 
 Los campos se crean a mano (administrador de Jira) y se añaden a las pantallas de edición y vista de ambos proyectos; se localizan por nombre. En proyectos team-managed no hay pantallas: cada campo se añade a **cada tipo de ticket** (tarea, error, historia…). Si no existen, el dato queda igualmente en la propiedad.
 
@@ -91,6 +94,7 @@ Limitaciones: no cuentan la revisión de PRs en GitHub Actions ni las sesiones i
 
 `./scripts/resumen-semanal.sh` (wrapper de `scripts/informe_consumo.py`) lee los logs locales (`logs/`) y muestra el gasto de la semana de cuota en EUR y % de cuota, por proyecto, talla y ticket, con un aviso del gasto acumulado respecto a la cuota semanal (gastado, presupuesto semanal en $eq y porcentaje), topes superados y ejecuciones fallidas. Los tickets sin talla o sin coste salen aparte como «sin dato», nunca como 0.
 
+- **Por épica** (ARQ-106): el script añade `--epicas`, que muestra por épica el previsto, el gastado y la desviación en EUR y %, en texto, JSON (`por_epica`) y HTML. Previsto: suma de «Presupuesto (EUR)» de los tickets con gasto en la semana (es el presupuesto del ticket entero, aunque su gasto se reparta en varias semanas). Gastado: gasto de esa semana según los logs. Desviación: gastado de los tickets con presupuesto menos previsto (positivo = por encima); con previsto 0 no hay %. Los tickets sin presupuesto salen aparte y los que no cuelgan de una épica van a «Sin épica». Solo lee Jira (token en `JIRA_API_TOKEN` o en el llavero); si falla, el informe sale igual con el desglose «no disponible» (`null` en JSON).
 - `--json`, `--semana-pasada`, `--logs DIR`, `--html [RUTA]` (por defecto `logs/informe-semanal.html`: un solo fichero con CSS y SVG inline, sin JS ni URLs externas) y `--alertas`.
 - El despachador avisa en su log al 80 % y 100 % del presupuesto semanal, una vez por semana (estado en `logs/alertas-semana.json`).
 - `config/despachador.json`, claves opcionales: `notificar` (true: notificación de macOS al pausarse por límite de uso; por defecto false) y `ticket_tracker` (clave de ticket, p. ej. `ARQ-30`, donde comentar las alertas; sin ella solo log).
@@ -127,6 +131,34 @@ El informe muestra también los intentos por ticket de la ventana (ARQ-259; en t
 - **Libro de gasto**: cada llamada anota `modelo` y `esfuerzo` (vacío si no se envió `--effort`).
 - **Codex y opencode** no usan esta sección.
 - **Cómo medirlo**: cambiar una sola fase y lanzar `python3 scripts/evaluar_factoria.py --fase validacion` (con las opciones habituales). Los tickets dorados se ejecutan con el modelo y esfuerzo de esa fase, no con su prompt: comparan valores, no reproducen la fase. Lo que la fase deje en `null` cae en `sonnet` sin esfuerzo, no en el ajuste de la talla del dorado. `--fase` exige `--real`.
+
+## Modelo y esfuerzo de Codex (ARQ-309)
+
+La sección `codex` de `config/despachador.json` elige modelo y esfuerzo de Codex sin depender de tu configuración personal. Va vacía (`null`) y así Codex usa lo que tengas en tu sesión, como hasta ahora. No cambia nada de Claude.
+
+```json
+"codex": {
+  "tallas": {"xs": {"modelo": "gpt-6-luna", "esfuerzo": "high"}},
+  "fases": {"validacion": {"modelo": "gpt-6.2-sol", "esfuerzo": "medium"}}
+}
+```
+
+- `tallas` (`xs`, `s`, `m`, `l`) se aplica a la ejecución del ticket. `refinado` y `validacion` van solo por `fases`. La corrección usa lo de la talla y `fases.correccion` pisa lo que defina.
+- El valor configurado se envía por el protocolo (`thread/start` y `turn/start`) y gana al personal.
+- Un modelo sin precio completo en `config/tarifas.json` es un error de configuración.
+- El preflight pregunta a `model/list` (no inicia ningún turno) si el modelo existe y admite el esfuerzo. Si no, el ticket no se reclama y el mensaje dice qué opciones hay.
+- El consumo y el libro de gasto guardan el modelo del hilo y el esfuerzo enviado (o el que informe Codex). La Oficina muestra el modelo del ticket en curso.
+
+**Propuesta sin medir** (se confirma o cambia con el canario de Codex, ARQ-310):
+
+| Trabajo | Modelo | Esfuerzo | Créditos por millón, entrada / salida |
+|---|---|---|---|
+| Refinado y XS | `gpt-6-luna` | `high` | 2,5 / 12,5 |
+| S | `gpt-6.1-terra` | `medium` | 25 / 125 |
+| M y validación | `gpt-6.2-sol` | `medium` | 50 / 250 |
+| Corrección | el de la talla del ticket | el mismo | según modelo |
+
+L queda sin propuesta. Fuera de ella: Astra 6.3 (200 / 1.000) y el modo rápido, por el gasto de cuota. Créditos según las páginas oficiales de [precios](https://learn.chatgpt.com/docs/pricing.md) (copia del 23/12/2026); usos según [modelos](https://learn.chatgpt.com/docs/models.md).
 
 ## Duración de la caché de prompts (ARQ-315)
 
@@ -177,7 +209,7 @@ En `config/despachador.json`:
 
 **Topes.** La validación de aceptación y la retrospectiva de Claude usan la media de sus 10 últimos costes reales por `margen`, sin pasar del `*_max`. Con menos de 3 muestras valen 0,40 y 0,30 $eq. El margen evita que el tope se encoja al cortar ejecuciones. El validador de Codex conserva su tope.
 
-**Mínimo de corrección (ARQ-314).** Una vuelta de corrección usa lo que queda del tope de la talla. Si queda menos de `correccion_min` (0,40 $eq por defecto), se le reserva ese mínimo, aunque el ticket pase algo de su tope (como mucho hay 2 vueltas), y queda anotado en el log. Con el tope agotado (0,05 $eq o menos) no se lanza y el ticket se bloquea con el motivo. Si la corrección termina con `error_max_budget_usd`, el comentario de Jira indica el gasto y el tope.
+**Mínimo de corrección (ARQ-314).** Una vuelta de corrección usa lo que queda del **tope de correcciones**, que es el de la talla siguiente (XS→S, S→M, M→L; L se queda igual; ARQ-353): la construcción sigue cortada por su talla y las validaciones no dejan el PR sin margen para arreglarse. Si queda menos de `correccion_min` (0,40 $eq por defecto), se le reserva ese mínimo, aunque el ticket pase algo de su tope (como mucho hay 2 vueltas), y queda anotado en el log. Con el tope agotado (0,05 $eq o menos) no se lanza y el ticket se bloquea con el motivo. Si la corrección termina con `error_max_budget_usd`, el comentario de Jira indica el gasto y el tope.
 
 ## Cuadre semanal contra la cuota real (ARQ-249, fase 3)
 
@@ -217,7 +249,7 @@ El despachador añade al libro una marca sin coste con origen y fase `cierre` po
 
 ## Tickets trabajados en sesión interactiva
 
-`scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira.
+`scripts/costes_sesion.py` rellena los mismos campos a partir de las transcripciones locales de Claude Code y del historial de estados de Jira, también en los proyectos añadidos desde la Oficina.
 
 ```bash
 python3 scripts/costes_sesion.py --ticket ARQ-1             # escribe; se puede repetir sin duplicar

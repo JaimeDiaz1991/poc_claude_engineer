@@ -6,15 +6,17 @@ Cómo se elige el motor de IA y qué ocurre cuando algo falla.
 
 Cada motor declara en [`motores.py`](../../scripts/motores.py) sus roles, las tallas que admite y su política de coste. Antes de reclamar un ticket, un *preflight* comprueba que el motor existe, está disponible y puede acotar su gasto. Si no, el ticket ni se toca.
 
+En Auto, un diagnóstico puede indicar que el rechazo corresponde al ajuste solicitado. El contrato lo representa con `ErrorPreflightCandidato` y el selector prueba la siguiente combinación admisible del mismo motor. Un fallo de disponibilidad excluye al motor de esa elección. El preflight previo al claim sigue siendo obligatorio. [Selección en Auto](../despachador.md#modo-auto-y-veto-a-claude-arq-291).
+
 La respuesta se normaliza a una misma forma (`ResultadoMotor`). Un coste que el motor no informa queda como **desconocido, nunca como cero**; para el presupuesto se cuenta entonces el tope completo, marcado como supuesto.
 
 En Codex, la salida completa debe incluir pruebas con estado y el comando declarado para cada una. Solo se acepta `APROBADO` si al menos una prueba figura como `passed` y cada comando declarado como pasado coincide con un `item/completed` de tipo `commandExecution` del mismo turno, con estado `completed`, salida no vacía y código de salida 0. Para comparar, se desenvuelven solo wrappers exactos `/bin/zsh -lc <comando>` y `/bin/bash -lc <comando>`. Se admiten comandos simples de pytest, unittest, npm test o node --test, sin operadores, metacaracteres u opciones de consulta como help/version, collect-only o fixtures. La salida debe confirmar la ejecución: pytest informa al menos un `passed`; unittest informa `Ran N tests` con N positivo y `OK`; Node/npm informan `tests >= 1`, `pass >= 1` y `fail = 0`. Una respuesta que declara bloqueo o falta de verificación se rechaza; los bloqueos válidos incluyen un motivo. El ticket y la revisión siguen comprobando los cambios y las pruebas observables.
 
 | Motor | Estado | Particularidades |
 |---|---|---|
-| Claude | Implementado, por defecto | Tope de gasto en la propia CLI, subagentes y checkpoints por fase |
+| Claude | Implementado, modo explícito predeterminado | Tope de gasto en la propia CLI, subagentes y checkpoints por fase |
 | opencode | Implementado | Modelo local de Ollama; tallas XS y S; no toma tickets de prioridad máxima |
-| Codex | Experimental | *App-server*, sin red y con escritura limitada al worktree; tope de 0,30 $ en la escala de GPT-6 Luna aunque la talla permita más (en dólares, el `tope_usd` de cada modelo; ver [costes](../costes.md)) |
+| Codex | Experimental, preferente en Auto | *App-server*, sin red y con escritura limitada al worktree; tope de 0,30 $ en la escala de GPT-6 Luna aunque la talla permita más (en dólares, el `tope_usd` de cada modelo; ver [costes](../costes.md)) |
 
 ## Actualizaciones de la CLI de Codex
 
@@ -30,26 +32,32 @@ Si una actualización **renombra** el aviso de consumo, no hay interrupción por
 
 ## Cómo se elige
 
-No hay un enrutador que puntúe modelos. La elección es explícita y en este orden:
+La selección de modo mantiene la precedencia `DESPACHADOR_MOTOR` > `logs/motor` > Claude. En modo Auto, activa el orden configurable `motores_auto`; ARQ-355 prioriza Codex para aprovechar su cuota de suscripción antes de gastar Claude. El enrutado por coste y los frenos existentes se mantienen.
 
 ```mermaid
 flowchart TD
-    a["Empieza la pasada"] --> b{"¿DESPACHADOR_MOTOR?"}
-    b -->|sí| m["Ese motor"]
-    b -->|no| c{"¿logs/motor?<br/>(botón de la Oficina)"}
-    c -->|sí| m
-    c -->|no| d["Claude"]
-    m --> p{"Preflight"}
-    d --> p
-    p -->|"no disponible"| z["Espera: no reclama el ticket"]
-    p -->|ok| t{"¿Cabe un ticket en la talla,<br/>la cuota y el presupuesto?"}
-    t -->|sí| e["Ejecuta"]
-    t -->|no| o{"¿Hay un ticket apto<br/>con «motor-opencode»?"}
-    o -->|sí| l["opencode local"]
-    o -->|no| w["Espera a la siguiente pasada"]
+    a["Empieza la pasada"] --> b{"¿Modo auto?"}
+    b -->|no| m["Motor explícito"]
+    m --> p{"Preflight y frenos"}
+    p -->|sí| e["Ejecuta ticket admisible"]
+    p -->|no| w["Espera o alternativa local configurada"]
+    b -->|sí| c["Codex primero"]
+    c --> q{"¿Preflight y cuota de 5 h y semanal verificables, con margen?"}
+    q -->|sí| t{"¿Ticket admisible?"}
+    t -->|sí| e
+    q -->|no| d["Siguiente motor de la lista"]
+    t -->|no| d
+    d --> f{"¿Pasa los frenos y admite ticket?"}
+    f -->|sí| e
+    f -->|no| w
+    e --> r["Nueva selección: vuelve a comprobar cuota"]
 ```
 
+Auto usa `codex`, `claude`, `opencode` en ese orden por defecto; un Claude vetado nunca entra en la selección. Los tickets ya empezados mantienen su afinidad. Auto no inicia un ticket Codex si no puede leer ambas ventanas de cuota; Nitro tampoco salta esta comprobación ni permite ejecutar con una ventana al 100 %. El modo explícito no cambia. Activación: `./scripts/despachador-control.sh motor auto` o selector «Auto» de Oficina. El canario completo con cuota real sigue pendiente (ARQ-310).
+
 Dentro de Claude, el modelo y el esfuerzo se fijan por talla y rol en [`config/despachador.json`](../ritmo-y-presupuesto.md#modelo-esfuerzo-y-contexto-por-talla-arq-27). Opus está vetado en la ejecución automática. No hay escalado automático a un modelo superior.
+
+Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede requerir una revalidación por IA se comprueba primero la disponibilidad del motor del ticket. Una espera de cuota no modifica la rama ni convierte el PR en revisión humana; una fusión que no recalcula VERSION no requiere cuota.
 
 ## Cuando se agota la cuota
 
@@ -60,7 +68,7 @@ Dentro de Claude, el modelo y el esfuerzo se fijan por talla y rol en [`config/d
 
 <sub>[Versión estática](../assets/recuperacion-estatico-claro.svg)</sub>
 
-**Un ejemplo.** Claude responde «límite de uso» cuando el agente ya ha planificado e implementado, pero falta la revisión:
+**Un ejemplo en modo Claude explícito.** Claude responde «límite de uso» cuando el agente ya ha planificado e implementado, pero falta la revisión:
 
 1. El ticket vuelve a «Tareas por hacer», **sin** `bloqueado`: no es culpa suya.
 2. Como la ejecución quedó incompleta, el worktree no se borra. El registro conserva plan, fase (`implementada`), revisión de Git y pendientes.
@@ -90,7 +98,7 @@ En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ej
 
 ## Límites conocidos
 
-- **No hay relevo general entre motores.** Claude y opencode comparten el registro de checkpoints, así que un ticket marcado puede pasar de uno a otro (lo cubre un test; no hay un caso real registrado). Codex no puede retomar un trabajo a medias, y ningún motor sustituye a otro por decisión propia. Pendiente en ARQ-206.
-- **La vía automática de opencode no pasa por el validador ni por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero nadie comprueba los criterios de aceptación aparte ni clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
+- **No hay relevo general entre motores.** Claude y opencode comparten el registro de checkpoints, así que un ticket marcado puede pasar de uno a otro (lo cubre un test; no hay un caso real registrado). Codex no puede retomar un trabajo a medias, y Auto no cambia de motor a mitad de un ticket. En tickets nuevos sí elige automáticamente la alternativa disponible. Pendiente en ARQ-206.
+- **La vía automática de opencode no pasa por el validador ni, salvo con `fusion_automatica` o en un proyecto añadido desde la Oficina, por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero nadie comprueba los criterios de aceptación aparte ni clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
 - **Un checkpoint parcial de Codex exige recuperación manual**: su turno es único y solo se confirma al final.
 - **En GitHub Actions no hay continuidad**: `logs/` desaparece con cada ejecución.

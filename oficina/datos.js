@@ -14,7 +14,7 @@ function boss(modo){ // el despachador: dormido (ojos cerrados, cama) o despiert
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 let despertando=false,marca=null,S=null,modoCol="",huella="",modoPrev="",nitroPrev=null,motorPrev=null;
-const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",codex:"Codex",invalido:"no válido"};
+const NOMBRE_MOTOR={claude:"Claude",opencode:"opencode (local)",codex:"Codex",auto:"Auto",invalido:"no válido"};
 function liberacion(m){const q=(m||"").match(/se libera ((?:mañana |el \d\d\/\d\d )?a las \d\d:\d\d)/);return q?q[1]:""}
 function anunciar(){const ds=S.despachador;
  if(nitroPrev!==null&&ds.nitro!==nitroPrev)$("estado").textContent=ds.nitro?"Modo Nitro activado":"Modo Nitro desactivado";

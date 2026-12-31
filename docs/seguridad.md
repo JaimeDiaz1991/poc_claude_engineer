@@ -28,7 +28,22 @@ Pendiente: replicar la puerta en BOLO (otro repo).
 
 ### PR que solo sube VERSION (ARQ-347)
 
-Es la única excepción a la revisión de Claude. `revision-claude.yml` ejecuta `scripts/pr_solo_version.py` desde el commit base (y solo en PR contra la rama por defecto), antes de traer el código del PR. Decide por contenido, leído por la API: un único fichero, `VERSION` en la raíz, modificado sin cambiar de modo, de un `X.Y.Z` a otro mayor y sin nada más; además compara los árboles del ancestro común y de la cabeza. Título, rama, autor y etiquetas no cuentan. Cualquier duda o error deja la revisión como siempre. La ruleset no cambia.
+Es una de las dos excepciones a la revisión de Claude (la otra, abajo). `revision-claude.yml` ejecuta `scripts/pr_solo_version.py` desde el commit base (y solo en PR contra la rama por defecto), antes de traer el código del PR. Decide por contenido, leído por la API: un único fichero, `VERSION` en la raíz, modificado sin cambiar de modo, de un `X.Y.Z` a otro mayor y sin nada más; además compara los árboles del ancestro común y de la cabeza. Título, rama, autor y etiquetas no cuentan. Cualquier duda o error deja la revisión como siempre. La ruleset no cambia.
+
+### Reutilizar una revisión aprobada (ARQ-317)
+
+Un push que solo integra `main` no se vuelve a revisar: `scripts/revision_reutilizable.py`, leído del commit base, deja el check en verde sin llamar a Claude y enlaza en el resumen la revisión reutilizada. Deben cumplirse **todas** estas condiciones:
+
+- La última review de `github-actions[bot]` en el PR es un `APROBADO` no descartado, y su última línea (`<!-- revisado: SHA -->`, la pone el workflow) coincide con el commit de la review. El workflow solo pone la marca si la revisión se hizo contra la rama por defecto: un `APROBADO` dado contra otra base no sirve aunque luego se cambie la base del PR.
+- La cabeza es exactamente lo aprobado más lo integrado de `main`: el árbol coincide con `git merge-tree` de ambos, sin conflictos.
+- Las líneas añadidas y quitadas frente a `main` son las mismas que las aprobadas (sin contar posiciones ni contexto).
+- Solo se ignora el `VERSION` de la raíz, y si cambia debe seguir siendo un fichero normal con un `X.Y.Z`.
+
+No se miran mensajes de commit, título, rama ni autor. Se revisa entero, como siempre, ante cualquier otro cambio, una resolución de conflicto, `CAMBIOS_NECESARIOS`, un force-push que deje inaccesible el commit aprobado, una review anterior a la marca o cualquier error. Una revisión omitida por límite o resuelta con el fallback de OpenCode no deja review del bot, así que nunca sirve como aprobación: solo se puede reutilizar un `APROBADO` anterior si el cambio propio es idéntico a aquel. La ruleset y los permisos no cambian.
+
+Límite: quien tenga escritura en el repo puede cambiar el propio workflow en su PR (`pull_request`), igual que antes de este cambio.
+
+El workflow fija además el modelo (`--model sonnet`); el alias lo resuelve la versión de la acción, fijada por SHA.
 
 ### Fallback de revisión local OpenCode (ARQ-184)
 
@@ -61,7 +76,7 @@ Las claves de seguridad se pasan por argumentos (una versión que no las conozca
 
 ## Check de validación de aceptación (ARQ-94)
 
-En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio:
+En proyectos con autonomía 2 o más, añade `validacion-aceptacion` a los checks requeridos de la ruleset de `main` (Settings → Rules), solo después de actualizar el runtime del despachador. Los PRs que no pasen por el despachador (manuales, Dependabot) quedarán bloqueados hasta que alguien publique el status. A mano, tras comprobar el cambio: (ARQ-237: con escenarios sin comprobar el status queda en `pending` y se publica igual, tras comprobar la lista del PR.)
 
 ```
 gh api repos/OWNER/REPO/statuses/SHA -f context=validacion-aceptacion -f state=success -f description="revisado a mano"
@@ -81,3 +96,14 @@ El paso de gasto de `revision-claude.yml` usa el código del commit base y publi
 - **Nada que elegir desde fuera**: solo acepta clave, número y commit, y solo los compara: lo que llega a `gh` y al diálogo sale de GitHub. El PR debe estar abierto, ir contra `main` desde una rama del ticket en el propio repo, llevar `revision-humana`, no tener conflicto ni cambios pedidos y tener en verde los checks de `config/proyecto.json` más los de la ruleset.
 - **Commit fijado**: `gh pr merge <url> --squash --match-head-commit <sha>`. Nunca usa `--admin`, `--auto` ni `--force`; si la ruleset lo impide, no se fusiona.
 - **Límite conocido**: protege la Oficina, no la cuenta. Un proceso con las credenciales de `gh` del Mac podría fusionar sin pasar por aquí.
+
+## Añadir proyectos desde la Oficina (ARQ-352)
+
+Un proyecto nuevo es un repo donde trabajarán los agentes, así que `POST /proyectos/alta` lleva los controles de `/fusionar` (el uso, en [Oficina en el Mac](oficina-mac.md#añadir-un-proyecto-arq-352)):
+
+- **Entrada mínima**: solo desde esta máquina, con `X-Oficina` y exactamente `clave` y `repo`; un campo de más es un 400. Autonomía y fusión automática no se pueden pedir ni escribir en `logs/proyectos-locales.json`: las fija el código.
+- **Confirmación en el Mac**: el diálogo enseña clave, nombre en Jira, ruta resuelta y publicación. Después se vuelve a validar todo, y si algo cambió no se guarda.
+- **Nace sin marcar**: añadir no es atender. Hace falta marcarlo aparte; borrar o romper `logs/proyectos` no lo activa. Sin marcar, la Oficina rechaza con 409 toda acción sobre sus tickets antes de preguntar, anotar o escribir en Jira.
+- **Siempre fusiona una persona**: `fusionar_con_puerta` rechaza los PR de estos proyectos, sin mirar motor, riesgo ni etiquetas. No depende solo de la autonomía 1.
+- **Nada fuera de `logs`**: no hace commit ni push ni toca GitHub o Jira.
+- **Límite conocido**: un proceso del propio Mac puede escribir en `logs` sin pasar por aquí, y marcar un proyecto (`POST /proyectos`) no pide confirmación. Ni así obtiene más autonomía que la 1.
