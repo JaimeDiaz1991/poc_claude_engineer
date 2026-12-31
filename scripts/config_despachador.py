@@ -36,7 +36,7 @@ PERFILES = {
 }
 PLAN_POR_DEFECTO = "pro"
 MOTORES_AUTO_POR_DEFECTO = ("codex", "claude", "opencode")  # ARQ-355: aprovecha cuota de Codex primero
-CLAVES = ("motores_auto", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
+CLAVES = ("motores_auto", "aprovechar_cuota_horas", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
           "reserva_codex_semana_pct", "descanso_tras_fallo_minutos", "tallas",
@@ -123,6 +123,7 @@ class Config:
     fases: dict = field(default_factory=dict)  # ARQ-316: modelo y esfuerzo de Claude por fase
     cuentas_revision: tuple = ()         # ARQ-338: cuentas de GitHub que mandan /cambios y /rechazar
     motores_auto: tuple = MOTORES_AUTO_POR_DEFECTO  # ARQ-291: orden de preferencia del motor «auto»
+    aprovechar_cuota_horas: float = 0.0  # ARQ-421: gastar antes la cuota semanal que caduca en este plazo; 0 = no
     codex: dict = field(default_factory=dict)  # ARQ-309: {"tallas": …, "fases": …} de Codex
 
 
@@ -466,6 +467,9 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     if (not isinstance(motores_auto, list) or not motores_auto
             or any(m not in motores.MOTORES for m in motores_auto) or len(set(motores_auto)) != len(motores_auto)):
         raise ErrorConfig(f"{ruta}: motores_auto debe ser una lista sin repetidos de {', '.join(motores.MOTORES)}")
+    aprovechar = _numero(datos.get("aprovechar_cuota_horas", 0), f"{ruta}: aprovechar_cuota_horas")
+    if aprovechar > 168:
+        raise ErrorConfig(f"{ruta}: aprovechar_cuota_horas: tiene que estar entre 0 y 168, no {aprovechar:g}")
     horas = datos.get("nitro_horas", 2)
     if horas is not None:
         horas = _numero(horas, f"{ruta}: nitro_horas")
@@ -525,4 +529,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
                   cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr,
                   fases={k: v for k, v in fases.items() if v}, motores_auto=tuple(motores_auto), codex=codex,
+                  aprovechar_cuota_horas=aprovechar,
                   cuentas_revision=tuple(c.strip() for c in cuentas), **reservas_codex)

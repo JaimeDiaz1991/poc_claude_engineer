@@ -122,6 +122,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # para importar los m�
 import atender_pr  # noqa: E402
 import ordenes_pr  # noqa: E402
 import config_despachador  # noqa: E402
+import cuota_claude  # noqa: E402
 import validador  # noqa: E402
 import riesgo  # noqa: E402
 import traspasos  # noqa: E402
@@ -430,6 +431,7 @@ class Presupuesto:
     reserva_codex_sesion_pct: float = 15.0
     reserva_codex_semana_pct: float = 40.0
     reserva_pct: float = 40.0
+    aprovechar_horas: float = 0.0                # ARQ-421: plazo final en que la reserva semanal baja hasta 0
     dia_dinamico: bool = False                   # ARQ-165: tope diario = lo que queda de la semana / días que quedan
     descanso_fallo: float = DESCANSO_TRAS_FALLO  # segundos
     tope_diario_total: Optional[int] = 12
@@ -536,13 +538,67 @@ def freno_codex(p: "Presupuesto", ahora: dt.datetime, nitro: bool = False) -> st
     for clave, nombre, reserva in (("sesion", "sesión (5 h)", p.reserva_codex_sesion_pct),
                                    ("semana", "semana", p.reserva_codex_semana_pct)):
         ventana = (p.cuota_codex or {}).get(clave)
-        if not ventana or ventana["pct"] < (100 if nitro else 100 - reserva):
+        if not ventana:
             continue
         fin = momento_de_reinicio(ventana)
+        if clave == "semana":
+            reserva = reserva_viva(reserva, fin, ahora, p.aprovechar_horas)
+        if ventana["pct"] < (100 if nitro else 100 - reserva):
+            continue
         cuando = "reinicio desconocido" if fin is None else f"se reinicia {texto_momento(fin, ahora)}"
         detalle = "agotada" if nitro else f"reserva {reserva:g} %"
         partes.append(f"{nombre} al {ventana['pct']:g} % ({detalle}), {cuando}")
     return "cuota real de Codex: " + "; ".join(partes) if partes else ""
+
+
+def reserva_viva(reserva: float, reinicio: Optional[dt.datetime], ahora: dt.datetime, horas: float) -> float:
+    """ARQ-421: reserva semanal que queda a estas alturas. En las últimas `horas` baja en proporción al
+    tiempo que falta, hasta 0 en el reinicio: lo que no se gaste antes se pierde. Sin reinicio, no cambia."""
+    if not horas or reinicio is None or reinicio <= ahora:
+        return reserva
+    return round(reserva * min(1.0, (reinicio - ahora) / dt.timedelta(hours=horas)), 1)
+
+
+def semana_de(motor: str, p: "Presupuesto") -> tuple[Optional[float], Optional[dt.datetime]]:
+    """ARQ-421: (% semanal usado, reinicio real) de Claude o Codex; (None, None) si no hay dato."""
+    if motor == "claude":
+        return p.cuota_semana_pct, p.inicio_semana + dt.timedelta(days=7) if p.inicio_semana else None
+    ventana = (p.cuota_codex or {}).get("semana") if motor == "codex" else None
+    return (ventana["pct"], momento_de_reinicio(ventana)) if ventana else (None, None)
+
+
+def caduca_pronto(motor: str, p: "Presupuesto", ahora: dt.datetime) -> Optional[dt.datetime]:
+    """ARQ-421: reinicio de la semana de `motor` si llega dentro del plazo y aún le queda cuota; si no, None."""
+    pct, fin = semana_de(motor, p)
+    if pct is None or pct >= 100 or fin is None:
+        return None
+    return fin if ahora < fin <= ahora + dt.timedelta(hours=p.aprovechar_horas) else None
+
+
+def ordenar_por_caducidad(motores_auto: Iterable[str], p: "Presupuesto", ahora: dt.datetime) -> list[str]:
+    """ARQ-421: primero los motores cuya cuota semanal caduca antes; el resto, en su orden."""
+    return sorted(motores_auto, key=lambda m: caduca_pronto(m, p, ahora) or dt.datetime.max)
+
+
+def texto_cuotas(p: "Presupuesto", ahora: dt.datetime) -> str:
+    """ARQ-421: cuánta cuota queda de cada motor de pago y cuándo se reinicia."""
+    codex = p.cuota_codex or {}
+    ventanas = (("Claude", "5 h", p.cuota_sesion_pct, p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None),
+                ("Claude", "semana", *semana_de("claude", p)),
+                *(("Codex", nombre, v["pct"] if v else None, momento_de_reinicio(v) if v else None)
+                  for nombre, v in (("5 h", codex.get("sesion")), ("semana", codex.get("semana")))))
+    partes = []
+    for motor in ("Claude", "Codex"):
+        trozos = [f"{nombre} {100 - pct:g} %" + (f" (se reinicia {texto_momento(fin, ahora)})" if fin else "")
+                  for m, nombre, pct, fin in ventanas if m == motor and pct is not None]
+        partes.append(f"{motor}: " + (", ".join(trozos) or "sin dato"))
+    return "Cuota que queda: " + "; ".join(partes)
+
+
+def refrescar_cuota_claude(ahora: dt.datetime) -> None:
+    """ARQ-421: lee la cuota de Claude si el dato guardado es viejo. Con Claude vetado no se llama a su CLI."""
+    if not claude_vetado():
+        cuota_claude.refrescar(CUOTA_REAL, ahora)
 
 
 def momento_de_reinicio(ventana: dict) -> Optional[dt.datetime]:
@@ -624,6 +680,7 @@ def presupuesto_de_config(c: config_despachador.Config) -> Presupuesto:
                        reserva_sesion_pct=c.reserva_sesion_pct, reserva_pct=c.reserva_pct,
                        reserva_codex_sesion_pct=c.reserva_codex_sesion_pct,
                        reserva_codex_semana_pct=c.reserva_codex_semana_pct,
+                       aprovechar_horas=c.aprovechar_cuota_horas,
                        dia_dinamico=not c.dia_explicito, descanso_fallo=c.descanso_tras_fallo_minutos * 60,
                        tope_diario_total=c.tope_diario_total,
                        tope_diario_por_proyecto=c.tope_diario_por_proyecto,
@@ -843,9 +900,10 @@ def freno_cuota(p: Presupuesto, ahora: dt.datetime) -> Optional[tuple[str, Optio
     if p.cuota_sesion_pct is not None and p.cuota_sesion_pct >= 100 - p.reserva_sesion_pct:
         return (f"cuota real: sesión al {p.cuota_sesion_pct:g} % (reserva {p.reserva_sesion_pct:g} %)",
                 p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None)
-    if p.cuota_semana_pct is not None and p.cuota_semana_pct >= 100 - p.reserva_pct:
-        return (f"cuota real: semana al {p.cuota_semana_pct:g} % (reserva {p.reserva_pct:g} %)",
-                p.inicio_semana + dt.timedelta(days=7) if p.inicio_semana else None)
+    fin = semana_de("claude", p)[1]
+    reserva = reserva_viva(p.reserva_pct, fin, ahora, p.aprovechar_horas)
+    if p.cuota_semana_pct is not None and p.cuota_semana_pct >= 100 - reserva:
+        return f"cuota real: semana al {p.cuota_semana_pct:g} % (reserva {reserva:g} %)", fin
     return None
 
 
@@ -6146,7 +6204,16 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
 
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
-    for motor in sorted(config.motores_auto, key=lambda m: m in frenados):
+    orden = list(config.motores_auto)
+    if presupuesto.aprovechar_horas:  # ARQ-421: antes, la cuota semanal que caduca
+        p_cuotas = con_cuota_codex(presupuesto, "codex") if "codex" in orden else presupuesto
+        orden = ordenar_por_caducidad(orden, p_cuotas, ahora)
+        log(texto_cuotas(p_cuotas, ahora))
+        primero = min(orden, key=lambda m: m in frenados)
+        if fin := caduca_pronto(primero, p_cuotas, ahora):
+            log(f"Motor auto: {primero} va primero: le queda {100 - semana_de(primero, p_cuotas)[0]:g} % de la "
+                f"semana y se reinicia {texto_momento(fin, ahora)}")
+    for motor in sorted(orden, key=lambda m: m in frenados):
         if motor in comprobados:
             motivos.append(f"{motor}: {comprobados[motor]}")
             hay_espera = True
@@ -8618,11 +8685,13 @@ def pausar(texto: str, momento: dt.datetime) -> int:
 
 
 def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahora: dt.datetime) -> str:
+    refrescar_cuota_claude(ahora)
     p = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     try:  # ARQ-304: «--estado» no pasa por la resolución del motor de la pasada
         p = con_cuota_codex(p, resolver_motor(os.environ))
     except ValueError:
         pass
+    p_cuotas = p if p.cuota_codex else con_cuota_codex(p, "codex")
     if config.cuota_semana is None:
         reserva = "no se aplica (plan sin cuota)"
     else:
@@ -8641,6 +8710,8 @@ def informe_estado(config: config_despachador.Config, momento: dt.datetime, ahor
         estado_presupuesto(leer_consumo(CONSUMO), ahora, p),
         "Freno actual: " + freno_actual(leer_consumo(CONSUMO), ahora, p),
         f"Reserva: {reserva}",
+        texto_cuotas(p_cuotas, ahora),
+        "Orden en auto: " + ", ".join(ordenar_por_caducidad(config.motores_auto, p_cuotas, ahora)),
         f"Franja: {'dentro' if horarios.en_franja(momento, config.franjas) else 'fuera'} de franja",
         "Pausa manual: " + (f"hasta {manual:%Y-%m-%d %H:%M}" if manual else "no"),
         "Pausa por límite: " + (f"hasta {limite:%Y-%m-%d %H:%M}" if limite and ahora < limite else "no"),
@@ -9338,6 +9409,8 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
         log(f"Configuración incorrecta, no arranco: {e}")
         _marca("error", f"Configuración incorrecta: {e}")
         return 1
+    if motor in (MODO_AUTO, "claude"):
+        refrescar_cuota_claude(ahora)
     presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
     registros = leer_consumo(CONSUMO)
     motivo = motivo_de_pausa(config, momento, ahora)
@@ -9470,6 +9543,8 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
             log(f"Pasada terminada sin encadenar: {frenado}")
             return rc
         registros = leer_consumo(CONSUMO)
+        if motor in (MODO_AUTO, "claude"):
+            refrescar_cuota_claude(ahora)
         presupuesto = con_ajustes_manuales(con_ventanas_reales(presupuesto_de_config(config), ahora), ahora)
         if not auto:  # en auto la cuota de Codex solo la carga elegir_auto para Codex
             presupuesto = con_cuota_codex(presupuesto)

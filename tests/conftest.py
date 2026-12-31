@@ -27,6 +27,13 @@ def sin_cuota_codex_real(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_cuota_claude_real(monkeypatch):
+    """ARQ-421: los tests no llaman a la CLI de Claude para leer la cuota."""
+    import cuota_claude
+    monkeypatch.setattr(cuota_claude, "leer", lambda _ahora: {})
+
+
+@pytest.fixture(autouse=True)
 def sin_ajustes_manuales(tmp_path_factory, monkeypatch):
     """ARQ-143: los tests no leen logs/hoy-desde ni logs/sin-tope-diario reales."""
     import despachador
