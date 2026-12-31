@@ -63,7 +63,9 @@ La instantánea de consumo se actualiza cuando interesa publicar cifras nuevas. 
 - Sin tokens ni rutas personales.
 - Las cifras de [costes](costes.md) y del [caso real](ejemplos/ARQ-249.md) coinciden con la instantánea.
 
-`impacto` **avisa, pero no bloquea**: un diff no sabe si un texto sigue siendo cierto. Los enlaces externos no se comprueban, para que un sitio caído no pare el CI. La sintaxis interna de Mermaid tampoco: compruébala viendo la rama en GitHub.
+`impacto` es un aviso para orientar la revisión del significado. Los enlaces externos y la sintaxis interna de Mermaid quedan fuera de la comprobación automática. Para Mermaid, revisa cómo se muestra la rama en GitHub.
+
+El [inventario operativo](generado/inventario.md#preferencia-en-auto) deriva tres hechos de sus fuentes: el orden por defecto en Auto desde la configuración versionada, y el máximo de tickets y el tiempo para encadenarlos desde las constantes del despachador. `comprobar` detecta el inventario desfasado en CI. Las pruebas mutan cada fuente en memoria y verifican que el inventario anterior queda marcado para regenerar. El alcance es el contrato generado en el repositorio. La prosa, los ADR históricos y la configuración efectiva del runtime se contrastan en revisión.
 
 ## Gramática visual
 

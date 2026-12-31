@@ -32,27 +32,38 @@ Se usa `jira` (jira-cli), ya configurado con `CLAVE` como proyecto por defecto.
 
 ## Modo autónomo (despachador)
 
-Lo normal es que el trabajo lo arranque Jira, no una persona. `scripts/despachador.py` (lanzado cada 10 min por launchd,
-ver `scripts/despachador-control.sh`) coge el siguiente ticket en «Tareas por hacer» sin las etiquetas `bloqueado`, `manual` ni `aplazado` (estas dos marcan trabajo de una persona o en pausa y la oficina no las cuenta como aviso) ni `atasco` (la pone y quita el vigía a los tickets en un ciclo de bloqueos),
-sin enlaces «is blocked by» a tickets sin terminar y que no sea una épica aunque tenga etiqueta de talla, de cualquiera
-de los proyectos de `config/proyecto.json`, y en el repo de su proyecto:
-reclama → worktree en `../<repo>-worktrees/CLAVE-N` → `claude -p` con el `scripts/prompt-agente.md` de ese repo →
-verifica tests → PR (sin tocar `VERSION` si el repo tiene `publicar.yml`) que se fusiona solo cuando el check `tests` pasa (auto-merge, o el propio despachador si no hay ruleset) →
-PR de versión (Bug: parche; resto: menor; ARQ-322) → `.github/workflows/publicar.yml` (tests → Cloudflare → tag y release `vX.Y.Z`; el despachador espera al run) →
-versión publicada en Jira como fixVersion → «Finalizada». En los repos sin `publicar.yml`, el despachador etiqueta, crea la release y ejecuta `scripts/publicar.sh`.
-Si falla, devuelve el ticket a «Tareas por hacer» con la etiqueta `bloqueado` y un comentario con el motivo.
-Si falla algo después de fusionar el PR (publicación en Actions o desde el Mac), el código ya está en `main`: el ticket se queda en «En curso» con `bloqueado` y se cierra a mano tras relanzar la publicación.
+En el Mac, launchd ejecuta la última versión verificada del runtime de la factoría, que aporta los prompts neutrales
+de `scripts/`. Cada proyecto conserva sus reglas y su código. `ruta_worktrees` de `scripts/despachador.py` usa por
+defecto `~/.agentes-lab-worktrees/<repo>-<huella>/local/CLAVE-N`, persistente entre reinicios. En Actions la raíz
+queda bajo `RUNNER_TEMP`. El despachador encadena tickets en serie dentro de los límites del inventario generado.
+
+La entrada parte de los proyectos atendidos en `config/proyecto.json`. Exige estado «Tareas por hacer» y talla, y
+filtra épicas, etiquetas `bloqueado`, `manual`, `aplazado` y `atasco`, dependencias pendientes y enfoque (Highest lo
+atraviesa). Un ticket sin criterios puede entrar a refinado si el motor lo admite. La implementación requiere una
+spec aprobada o criterios presentes según la política del proyecto y las excepciones documentadas. En modo Auto la preferencia del repo es Codex → Claude → OpenCode, sujeta al contrato
+de motor, afinidad, veto, preflight, pausas, cuota y presupuesto. El modo fijo tiene reglas propias. Consulta
+`docs/despachador.md` y `scripts/motores.py`.
+
+El despachador reclama, ejecuta el motor, verifica los tests y abre el PR. La validación de aceptación y la puerta
+de riesgo tienen excepciones en la vía automática de OpenCode. Autonomía, checks y política del proyecto determinan
+quién fusiona. Las rutas reservadas requieren una persona, también con `fusion_automatica` (ver `FACTORY_RULES.md`).
+En el flujo autónomo con publicación, la versión se asigna en otro PR tras fusionar el código cuando el modo
+es `actions` o el repositorio tiene `publicar.yml` y el modo es distinto de `deploy-ci`. En `deploy-ci` se sube
+`VERSION` en la rama del ticket antes de abrir el PR, incluso si existe `publicar.yml`. En los demás casos sin
+versión diferida también se sube en la rama del ticket (Bug: parche, resto: menor). Consulta
+`docs/publicacion.md` para despliegue, release y cierre. Si falla la publicación tras fusionar, queda «En curso»
+con `bloqueado` hasta resolver la publicación.
 
 - **Atascos**: `python3 scripts/despachador.py --atascos` muestra el diagnóstico del vigía sin escribir nada. Antes de enlazar tickets, `vigia.validar_enlace` detecta si se cerraría un ciclo; las dependencias escritas solo en el texto se proponen con `vigia.proponer_enlaces`, sin crear enlaces (ver `docs/despachador.md`).
 - **Alternancia**: dentro de la misma prioridad el despachador alterna de proyecto (si el último despachado fue de un proyecto, prefiere el primer candidato de otro); la prioridad manda, y con un solo proyecto o sin registros el orden es el de siempre. Se aplica también en `solo_opencode`. Se registra en el log.
 - **Publicación**: `publicar.yml` despliega con los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` del environment `produccion` (limitado a `main`); ver `docs/publicacion.md`. No interpolar `${{ }}` dentro de `run:` (usar `env`).
 
 - **Puerta de CI**: `main` tiene (o debe tener; ver `docs/seguridad.md`) una ruleset que exige el check `tests` (job de `.github/workflows/ci.yml`; no renombrarlo) y no admite push directo. El despachador solo usa auto-merge si la ruleset exige `tests`; si no, espera él mismo a los checks. Nunca fusiona a ciegas; si el CI falla, deja el PR sin auto-merge y bloquea el ticket con el enlace al check; una pasada posterior lo retoma. Excepción (ARQ-321): si el PR se fusiona por el permiso `fusion_automatica` (riesgo medio o alto, ver `FACTORY_RULES.md`), no usa auto-merge y ante cualquier fallo, también con `tests` en rojo, deja el PR abierto para una persona.
-- **Revisión del PR**: si el revisor (`revision-claude`) pide cambios sobre el commit actual del PR, el despachador NO lo cierra: relanza al programador en el mismo worktree con los hallazgos (cuerpo de la review y comentarios en línea), hace push a la misma rama (sin `--force`) y vuelve a esperar (máx. 2 vueltas, mismo tope por ticket). Si tras 2 vueltas sigue pidiendo cambios, o el programador rechaza todos los hallazgos (queda su justificación como comentario en el PR), bloquea el ticket con la URL de la revisión y **el PR sigue abierto y la rama remota existe**: hay que resolverlo o cerrarlo a mano antes de quitar `bloqueado`; al reintentar, continúa el PR abierto del despachador (rama suelta sin PR: bloquea con aviso). El check `tests` en rojo ya no cierra el PR: se retoma sobre la misma rama (ARQ-337, `docs/despachador.md`). Con límite de uso en una vuelta el PR queda abierto y el reintento bloquea con `ErrorRamaPrevia`.
+- **Revisión del PR**: los cambios pedidos sobre el SHA actual se corrigen en la misma rama y con el tope de gasto del ticket. El reconciliador comparte hasta dos intentos por PR entre causas. Al agotarlos, deja PR y rama abiertos y bloquea el ticket. Tras una intervención y retirada de `bloqueado`, puede retomar un PR propio sobre la rama esperada y dejarlo «En revisión» para fusión humana (ARQ-337). La rama huérfana, el PR ajeno o la imposibilidad de verificarlo pueden causar `ErrorRamaPrevia`. Un límite de uso conserva el PR para reconciliación según su estado, motor y puertas aplicables. La selección en Auto conserva la afinidad de trabajos empezados, con las excepciones documentadas en `docs/arquitectura/motores-y-recuperacion.md`.
 - **Revisión fusionada a mano** (ARQ-261): en cada pasada, un ticket «En revisión» cuyo PR esté fusionado pasa a «Finalizada» con su fixVersion; si el PR se cerró sin fusionar, vuelve a «Por hacer» con `bloqueado`. Con autonomía 1 y sin `publicar.yml`, además crea la etiqueta y release `vX.Y.Z` (no despliega). Ver `docs/publicacion.md`.
 - **Login de Jira por entorno**: `JIRA_LOGIN` o la línea `login:` de `~/.config/.jira/.config.yml`. No escribas correos ni datos personales en el repo (es público; un test lo vigila en el código y la documentación).
 
-- Si te lanza el despachador, sigue `scripts/prompt-agente.md`: no esperes aprobaciones y no hagas push, merge, despliegue ni cambies `VERSION`.
+- Si te lanza el despachador, sigue el encargo y el contrato del motor servidos por el runtime: no esperes aprobaciones y no hagas push, merge, despliegue ni cambies `VERSION`.
 - En una sesión interactiva, no toques tickets «En curso» que esté procesando el despachador. Para trabajar a mano un ticket pendiente, ponle antes la etiqueta `bloqueado` para que el despachador no lo coja.
 
 ## Flujo de trabajo interactivo (orquestación)
