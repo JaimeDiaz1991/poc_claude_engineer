@@ -3,6 +3,8 @@ main.ver-innovacion > :not(#innovacion) { display: none !important }
 #innovacion > h2 { margin-bottom: 0 }
 #innovacion > p { margin-top: .25rem }
 .innovacion-ficha { margin-block: 1rem }
+.innovacion-vistas { float: none }
+#innovacion #innovacion-perspectiva:focus-visible { outline: none } /* recibe el foco por código, no es un control */
 .innovacion-vistas, .innovacion-metricas { display: flex; flex-wrap: wrap; gap: .75rem }
 .innovacion-vistas a { display: inline-flex; align-items: center; min-height: 36px }
 .innovacion-vistas a[aria-current] { border-color: var(--agente); font-weight: 700 }
