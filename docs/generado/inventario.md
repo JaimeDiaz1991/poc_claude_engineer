@@ -28,6 +28,23 @@ Fuente: [`scripts/motores.py`](../../scripts/motores.py)
 | `opencode` | XS, S | `cero-local` | `legacy-opencode` | highest |
 | `codex` | todas las despachables | `presupuesto` | `codex-app-server` | — |
 
+## Preferencia en Auto
+
+Fuente: [`config/despachador.json`](../../config/despachador.json)
+
+| Configuración del repo | Orden |
+|---|---|
+| motores_auto | `codex` → `claude` → `opencode` |
+
+## Límites de encadenado
+
+Fuente: [`scripts/despachador.py`](../../scripts/despachador.py)
+
+| Límite | Valor |
+|---|---|
+| Tickets por pasada | 5 |
+| Tiempo para iniciar otro ticket (min) | 45 |
+
 ## Tallas
 
 Fuente: [`scripts/despachador.py`](../../scripts/despachador.py)
