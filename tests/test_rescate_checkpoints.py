@@ -35,6 +35,7 @@ def repo(tmp_path):
     raiz = tmp_path / "wt"
     raiz.mkdir()
     with mock.patch.object(d, "LOGS", tmp_path / "logs"), mock.patch.object(d, "proyecto_de", return_value=proyecto), \
+            mock.patch.object(d, "CONSUMO", tmp_path / "logs" / "consumo.jsonl"), \
             mock.patch.object(d, "preparar_raiz_worktrees", return_value=raiz):
         yield repo
 
@@ -129,3 +130,182 @@ def test_lanzar_agente_usa_el_plan_del_checkpoint(tmp_path):
         datos = d.lanzar_agente(t, tmp_path, resultado, tmp_path / "a.log", plantilla_path=fuente)
     assert datos["plan"] == t["plan"] == "plan del checkpoint"
     assert "plan del checkpoint" in comentar.call_args_list[0].args[1]
+
+
+@pytest.mark.parametrize("motor", ["opencode", "claude", "codex", None])
+def test_codex_prepara_segun_el_motor_del_checkpoint(repo, motor):
+    ticket = {"clave": "ARQ-9", "resumen": "algo", "motor": "codex"}
+    ruta, rama = d.preparar_worktree(ticket)
+    (ruta / "avance.txt").write_text("avance confirmado")
+    git(ruta, "add", "avance.txt")
+    git(ruta, "commit", "-qm", "avance confirmado")
+    avance = git(ruta, "rev-parse", "HEAD")
+    (ruta / "f.txt").write_text("en índice")
+    git(ruta, "add", "f.txt")
+    (ruta / "f.txt").write_text("en disco")
+    (ruta / "nuevo.txt").write_text("sin seguimiento")
+    (repo / ".git" / "info" / "exclude").write_text("local.tmp\n")
+    (ruta / "local.tmp").write_text("ignorado")
+    almacen = traspasos.AlmacenEjecuciones(d.LOGS)
+    estado = almacen.iniciar(ticket["clave"], rama, str(ruta), motor=motor)
+    estado = almacen.guardar(estado, "planificada", plan="Plan")
+    carpeta = almacen.ruta(ticket["clave"], estado["execution_id"])
+    puntero = carpeta.parent / "incompleta.json"
+    bytes_puntero = puntero.read_bytes()
+
+    nueva, _ = d.preparar_worktree(ticket)
+    if motor in {"codex", None}:
+        assert nueva == ruta
+        assert puntero.read_bytes() == bytes_puntero
+        assert git(ruta, "show", ":f.txt") == "en índice"
+        with mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "_ejecutar_motor") as ejecutar, \
+                pytest.raises(traspasos.ErrorRegistro, match="checkpoint Codex parcial"):
+            d.lanzar_agente({**ticket, "rama": rama}, ruta, ruta / "resultado.json", ruta / "motor.log")
+        ejecutar.assert_not_called()
+        return
+    assert git(nueva, "rev-parse", "HEAD") == git(repo, "rev-parse", "origin/main")
+    assert git(nueva, "status", "--porcelain") == ""
+    rescate, = ticket["rescates"]
+    assert git(repo, "show", f"{rescate}:f.txt") == "en disco"
+    assert git(repo, "show", f"{rescate}^:f.txt") == "en índice"
+    assert git(repo, "show", f"{rescate}:nuevo.txt") == "sin seguimiento"
+    assert git(repo, "rev-parse", f"{rescate}^^") == avance
+    assert not puntero.exists()
+    assert (carpeta / "interrumpida-cambio-motor.json").read_bytes() == bytes_puntero
+    assert (carpeta / "estado.json").exists()
+    copia = ruta.parent / f".rescate-{ticket['clave']}-{estado['execution_id']}"
+    assert (copia / "local.tmp").read_text() == "ignorado"
+
+    with mock.patch.object(d, "exigir_guardarrailes"), \
+            mock.patch.object(d, "_ejecutar_motor", side_effect=RuntimeError("máquina de prueba")), \
+            pytest.raises(RuntimeError, match="máquina de prueba"):
+        d.lanzar_agente({**ticket, "rama": rama}, nueva, nueva / "resultado.json", nueva / "motor.log")
+    nuevo = almacen.reanudar(ticket["clave"], rama, str(nueva))
+    assert nuevo["execution_id"] != estado["execution_id"]
+    assert (nuevo["motor"], nuevo["phase"]) == ("codex", "iniciada")
+
+
+def test_codex_bloquea_si_no_puede_guardar_el_rescate(repo):
+    ticket = {"clave": "ARQ-9", "resumen": "algo", "motor": "codex"}
+    ruta, rama = d.preparar_worktree(ticket)
+    (ruta / "nuevo.txt").write_text("avance")
+    almacen = traspasos.AlmacenEjecuciones(d.LOGS)
+    estado = almacen.iniciar(ticket["clave"], rama, str(ruta), motor="opencode")
+    carpeta = almacen.ruta(ticket["clave"], estado["execution_id"])
+    puntero = carpeta.parent / "incompleta.json"
+    antes = puntero.read_bytes(), (carpeta / "estado.json").read_bytes()
+    git(repo, "branch", "rescate")
+    with pytest.raises(d.ErrorRescateCheckpoint, match="rescate/") as fallo:
+        d.preparar_worktree(ticket)
+    assert not d.es_fallo_motor({**ticket, "preparando": True}, fallo.value)
+    assert d.causa_de_fallo(fallo.value) == "registro"
+    assert (puntero.read_bytes(), (carpeta / "estado.json").read_bytes()) == antes
+    assert (ruta / "nuevo.txt").read_text() == "avance"
+    assert git(ruta, "branch", "--show-current") == rama
+
+
+def test_codex_conserva_checkpoint_si_no_puede_mover_el_worktree(repo):
+    ticket = {"clave": "ARQ-9", "resumen": "algo", "motor": "codex"}
+    ruta, rama = d.preparar_worktree(ticket)
+    (ruta / "nuevo.txt").write_text("avance")
+    almacen = traspasos.AlmacenEjecuciones(d.LOGS)
+    estado = almacen.iniciar(ticket["clave"], rama, str(ruta), motor="opencode")
+    puntero = almacen.ruta(ticket["clave"], estado["execution_id"]).parent / "incompleta.json"
+    git(repo, "worktree", "lock", str(ruta))
+
+    with pytest.raises(traspasos.ErrorRegistro, match="worktree move"):
+        d.preparar_worktree(ticket)
+    assert almacen.reanudar(ticket["clave"], rama, str(ruta)) == estado
+    assert puntero.exists()
+    assert (ruta / "nuevo.txt").read_text() == "avance"
+    assert git(ruta, "branch", "--show-current") == rama
+
+
+# Proyección de registros, cierres y trazas reales del 30/12/2026, sin rutas ni textos de agentes.
+MUESTRAS_OPENCODE = json.loads(
+    (Path(__file__).parent / "fixtures" / "checkpoints_opencode_arq414_415.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("muestra", MUESTRAS_OPENCODE, ids=["ARQ-414", "ARQ-415"])
+@pytest.mark.parametrize("fuente", [
+    "libro", "traza", "traza_larga", "evento_antiguo", "traza_anterior", "sin_evidencia",
+])
+def test_codex_atribuye_checkpoint_antiguo(repo, muestra, fuente):
+    estado = dict(muestra["estado"])
+    traza = muestra["traza"]
+    inicio = d.dt.datetime.fromisoformat(traza["inicio"]).astimezone()
+    if fuente in ("traza_larga", "evento_antiguo"):
+        # Conserva el evento real y ajusta el intervalo de la ejecución para la regresión.
+        evento = d.dt.datetime.fromtimestamp(traza["evento"]["timestamp"] / 1000).astimezone()
+        inicio = evento - d.dt.timedelta(minutes=44)
+        demora = 22 if fuente == "traza_larga" else 62
+        estado["updated_at"] = (evento + d.dt.timedelta(minutes=demora)).isoformat()
+    ticket = {"clave": estado["ticket"], "resumen": "algo", "motor": "codex"}
+    ruta, rama = d.preparar_worktree(ticket)
+    estado.update(worktree=str(ruta), branch=rama, plan="Plan", findings="APROBADO")
+    almacen = traspasos.AlmacenEjecuciones(d.LOGS)
+    carpeta = almacen.ruta(ticket["clave"], estado["execution_id"])
+    carpeta.mkdir(parents=True)
+    puntero = carpeta.parent / "incompleta.json"
+    puntero.write_text(json.dumps(muestra["puntero"]))
+    (carpeta / "estado.json").write_text(json.dumps(estado))
+    d.preparar_agentes_opencode(carpeta)
+    assert (carpeta / muestra["config_opencode"]).exists()
+    if fuente == "libro":
+        cierre = dict(muestra["cierre"])
+        # El libro original usa hora local de Madrid. La prueba puede ejecutarse en otra zona.
+        instante = d.dt.datetime.fromisoformat(cierre["ts"] + "+01:00")
+        cierre["ts"] = instante.astimezone().replace(tzinfo=None).isoformat()
+        libro = d.LOGS / "gasto" / "2026-W52.jsonl"
+        libro.parent.mkdir()
+        libro.write_text(json.dumps(cierre) + "\n")
+    if fuente in ("traza", "traza_larga", "evento_antiguo", "traza_anterior"):
+        (d.LOGS / f"{ticket['clave']}-{inicio:%Y%m%d-%H%M%S}.log").write_text(
+            json.dumps(traza["evento"]) + "\n")
+        if fuente == "traza_anterior":
+            posterior = inicio + d.dt.timedelta(minutes=1)
+            (d.LOGS / f"{ticket['clave']}-{posterior:%Y%m%d-%H%M%S}.log").touch()
+    (ruta / "avance.txt").write_text("trabajo recuperable")
+    nueva, _ = d.preparar_worktree(ticket)
+    if fuente in ("libro", "traza", "traza_larga"):
+        assert not puntero.exists()
+        assert (carpeta / "interrumpida-cambio-motor.json").is_file()
+        assert git(nueva, "rev-parse", "HEAD") == git(repo, "rev-parse", "origin/main")
+        assert not (nueva / "avance.txt").exists()
+        assert git(repo, "show", f"{ticket['rescates'][0]}:avance.txt") == "trabajo recuperable"
+    else:
+        assert puntero.exists()
+        assert (nueva / "avance.txt").read_text() == "trabajo recuperable"
+
+
+@pytest.mark.parametrize("tipo", ["medido", "devuelto", "ajeno"])
+def test_codex_atribuye_checkpoint_antiguo_por_consumo(repo, tipo):
+    # Proyección de una fila real de consumo.jsonl tras un fallo de revisión.
+    muestra = Path(__file__).parent / "fixtures" / "consumo_opencode_bolo258.jsonl"
+    consumo = json.loads(muestra.read_text(encoding="utf-8"))
+    ticket = {"clave": consumo["clave"], "resumen": "algo", "motor": "codex"}
+    ruta, rama = d.preparar_worktree(ticket)
+    almacen = traspasos.AlmacenEjecuciones(d.LOGS)
+    estado = almacen.iniciar(ticket["clave"], rama, str(ruta))
+    carpeta = almacen.ruta(ticket["clave"], estado["execution_id"])
+    inicio = d.dt.datetime.fromisoformat(consumo["inicio"])
+    actualizado = inicio + d.dt.timedelta(minutes=5)
+    estado.update(phase="implementada", plan="Plan", updated_at=actualizado.astimezone().isoformat())
+    (carpeta / "estado.json").write_text(json.dumps(estado))
+    if tipo != "medido":
+        # Si el adaptador no escribió la fila, devolver_por_motor la crea al fallar, sin duración.
+        consumo.pop("minutos")
+        demora = 10 if tipo == "devuelto" else d.TIEMPO_MAX_AGENTE + 61
+        consumo.update(inicio=(actualizado + d.dt.timedelta(seconds=demora)).isoformat(),
+                       devuelto_motor=True)
+    d.CONSUMO.write_text(json.dumps(consumo) + "\n")
+    (ruta / "avance.txt").write_text("trabajo recuperable")
+    nueva, _ = d.preparar_worktree(ticket)
+    if tipo == "ajeno":
+        assert (carpeta.parent / "incompleta.json").is_file()
+        assert (nueva / "avance.txt").is_file()
+    else:
+        assert (carpeta / "interrumpida-cambio-motor.json").is_file()
+        assert not (nueva / "avance.txt").exists()
+        assert git(repo, "show", f"{ticket['rescates'][0]}:avance.txt") == "trabajo recuperable"

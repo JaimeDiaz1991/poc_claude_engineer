@@ -1,0 +1,34 @@
+WEBVTT
+
+00:00:02.000 --> 00:00:13.500
+¿Puede un motor local resolver un cambio web acotado y devolver evidencia?
+
+00:00:14.000 --> 00:00:25.000
+Coste de API: 0 €. Electricidad, revisión humana y retorno siguen sin medir.
+
+00:00:26.000 --> 00:00:39.000
+GitHub privado → despachador → Qwen Code 0.34.0 → Qwen3 8B en Ollama local.
+
+00:00:40.000 --> 00:00:53.500
+La demo asistida corresponde a otro encargo. No ofrece una línea base equivalente.
+
+00:00:54.000 --> 00:01:03.000
+La salida inicial dice 0 °F. Al convertir, 0 °C pasa a 32 °F.
+
+00:01:04.000 --> 00:01:13.000
+0 °C → 32 °F.
+
+00:01:14.000 --> 00:01:23.000
+100 °C → 212 °F.
+
+00:01:24.000 --> 00:01:33.000
+−40 °C → −40 °F con teclado.
+
+00:01:34.000 --> 00:01:42.000
+El campo vacío limpia el resultado. Se verificó a 390 y 1440 px.
+
+00:01:43.000 --> 00:01:54.000
+El intento funcional tardó 137,22 s y pasó cinco pruebas Node y el recorrido Chromium.
+
+00:01:55.000 --> 00:02:09.000
+Propuesta: iterar en I+D, medir la revisión humana y decidir la adopción después.
