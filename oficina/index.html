@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="/paneles.css">
 <link rel="stylesheet" href="/saco.css">
 <link rel="stylesheet" href="/portada.css">
+<link rel="stylesheet" href="/entregas.css">
+<link rel="stylesheet" href="/innovacion.css">
 </head>
 <body>
 <div id="desconexion" role="alert" hidden style="padding:12px;border:2px solid #e97c31;border-radius:10px">
@@ -22,8 +24,10 @@
 </div>
 <h1>Oficina de agentes</h1>
 <p id="frescura" role="status" tabindex="-1">Conectando…</p>
+<p id="copia" class="mut">Copia servida: sin dato</p>
+<div id="avisocopia" hidden role="status" style="margin:6px 0;padding:6px 12px;border:2px solid var(--motor);border-radius:8px;overflow-wrap:anywhere"></div>
 <nav aria-label="Secciones de la Oficina">
- <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#consumo">Consumo</a>
+ <a href="#portada">Ahora</a><a href="#board">Tablero</a><a href="#atencion">Atención</a><a href="#cola">Cola</a><a href="#eventos">Eventos</a><a href="#consumo">Consumo</a><a href="#entregas">Entregas</a><a href="#innovacion">Innovación</a>
 </nav>
 <div class="acciones">
 <button id="pausar" type="button" title="El despachador no coge tickets nuevos durante 3 horas">⏸ Pausar 3 h</button>
@@ -32,8 +36,14 @@
 </div>
 <ul id="chips" aria-label="Fuera de lo normal"></ul>
 <main>
+<section id="innovacion" aria-labelledby="h-innovacion" hidden>
+<h2 id="h-innovacion" tabindex="-1">Innovación</h2>
+<p class="mut">Experimentos de I+D y decisiones de la factoría</p>
+<div id="innovacion-contenido"></div>
+</section>
 <section id="portada" aria-labelledby="ticket">
 <div id="saludo"></div>
+<p id="entregas-linea">Entregas: sin dato</p>
 <div id="banda">
 <div id="ficha"><div><p id="antes" class="mut"></p><h2 id="ticket">Conectando…</h2></div><dl id="ficha-datos"></dl></div>
 <div id="cerca"></div>
@@ -49,6 +59,7 @@
 <section id="salud" aria-labelledby="h-salud">
 <h2 id="h-salud">Salud del despachador</h2>
 <div id="avisolatido" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border-radius:8px;font-size:13px"></div>
+<div id="avisoruntime" hidden role="status" style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--mal);border-radius:8px;font-size:13px;overflow-wrap:anywhere"></div>
 <div id="avisomotor" hidden role="status" aria-live="polite" style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--agente);border-radius:8px;font-size:13px"></div>
 <div id="avisonitro" hidden style="clear:both;margin:6px 0;padding:6px 12px;border:2px solid var(--motor);border-radius:8px;font-size:13px"></div>
 <header>
@@ -71,7 +82,36 @@
 <div id="prioridad">
 <section tabindex="-1" id="atencion" class="panel" aria-labelledby="h-atencion"></section>
 </div>
-<section tabindex="-1" id="cola" class="panel" aria-labelledby="h-cola"></section>
+<section id="cola" class="panel" aria-labelledby="h-cola" hidden>
+<h2 id="h-cola" tabindex="-1">Cola del despachador</h2>
+<div id="cola-resumen"></div>
+<div id="cola-filtros" role="search" aria-label="Filtrar la cola">
+ <label>Buscar en la cola <input type="search" id="cola-buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
+ <label>Proyecto <select id="cola-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
+ <label>Estado <select id="cola-estado" data-todos="Todos"><option value="">Todos</option><option value="por_hacer">Por hacer</option><option value="en_curso">En curso</option><option value="revision">En revisión</option><option value="hecho">Finalizada</option></select></label>
+</div>
+<p id="cola-total" role="status"></p>
+<p id="cola-activos"><span id="cola-activos-texto"></span> <button type="button" id="cola-limpiar" hidden>Quitar filtros</button></p>
+<div id="cola-grupos"></div>
+<p><a href="#board">Ver el tablero completo</a></p>
+</section>
+<section id="eventos" class="panel" aria-labelledby="h-eventos" hidden>
+<h2 id="h-eventos" tabindex="-1">Eventos del despachador</h2>
+<p id="eventos-frescura" role="status">Leyendo el registro…</p>
+<p id="eventos-ultima" class="mut"></p>
+<div id="eventos-filtros" role="search" aria-label="Filtrar los eventos">
+ <label>Buscar en los eventos <input type="search" id="eventos-q" placeholder="Texto del resumen o de la línea" autocomplete="off"></label>
+ <label>Nivel <select id="eventos-nivel"><option value="">Todo menos rutina</option><option value="todos">Todos, con rutina</option><option value="error">Error</option><option value="atencion">Atención</option><option value="actividad">Actividad</option><option value="rutina">Rutina</option></select></label>
+ <label>Tipo <select id="eventos-tipo"><option value="">Todos</option><option value="trabajo">Trabajo</option><option value="bloqueo">Bloqueo</option><option value="pausa">Pausa o cuota</option><option value="motor">Motor</option><option value="revision">Revisión</option><option value="publicacion">Publicación</option><option value="error">Error</option><option value="ciclo">Ciclo sin novedad</option></select></label>
+ <label>Proyecto <select id="eventos-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
+ <label>Ticket <input type="search" id="eventos-ticket" placeholder="ARQ-123" autocomplete="off"></label>
+ <button type="button" id="eventos-limpiar">Quitar filtros</button>
+</div>
+<p id="eventos-total" role="status"></p>
+<p id="eventos-vacio" hidden>Ningún evento que mostrar. No implica que el despachador esté operativo.</p>
+<ol id="eventos-lista" aria-label="Eventos, del más reciente al más antiguo"></ol>
+<button type="button" id="eventos-mas" hidden>Cargar más antiguos</button>
+</section>
 <div id="filtros" role="search" aria-label="Filtrar el tablero">
  <label>Buscar <input type="search" id="buscar" placeholder="Clave o palabra del resumen" autocomplete="off"></label>
  <label>Proyecto <select id="f-proyecto" data-todos="Todos"><option value="">Todos</option></select></label>
@@ -79,9 +119,9 @@
 </div>
 <div id="board" tabindex="-1" role="region" aria-label="Tablero"></div>
 <div id="info">
- <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Últimos eventos del despachador</h2><div id="log" tabindex="0" role="region" aria-label="Últimos eventos del despachador"></div></div>
+ <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Eventos del despachador</h2><p style="font-size:12px"><a href="#eventos">Ver qué ha pasado y qué requiere intervención</a></p></div>
  <div class="panel"><h2 class="mut titulo" style="font-size:13px;font-weight:600">Cómo leerlo</h2>
-  <div style="font-size:12px">Datos reales: Jira (ARQ y BOLO) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
+  <div style="font-size:12px">Datos reales: Jira (todos los proyectos) y <code>logs/despachador.log</code>, refrescados cada 5 s. El reloj marca la próxima pasada del despachador (cada 10 min). Los monigotes de cada departamento solo se mueven cuando el log dice que hay un agente trabajando; la nota con borde azul es el ticket activo; gris = etiqueta <code>bloqueado</code>.</div></div>
 </div>
 <section id="consumo" aria-labelledby="h-consumo" hidden>
 <h2 id="h-consumo" tabindex="-1">Consumo</h2>
@@ -98,6 +138,23 @@
 <div id="g-evolucion"></div></section>
 <details id="calendario" class="panel"><summary>Calendario de hitos</summary><div><div id="cal-grid" role="grid" aria-label="Calendario de hitos"></div><p class="mut" id="cal-franjas"></p></div></details>
 <section class="panel" aria-labelledby="h-metricas"><h3 id="h-metricas">Cómo trabaja la factoría</h3><dl id="metricas"></dl><p><a href="/factoria">Abrir el informe de la factoría</a></p></section>
+</section>
+<section id="entregas" aria-labelledby="h-entregas" hidden>
+<h2 id="h-entregas" tabindex="-1">Entregas</h2>
+<p class="mut">Una entrega es un ticket en «Finalizada», en hora de Madrid. Las épicas son hitos y lo sustituido no cuenta.</p>
+<div id="e-agrupacion" role="group" aria-label="Agrupar por">
+<button type="button" data-agrupacion="dia" aria-pressed="true">Día</button>
+<button type="button" data-agrupacion="semana" aria-pressed="false">Semana</button>
+<button type="button" data-agrupacion="mes" aria-pressed="false">Mes</button>
+</div>
+<p id="e-estado" role="status"></p>
+<div class="e-graficos">
+<section class="panel" aria-labelledby="h-e-barras"><h3 id="h-e-barras">Entregas por periodo</h3><p class="leyenda"><span class="producto"></span> Producto <span class="factoria"></span> Factoría (a la derecha)</p><div id="e-barras"></div></section>
+<section class="panel" aria-labelledby="h-e-coste"><h3 id="h-e-coste">Coste por entrega</h3><div id="e-coste"></div></section>
+<section class="panel" aria-labelledby="h-e-ciclo"><h3 id="h-e-ciclo">Tiempo hasta la entrega (mediana)</h3><div id="e-ciclo"></div></section>
+</div>
+<section class="panel" aria-labelledby="h-e-detalle"><h3 id="h-e-detalle">Periodo elegido</h3><div id="e-detalle"></div></section>
+<section class="panel" aria-labelledby="h-e-tiempo"><h3 id="h-e-tiempo">Dónde se fue el tiempo</h3><div id="e-tiempo"></div></section>
 </section>
 </main>
 <dialog id="control" closedby="any" aria-labelledby="h-control">
@@ -118,15 +175,32 @@
 <label><input type="radio" name="motor" value="claude"> Claude <span class="nota">El de siempre, en la nube; gasta su cuota.</span></label>
 <label><input type="radio" name="motor" value="codex" disabled> Codex <span class="nota" id="codex-nota">Alternativa en la nube, con su propia cuota.</span></label>
 <label><input type="radio" name="motor" value="opencode"> opencode (local) <span class="nota">En este Mac, sin gastar cuota; necesita Ollama.</span></label>
+<label><input type="radio" name="motor" value="auto"> Auto <span class="nota" id="auto-nota">En cada ticket, el primer motor disponible.</span></label>
 <button id="motor-cambiar" type="button">Cambiar motor</button>
 <p class="nota">Elige y pulsa «Cambiar motor»; se aplica desde la próxima pasada.</p>
+<button id="vetoclaude" type="button" aria-pressed="false">Vetar Claude</button>
+<p class="nota">Mientras esté puesto, el despachador no usa Claude en ninguna fase. Solo una persona lo quita.</p>
 </fieldset>
 <fieldset id="proyectos">
 <legend>Proyectos que atiende el despachador</legend>
 <p class="nota">El despachador solo coge tickets de los marcados. El ticket en curso termina igualmente.</p>
 <span id="proyectos-casillas"></span>
 <span id="proyectos-aviso" role="status">El cambio se aplica en el siguiente ciclo.</span>
+<div id="proyectos-locales"></div>
 </fieldset>
+<form id="alta">
+<fieldset>
+<legend>Añadir proyecto</legend>
+<p class="nota" id="alta-nota">Solo en este Mac. Se confirma en una ventana del Mac y se añade sin marcar: el despachador no lo atiende hasta que lo marques arriba.</p>
+<label for="alta-clave">Clave en Jira</label>
+<input id="alta-clave" name="clave" required maxlength="20" pattern="[A-Za-z][A-Za-z0-9]+" title="Letras y números, empezando por letra; por ejemplo, ABC" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="alta-nota">
+<label for="alta-repo">Carpeta del repo en este Mac</label>
+<input id="alta-repo" name="repo" required maxlength="1024" placeholder="~/mi-repo" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="alta-repo-nota">
+<p class="nota" id="alta-repo-nota">La raíz de un repo de git ya clonado, con la ruta completa o empezando por ~/.</p>
+<button id="alta-anadir" type="submit">Añadir proyecto</button>
+<p id="alta-estado" role="status"></p>
+</fieldset>
+</form>
 <fieldset id="enfoque">
 <legend>Enfoque por departamento (etiquetas de Jira)</legend>
 <p class="nota">Limita a Claude a los departamentos marcados. Lo urgente y arregla-main pasan siempre.</p>
@@ -159,10 +233,15 @@
 <script src="/saco.js"></script>
 <script src="/linea.js"></script>
 <script src="/portada.js"></script>
+<script src="/entregas.js"></script>
 <script src="/tablero.js"></script>
 <script src="/detalle.js"></script>
 <script src="/pintado.js"></script>
+<script src="/decisiones.js"></script>
 <script src="/acciones.js"></script>
+<script src="/alta.js"></script>
+<script src="/eventos.js"></script>
+<script src="/innovacion.js"></script>
 <script src="/arranque.js"></script>
 </body>
 </html>

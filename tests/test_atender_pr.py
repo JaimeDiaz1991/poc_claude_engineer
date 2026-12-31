@@ -11,6 +11,7 @@ import atender_pr  # noqa: E402
 import despachador as d  # noqa: E402
 
 ATENDER_REAL = d.atender_prs_abiertos  # conftest la anula en cada test
+FUSIONAR_REAL = d.fusionar_con_puerta
 
 
 def git(ruta, *args):
@@ -41,12 +42,21 @@ class Mundo:
         real_sh = d.sh
 
         def sh(*args, **kw):
+            if args[0] == "gh" and "/statuses/" in " ".join(args[:3]):
+                if self.falla_status == "publicar":
+                    raise RuntimeError("HTTP 502")
+                campos = dict(a.split("=", 1) for a in args[4::2])
+                sha = args[2].rsplit("/", 1)[1]
+                self.publicados.append((sha, campos["state"], campos["description"]))
+                self.status.setdefault(sha, []).insert(0, campos)
+                return ""
             if args[0] == "gh":
                 self.gh.append(args)
                 return ""
             return real_sh(*args, **kw)
 
         self.jira, self.rojo, self.review, self.log_check = [], "", False, "boom token=abc123"
+        self.status, self.publicados, self.falla_status = {}, [], ""
         monkeypatch.setattr(d, "sh", sh)
         monkeypatch.setattr(d, "jira", lambda *a: self.jira.append(a))
         monkeypatch.setattr(d, "sh_resultado", self.ejecutar)
@@ -82,6 +92,10 @@ class Mundo:
             bucket = self.checks.get(args[3], "pass")
             return 0, json.dumps([{"name": n, "bucket": bucket, "workflow": d.WORKFLOW_DE_CHECK.get(n, ""),
                                    "startedAt": "2026-12-20T10:00:00Z"} for n in d.CHECKS_REQUERIDOS]), ""
+        if args[:2] == ("gh", "api") and "/statuses?" in args[2]:
+            if self.falla_status == "leer":
+                return 1, '{"message": "Bad Gateway"}', "HTTP 502"
+            return 0, json.dumps(self.status.get(args[2].split("/commits/")[1].split("/")[0], [])), ""
         if args[:2] == ("gh", "api"):
             return 0, json.dumps({"check_runs": [{"name": n, "conclusion": self.en_main}
                                                  for n in d.CHECKS_REQUERIDOS]}), ""
@@ -125,6 +139,61 @@ class Mundo:
 @pytest.fixture
 def m(tmp_path, monkeypatch):
     return Mundo(tmp_path, monkeypatch)
+
+
+def test_rama_en_worktree_activo_se_salta_sin_rescate_y_sin_repetir_aviso(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    (activo / "trabajo-humano.txt").write_text("no tocar\n")
+
+    m.atender()
+    m.atender()
+
+    assert (activo / "trabajo-humano.txt").read_text() == "no tocar\n"
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+    assert sum("espero para atender" in linea for linea in m.logs) == 1
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert estado[pr["url"]]["worktree_ocupado"] == {
+        "rama": pr["headRefName"], "ruta": str(activo), "head": m.punta(1)}
+
+    git(m.repo, "worktree", "remove", "--force", str(activo))
+    llamadas = []
+    with monkeypatch.context() as contexto:
+        contexto.setattr(atender_pr, "_atender", lambda *args: llamadas.append(args[2]["url"]) or False)
+        m.atender()
+    assert llamadas == [pr["url"]]
+    estado = json.loads((m.repo.parent / "logs" / atender_pr.ESTADO).read_text())
+    assert not estado[pr["url"]].get("worktree_ocupado")
+
+
+def test_abrir_worktree_vuelve_a_comprobar_antes_de_rescatar_rama(m, monkeypatch, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    activo = tmp_path / "worktree-humano"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(activo),
+        f"origin/{pr['headRefName']}")
+    monkeypatch.setattr(d, "rescatar_rama", lambda *a, **k: pytest.fail("no debe crear rescate"))
+
+    with pytest.raises(atender_pr.ErrorWorktreeOcupado, match="ya está en uso"):
+        atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert git(activo, "branch", "--show-current") == pr["headRefName"]
+    assert not git(m.repo, "branch", "--list", "rescate/*", "--format=%(refname:short)")
+
+
+def test_abrir_worktree_reutiliza_su_propio_worktree_activo(m, tmp_path):
+    pr = m.pr(1, {"app.txt": "rama\n"})
+    destino = m.raiz / "ARQ-1-pr"
+    git(m.repo, "worktree", "add", "--track", "-b", pr["headRefName"], str(destino),
+        f"origin/{pr['headRefName']}")
+    (destino / "checkpoint.txt").write_text("conservar\n")
+
+    abierto = atender_pr._abrir_worktree(d, d.PROYECTOS["ARQ"], "ARQ-1", pr["headRefName"])
+
+    assert abierto == destino
+    assert (destino / "checkpoint.txt").read_text() == "conservar\n"
+    assert git(destino, "branch", "--show-current") == pr["headRefName"]
 
 
 @pytest.mark.parametrize("decision", ["", "REVIEW_REQUIRED"])
@@ -255,17 +324,17 @@ def test_tope_agota_y_limite_de_uso_no_gasta_intento(m, error):
     assert len(m.comentarios) == (1 if error == "tope" else 0)
 
 
-def enganche(monkeypatch, tmp_path, motor, etiquetas=(), en_pausa=False, cabe=(True, "ok")):
+def enganche(monkeypatch, tmp_path, motor, etiquetas=(), en_pausa=False, cabe=(True, "ok"), talla=None):
     """Ejecuta atender_prs_abiertos real y devuelve (ticket, motivo para no lanzar)."""
     visto = {}
     monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
     monkeypatch.setattr(d, "PAUSA", tmp_path / "pausa")
     monkeypatch.setattr(d, "CONSUMO", tmp_path / "consumo.jsonl")
     monkeypatch.setattr(d, "api", lambda *a, **kw: {"fields": {"labels": list(etiquetas)}})
-    monkeypatch.setattr(d, "_detalle_ticket", lambda e, r: {**e, "talla": d.TALLAS["talla-s"],
+    monkeypatch.setattr(d, "_detalle_ticket", lambda e, r: {**e, "talla": talla or d.TALLAS["talla-s"],
                                                              "descripcion": "Ficheros: a.py"})
     monkeypatch.setattr(d, "proyecto_de", lambda k: d.Proyecto("ARQ", tmp_path, ""))
-    monkeypatch.setattr(d, "cabe", lambda *a, **kw: cabe)
+    monkeypatch.setattr(d, "cabe", cabe if callable(cabe) else lambda *a, **kw: cabe)
     monkeypatch.setattr(d, "freno_motor", lambda r: "")
 
     def falso(_d, *, detalle, puede_modelo):
@@ -465,6 +534,60 @@ def test_validacion_que_sigue_fallando_no_se_queda_colgada(m, monkeypatch):
     assert d.ETIQUETA_BLOQUEO in m.jira[0]
 
 
+def test_reanuda_validacion_tras_caducar_claude(m, monkeypatch):
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    sha = m.punta(1)
+    url = pr["url"]
+    atender_pr.anotar_registro(d.LOGS, url, sha=sha, validacion="ok")
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar_contra_preview", lambda *a: None)
+    resultado = []
+    monkeypatch.setattr(d, "publicar_validacion", lambda t, ruta, rama, url, sha: resultado.append(sha))
+
+    def caducada(*args):
+        raise d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+
+    monkeypatch.setattr(d, "validar", caducada)
+    with pytest.raises(d.ErrorAutenticacionClaude):
+        d.validar_pr({}, m.repo, pr["headRefName"], url, sha, desde_cero=True)
+    registro = atender_pr._leer_registro(d.LOGS)[url]
+    assert registro["validacion_auth"] and registro["sha"] is None
+
+    m.atender(motivo="Claude no disponible")
+    assert not resultado and not m.correcciones and not m.jira
+    monkeypatch.setattr(d, "validar", lambda *a: ("ok", []))
+    m.atender()
+    assert resultado == [sha]
+    assert not atender_pr._leer_registro(d.LOGS)[url]["validacion_auth"]
+    assert not m.correcciones and not m.jira
+
+
+def test_validacion_incompleta_no_manda_al_programador(m):  # ARQ-349
+    pr = m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "validacion-aceptacion", "neutral"
+    atender_pr.anotar_registro(d.LOGS, pr["url"], validacion_incompleta=True)
+    m.atender(resolver=False)
+    assert m.correcciones == [] and m.jira == []
+
+
+def test_incompleta_al_revalidar_tras_corregir_avisa_con_la_lista(m, monkeypatch):  # ARQ-349
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    m.rojo, m.en_main = "validacion-aceptacion", "neutral"
+    avisos = []
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda *a: ("error", []))
+    monkeypatch.setattr(d, "esperar_humano", lambda t, aviso: avisos.append(aviso))
+
+    def incompleta(*a):
+        raise d.ErrorRevisionHumana("Escenarios sin comprobar:\n- tres")
+
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setattr(d, "publicar_validacion", incompleta)
+    atender_pr.atender_prs(d, detalle=lambda k: {"clave": k, "tipo": "Tarea"}, puede_modelo=lambda t: "",
+                           corregir=lambda t, ruta, *a: escribir(ruta, {"a.txt": "b\n"}, "ARQ-1: arregla"))
+    assert avisos == ["Escenarios sin comprobar:\n- tres"]
+
+
 @pytest.mark.parametrize("linea", ["AWS_SECRET_ACCESS_KEY=valorejemplo", "aws_access_key: valorejemplo",
                                    "PRIVATE_KEY=valorejemplo", "GITHUB_TOKEN_CI=valorejemplo"])
 def test_extracto_oculta_variables_con_sufijo(linea):
@@ -497,3 +620,363 @@ def test_extracto_oculta_credenciales_en_url_y_claves_pem(log):
 def test_quitar_secretos_conserva_las_urls_sin_credenciales():
     texto = "fallo en https://github.com/a/b/actions/runs/1"
     assert atender_pr.senales.quitar_secretos(texto) == texto
+
+
+# ARQ-323: fusionar los listos, límite de PR abiertos y estado para la Oficina
+
+class Fusion:
+    def __init__(self, m, monkeypatch):
+        self.m, self.fusiones, self.publicados, self.cerrados = m, [], [], []
+        monkeypatch.setattr(d, "fusionar_con_puerta",
+                            lambda url, ruta, sha, rama, **kw: self.fusiones.append((url, sha, kw)) or "m" * 40)
+        monkeypatch.setattr(d, "fusionar_con_version_propia",
+                            lambda t, ruta, rama, url, sha, fusionar, revalidar: fusionar(sha, {}))
+        monkeypatch.setattr(d, "_publicar_lo_fusionado", lambda *a: self.publicados.append(a[4]))
+        monkeypatch.setattr(d, "cerrar_en_jira", lambda t, v, url: self.cerrados.append(url))
+
+    def listo(self, numero, registrar=True, sha=None, **extra):
+        pr = self.m.pr(numero, {f"f{numero}.txt": "a\n"}, mergeable="MERGEABLE", **extra)
+        pr["headRefOid"] = self.m.punta(numero)
+        if registrar:
+            atender_pr.anotar_registro(d.LOGS, pr["url"], sha=sha or pr["headRefOid"], validacion="ok",
+                                       validacion_nota="", veredicto="APROBADO", talla=d.TALLAS["talla-s"].nombre)
+        return pr
+
+    def pasada(self, etiquetas=()):
+        atender_pr.fusionar_listos(d, detalle=lambda k: {"clave": k, "tipo": "Tarea", "resumen": "x",
+                                                         "etiquetas": list(etiquetas)})
+
+
+@pytest.fixture
+def f(m, monkeypatch):
+    return Fusion(m, monkeypatch)
+
+
+def test_listo_se_fusiona_publica_y_cierra_de_uno_en_uno(f):
+    uno, _dos = f.listo(1), f.listo(2)
+    f.pasada()
+    assert [(u, s) for u, s, _ in f.fusiones] == [(uno["url"], uno["headRefOid"])]
+    assert f.fusiones[0][2]["con_permiso"] is True
+    assert f.publicados == f.cerrados == [uno["url"]]
+    assert not any(a[0] == "git" and "--force" in a for a in f.m.gh) and list(f.m.raiz.iterdir()) == []
+
+
+@pytest.mark.parametrize("caso", [
+    {"registrar": False}, {"sha": "0" * 40}, {"isDraft": True},
+    {"labels": [{"name": "revision-humana"}]}, {"reviewDecision": "CHANGES_REQUESTED"},
+    {"autoMergeRequest": {"x": 1}}, {"body": "PR de una persona"}])
+def test_no_se_fusiona(f, caso):
+    f.listo(1, **caso)
+    f.pasada()
+    assert f.fusiones == [] and f.publicados == []
+
+
+@pytest.mark.parametrize("etiqueta", ["manual", "aplazado"])
+def test_ticket_apartado_no_se_fusiona(f, etiqueta):
+    f.listo(1)
+    f.pasada([etiqueta])
+    assert f.fusiones == []
+    datos = atender_pr.estado_abiertos(d, 0)
+    assert datos["cuentan"] == 0 and datos["prs"][0]["depende_de"] == "persona"
+    f.pasada()  # quitada la etiqueta, se fusiona
+    assert len(f.fusiones) == 1
+
+
+def test_con_version_en_la_rama_se_comprueba_que_siga_libre(f, monkeypatch):
+    versiones = []
+    monkeypatch.setattr(d, "fusionar_con_version_propia",
+                        lambda t, *a: versiones.append(t.get("version")) or "m" * 40)
+    f.listo(1)
+    f.pasada()
+    assert versiones == ["1.0.0"]
+
+
+def test_ruta_reservada_espera_a_una_persona_y_no_se_repite(f, monkeypatch):
+    monkeypatch.setattr(d.riesgo, "decidir", lambda *a: (False, "ruta reservada"))
+    pr = f.listo(1)
+    f.pasada()
+    f.pasada()
+    assert f.fusiones == []
+    assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"] == "ruta reservada"
+    assert sum("revision-humana" in a and "--add-label" in a for a in f.m.gh) == 1
+
+
+def test_fallo_al_fusionar_no_cierra_el_pr(m, monkeypatch):
+    def falla(*a, **kw):
+        raise d.ErrorCI("tests en rojo")
+
+    f = Fusion(m, monkeypatch)
+    monkeypatch.setattr(d, "fusionar_con_version_propia", lambda t, ruta, rama, url, sha, fusionar, rev:
+                        fusionar(sha, {}))
+    monkeypatch.setattr(d, "fusionar_con_puerta", FUSIONAR_REAL)
+    monkeypatch.setattr(d, "esperar_fusion", falla)
+    pr = f.listo(1)
+    f.pasada()
+    assert f.publicados == []
+    assert not any(a[:3] == ("gh", "pr", "close") or "--delete" in a for a in m.gh)
+    assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"]
+    assert m.punta(1)
+
+
+def test_limite_cuenta_solo_lo_que_puede_avanzar_la_factoria(f):
+    m = f.m
+    for n in (1, 2, 3):
+        m.pr(n, {f"c{n}.txt": "a\n"})  # en conflicto
+    f.listo(4, registrar=False)  # solo espera a una persona
+    m.pr(5, {"e.txt": "a\n"})
+    atender_pr._guardar_estado(d, {"https://github.com/o/r/pull/5": {"agotado": True, "intentos": 2}})
+    datos = atender_pr.estado_abiertos(d, 3)
+    assert datos["cuentan"] == 3 and atender_pr.motivo_freno(datos) == ""
+    m.pr(6, {"g.txt": "a\n"})
+    motivo = atender_pr.motivo_freno(atender_pr.estado_abiertos(d, 3))
+    assert "4 PR abiertos (límite 3)" in motivo and "ARQ-6 #6 conflicto" in motivo
+    assert "ARQ-4" not in motivo and "ARQ-5" not in motivo
+    filas = {x["clave"]: x for x in json.loads((d.LOGS / "pr-abiertos.json").read_text())["prs"]}
+    assert filas["ARQ-4"]["depende_de"] == filas["ARQ-5"]["depende_de"] == "persona"
+    assert filas["ARQ-5"]["intentos"] == 2 and filas["ARQ-1"]["depende_de"] == "despachador"
+    assert "antiguedad_horas" in filas["ARQ-1"]
+    assert atender_pr.motivo_freno(atender_pr.estado_abiertos(d, None)) == ""
+
+
+# ARQ-379: tras fusionar en main, GitHub responde UNKNOWN mientras recalcula los conflictos
+
+RESERVADO = [{"name": "revision-humana"}]
+
+
+def test_seis_pr_reservados_con_unknown_tras_fusionar_no_frenan(f):
+    for n in range(384, 390):
+        f.listo(n, labels=RESERVADO)["mergeable"] = "UNKNOWN"
+    esperas = []
+    datos = atender_pr.estado_abiertos(d, 3, dormir=esperas.append)
+    assert datos["cuentan"] == 0 and atender_pr.motivo_freno(datos) == ""
+    assert {x["depende_de"] for x in datos["prs"]} == {"persona"}
+    assert esperas == [atender_pr.ESPERA_MERGEABLE] * atender_pr.INTENTOS_MERGEABLE
+
+
+@pytest.mark.parametrize("calculado,causa", [("MERGEABLE", "listo para fusionar; reservado a una persona"),
+                                             ("CONFLICTING", "conflicto con main")])
+def test_unknown_se_reconsulta_antes_de_decidir(f, calculado, causa):
+    pr = f.listo(1, labels=RESERVADO)
+    pr["mergeable"] = "UNKNOWN"
+    esperas = []
+
+    def dormir(segundos):
+        esperas.append(segundos)
+        pr["mergeable"] = calculado
+
+    fila = atender_pr.estado_abiertos(d, 3, dormir=dormir)["prs"][0]
+    assert fila["causa"] == causa and len(esperas) == 1
+
+
+@pytest.mark.parametrize("bucket,labels", [("pending", RESERVADO), ("pass", [])])
+def test_unknown_sigue_contando_si_no_es_verde_y_reservado(f, bucket, labels):
+    pr = f.listo(1, labels=labels)
+    pr["mergeable"] = "UNKNOWN"
+    f.m.checks[pr["url"]] = bucket
+    datos = atender_pr.estado_abiertos(d, 0, dormir=lambda _s: None)
+    assert datos["cuentan"] == 1 and datos["prs"][0]["depende_de"] == "ci"
+
+
+def test_unknown_nunca_se_fusiona(f):
+    f.listo(1)["mergeable"] = "UNKNOWN"
+    f.pasada()
+    assert f.fusiones == [] and f.publicados == []
+
+
+def test_con_freno_no_se_coge_ticket(monkeypatch):
+    marcas = []
+    monkeypatch.setattr(d, "freno_pr_abiertos", lambda _c: "4 PR abiertos")
+    monkeypatch.setattr(d, "_marca", lambda *a: marcas.append(a))
+    monkeypatch.setattr(d, "siguiente_ticket", lambda *a, **k: pytest.fail("cogió un ticket"))
+    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, "legacy-opencode", type("A", (), {
+        "diagnosticar": lambda _s: d.contrato_motores.DiagnosticoMotor(True, "")})())
+    monkeypatch.setattr(d.contrato_motores, "preflight", lambda *a, **k: None)
+    assert d.intentar_con_opencode(None, [], None) == 0
+    assert marcas == [("espera", "4 PR abiertos")]
+    # las tres vías (main, encadenado y opencode) pasan por el freno
+    assert Path(d.__file__).read_text(encoding="utf-8").count("frenado = freno_pr_abiertos(config)") == 3
+
+
+def test_config_max_pr_abiertos(tmp_path):
+    import config_despachador as c
+    ruta = tmp_path / "despachador.json"
+    assert c.cargar(ruta, {}).max_pr_abiertos == 3
+    ruta.write_text('{"max_pr_abiertos": null}')
+    assert c.cargar(ruta, {}).max_pr_abiertos is None
+    ruta.write_text('{"max_pr_abiertos": -1}')
+    with pytest.raises(c.ErrorConfig):
+        c.cargar(ruta, {})
+
+
+# --- ARQ-348: integrar main no puede convertir en verde una validación fallida ----------------
+def _status(estado, descripcion="1 escenario(s) fallan"):
+    return [{"context": "validacion-aceptacion", "state": estado, "description": descripcion}]
+
+
+def _solo_version(m):
+    pr = m.pr(1, {"VERSION": "1.0.1\n", "a.txt": "a\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"VERSION": "1.1.0\n"})
+    return pr, antes
+
+
+@pytest.mark.parametrize("estado", ["failure", "error"])
+def test_al_poner_al_dia_la_cabeza_nueva_conserva_el_rojo(m, estado):
+    _, antes = _solo_version(m)
+    m.status[antes] = _status(estado)
+    m.atender()
+    assert m.punta(1) != antes
+    assert m.publicados == [(m.punta(1), estado, "1 escenario(s) fallan")]
+    assert m.correcciones == []
+
+
+def test_el_verde_no_se_copia_y_queda_en_el_log(m):
+    _, antes = _solo_version(m)
+    m.status[antes] = _status("success", "todos los escenarios pasan")
+    m.atender()
+    assert m.punta(1) != antes and m.publicados == []
+    assert any("estaba en verde" in x and "no lo copio" in x for x in m.logs)
+
+
+def test_sin_status_no_se_publica_nada(m):
+    _solo_version(m)
+    m.atender()
+    assert m.publicados == []
+
+
+@pytest.mark.parametrize("posterior", [None, "success"])
+def test_recupera_el_rojo_perdido_salvo_validacion_posterior(m, posterior):
+    m.pr(1, {"a.txt": "a\n"}, mergeable="MERGEABLE")
+    rojo = m.punta(1)
+    git(m.repo, "checkout", "-b", "tmp", "origin/ARQ-1-algo")
+    escribir(m.repo, {"b.txt": "b\n"}, "ARQ-1: versión")
+    medio = git(m.repo, "rev-parse", "HEAD")
+    git(m.repo, "push", "origin", "tmp:ARQ-1-algo")
+    git(m.repo, "checkout", "main")
+    m.avanzar_main({"c.txt": "c\n"})
+    git(m.repo, "checkout", "tmp")
+    git(m.repo, "merge", "--no-edit", "main")
+    git(m.repo, "push", "origin", "tmp:ARQ-1-algo")
+    git(m.repo, "checkout", "main")
+    m.status[rojo] = _status("failure")
+    if posterior:
+        m.status[medio] = _status(posterior)
+    m.atender()
+    m.atender()  # no se repite
+    esperado = [] if posterior else [(m.punta(1), "failure", "1 escenario(s) fallan")]
+    assert m.publicados == esperado
+
+
+def test_sin_comprobar_tampoco_se_pierde_al_poner_al_dia(m):  # ARQ-237
+    _, antes = _solo_version(m)
+    m.status[antes] = _status("pending", "1 escenario(s) sin comprobar")
+    m.atender()
+    assert m.publicados == [(m.punta(1), "pending", "1 escenario(s) sin comprobar")]
+
+
+@pytest.mark.parametrize("falla", ["leer", "publicar"])
+def test_error_de_status_se_anota_y_el_pr_no_esta_listo(m, falla):
+    pr, antes = _solo_version(m)
+    m.status[antes] = _status("failure")
+    m.falla_status = falla
+    m.atender()
+    assert any("no pude comprobar o publicar validacion-aceptacion" in x for x in m.logs)
+    pr["mergeable"], pr["headRefOid"] = "MERGEABLE", m.punta(1)
+    atender_pr.anotar_registro(d.LOGS, pr["url"], sha=pr["headRefOid"])
+    fila = atender_pr.estado_abiertos(d, None)["prs"][0]
+    assert fila["depende_de"] == "despachador" and "validacion-aceptacion" in fila["causa"]
+    atender_pr.fusionar_listos(d, detalle=lambda _k: pytest.fail("no está listo para fusionar"))
+    m.falla_status = ""
+    m.atender()  # al volver gh, se recupera
+    assert m.publicados == [(m.punta(1), "failure", "1 escenario(s) fallan")]
+
+
+def test_con_conflicto_de_codigo_sin_revalidar_tambien_conserva_el_rojo(m):
+    m.pr(1, {"app.txt": "pr\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"app.txt": "main\n"})
+    m.status[antes] = _status("failure")
+    m.atender()
+    assert len(m.correcciones) == 1
+    assert m.publicados == [(m.punta(1), "failure", "1 escenario(s) fallan")]
+
+
+def test_con_conflicto_y_validacion_en_rojo_se_vuelve_a_validar(m, monkeypatch):  # ARQ-353
+    m.pr(1, {"app.txt": "pr\n"})
+    antes = m.punta(1)
+    m.avanzar_main({"app.txt": "main\n"})
+    m.status[antes] = _status("failure")
+    m.rojo = "validacion-aceptacion"
+    validados = []
+    monkeypatch.setitem(sys.modules, "despachador", d)  # otros tests recargan el módulo
+    monkeypatch.setattr(d, "esperar_cabeza", lambda *a: None)
+    monkeypatch.setattr(d, "validar", lambda t, ruta, sha: validados.append(sha) or ("ok", ""))
+    monkeypatch.setattr(d, "publicar_validacion", lambda *a: None)
+    m.atender()
+    assert len(m.correcciones) == 1
+    assert validados == [m.punta(1)] and m.publicados == []
+
+
+def test_incompleta_en_la_fusion_diferida_avisa_con_la_lista(f, monkeypatch):  # ARQ-349
+    pr, avisos = f.listo(1), []
+    monkeypatch.setattr(d, "esperar_humano", lambda t, aviso: avisos.append(aviso))
+
+    def fusionar(t, *a):
+        t["validacion_incompleta"] = ["tres"]
+        raise d.ErrorRevisionHumana("Escenarios sin comprobar:\n- tres")
+
+    monkeypatch.setattr(d, "fusionar_con_version_propia", fusionar)
+    f.pasada()
+    assert avisos == ["Escenarios sin comprobar:\n- tres"] and f.publicados == []
+    assert atender_pr._leer_registro(d.LOGS)[pr["url"]]["espera_persona"] == "validación incompleta"
+
+
+@pytest.mark.parametrize("ocupada,motivo", [(True, "cuota no verificable"), (True, ""),
+                                           (False, "cuota no verificable")])
+def test_fusion_listo_solo_consulta_motor_si_recalcula_version(f, monkeypatch, ocupada, motivo):
+    pr = f.listo(1)
+    recalculos, validados, consultas = [], [], []
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://example.test/preview")
+    monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
+    monkeypatch.setattr(d, "recalcular_version", lambda *a: recalculos.append(1) or "n" * 40)
+    monkeypatch.setattr(d, "revalidar_antes_de_fusionar", lambda *a: validados.append(a[-1]))
+    # Simula la colisión llamando al callback antes de cambiar el SHA.
+    def version(t, ruta, rama, url, sha, fusionar, revalidar, *, antes_recalcular):
+        if ocupada:
+            antes_recalcular()
+            sha = d.recalcular_version(t, ruta, rama, url)
+            revalidar(sha)
+        return fusionar(sha, {})
+    monkeypatch.setattr(d, "fusionar_con_version_propia", version)
+    def detalle(k):
+        return {"clave": k, "tipo": "Tarea", "resumen": "x", "etiquetas": [], "modo_auto": True,
+                "motor": "codex", "descripcion": "Criterios de aceptación: funciona"}
+    atender_pr.fusionar_listos(d, detalle=detalle, puede_modelo=lambda t: consultas.append(t["motor"]) or motivo)
+    assert consultas == (["codex"] if ocupada else [])
+    assert bool(recalculos) == bool(validados) == (ocupada and not motivo)
+    assert bool(f.fusiones) == (not ocupada or not motivo)
+    assert bool(f.publicados) == bool(f.fusiones)
+    assert not atender_pr._leer_registro(d.LOGS)[pr["url"]].get("espera_persona")
+
+
+def test_enganche_auto_no_usa_motor_retirado(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(d, "motor_del_ticket", lambda *a: "codex")
+    monkeypatch.setattr(d, "cargar_config", lambda: SimpleNamespace(motores_auto=("claude", "opencode")))
+    monkeypatch.setattr(d, "preparar_motor_auto", lambda *a: pytest.fail("motor retirado"))
+    t, motivo = enganche(monkeypatch, tmp_path, "auto")
+    assert t["motor"] == "codex" and "fuera de motores_auto" in motivo
+
+
+def test_enganche_claude_recalibra_talla_pr_sin_muestras_codex(monkeypatch, tmp_path):
+    talla = d.TALLAS["talla-s"]
+    contaminada = d.talla_calibrada(talla, [
+        {"clave": f"ARQ-{i}", "inicio": f"2026-12-24T0{i}:00:00", "motor": "codex", "talla": "S", "coste": 1.8}
+        for i in (1, 2, 3)])
+    assert contaminada.coste_medio == 1.8
+    vistas = []
+    def cabe(t, *args, **kwargs):
+        vistas.append(t)
+        return True, "ok"
+    _, motivo = enganche(monkeypatch, tmp_path, "claude", cabe=cabe, talla=contaminada)
+    assert motivo == "" and vistas == [talla]

@@ -1,0 +1,18 @@
+{
+  "entrada_invalida": "Invalid review input",
+  "url_no_permitida": "Link is outside the allowlist",
+  "dato_no_respaldado": "Claim is unsupported by the source fact",
+  "fecha_no_futura": "Invalid date or date is not in the future",
+  "asset_no_propio": "Asset has no ownership declaration",
+  "riesgo_legal": "High legal risk",
+  "fallo_visual": "Visual check failed",
+  "usar_nivel_0": "Use the level 0 template",
+  "respuesta_modelo_invalida": "Invalid model response",
+  "modelo_no_disponible": "Review model unavailable",
+  "fotogramas_invalidos": "Three distinct frames are required",
+  "revision_obligatoria": "The piece must go through the judge",
+  "exactitud": "Low factual accuracy",
+  "marca": "Poor brand fit",
+  "claridad del gancho sin audio": "Unclear hook without audio",
+  "aporte propio": "Low original contribution"
+}

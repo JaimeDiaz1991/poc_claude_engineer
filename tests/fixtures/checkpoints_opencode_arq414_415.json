@@ -1,0 +1,60 @@
+[
+  {
+    "puntero": {
+      "execution_id": "f2ff080e-c64f-489d-b628-a245310e5293"
+    },
+    "estado": {
+      "schema_version": 2,
+      "ticket": "ARQ-414",
+      "execution_id": "f2ff080e-c64f-489d-b628-a245310e5293",
+      "branch": "ARQ-414-despachador-devolver-al-programador-los",
+      "phase": "planificada",
+      "updated_at": "2026-12-30T16:36:11.226313+00:00",
+      "contrato": 1
+    },
+    "cierre": {
+      "ticket": "ARQ-414",
+      "origen": "cierre",
+      "motor_ticket": "opencode",
+      "motor_pagador": "opencode",
+      "ts": "2026-12-30T18:36:14",
+      "causa": "tiempo",
+      "resultado": "fallo",
+      "fase": "cierre"
+    },
+    "config_opencode": "opencode-config/agents/factory-planificador.md",
+    "traza": {
+      "inicio": "2026-12-30T17:29:34+01:00",
+      "evento": {"type": "step_start", "timestamp": 1798648209436, "part": {"type": "step-start"}}
+    }
+  },
+  {
+    "puntero": {
+      "execution_id": "d08d5215-3932-461c-8fe3-ca3053eb5bc9"
+    },
+    "estado": {
+      "schema_version": 2,
+      "ticket": "ARQ-415",
+      "execution_id": "d08d5215-3932-461c-8fe3-ca3053eb5bc9",
+      "branch": "ARQ-415-despachador-si-opencode-agota-su-tiempo",
+      "phase": "revisada",
+      "updated_at": "2026-12-30T17:55:41.933963+00:00",
+      "contrato": 1
+    },
+    "cierre": {
+      "ticket": "ARQ-415",
+      "origen": "cierre",
+      "motor_ticket": "opencode",
+      "motor_pagador": "opencode",
+      "ts": "2026-12-30T19:55:45",
+      "causa": "tiempo",
+      "resultado": "fallo",
+      "fase": "cierre"
+    },
+    "config_opencode": "opencode-config/agents/factory-planificador.md",
+    "traza": {
+      "inicio": "2026-12-30T18:47:31+01:00",
+      "evento": {"type": "step_start", "timestamp": 1798652883056, "part": {"type": "step-start"}}
+    }
+  }
+]

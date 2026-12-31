@@ -13,12 +13,14 @@ async function calendario(){try{const r=await fetch("/calendario.json?mes="+calM
  }catch(e){texto($("cal-grid"),"No se pudo cargar el calendario");texto($("g-evolucion"),"No se pudo cargar la evolución")}}
 function calMover(n){const [a,m]=calMes.split("-").map(Number),d=new Date(Date.UTC(a,m-1+n,1));calMes=d.toISOString().slice(0,7);calendario()}
 $("cal-prev").addEventListener("click",()=>calMover(-1));$("cal-next").addEventListener("click",()=>calMover(1));
-// Vista propia de consumo (#consumo): el resto de la portada se oculta mientras está abierta.
-function verVista(){const c=location.hash==="#consumo";
- document.querySelector("main").classList.toggle("ver-consumo",c);$("consumo").hidden=!c;
- const enlace=document.querySelector('nav a[href="#consumo"]');c?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current");
- if(c){calendario();$("h-consumo").focus({preventScroll:true});scrollTo(0,0)}
- else if(location.hash){const id=location.hash.slice(1);if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(id))$(id)?.scrollIntoView()}}
+// Vistas propias (#consumo, #entregas, #cola, #eventos, #board): el resto de la portada se oculta mientras una está abierta.
+// ARQ-374: #cola y #board también son vistas; el tablero además sigue en la portada, por eso no se oculta.
+const VISTAS_OFICINA=["consumo","entregas","cola","eventos","board","innovacion"];
+function verVista(){const h=location.hash.slice(1).split("/")[0],propia=VISTAS_OFICINA.includes(h);
+ for(const v of VISTAS_OFICINA){const abre=h===v;document.querySelector("main").classList.toggle("ver-"+v,abre);if(v!=="board")$(v).hidden=!abre;
+  const enlace=document.querySelector(`nav a[href="#${v}"]`);abre?enlace.setAttribute("aria-current","page"):enlace.removeAttribute("aria-current")}
+ if(propia){if(h==="consumo")calendario();if(h==="entregas")pedirEntregas();if(h==="eventos")pedirEventos();$(h==="board"?"board":"h-"+h).focus({preventScroll:true});scrollTo(0,0)}
+ else if(/^[A-Za-z][A-Za-z0-9_\-:.]*$/.test(h))$(h)?.scrollIntoView()}
 addEventListener("hashchange",verVista);
 function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
  if(!x||!x.tickets||!x.tickets.length){poner(el,'<p class="mut">Sin datos de consumo.</p>');return}
@@ -29,7 +31,7 @@ function pintarSacos(x){const el=$("sacos-cuerpo");if(!el)return;
 let rachaRecord=null;
 function pintarRacha(r){const el=$("racha");if(!r){oculto(el,true);return}
  oculto(el,false);const d=r.dias,pl=n=>n+(n===1?" día":" días");
- const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · ARQ y BOLO juntos${r.ultima?"":" · sin incidencias registradas"}</span>`;
+ const base=`<span>🛡️ Sin incidencias</span><strong>${pl(d)}</strong><span class="mut">Récord: ${pl(r.record)} · todos los proyectos${r.ultima?"":" · sin incidencias registradas"}</span>`;
  poner(el,base+(r.record_batido?"<span>🏆 ¡Récord batido!</span>":""));
  if(r.record_batido&&rachaRecord!==d){rachaRecord=d;const c=["#ef4444","#f59e0b","#10b981","#3b82f6","#a855f7"];
   for(let i=0;i<30;i++){const e=document.createElement("i");e.className="confeti";e.setAttribute("aria-hidden","true");

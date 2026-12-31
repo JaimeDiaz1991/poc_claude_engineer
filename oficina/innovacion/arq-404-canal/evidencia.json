@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "version_motor": "0.34.0",
+  "modelo": "qwen3:8b",
+  "proveedor": "Ollama local",
+  "digest_modelo": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+  "caso": "dorado-3 (adaptación sintética)",
+  "metricas": {
+    "duracion_segundos": 137.22,
+    "tokens_entrada": 1528,
+    "tokens_salida": 1539,
+    "coste_eur": 0
+  },
+  "intento": 5,
+  "reintentos_internos": null,
+  "sha256": {
+    "index.html": "5eebd16d75f61ae7f8383c45a4e03229aaee4882c52962ac0d92d5306e7aeaf0",
+    "pruebas.cjs": "abdf7265e5b0001a28010a526d117af6db246cda5b076436f1acd3b71817df1d"
+  },
+  "aceptacion": {
+    "node": {
+      "aprobadas": 5,
+      "fallidas": 0
+    },
+    "navegador": {
+      "motor": "Chromium",
+      "anchos_px": [
+        1440,
+        390
+      ],
+      "conversiones_C": [
+        0,
+        100,
+        -40
+      ],
+      "entrada_vacia": "sin resultado numérico",
+      "teclado_y_etiqueta": true
+    },
+    "limitacion": "El HTML generado muestra 0 °F antes de la primera conversión, aunque el campo contiene 0 °C. Al convertir, muestra 32 °F."
+  },
+  "intentos_previos": [
+    {
+      "intento": 1,
+      "resultado": "Opción CLI incompatible, sin inferencia",
+      "segundos": 0.54
+    },
+    {
+      "intento": 2,
+      "resultado": "El cliente no recibió el encargo, sin inferencia",
+      "segundos": 0.68
+    },
+    {
+      "intento": 3,
+      "resultado": "Qwen intentó llamar una herramienta y se canceló",
+      "segundos": 100.04,
+      "tokens_entrada": 2050,
+      "tokens_salida": 831
+    },
+    {
+      "intento": 4,
+      "resultado": "Generación cumplida; test incompatible con CommonJS",
+      "segundos": 126.01,
+      "tokens_entrada": 1392,
+      "tokens_salida": 1468
+    }
+  ],
+  "publicacion": {
+    "sha256_pruebas_cjs": "181dc365354f0df9febebd3757d39096a43e7e1384064e61f245f8c948640c07",
+    "ajuste": "Se añadió la bandera i a la expresión regular que lee el script del HTML. La huella original de Qwen permanece en sha256."
+  },
+  "video_local": {
+    "formato": "WebM VP9",
+    "duracion_segundos": 128.44,
+    "ancho_px": 1280,
+    "alto_px": 720,
+    "tamanio_bytes": 7988119,
+    "sha256": "90024eb76b7762873168dc78b0e21f633520bc2b5f6a6fb4d61f198756a5c966",
+    "captura": "Chromium / Playwright, recorrido de la Oficina instalada con conexiones externas bloqueadas",
+    "reproduccion": "Innovación → ARQ-404 · Qwen Code por GitHub → Demo y evidencias"
+  }
+}

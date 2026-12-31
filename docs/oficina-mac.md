@@ -17,6 +17,12 @@ mkdir -m 700 "$destino" &&
   ln -s "$HOME/agentes-lab/logs" "$destino/logs"
 ```
 
+Después anota qué commit has copiado, sin dejar de seguir las versiones publicadas:
+
+```sh
+python3.12 "$destino/scripts/oficina-control.py" actualizar --desde "$PWD" --seguir-versiones
+```
+
 Si falla algún paso, revisa el destino antes de continuar. Usa la ruta completa
 del Python 3.12 del despachador si no está en PATH. Evita Python 3.9 del sistema.
 
@@ -36,6 +42,13 @@ Oficina bloquea la selección; el despachador también falla cerrado antes de
 reclamar tickets. La selección se guarda en `logs/motor`; si
 `DESPACHADOR_MOTOR` está definido para el servicio del despachador, ese valor
 mantiene la precedencia.
+
+La previsión en Auto comparte el orden y las comprobaciones de disponibilidad
+del despachador, incluida la lectura de las dos ventanas de Codex sin iniciar
+turnos. Si falta cuota verificable o un motor queda fuera, la cola indica el
+motivo y prueba la siguiente opción. `cola.motor` en `/estado.json` identifica
+el motor previsto para el siguiente ticket cuando se puede determinar. El
+motor efectivo se registra después del enrutado por coste.
 
 El primer arranque puede tardar mientras se consulta Jira. El comando de
 estado comprueba la respuesta y muestra el número de tickets. Si Jira no
@@ -60,6 +73,41 @@ Para usar otra carpeta, define `OFICINA_DESTINO` en el entorno del despachador.
 Si falla la copia o el reinicio, lo anota en el log, no toca `VERSION` y lo
 reintenta en la siguiente pasada; el despachador sigue funcionando. Con el
 servicio desinstalado y la carpeta aún presente, ese aviso se repite.
+
+Si la copia está fijada a mano (ver abajo), no la toca.
+
+## Saber qué sirve y actualizar a mano (ARQ-373)
+
+La cabecera de la página y `copia` en `/estado.json` dicen la versión, el commit y la fecha de instalación
+de lo que sirve el proceso en marcha (lo que no conste, «sin dato»). Aparece un aviso cuando no coincide con
+el último checkout revisado: el último tag verificado que ve `actualizar-runtime.sh`, o el que anotes con
+`revisar`. Se guarda en `logs/oficina-revisado.json`.
+
+Desde cualquier checkout revisado (usa tu Python 3.11 o posterior):
+
+```sh
+# Anota el checkout como revisado, sin copiar nada
+python3.12 scripts/oficina-control.py revisar --desde "$HOME/agentes-lab"
+# Pone la copia en el HEAD de ese checkout y reinicia solo la Oficina
+python3.12 scripts/oficina-control.py actualizar --desde "$HOME/agentes-lab"
+# Vuelve a la copia anterior
+python3.12 scripts/oficina-control.py revertir
+```
+
+- Solo se copia lo **confirmado** en git (`HEAD`); los cambios sin commit se ignoran.
+- No se toca `logs`. Un fichero de `config` que difiera de la versión instalada se conserva y se avisa; los
+  nuevos se añaden. `revertir` devuelve `scripts` y `oficina`, no `config`. Si necesitas la `config` previa,
+  cópiala de `.anterior/config` **antes** de revertir. La actualización automática borra `.anterior`.
+- Solo se escribe en una carpeta propia que ya sea una copia de la Oficina y no un checkout. `--destino`
+  u `OFICINA_DESTINO` eligen otra.
+- Se prepara todo aparte y se intercambian las carpetas; si algo falla, queda como estaba. Si el proceso se
+  mata en pleno intercambio queda `.respaldo`: devuelve a mano sus carpetas al destino y bórrala.
+- El despachador y su proceso en curso no se tocan. No lo lances mientras la Oficina esté fusionando.
+- `actualizar` y `revertir` fijan la copia (fichero `FIJADA`) para que la actualización automática no la pise.
+  Para volver a seguir las versiones: `actualizar --desde <checkout> --seguir-versiones`.
+
+Verificación: `python3.12 scripts/oficina-control.py estado` y
+`curl -s http://127.0.0.1:8765/estado.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["copia"])'`.
 
 ## Ritmo del despachador
 
@@ -104,7 +152,27 @@ En la portada, el gasto es solo la cuota de Claude: cuánto queda de la sesión 
 
 ![Vista de consumo de la Oficina, con datos de ejemplo](img/oficina-consumo.png)
 
+## Cola y tablero (ARQ-374)
+
+«Cola» abre la vista `#cola`: cada ticket con estado, proyecto, talla, antigüedad y bloqueo o dependencia, filtrable por proyecto, estado y texto (con los filtros activos y el total a la vista). Se agrupa por lo que espera: elegibles (el siguiente primero), en marcha, dependencias, especificación, motor o cuota, acción humana, otros y finalizadas (solo las que envía `estado.json`). Los grupos se pliegan y muestran 20 tickets por tanda. Usa los datos ya recibidos, sin peticiones nuevas. «Tablero» (`#board`) muestra solo el tablero; en la portada sigue debajo de «Necesita tu atención».
+
+## Eventos del despachador (ARQ-375)
+
+«Eventos» abre la vista `#eventos`: cada línea de `logs/despachador.log` resumida, con nivel (error, atención, actividad o rutina), tipo, hora, antigüedad, tickets y enlaces; «Detalle técnico» muestra la línea original, con las líneas sin fecha que la siguen. Las trazas de Python salen como errores. Se filtra por nivel, tipo, proyecto, ticket y texto; la rutina (pasadas vacías, saltos) queda oculta salvo que se pida. Carga 50 y «Cargar más antiguos» añade 50 (hasta 5000; más allá, filtra). Los datos salen de `GET /eventos.json?nivel=&tipo=&proyecto=&ticket=&q=&limite=` y se piden cada 5 s solo con la vista abierta. El registro se considera al día si su última línea tiene menos de dos intervalos de pasada; eso no asegura que el despachador esté operativo. Las reglas de clasificación están en `scripts/eventos.py`: un mensaje sin regla sale como «Trabajo» con su texto recortado.
+
+## Entregas (ARQ-325)
+
+La portada resume las entregas de hoy, de esta semana y de este mes, cada una frente al mismo tramo del periodo anterior (un martes a las 11:00 se compara con el martes anterior hasta las 11:00, en hora de reloj de Madrid). La vista `#entregas` agrupa por día (14), semana (12) o mes (12): entregas separadas en producto y factoría, coste por entrega y mediana del tiempo desde que un agente empieza el ticket hasta que se finaliza (con cuántos casos). Al elegir un periodo salen sus tickets (con enlace a Jira), sus hitos y «Dónde se fue el tiempo»: trabajo (agentes y validaciones según el log, contando como mucho 60 minutos por ejecución), cuota, espera de PR (suma por ticket, puede solaparse) y paradas. Lo que no se sabe, incluido lo anterior a la primera entrega, es «sin dato». Los datos salen de `GET /ritmo-entregas.json?agrupacion=dia|semana|mes&ultimos=1` (definiciones en `docs/evaluar-factoria.md`) y se vuelven a pedir cada minuto. El código está en `oficina/entregas.js`.
+
+![Vista de entregas de la Oficina, con datos reales del 18 al 25/12/2026](img/oficina-entregas.png)
+
+La captura usa el volcado real de Jira de `tests/datos/`, con el consumo y el log locales. Los títulos se toman del log del despachador; los que no constan allí salen como «sin dato».
+
 ## Actualización en pantalla (ARQ-275)
+
+Cuando ya hay una instantánea de Jira, la Oficina puede servirla mientras refresca
+los datos en segundo plano. Si la página abre pero fallan los datos, comprueba por
+separado la portada y `/estado.json` en `http://127.0.0.1:8765`.
 
 La página consulta cada 5 s con `If-None-Match`; si nada ha cambiado, `/estado.json` responde 304 sin cuerpo
 (la ETag no tiene en cuenta `ahora` ni los segundos de Nitro). `oficina/dom.js` actualiza por clave solo lo que
@@ -130,3 +198,38 @@ El grupo «PR a la espera de una persona» enseña, por cada PR con la etiqueta 
 4. Se comprueba otra vez y se fusiona (squash) ese commit exacto. El ticket lo cierra el despachador en su próxima pasada.
 
 Solo hay una acción a la vez. Mientras dura, la Oficina no se reinicia desde la página. Cada intento anota su inicio y su resultado en `logs/acciones-humanas.jsonl` (fecha, acción, clave, PR, commit y resultado). El código está en `scripts/acciones_oficina.py`; por qué la confirmación va fuera de la página, en [seguridad](seguridad.md#fusionar-desde-la-oficina-arq-339).
+
+## Reintentar un ticket y relanzar una publicación (ARQ-341)
+
+Los avisos de bloqueo se resuelven desde la propia fila. Cada botón actúa sobre un solo ticket; no hay reintento en bloque.
+
+**Reintentar** (ticket bloqueado en «Tareas por hacer») quita la etiqueta `bloqueado`. La fila enseña el último motivo, cuántas veces se ha intentado y, si hay un PR abierto, avisa de que se continuará ese PR. La indicación es opcional (máx. 1000 caracteres): se comenta en Jira antes, y si el comentario falla no se quita la etiqueta. No pide confirmación en el Mac.
+
+No se ofrece, y la fila dice por qué, si depende de tickets sin terminar, lleva `manual`, `atasco`, `aplazado`, `revision-humana` o `arregla-motor`, o el despachador no lo cogería (talla sin confirmar, XL…). Los `manual` y `aplazado` salen en la cola con su motivo. Si queda una rama remota sin PR abierto, se rechaza al pulsar y hay que borrarla a mano: la Oficina no borra ramas.
+
+**Relanzar publicación** (ticket «En curso» con `bloqueado` y el código ya en `main`) ejecuta `gh run rerun <id> --failed`. El servidor lee el run del comentario completo y comprueba que es del repo del ticket, del workflow que publica ese repo (`publicar.yml` o, si no lo hay, `ci.yml` con job `deploy`, y entonces solo de un push), de `main` y que ha fallado. Si hay un run posterior, relanza ese (solo si también ha fallado) en lugar de publicar una versión vieja. Pide la confirmación nativa del Mac. No cambia nada en Jira: cuando la publicación termine bien, cierra el ticket a mano. No cubre repos que publican con un script desde el Mac.
+
+Ambas acciones vuelven a consultar Jira justo antes de actuar y anotan inicio y resultado en `logs/acciones-humanas.jsonl`.
+
+## Especificaciones y decisiones (ARQ-342)
+
+- **Especificaciones por aprobar**: tickets en «Por hacer» con `spec-propuesta`, sin `spec-ok` y sin criterios de aceptación en la descripción (los que el despachador no coge sin aprobarla), que no sean `manual` ni `aplazado`. Al desplegarla se lee de Jira el último comentario propio que empieza por `📝 Spec propuesta`; se muestra como texto plano. «Aprobar» añade `spec-ok`, y no lo hace si la spec cambió desde que la abriste. Para corregirla, el enlace a Jira.
+- **Decisiones**: tickets sin terminar con `decision`, también los `manual` y `aplazado`. El formato está en [flujo de trabajo](flujo-de-trabajo.md#pedir-una-decisión-arq-342).
+
+Los dos grupos cuentan en el total de avisos (cada ticket, una vez) y se ordenan por los tickets que desbloquean. Igual que al fusionar, cada acción se confirma en un diálogo nativo del Mac y anota inicio y resultado en `logs/acciones-humanas.jsonl`.
+
+## Añadir un proyecto (ARQ-352)
+
+En «Control» → «Añadir proyecto», escribe la clave de Jira y la carpeta del repo, ya clonado en este Mac.
+
+1. El servidor comprueba que la clave es válida, no está repetida y existe en Jira, y que la carpeta es la raíz de un repo de git que no usa otro proyecto. Si algo falla, dice qué y no guarda nada.
+2. Se abre una ventana del Mac con la clave, el nombre en Jira, la ruta y la publicación (`auto` si el repo ya despliega; si no, `ninguna`). Pulsa «Añadir». Cancelar o no contestar en 60 s es que no.
+3. Se guarda en `logs/proyectos-locales.json` y la Oficina se reinicia sola. El despachador lo conoce en su siguiente pasada.
+
+El proyecto sale en la lista **sin marcar**: no se atiende ninguno de sus tickets hasta que lo marques. «Atender todos» tampoco lo marca. Mientras tanto, fusionar, reintentar, relanzar, confirmar talla, aprobar spec y decidir en sus tickets responden «CLAVE no está marcado: márcalo antes en Control». Antes de marcarlo, abre «Qué falta en CLAVE»: repo, `VERSION`, CI, ruleset, transiciones de Jira y publicación, con el arreglo de cada uno (lo mismo que `python3 scripts/doctor.py --clave CLAVE`). El resultado vale un minuto; «Volver a comprobar» lo repite pasado ese tiempo. Para leer las transiciones hace falta al menos un ticket en el proyecto.
+
+El CI vale si `.github/workflows/ci.yml` se llama exactamente `name: Tests`, corre en `pull_request` y tiene un job `tests` propio, sin `matrix` ni `uses`: el despachador no cuenta otro check. Con `matrix`, añade un job final `tests` con `needs`.
+
+Solo vale en este Mac y con autonomía 1: el despachador abre los PR y **siempre los fusiona una persona**, también el que sube `VERSION` si el repo tiene `publicar.yml` (ese, en GitHub). El alta no hace commit ni push ni cambia nada en GitHub o Jira. Cada intento queda en `logs/acciones-humanas.jsonl`. Formato del fichero y cómo pasar el proyecto a la configuración común: [config-proyecto](config-proyecto.md#proyectos-añadidos-en-una-máquina-arq-352).
+
+**Quitarlo** se hace a mano, en este orden: desmárcalo, borra su entrada de `logs/proyectos-locales.json` y pulsa «Reiniciar». Si borras la entrada sin desmarcarlo, o el fichero se rompe con el proyecto marcado, `logs/proyectos` deja de ser válido y el despachador atiende todos los de `config/proyecto.json` hasta que guardes otra selección.

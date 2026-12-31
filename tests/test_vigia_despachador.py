@@ -143,7 +143,7 @@ def test_fallo_de_una_accion_sigue_con_las_demas(entorno, monkeypatch):
 @pytest.mark.parametrize("issues,esperado,motivo", [
     ([], "No hay tickets pendientes.", None),
     ([issue("ARQ-1", estado="En curso")], "Nada que despachar: 1 abiertos (vacio", True),
-    (None, "Nada que despachar (no pude comprobar si quedan tickets abiertos)", True),
+    (None, "Búsqueda parcial", True),
 ])
 def test_mensaje_sin_candidatos(entorno, monkeypatch, issues, esperado, motivo):
     _, lineas, _ = entorno

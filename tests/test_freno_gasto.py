@@ -64,6 +64,13 @@ class Evaluar(unittest.TestCase):
         self.assertIn("claude", self.evaluar())
         self.assertEqual(len(self.avisos), 1)
 
+    def test_prevision_calcula_el_freno_sin_guardar_ni_avisar(self):
+        frenados = freno_gasto.evaluar(ACTIVO, libro(), [], self.ruta, AHORA,
+                                      self.avisos.append, solo_lectura=True)
+        self.assertIn("claude", frenados)
+        self.assertFalse(self.ruta.exists())
+        self.assertEqual(self.avisos, [])
+
     def test_aviso_fallido_se_reintenta(self):
         def falla(texto):
             raise RuntimeError("Jira caído")

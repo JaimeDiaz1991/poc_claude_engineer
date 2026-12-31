@@ -10,7 +10,7 @@ import metricas_factoria
 PERMITIDOS = {"claude": ("claude", "codex", "opencode"), "codex": ("codex", "opencode"), "opencode": ("opencode",)}
 MARGEN_EXITO = 10  # puntos porcentuales
 SEMANA = dt.timedelta(days=7)
-NO_ENTREGAN = ("revision_pr", "evaluacion", "retrospectiva")  # orígenes que gastan pero no entregan el PR
+NO_ENTREGAN = ("revision_pr", "evaluacion", "retrospectiva", "diagnostico")  # orígenes que gastan pero no entregan el PR
 
 
 def _tickets_con_exito(registros: list) -> list:

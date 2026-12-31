@@ -132,6 +132,21 @@ def test_lanzar_agente_rechaza_un_ok_de_codex_sin_cambios(worktree, ticket, tmp_
         lanzar(ticket, worktree, tmp_path, motor)
 
 
+@pytest.mark.parametrize("caso", ["ARQ-329", "BOLO-260"])
+def test_relevo_web_archiva_el_puntero_codex(worktree, ticket, tmp_path, caso):
+    motivo = json.loads((RAIZ / "tests/fixtures/motivos_web_arq360.json").read_text())[caso]
+
+    def motor(t, ruta, prompt, talla, tope, log_agente, resultado, **kw):
+        resultado.write_text(json.dumps({"resultado": "aplazado", "motivo": motivo}))
+        return {}
+
+    with pytest.raises(d.ErrorRelevoWeb):
+        lanzar({**ticket, "modo_auto": True}, worktree, tmp_path, motor)
+    carpeta = tmp_path / "logs/ejecuciones/ARQ-1"
+    assert not (carpeta / "incompleta.json").exists()
+    assert len(list(carpeta.glob("huerfana-*.json"))) == 1
+
+
 def test_la_correccion_de_codex_tambien_la_confirma_el_despachador(worktree, ticket, tmp_path):
     def motor(t, ruta, prompt, talla, tope, log_agente, resultado, **kw):
         assert "no hagas commit" in prompt and "Haz commit de" not in prompt

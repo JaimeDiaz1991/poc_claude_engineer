@@ -48,7 +48,16 @@ def test_si_la_etiqueta_falla_se_bloquea(jira, monkeypatch):
     assert "comprar dominio" in bloqueos[0]
 
 
-def test_procesar_ticket_no_lo_cuenta_como_fallo(jira, monkeypatch, tmp_path):
+@pytest.mark.parametrize("clave,motivo,resultado,motor", [
+    ("ARQ-1", "sin evidencia", "aplazado", "codex"),
+    *((clave, motivo, resultado, motor) for clave, motivo in json.loads(
+        (Path(__file__).parent / "fixtures/motivos_web_arq360.json").read_text()).items()
+      for resultado, motor in [("aplazado", "codex"), ("bloqueado", "opencode")]),
+])
+def test_procesar_ticket_no_lo_cuenta_como_fallo(jira, monkeypatch, tmp_path, clave, motivo, resultado, motor):
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+    monkeypatch.setattr(d, "motor_fuera", lambda motor, ahora: "")
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {"sesion": {"pct": 0}, "semana": {"pct": 0}})
     vistos = {}
     for nombre in ("preflight_ticket_motor", "aplicar_enrutado_coste", "anotar_presupuesto", "_marca",
                    "anotar_coste_real", "_traza", "exigir_sin_rama_previa", "proponer_division", "limpiar"):
@@ -58,15 +67,28 @@ def test_procesar_ticket_no_lo_cuenta_como_fallo(jira, monkeypatch, tmp_path):
     monkeypatch.setattr(d, "_traza_iniciar", lambda *a, **k: None)
     monkeypatch.setattr(d, "_reanudar_trabajo", lambda *a: None)
     monkeypatch.setattr(d, "preparar_worktree", lambda t: (tmp_path, "rama"))
-    monkeypatch.setattr(d, "lanzar_agente",
-                        mock.Mock(side_effect=d.ErrorEnEspera("aplazado", "sin evidencia")))
+    datos = {"resultado": resultado, "motivo": motivo}
+
+    def lanzar(t, *args):
+        d.exigir_relevo_web(t, datos)
+        d.exigir_no_en_espera(datos)
+
+    monkeypatch.setattr(d, "lanzar_agente", lanzar)
     monkeypatch.setattr(d, "anotar_resultado", lambda t, final, *a: vistos.update(final=final))
     monkeypatch.setattr(d, "_cerrar_gasto", lambda *a: None)
     monkeypatch.setattr(d, "bloquear", mock.Mock(side_effect=AssertionError("no debe bloquear")))
-    t = {"clave": "ARQ-1", "talla": d.TALLAS["talla-s"]}
-    assert d.procesar_ticket(t, mock.Mock(modelo="m", tallas={}), []) == (0, True)
+    t = {"clave": clave, "talla": d.TALLAS["talla-s"], "motor": motor, "modo_auto": True}
+    config = d.config_despachador.cargar(None, {})
+    assert d.procesar_ticket(t, config, []) == (0, True)
     assert vistos["final"] == "espera"
-    assert jira["jira"][0][4] == "aplazado"
+    if clave == "ARQ-1":
+        assert jira["jira"][0][4] == "aplazado"
+    else:
+        assert jira["jira"] == [("issue", "move", clave, d.T_POR_HACER)]
+        assert d.requiere_claude_web({"clave": clave})
+        d.exigir_relevo_web(t, datos)  # la reserva persistida impide repetir el relevo
+        d.exigir_relevo_web({**t, "clave": "ARQ-2", "modo_auto": False}, datos)
+        d.exigir_relevo_web({**t, "clave": "ARQ-2", "motor": "claude"}, datos)
 
 
 def test_la_espera_no_altera_la_racha_de_fallos():

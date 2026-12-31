@@ -62,7 +62,7 @@ class TestCalibracion(unittest.TestCase):
 
 class TestColaConOpencode(unittest.TestCase):
     def _api(self, etiquetas_por_clave):
-        def api(metodo, ruta, cuerpo=None, params=None):
+        def api(metodo, ruta, cuerpo=None, params=None, **_):
             if ruta.endswith("/search/jql"):
                 return {"issues": [{"key": k, "fields": {"labels": e, "issuelinks": []}}
                                    for k, e in etiquetas_por_clave.items()]}
@@ -159,6 +159,10 @@ class TestLanzarOpencode(unittest.TestCase):
         patch_logs.start()
         self.addCleanup(patch_logs.stop)
         self.log = self.ruta / "agente.log"
+        for nombre, valor in (("diff_de_la_rama", "+linea nueva"), ("salida_tests_para_revisor", "854 passed")):
+            parche = mock.patch.object(d, nombre, return_value=valor)
+            setattr(self, nombre, parche.start())
+            self.addCleanup(parche.stop)
 
     def correr_con(self, veredictos, llamadas):
         """Emite los mensajes de cada fase en el formato de OpenCode."""
@@ -214,6 +218,15 @@ class TestLanzarOpencode(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 1)
             return simular(argv, **kwargs)
         return correr
+
+    def test_relevo_web_archiva_el_puntero_opencode(self):
+        motivos = json.loads((RAIZ / "tests/fixtures/motivos_web_arq360.json").read_text())
+        t = {"clave": "ARQ-0", "motor": "opencode", "modo_auto": True}
+        mensaje = f"Resultado: BLOQUEADO\n{motivos['BOLO-259']}"
+        with self.assertRaises(d.ErrorRelevoWeb):
+            d.lanzar_opencode("P", self.ruta, self.log, correr=self.jsonl([mensaje]), ticket_auto=t)
+        archivo, = (d.LOGS / "ejecuciones").glob("*/huerfana-*.json")
+        self.assertFalse(archivo.with_name("incompleta.json").exists())
 
     def test_arranque_sin_modelo_se_repite(self):
         llamadas = []
@@ -621,7 +634,7 @@ class TestColaRealSinCuota(unittest.TestCase):
     def elegir(self, motor, registros=()):
         jira = TestColaConOpencode._api(None, self.COLA)
 
-        def api(metodo, ruta, cuerpo=None, params=None):
+        def api(metodo, ruta, cuerpo=None, params=None, **_):
             return {"accountId": "bot"} if ruta.endswith("/myself") else jira(metodo, ruta, cuerpo, params)
         with mock.patch.object(d, "api", api), mock.patch.object(d, "log"), \
                 mock.patch.object(d, "filtrar_main_en_rojo", lambda c: c), \
@@ -767,7 +780,7 @@ class TestFallbackOpencode(unittest.TestCase):
                                              ["src/a.py"]), ["notas/p.md", "VERSION", "src/c.py"])
 
     def test_cola_solo_opencode(self):
-        def api(metodo, ruta, cuerpo=None, params=None):
+        def api(metodo, ruta, cuerpo=None, params=None, **_):
             if ruta.endswith("/search/jql"):
                 return {"issues": [
                     {"key": "ARQ-1", "fields": {"labels": ["talla-s"], "issuelinks": [], "description": DESC}},
