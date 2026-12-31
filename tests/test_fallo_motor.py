@@ -72,6 +72,22 @@ class TestProcesar(Base):
         self.comprobar_motor(registros)
         self.bloquear.assert_not_called()
 
+    def test_fallo_del_rescate_bloquea_al_primer_intento(self):
+        motivo = "No pude guardar el checkpoint en rescate/"
+        self.worktree.side_effect = d.ErrorRescateCheckpoint(motivo)
+        borrar = mock.Mock()
+        self.parchear(borrar_trabajo_tope=borrar)
+
+        salida, _ = self.procesar()
+
+        self.assertEqual(salida, (1, True))
+        self.assertEqual(d._cerrar_gasto.call_args.args[-1], "registro")
+        self.bloquear.assert_called_once()
+        self.assertEqual(self.bloquear.call_args.args[1], motivo)
+        self.jira.assert_not_called()
+        self.retro.assert_not_called()
+        borrar.assert_not_called()
+
     def test_preflight_anota_motor_sin_tocar_jira(self):
         self.preflight.side_effect = d.contrato_motores.ErrorPreflightMotor("sin CLI")
         salida, registros = self.procesar()
@@ -92,6 +108,50 @@ class TestProcesar(Base):
         with mock.patch.object(d, "limpiar"):
             self.assertEqual(d.refinar_ticket(t, self.logs / "a.log", self.logs / "r.json"), (1, True))
         self.comprobar_motor(d.leer_consumo(self.consumo))
+        self.bloquear.assert_not_called()
+
+    def test_preflight_sin_sesion_no_reclama_ni_activa_freno(self):
+        self.preflight.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        salida, registros = self.procesar()
+        self.assertEqual(salida, (0, True))
+        self.comprobar_motor(registros)
+        self.assertTrue(registros[0]["fallo_autenticacion"])
+        self.assertEqual(d.freno_motor(registros * 3), "")
+        self.assertEqual(d.espera_por_fallos(registros, d.Presupuesto()), ("", None))
+        self.jira.assert_not_called()
+        self.bloquear.assert_not_called()
+
+    def test_devuelve_por_autenticacion_sin_limite_de_reintentos(self):
+        self.consumo.write_text("".join(json.dumps(reg(n, devuelto_motor=True)) + "\n" for n in (1, 2)))
+        self.worktree.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        salida, registros = self.procesar()
+        self.assertEqual(salida, (0, True))
+        self.assertTrue(registros[-1]["fallo_autenticacion"])
+        self.jira.assert_called_once_with("issue", "move", "ARQ-1", d.T_POR_HACER)
+        d.cerrar_turno_reintento.assert_called_once_with("ARQ-1", sin_contar=True)
+        self.bloquear.assert_not_called()
+        self.retro.assert_not_called()
+
+    def test_retrospectiva_que_pierde_sesion_devuelve_el_ticket(self):
+        traza = mock.Mock(side_effect=RuntimeError("fallo tras reclamar"))
+        self.worktree.return_value = (self.logs, "ARQ-1-prueba")
+        self.retro.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        self.parchear(_traza=traza, limpiar=mock.Mock())
+        salida, registros = self.procesar()
+        self.assertEqual(salida, (0, True))
+        self.comprobar_motor(registros)
+        self.assertTrue(registros[-1]["fallo_autenticacion"])
+        self.jira.assert_called_once_with("issue", "move", "ARQ-1", d.T_POR_HACER)
+        self.bloquear.assert_not_called()
+
+    def test_refinado_sin_sesion_sigue_pendiente_sin_editar_jira(self):
+        self.worktree.side_effect = d.ErrorAutenticacionClaude(d._SESION_CLAUDE)
+        t = {"clave": "ARQ-1", "talla": self.talla, "refinar": True}
+        self.assertEqual(d.refinar_ticket(t, self.logs / "a.log", self.logs / "r.json"), (0, True))
+        registros = d.leer_consumo(self.consumo)
+        self.comprobar_motor(registros)
+        self.assertTrue(registros[-1]["fallo_autenticacion"])
+        self.jira.assert_not_called()
         self.bloquear.assert_not_called()
 
     def test_opencode_anota_motor_sin_bloquear_ni_descartar(self):
@@ -128,6 +188,17 @@ class TestFreno(Base):
         motivo, hasta = d.espera_por_fallos(registros, d.Presupuesto())
         self.assertIn("corte por fallos", motivo)
         self.assertEqual(hasta, dt.datetime(2026, 12, 3, 10) + dt.timedelta(seconds=d.PAUSA_POR_FALLOS))
+
+    def test_la_pausa_del_piloto_no_se_extiende_por_aplazamientos(self):
+        registros = [
+            {"inicio": "2026-12-26T10:42:57", "resultado": "fallo"},
+            {"inicio": "2026-12-26T10:44:28", "resultado": "fallo"},
+            {"inicio": "2026-12-26T10:46:34", "resultado": "fallo"},
+            {"inicio": "2026-12-26T11:51:37", "resultado": "espera"},
+            {"inicio": "2026-12-26T11:54:53", "resultado": "espera"},
+        ]
+        _, hasta = d.espera_por_fallos(registros, d.Presupuesto())
+        self.assertEqual(hasta, dt.datetime(2026, 12, 26, 11, 46, 34))
 
     def test_parado_no_coge_tickets_y_lo_dice_en_latido(self):
         self.consumo.write_text("".join(json.dumps(reg(n)) + "\n" for n in (1, 2)))

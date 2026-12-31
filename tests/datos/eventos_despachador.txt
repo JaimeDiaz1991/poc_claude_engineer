@@ -1,0 +1,74 @@
+[2026-12-03 23:00:20] Siguiente ticket: BOLO-38 [Error] Precios y enlaces de compra de entradas solo aparecen en los conciertos de Itaca Band
+[2026-12-05 08:27:16] LÍMITE DE USO con BOLO-77: pausa hasta 2026-12-05 08:55. You've hit your 5-hour limit · resets 8:50am (Europe/Madrid)
+[2026-12-25 19:51:28] APARTADO ARQ-302 (aplazado): Falta una decisión sobre el criterio «los tests usan eventos reales sacados de logs/»: no se puede cumplir porque no he encontrado esos eventos. En logs/ (sin mirar logs/escenarios, vetado) no hay eventos app-server; el motor usa un CODEX_HOME temporal que se borra, y las dos sesiones de ARQ-237 en CODEX_HOME/sessions (única consulta allí, de los tickets de la fixture) no contienen órdenes. Para desbloquearlo, cambia el criterio a: «los tests usan las órdenes y declaraciones reales guardadas en logs/; el envoltorio, la salida y el código de salida pueden reconstruirse, declarándolo», y quita la etiqueta «aplazado». El código está hecho: rama de esta ejecución sobre el main actual, 3 commits recuperados de rescate/ con un conflicto resuelto (se mantienen los resultados manual/aplazado de ARQ-312 y se admite plan vacío si el resultado no es ok). Tests en verde: pytest 2433 pasados y 7 omitidos, ejemplo 36, node 63. No ha pasado revisión nueva tras resolver el conflicto. Límites conocidos: «pytest -q | tail» se sigue rechazando; el motivo del rechazo lista como mucho las 15 últimas órdenes, recortadas. Riesgo alto (toca scripts/): lo tendrá que fusionar una persona. Si quieres eventos reales en el futuro, haría falta otro ticket para que el motor guarde en logs/ los eventos de los turnos rechazados.
+[2026-12-27 23:01:13] Sin motor para ningún ticket: codex: cuota real de Codex: sesión (5 h) al 100 % (agotada), se reinicia mañana a las 00:43; claude: Nada que despachar: 159 abiertos (filtros del despachador); opencode: Nada que despachar: 159 abiertos (filtros del despachador)
+[2026-12-11 17:59:41] Ollama no responde en 127.0.0.1:11434: no hay alternativa local.
+[2026-12-11 11:16:43] Modo Nitro: ignoro presupuesto
+[2026-12-12 04:28:12] Alternancia: el último fue ARQ; elijo BOLO-153 (prioridad Medium).
+[2026-12-02 16:57:44] No pude leer el estado del PR (código 1): Post "https://api.github.com/graphql": net/http: TLS handshake timeout
+[2026-12-19 03:58:03] ⚠️ BOLO-189: el agente no delegó en planificador ni en programador
+[2026-12-22 15:02:27] Hay 1 tickets, pero espero: cuota real: semana al 71 % (reserva 40 %); se libera el 25/12 a las 16:00.
+[2026-12-24 13:07:30] No hay tickets pendientes.
+[2026-12-27 15:16:11] En pausa por límite de uso hasta 2026-12-27 16:35.
+[2026-12-27 20:56:53] ARQ-360: 👤 Revisión humana necesaria: https://github.com/persona/poc_claude_engineer/pull/389
+[2026-12-28 17:39:27] Fallo transitorio de Jira (<urlopen error _ssl.c:994: The handshake operation timed out>); reintento en 5 s
+[2026-12-28 19:07:14] BLOQUEADO ARQ-370: evidencia app-server no contiene un comando de pruebas compatible [codex-cli 0.179.0]
+[2026-12-28 20:52:35] Lanzando corrección (vuelta 1) [S, tope 1.33 $eq] en HOME/.agentes-lab-worktrees/agentes-lab-b2054f4ac2e5/local/ARQ-328-pr (log: HOME/agentes-lab/logs/ARQ-328-v1-20261228-205235.log)
+[2026-12-28 21:17:29] Validando ARQ-374 [tope 0.35 $eq] (log: HOME/agentes-lab/logs/ARQ-374-validacion-20261228-211729.log)
+[2026-12-28 21:20:02] PR abierto ARQ-374 → https://github.com/persona/poc_claude_engineer/pull/397
+[2026-12-28 21:20:03] Riesgo de ARQ-374: medio (diff de 192 líneas) → permiso de fusión automática: riesgo medio no reservado, revisor interno y validación ok; el despachador fusiona solo con `tests` y `revision-claude` en verde
+[2026-12-28 21:29:22] Publicado v1.189.0 por Actions: https://github.com/persona/poc_claude_engineer/actions/runs/52378700311
+[2026-12-28 21:29:26] HECHO ARQ-374 → v1.189.0 (https://github.com/persona/poc_claude_engineer/pull/397)
+[2026-12-28 21:29:48] Pasada terminada sin encadenar: 6 PR abiertos (límite 3), no cojo tickets nuevos: ARQ-360 #389 checks en marcha; ARQ-330 #388 checks en marcha; ARQ-328 #387 checks en marcha; ARQ-320 #386 checks en marcha; ARQ-358 #385 checks en marcha; ARQ-357 #384 checks en marcha
+[2026-12-28 21:43:42] Vigía: cabeza BOLO-194 (bloqueado) retiene 6; cabeza ARQ-329 (aplazado) retiene 5; cabeza BOLO-161 (aplazado) retiene 5; cabeza BOLO-196 (manual) retiene 5; cabeza ARQ-331 (aplazado) retiene 3; cabeza BOLO-240 (aplazado) retiene 3; cabeza ARQ-46 (bloqueado) retiene 2; cabeza BOLO-239 (aplazado) retiene 2; cabeza ARQ-255 (bloqueado) retiene 1; cabeza ARQ-334 (aplazado) retiene 1; cabeza ARQ-338 (bloqueado) retiene 1; cabeza ARQ-344 (aplazado) retiene 1; cabeza BOLO-122 (bloqueado) retiene 1; cabeza BOLO-137 (aplazado) retiene 1; cabeza BOLO-181 (aplazado) retiene 1; cabeza BOLO-248 (aplazado) retiene 1
+[2026-12-28 21:44:01] Motor auto: codex: límite de uso hasta 2026-12-28 22:48
+[2026-12-28 21:44:02] Salto 20 tickets con dependencias pendientes: BOLO-226←ARQ-255, ARQ-305←ARQ-302, ARQ-340←ARQ-338, ARQ-48←ARQ-46, ARQ-49←ARQ-48, BOLO-182←BOLO-181, BOLO-184←BOLO-182, BOLO-244←ARQ-330,ARQ-332,BOLO-239,BOLO-240, BOLO-251←BOLO-248,BOLO-249,BOLO-250, ARQ-332←ARQ-331,ARQ-328,ARQ-329, ARQ-333←ARQ-329, BOL
+[2026-12-28 21:44:04] Motor: claude (auto)
+[2026-12-28 21:44:12] Lanzando agente [S, tope 1.80 $eq] en HOME/.agentes-lab-worktrees/agentes-lab-b2054f4ac2e5/local/ARQ-375 (log: HOME/agentes-lab/logs/ARQ-375-20261228-214404.log)
+Traceback (most recent call last):
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 1346, in do_open
+    h.request(req.get_method(), req.selector, req.data, headers,
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1257, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1303, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1252, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1012, in _send_output
+    self.send(msg)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 952, in send
+    self.connect()
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1419, in connect
+    super().connect()
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 923, in connect
+    self.sock = self._create_connection(
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 822, in create_connection
+    for res in getaddrinfo(host, port, 0, SOCK_STREAM):
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 953, in getaddrinfo
+    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):
+socket.gaierror: [Errno 8] nodename nor servname provided, or not known
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "HOME/agentes-lab/scripts/despachador.py", line 1123, in <module>
+    sys.exit(main())
+  File "HOME/agentes-lab/scripts/despachador.py", line 1089, in main
+    t = siguiente_ticket(registros, presupuesto, ahora)
+  File "HOME/agentes-lab/scripts/despachador.py", line 845, in siguiente_ticket
+    r = api("GET", "/rest/api/3/search/jql", params={
+  File "HOME/agentes-lab/scripts/despachador.py", line 436, in api
+    with urllib.request.urlopen(req, timeout=60) as r:
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 214, in urlopen
+    return opener.open(url, data, timeout)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 517, in open
+    response = self._open(req, data)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 534, in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 494, in _call_chain
+    result = func(*args)
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 1389, in https_open
+    return self.do_open(http.client.HTTPSConnection, req,
+  File "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 1349, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>

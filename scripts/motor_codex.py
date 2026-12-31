@@ -92,9 +92,13 @@ def output_schema_for(fase: str) -> dict[str, object]:
         textos = ("nombre", "dado", "cuando", "entonces", "detalle")
         props = {"escenarios": {"type": "array", "items": {
             "type": "object", "properties": {**{campo: {"type": "string"} for campo in textos},
-                                             "pasa": {"type": "boolean"}},
-            "required": [*textos, "pasa"], "additionalProperties": False,
+                                             "pasa": {"type": "boolean"}, "comprobado": {"type": "boolean"}},
+            "required": [*textos, "pasa", "comprobado"], "additionalProperties": False,
         }}}
+        required = list(props)
+    elif fase == "diagnostico":
+        props = {"causa": {"type": "string"}, "confianza": {"type": "string", "enum": ["alta", "media", "baja"]},
+                 "receta": {"type": "string", "enum": ["devolver", "ninguna"]}, "propuesta": {"type": "string"}}
         required = list(props)
     elif fase == "correccion":
         props = {"resultado": {"type": "string", "enum": ["ok", "bloqueado", "rechazado"]},
@@ -110,6 +114,7 @@ def output_schema_for(fase: str) -> dict[str, object]:
                  "plan": {"type": "string"}, "resumen": {"type": "string"},
                  "veredicto": {"type": "string", "enum": ["APROBADO", "BLOQUEADO"]},
                  "hallazgos": {"type": "string"},
+                 "e2e": {"type": "string", "enum": ["ejecutados", "sin_ejecutar", "no_aplica"]},
                  "skills": {"type": "array", "items": {"type": "string"}},
                  "tests": {"type": "array", "items": {
                      "type": "object", "properties": {
@@ -147,7 +152,7 @@ def _interior_wrapper_shell(command: str) -> str:
     except ValueError:
         return command
     if (len(parts) == 3 and parts[0] in {"/bin/zsh", "/bin/bash"}
-            and parts[1] == "-lc"):
+            and parts[1] in {"-lc", "-c"}):
         return parts[2]
     return command
 
@@ -214,6 +219,28 @@ def _salida_test_exitosa(runner: str, output: str) -> bool:
     return counters.get("tests", 0) >= 1 and counters.get("pass", 0) >= 1 and counters.get("fail") == 0
 
 
+def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]]) -> str:
+    """Diagnóstico seguro: solo identifica runner y motivo, nunca imprime comando ni salida."""
+    runner = _tipo_comando_test(command)
+    if runner is None:
+        return "tipo=desconocido; motivo=comando_no_compatible"
+    try:
+        esperado = _comando_normalizado(command)
+    except ValueError:
+        return f"tipo={runner}; motivo=comando_mal_formado"
+    mismo = [event for event in eventos if isinstance(event, dict)
+             and isinstance(event.get("command"), str)
+             and _tipo_comando_test(event["command"]) is not None
+             and _comando_normalizado(event["command"]) == esperado]
+    if not mismo:
+        return f"tipo={runner}; motivo=evento_verificable_ausente"
+    if not any(event.get("status") == "completed" for event in mismo):
+        return f"tipo={runner}; motivo=ejecucion_no_completada"
+    if not any(type(event.get("exit_code")) is int and event["exit_code"] == 0 for event in mismo):
+        return f"tipo={runner}; motivo=codigo_salida_no_cero_o_ausente"
+    return f"tipo={runner}; motivo=salida_sin_resumen_exitoso"
+
+
 def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                              command_executions: list[dict[str, object]] | None = None
                              ) -> dict[str, object]:
@@ -257,11 +284,13 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                 coincidencia = next((index for index, event in enumerate(eventos_disponibles)
                                      if _evento_test_coincide(event, esperado)), None)
                 if coincidencia is None:
-                    raise GuardError("falta evidencia app-server de un comando de prueba exitoso")
+                    diagnostico = _diagnostico_evidencia_test(command, eventos_disponibles)
+                    raise GuardError(f"evidencia app-server rechazada ({diagnostico})")
                 evento = eventos_disponibles.pop(coincidencia)
                 if (not isinstance(evento, dict) or not isinstance(evento.get("output"), str)
                         or not _salida_test_exitosa(runner, evento["output"])):
-                    raise GuardError("la salida de pruebas no acredita que se ejecutaran y pasaran")
+                        raise GuardError(f"la salida de pruebas no acredita éxito "
+                                     f"(tipo={runner}; motivo=salida_sin_resumen_exitoso)")
             texto = f"{data['resumen']}\n{data['hallazgos']}".casefold()
             if _RESULTADO_OK_CONTRADICCIONES.search(texto):
                 raise GuardError("Codex aprobó una tarea que describe bloqueo o falta de verificación")
@@ -281,6 +310,9 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
     elif fase == "validacion":
         if not isinstance(data.get("escenarios"), list) or not data["escenarios"]:
             raise GuardError("Codex no devolvió los escenarios validados")
+    elif fase == "diagnostico":
+        if not isinstance(data.get("causa"), str) or not data["causa"].strip():
+            raise GuardError("Codex no devolvió un diagnóstico")
     elif fase == "correccion":
         if data.get("resultado") not in ("ok", "bloqueado", "rechazado"):
             raise GuardError("Codex devolvió un resultado de corrección desconocido")
@@ -312,11 +344,12 @@ def web_search_para(contexto: Mapping[str, object]) -> str:
 
 
 def _start_sanitized_app_server(tmpdir: Path | None = None,
-                                web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+                                web_search: str = WEB_SEARCH_POR_DEFECTO,
+                                python_bin: Path | None = None) -> Any:
     entorno = codex_child_environment()
     if tmpdir is not None:
         entorno.update({"TMPDIR": str(tmpdir), "TMP": str(tmpdir), "TEMP": str(tmpdir)})
-    return start_local_app_server(env=entorno, web_search=web_search)
+    return start_local_app_server(env=entorno, web_search=web_search, python_bin=python_bin)
 
 
 VENTANAS_CUOTA = {300: "sesion", 10080: "semana"}  # duración en minutos → ventana
@@ -435,6 +468,24 @@ def carpeta_temporal(cwd: Path) -> Iterator[Path]:
         _borrar_temporal(ruta)
 
 
+class AjusteCodexIncompatible(GuardError):
+    """Un ajuste explícito no satisface el catálogo o los límites de coste."""
+
+
+class TarifaCodexInvalida(GuardError):
+    """Los precios o la reserva del modelo solicitado no son válidos."""
+
+
+def _comprobar_catalogo(modelo: str, esfuerzo: str | None, catalogo: Mapping[str, list[str]]) -> None:
+    """ARQ-309: el modelo existe y admite el esfuerzo; si no, el error dice qué opciones hay."""
+    if modelo not in catalogo:
+        raise AjusteCodexIncompatible(
+            f"Codex no ofrece el modelo «{modelo}»; hay: {', '.join(sorted(catalogo)) or 'ninguno'}")
+    if esfuerzo and esfuerzo not in catalogo[modelo]:
+        raise AjusteCodexIncompatible(f"el modelo «{modelo}» no admite el esfuerzo «{esfuerzo}»; "
+                                      f"admite: {', '.join(catalogo[modelo]) or 'ninguno'}")
+
+
 class CodexAppServerAdapter(AdaptadorMotor):
     """Ejecuta un turno de rol, registra su uso y exige acuse de interrupción."""
 
@@ -455,10 +506,11 @@ class CodexAppServerAdapter(AdaptadorMotor):
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
         self._cwd = Path(cwd or Path.cwd()).resolve()
 
-    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO) -> Any:
+    def _arrancar(self, tmpdir: Path | None = None, web_search: str = WEB_SEARCH_POR_DEFECTO,
+                  python_bin: Path | None = None) -> Any:
         if self._process_factory:
             return self._process_factory()
-        return _start_sanitized_app_server(tmpdir, web_search)
+        return _start_sanitized_app_server(tmpdir, web_search, python_bin)
 
     def _version_cli(self) -> str:
         if not self._binary_exists():
@@ -467,8 +519,9 @@ class CodexAppServerAdapter(AdaptadorMotor):
         avisar_version_no_probada(version)
         return version
 
-    def diagnosticar(self) -> DiagnosticoMotor:
-        """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno."""
+    def diagnosticar(self, ajustes: tuple[Mapping[str, str], ...] = ()) -> DiagnosticoMotor:
+        """Comprueba CLI, handshake, ventana efectiva y thread/start sin iniciar un turno.
+        `ajustes` (ARQ-309): cada {modelo, esfuerzo} configurado se contrasta con `model/list`."""
         if not self._binary_exists():
             return DiagnosticoMotor(False, "No se encuentra el ejecutable codex")
         if not self._cwd.is_dir():
@@ -479,13 +532,32 @@ class CodexAppServerAdapter(AdaptadorMotor):
             proceso = self._arrancar()
             probe = self._probe_factory(proceso)
             policy = sandbox_policy_for(self._cwd)
-            probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy)
+            catalogo: dict[str, list[str]] = {}
+
+            def comprobar() -> None:
+                catalogo.update(probe.list_models())
+                for ajuste in ajustes:
+                    if ajuste.get("modelo"):
+                        _comprobar_catalogo(ajuste["modelo"], ajuste.get("esfuerzo"), catalogo)
+                        try:
+                            self._precios_de(ajuste["modelo"])
+                        except TarifaCodexInvalida as exc:
+                            raise AjusteCodexIncompatible(str(exc)) from exc
+
+            opciones: dict[str, object] = {"antes_del_hilo": comprobar} if ajustes else {}
+            if ajustes and all(ajuste.get("modelo") for ajuste in ajustes):
+                opciones["model"] = ajustes[0]["modelo"]  # nada usa el personal: no se le exige precio
+            probe.connect_and_start_thread(str(self._cwd), sandbox_policy=policy, **opciones)
             modelo, _, _ = self._modelo_del_hilo(probe)
+            for ajuste in ajustes:  # sin modelo propio, el esfuerzo va con el de la configuración personal
+                if ajuste.get("esfuerzo") and not ajuste.get("modelo"):
+                    _comprobar_catalogo(modelo, ajuste.get("esfuerzo"), catalogo)
             avisos = "".join(f"; {aviso}" for aviso in probe.avisos)
             return DiagnosticoMotor(True, f"app-server listo; codex-cli {version}; modelo={modelo}; "
                                     f"model_context_window={CONTEXT_WINDOW}{avisos}")
         except Exception as exc:  # el diagnóstico informa; nunca inicia turn/start
-            return DiagnosticoMotor(False, f"Codex app-server no disponible (codex-cli {version}): {exc}")
+            return DiagnosticoMotor(False, f"Codex app-server no disponible (codex-cli {version}): {exc}",
+                                    incompatible_con_ajuste=isinstance(exc, AjusteCodexIncompatible))
         finally:
             if probe is not None:
                 try:
@@ -508,15 +580,23 @@ class CodexAppServerAdapter(AdaptadorMotor):
         modelo = getattr(probe, "model", None)
         if not isinstance(modelo, str) or not modelo.strip():
             raise GuardError("thread/start no dijo qué modelo usa Codex")
+        precios, factor = self._precios_de(modelo)
+        return modelo, precios, factor
+
+    def _precios_de(self, modelo: str) -> tuple[dict, Decimal]:
         try:
-            precios, tope = gasto.modelo_codex(self._tarifas(), modelo)
+            tarifas = self._tarifas()
         except (OSError, ValueError) as exc:
             raise GuardError(str(exc)) from exc
+        try:
+            precios, tope = gasto.modelo_codex(tarifas, modelo)
+        except ValueError as exc:
+            raise TarifaCodexInvalida(str(exc)) from exc
         reserva = 2 * CONTEXT_WINDOW * precios["output"] / 1_000_000
         if tope <= reserva:
-            raise GuardError(f"tope_usd {tope} del modelo de Codex «{modelo}» no cubre la reserva en curso "
-                             f"({reserva} $); súbelo en config/tarifas.json")
-        return modelo, precios, tope / CAP
+            raise TarifaCodexInvalida(f"tope_usd {tope} del modelo de Codex «{modelo}» no cubre la reserva en curso "
+                                     f"({reserva} $); súbelo en config/tarifas.json")
+        return precios, tope / CAP
 
     @staticmethod
     def _cap(presupuesto_usd: float | None) -> Decimal:
@@ -581,14 +661,22 @@ class CodexAppServerAdapter(AdaptadorMotor):
         respuesta_cruda = ""
         try:
             web_search = web_search_para(contexto)
-            proceso = self._arrancar(tmpdir, web_search)
+            proceso = self._arrancar(tmpdir, web_search, contexto.get("python_bin"))
             probe = self._probe_factory(proceso)
-            thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search)
+            pedido, esfuerzo = contexto.get("modelo"), contexto.get("esfuerzo")  # ARQ-309
+            thread_id = probe.connect_and_start_thread(str(cwd), sandbox_policy=policy, web_search=web_search,
+                                                       **({"model": pedido} if pedido else {}))
             avisar = contexto.get("avisar")
             for aviso in probe.avisos:
                 avisar(aviso) if callable(avisar) else print(aviso, file=sys.stderr)
             modelo, precios, factor = self._modelo_del_hilo(probe)
-            metadatos = {"modelo": modelo, "factor_tope": float(factor)}
+            if pedido and modelo != pedido:
+                raise GuardError(f"Codex abrió el hilo con «{modelo}» y no con el modelo configurado «{pedido}»")
+            usado = esfuerzo or getattr(probe, "effort", None)
+            metadatos = {"modelo": modelo, "factor_tope": float(factor), "esfuerzo": usado}
+            anotar = contexto.get("anotar_modelo")
+            if callable(anotar):  # la Oficina lee esta línea del log
+                anotar(f"Codex: modelo {modelo}, esfuerzo {usado or 'sin dato'}")
             guard = BudgetGuard(precios, cap * factor)
             fase = str(contexto.get("fase") or "completa")
             ruta_resultado = contexto.get("resultado")
@@ -602,7 +690,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
                             "para incluir el resumen con tests, pass y fail.")
             salida = probe.execute_bounded_turn(thread_id, prompt_codex, guard,
                                                 sandbox_policy=policy, cwd=str(cwd),
-                                                output_schema=output_schema_for(fase))
+                                                output_schema=output_schema_for(fase),
+                                                **{k: v for k, v in (("model", pedido), ("effort", esfuerzo)) if v})
             respuesta_cruda = salida["output"]
             if not respuesta_cruda.strip():
                 raise GuardError("Codex completó el turno sin salida de agente")

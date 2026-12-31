@@ -3,7 +3,6 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -86,7 +85,8 @@ def test_retrospectiva_lanza_con_la_variable_y_apunta_tokens(monkeypatch, tmp_pa
 
     def run(*a, **kw):
         entornos.append(kw["env"])
-        return SimpleNamespace(stdout=json.dumps({"usage": {"cache_creation": {"ephemeral_5m_input_tokens": 7}}}))
+        salida = {"usage": {"cache_creation": {"ephemeral_5m_input_tokens": 7}}}
+        return subprocess.CompletedProcess(a, 0, json.dumps(salida), "")
 
     monkeypatch.setattr(d.subprocess, "run", run)
     monkeypatch.setattr(d, "motor_auxiliar", lambda t: "claude")

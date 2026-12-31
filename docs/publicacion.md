@@ -29,6 +29,10 @@ Para los proyectos sin `publicar.yml` (su PR sigue subiendo `VERSION`), los PR a
 
 Puede existir además una copia estática del ejemplo en GitHub Pages, desde un repo aparte. **El despachador no la actualiza**: puede quedarse atrás.
 
+## Responder a un PR en espera (ARQ-338)
+
+Desde el propio PR: «Squash and merge» aprueba, `/cambios <texto>` pide correcciones y `/rechazar <motivo>` cierra el PR. El aviso llega cuando se puede fusionar. Detalle y cuentas autorizadas: [despachador.md](despachador.md#órdenes-en-los-pr-que-esperan-a-una-persona-arq-338).
+
 ## Releases de los PR fusionados a mano (autonomía 1, ARQ-261)
 
 Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despachador lee `VERSION` en el commit de fusión y, si no existe la etiqueta `vX.Y.Z` en el remoto, ejecuta `gh release create vX.Y.Z --target <sha> --generate-notes`, con `--notes-start-tag` en la etiqueta anterior (y `--latest=false` si ya hay una superior).
@@ -44,5 +48,7 @@ Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despac
 - **Un solo PR por merge.** Si la fusión no sale, el PR queda abierto sin auto-merge y la siguiente pasada lo reutiliza. Si el número ya está ocupado, se recalcula en ese mismo PR, sin `--force`.
 - **Sin cuota de Claude.** La pasada anota la espera y relanza la revisión pasados 30 min y sin pausa por límite de uso vigente. No cuenta como fallo.
 - **Otros fallos.** A los 3 por merge no se reintenta más y se avisa en el ticket. Para reintentar, resuelve la causa y borra `logs/versiones/CLAVE-N-<sha>.json`.
+
+En un proyecto [añadido desde la Oficina](oficina-mac.md#añadir-un-proyecto-arq-352) el PR de versión no se fusiona solo: se avisa una vez en el ticket y espera a una persona, sin contar como fallo (ARQ-352).
 
 Mientras tanto el ticket queda «En revisión», sin `bloqueado`. Cuando la versión sale, lo cierra la conciliación, que no espera al run de `publicar.yml`: si la publicación falla, se ve en Actions y se relanza a mano. Los proyectos sin `publicar.yml` no usan PR de versión.

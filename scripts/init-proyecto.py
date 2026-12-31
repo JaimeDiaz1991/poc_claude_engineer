@@ -10,11 +10,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
 import config_proyecto
+from config_proyecto import tiene_despliegue
 
 RAIZ = config_proyecto.RAIZ
 MODOS = config_proyecto.PUBLICACIONES
@@ -50,15 +50,6 @@ def configurar(sitio: str, clave: str, repo: Path, *, publicacion: str, tests: l
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return f"escrito: config/proyecto.json ({clave})"
-
-
-def tiene_despliegue(repo: Path) -> bool:
-    """¿Hay algo que el modo auto pueda detectar? Sin ello intentaría ejecutar un script que no existe."""
-    if any((repo / f).exists() for f in (".github/workflows/publicar.yml", "scripts/publish.sh",
-                                         "scripts/publicar.sh")):
-        return True
-    ci = repo / ".github" / "workflows" / "ci.yml"
-    return ci.exists() and bool(re.search(r"^  deploy:", ci.read_text(encoding="utf-8"), re.M))
 
 
 def copiar_plantillas(repo: Path, *, sitio: str, clave: str, publicacion: str, tests: list,

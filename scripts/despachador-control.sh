@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Enciende, apaga o consulta el despachador automático de tickets de Jira.
-# Uso: ./scripts/despachador-control.sh encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar | codex-pct <N> | cuadre
+# Uso: ./scripts/despachador-control.sh encender | motor <auto|codex|claude|opencode> | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar | codex-pct <N> | cuadre
 set -euo pipefail
 ETIQUETA="dev.agentes-lab.despachador"
 DESTINO="$HOME/Library/LaunchAgents/$ETIQUETA.plist"
@@ -42,6 +42,18 @@ generar_plist() {
       -e "s|__INTERVALO__|$segundos|g" scripts/despachador.plist > "$DESTINO"
 }
 case "${1:-estado}" in
+  motor)
+    MOTOR="${2:-}"
+    case "$MOTOR" in
+      claude) rm -f "$LOGS/motor" ;;  # mantiene la elección explícita original
+      auto|codex|opencode)
+        TEMP_MOTOR="$(mktemp "$LOGS/motor.XXXXXX")"
+        if ! printf '%s\n' "$MOTOR" > "$TEMP_MOTOR" || ! mv -f "$TEMP_MOTOR" "$LOGS/motor"; then
+          rm -f "$TEMP_MOTOR"; exit 1
+        fi ;;
+      *) echo "Uso: $0 motor <auto|codex|claude|opencode>" >&2; exit 1 ;;
+    esac
+    echo "Motor: $MOTOR (desde la siguiente pasada; DESPACHADOR_MOTOR tiene precedencia)." ;;
   encender)
     PYTHON_RUNTIME="$(resolver_python)" || { echo "Hace falta Python >= 3.11 (define DESPACHADOR_PYTHON); /usr/bin/python3 no sirve." >&2; exit 1; }
     INTERVALO="$(intervalo_minutos)" || exit 1
@@ -100,5 +112,5 @@ case "${1:-estado}" in
     python3 scripts/cuadre.py "${@:2}" ;;
   log)
     tail -n 40 logs/despachador.log ;;
-  *) echo "Uso: $0 encender | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar | codex-pct <N> | cuadre"; exit 1 ;;
+  *) echo "Uso: $0 encender | motor <auto|codex|claude|opencode> | intervalo <min> | apagar | estado | log | consumo | pausar <horas> | reanudar | codex-pct <N> | cuadre"; exit 1 ;;
 esac
