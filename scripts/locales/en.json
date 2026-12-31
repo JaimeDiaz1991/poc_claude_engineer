@@ -1,4 +1,6 @@
 {
+  "selector_busqueda_parcial": "Partial ticket search in the provider.",
+  "selector_motor_en_espera": "Auto engine: {motor}: {motivo}. Deferring {clave}.",
   "claude_auth_titulo": "Claude Code session expired or signed out",
   "claude_auth_aviso": "Sign in again on the Mac with claude auth login.",
   "claude_auth_sin_estado": "Could not verify the Claude Code session",

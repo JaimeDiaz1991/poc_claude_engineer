@@ -1,4 +1,6 @@
 {
+  "selector_busqueda_parcial": "Búsqueda parcial de tickets en el proveedor.",
+  "selector_motor_en_espera": "Motor auto: {motor}: {motivo}. Aplazo {clave}.",
   "claude_auth_titulo": "Sesión de Claude Code caducada o cerrada",
   "claude_auth_aviso": "Vuelve a iniciar sesión en el Mac con claude auth login.",
   "claude_auth_sin_estado": "No se pudo verificar la sesión de Claude Code",
