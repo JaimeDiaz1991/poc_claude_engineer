@@ -146,7 +146,7 @@ def test_workflow_solo_usa_fallback_tras_cuota_y_codigo_de_la_base():
     raiz = Path(__file__).resolve().parents[1]
     workflow = (raiz / ".github/workflows/revision-claude.yml").read_text(encoding="utf-8")
     assert "steps.diagnostico.outputs.rate_limit == 'true'" in workflow
-    assert "ref: ${{ github.event.pull_request.base.sha }}" in workflow
+    assert "ref: ${{ inputs.repo_motor && inputs.ref_motor || github.event.pull_request.base.sha }}" in workflow
     assert ".revision-base/scripts/revision_opencode.py" in workflow
     assert "\n  pull_request_target:" not in workflow
 

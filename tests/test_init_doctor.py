@@ -134,6 +134,23 @@ def test_doctor_dice_si_el_guardian_esta_cargado(tmp_path, cargado):
     assert {n: ok for n, ok, _ in res}["launchd (guardián)"] is cargado
 
 
+@pytest.mark.parametrize("motor_propio, texto, avisa", [
+    (False, "on: pull_request\n# enum CAMBIOS_NECESARIOS\n", True),
+    (False, "on:\n  workflow_call:\n# CAMBIOS_NECESARIOS\n", True),
+    (True, "on:\n  workflow_call:\n# CAMBIOS_NECESARIOS\n", False),
+    (False, "jobs:\n  r:\n    uses: o/r/.github/workflows/revision-claude.yml@main\n", False),
+])
+def test_doctor_avisa_de_copia_local_de_la_revision(tmp_path, motor_propio, texto, avisa):
+    repo, motor, cfg = preparar(tmp_path)
+    if motor_propio:
+        (repo / "scripts").mkdir(exist_ok=True)
+        (repo / "scripts/despachador.py").write_text("")
+    (repo / ".github/workflows/revision-claude.yml").write_text(texto)
+    res = doctor.comprobar(cfg, cfg.proyectos, run=lambda orden, cwd=None: (1, ""), pedir=lambda *a: {},
+                           env={}, plataforma="linux", raiz=motor)
+    assert any("copia local de la revisión" in n and not ok for n, ok, _ in res) is avisa
+
+
 @pytest.mark.parametrize("local", [False, True])
 def test_doctor_comprueba_el_ci_y_a_un_local_no_le_remite_a_init(tmp_path, local):
     """ARQ-352: init-proyecto.py escribe en config/proyecto.json, así que no arregla un proyecto local."""

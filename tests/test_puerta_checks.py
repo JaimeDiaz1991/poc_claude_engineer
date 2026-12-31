@@ -4,10 +4,12 @@ Sin red: `gh` se sustituye por un ejecutor simulado.
 """
 
 import json
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from scripts import atender_pr
 from tests import test_despachador as td
 from tests.test_revision_pr import EjecutorRevision, review, vista, URL_PR, SHA_HEAD
 
@@ -25,6 +27,27 @@ def chk(nombre, bucket, workflow=None, inicio="2026-12-01T10:00:00Z", link=LINK_
 
 def tanda(rev="pass", a11y="pass", tests="pass", inicio="2026-12-01T10:00:00Z"):
     return td.checks_json(chk("tests", tests), chk("a11y", a11y), chk("revision-claude", rev, inicio=inicio))
+
+
+class TestPuertaDelReutilizable(unittest.TestCase):
+    """ARQ-255: proyectos que llaman al workflow de revisión."""
+
+    def clasificar(self, anidado, puerta=None):
+        checks = [chk("revision / revision-claude", anidado, workflow=WF_REVISION)]
+        if puerta:
+            checks.append(chk("revision-claude", puerta))
+        return d.clasificar_checks(checks, ("revision-claude",))
+
+    def test_sin_puerta_todavia_es_pendiente_y_no_ausente(self):
+        for anidado in ("pending", "pass", "fail"):
+            estado, problemas = self.clasificar(anidado)
+            self.assertEqual((estado, problemas[0]["bucket"]), ("pendiente", "pending"))
+
+    def test_puerta_roja_segun_la_revision(self):
+        self.assertEqual(self.clasificar("cancel", "fail")[0], "pendiente")
+        self.assertEqual(self.clasificar("pending", "fail")[0], "pendiente")
+        self.assertEqual(self.clasificar("fail", "fail")[0], "fallo")
+        self.assertEqual(self.clasificar("pass", "pass")[0], "ok")
 
 
 class TestClasificarPorWorkflow(unittest.TestCase):
@@ -241,3 +264,19 @@ class TestRequeridosEnFusionarConPuerta(td.BasePublicar, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_revision_anidada_en_rojo_no_cuenta_como_otro_fallo(monkeypatch, tmp_path):
+    """ARQ-255: con el llamador hay dos rojos (job llamado y puerta) y es un solo fallo de revisión."""
+    link = "https://github.com/o/r/actions/runs/7/job/1"
+    checks = [{"name": n, "bucket": "fail", "workflow": "Revisión Claude", "link": link}
+              for n in ("revision / revision-claude", "revision-claude")]
+    assert [c["name"] for c in atender_pr.rojos_de(d, checks, ["revision-claude"])] == ["revision-claude"]
+
+    def sh(*args, **kw):
+        salida = json.dumps(checks) if "checks" in args else "API Error: 429 rate limit"
+        return 0, salida, ""
+
+    monkeypatch.setattr(d, "sh_resultado", sh)
+    monkeypatch.setattr(d, "_LOG_SIN_CUOTA", re.compile("429"))
+    assert d._fallo_por_cuota("https://x/pull/2", tmp_path) is True
