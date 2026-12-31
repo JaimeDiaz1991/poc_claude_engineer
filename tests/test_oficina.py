@@ -67,9 +67,10 @@ def test_pagina_escapa_todo_dato_externo_antes_de_innerhtml():
     """Resúmenes de Jira y líneas del log son texto no fiable: la página debe escaparlos (XSS)."""
     html = pagina_oficina.html()
     assert "const esc=" in html
-    for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${ds.motivo}"):
+    for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${e.resumen}", "${e.original}", "${x.url}",
+                  "${ds.motivo}"):
         assert crudo not in html.replace("${esc(", ""), f"dato sin escapar: {crudo}"
-    assert "${esc(t.resumen)}" in html and "${esc(e.msg)}" in html and "a=esc(a);b=esc(b)" in html
+    assert "${esc(t.resumen)}" in html and "${esc(e.original)}" in html and "a=esc(a);b=esc(b)" in html
 
 
 def test_entorno_jira_sin_security_no_revienta(monkeypatch):
@@ -1094,7 +1095,7 @@ def test_prevision_paridad(monkeypatch, motor, ultimo, dia, esperado):
     monkeypatch.setattr(d, "motor_de", lambda env: motor)
     monkeypatch.setattr(d, "_detalle_ticket", lambda c, registros: c)
 
-    def jira(metodo, ruta, params):
+    def jira(metodo, ruta, params, **_):
         assert metodo == "GET" and ruta.endswith("search/jql")
         return {"issues": pendientes}
 
@@ -1377,6 +1378,8 @@ def test_la_portada_no_tiene_ajustes_fuera_del_panel():
     fuera = fuera[:fuera.index('<div id="filtros"')] + fuera[fuera.index('<div id="board"'):]
     # ARQ-374: tampoco los de la vista de cola
     fuera = fuera[:fuera.index('<div id="cola-filtros"')] + fuera[fuera.index('<div id="cola-grupos"'):]
+    # ARQ-375: ni los de la vista de eventos
+    fuera = fuera[:fuera.index('<div id="eventos-filtros"')] + fuera[fuera.index('<ol id="eventos-lista"'):]
     for control in ("<fieldset", "<input", "<select", 'id="nitro"', 'id="despertar"', 'id="reiniciar"'):
         assert control not in fuera
     for dentro in ('id="motor"', 'id="proyectos"', 'id="enfoque"', 'id="franjas"', 'id="nitro"'):

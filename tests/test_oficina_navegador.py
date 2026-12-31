@@ -1,4 +1,5 @@
 """ARQ-274: la Oficina en un Chrome real y sin dependencias (protocolo DevTools por tubería)."""
+import base64
 import datetime as dt
 import fcntl
 import json
@@ -149,7 +150,7 @@ def test_la_pagina_en_el_navegador(tmp_path, oficina_en_marcha):
         navegador.orden("Page.navigate", url=url)
         navegador.espera("document.getElementById('ticket')?.textContent.includes('ARQ-1')")
         assert navegador.js("document.querySelectorAll('#board .col').length") == 4
-        assert navegador.js("['salud','saco','prioridad','meter','calendario','sacos','cola','board','log']"
+        assert navegador.js("['salud','saco','prioridad','meter','calendario','sacos','cola','board','eventos']"
                             ".every(i => document.getElementById(i))")
         assert navegador.js("getComputedStyle(document.documentElement).getPropertyValue('--agente') !== ''")
 
@@ -521,5 +522,42 @@ def test_la_vista_de_cola_con_mas_de_140_tickets(tmp_path, oficina_en_marcha, mo
         navegador.espera("document.activeElement.id === 'board'")
         assert navegador.js("!document.getElementById('atencion').checkVisibility()")
         assert not navegador.errores
+    finally:
+        navegador.cerrar()
+
+
+def test_la_vista_de_eventos(tmp_path, oficina_en_marcha, monkeypatch):
+    url, _ = oficina_en_marcha
+    muestra = (Path(__file__).parent / "datos" / "eventos_despachador.txt").read_text(encoding="utf-8")
+    log = tmp_path / "despachador.log"
+    log.write_text(muestra * 20 + f"[2026-12-28 23:00:00] PR abierto ARQ-9 → {'x' * 3000}\n", encoding="utf-8")
+    monkeypatch.setattr(oficina, "LOG", log)
+    filas = "document.querySelectorAll('#eventos-lista li').length"
+    navegador = Navegador(tmp_path / "perfil")
+    try:
+        for ancho, alto in ((390, 844), (949, 905)):
+            navegador.orden("Emulation.setDeviceMetricsOverride", width=ancho, height=alto,
+                            deviceScaleFactor=1, mobile=ancho < 500)
+            navegador.orden("Page.navigate", url="about:blank")
+            navegador.orden("Page.navigate", url=url + "#eventos")
+            navegador.espera(f"{filas} === 50")
+            navegador.js("document.querySelector('#eventos-lista details').open = true")
+            assert navegador.js("document.documentElement.scrollWidth <= innerWidth")
+            assert navegador.js("!document.getElementById('board').checkVisibility()")
+            assert "ARQ-9" in navegador.js("document.querySelector('#eventos-lista li').textContent")
+            assert "Última línea" in navegador.js("document.getElementById('eventos-ultima').textContent")
+            if os.environ.get("CAPTURAS"):
+                png = navegador.orden("Page.captureScreenshot")["data"]
+                Path(os.environ["CAPTURAS"], f"eventos-{ancho}.png").write_bytes(base64.b64decode(png))
+        navegador.js("document.getElementById('eventos-mas').click()")
+        navegador.espera(f"{filas} === 100")
+        assert navegador.js("document.querySelector('#eventos-lista details').open")
+        assert navegador.js("document.activeElement.tagName") == "SUMMARY"
+        navegador.js("const s = document.getElementById('eventos-nivel'); s.value = 'error';"
+                     "s.dispatchEvent(new Event('input'))")
+        navegador.espera("document.querySelector('#eventos-lista li:not(.error)') === null")
+        navegador.js("const q = document.getElementById('eventos-q'); q.value = 'zzz-nada';"
+                     "q.dispatchEvent(new Event('input'))")
+        navegador.espera("!document.getElementById('eventos-vacio').hidden")
     finally:
         navegador.cerrar()

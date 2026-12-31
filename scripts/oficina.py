@@ -57,6 +57,7 @@ import oficina_copia  # noqa: E402
 import ritmo_entregas  # noqa: E402
 import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
+import eventos as registro_eventos  # noqa: E402
 import sacos  # noqa: E402
 import traza as traza_ticket  # noqa: E402
 import traspasos  # noqa: E402
@@ -87,9 +88,9 @@ PAGINA = RAIZ / "oficina" / "index.html"
 COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "innovacion.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -1138,6 +1139,12 @@ def estado(ahora: Optional[dt.datetime] = None) -> dict:
         "eventos": [{"ts": e["ts"].isoformat(timespec="seconds"), "msg": e["msg"][:160]}
                     for e in eventos if not e["msg"].startswith("Salto ")][-12:],
     }
+
+
+def eventos_legibles(filtros: dict) -> dict:
+    """ARQ-375: /eventos.json."""
+    proyectos = tuple(PROYECTOS)
+    return registro_eventos.consultar(registro_eventos.cargar(LOG, proyectos), filtros, leer_intervalo(), proyectos)
 
 
 def etiqueta_estado(datos: dict) -> str:
@@ -2464,8 +2471,27 @@ class Manejador(BaseHTTPRequestHandler):
                 self.send_error(503)
                 return
             cuerpo, tipo = json.dumps(datos).encode(), "application/json"
+        elif ruta == "/eventos.json":
+            filtros = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            cuerpo, tipo = json.dumps(eventos_legibles(filtros)).encode(), "application/json"
         elif ruta == "/factoria":
             cuerpo, tipo = factoria_html().encode(), "text/html; charset=utf-8"
+        elif ruta == "/innovacion/catalogo.json":
+            cuerpo, tipo = json.dumps(catalogo_innovacion()).encode(), "application/json"
+        elif ruta.startswith("/innovacion/"):
+            archivo = archivos_innovacion().get(ruta)
+            if archivo is None:
+                self.send_error(404)
+                return
+            fichero, tipo = archivo
+            carpeta = (PAGINA.parent / "innovacion").resolve()
+            if not fichero.resolve().is_relative_to(carpeta) or not fichero.is_file():
+                self.send_error(404)
+                return
+            if tipo == "video/webm":
+                self._video_innovacion(fichero)
+                return
+            cuerpo = fichero.read_bytes()
         elif ruta in ESTATICOS:
             cuerpo, tipo = PAGINA.with_name(ruta[1:]).read_bytes(), ESTATICOS[ruta]
         elif re.fullmatch(r"/ticket/[A-Z][A-Z0-9]+-\d+\.json", ruta):
@@ -2485,13 +2511,99 @@ class Manejador(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", tipo)
         self.send_header("Cache-Control", "no-store")
+        if ruta.startswith("/innovacion/"):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "sandbox allow-scripts allow-forms; default-src 'none'; "
+                             "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                             "form-action 'none'; frame-ancestors 'self'; base-uri 'none'")
         if etiqueta:
             self.send_header("ETag", etiqueta)
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    def _video_innovacion(self, fichero: Path) -> None:
+        """Sirve el vídeo con rangos de bytes para los controles de reproducción."""
+        with fichero.open("rb") as video:
+            total = os.fstat(video.fileno()).st_size
+            rango = self.headers.get("Range")
+            inicio, fin = 0, total - 1
+            if rango:
+                limites = re.fullmatch(r"bytes=(\d{0,14})-(\d{0,14})", rango)
+                if limites and limites[1]:
+                    inicio = int(limites[1])
+                    if limites[2]:
+                        fin = min(fin, int(limites[2]))
+                elif limites and limites[2] and int(limites[2]) > 0:
+                    inicio = max(0, total - int(limites[2]))
+                else:
+                    inicio = total
+                if inicio > fin:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            cantidad = fin - inicio + 1
+            self.send_response(206 if rango else 200)
+            self.send_header("Content-Type", "video/webm")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(cantidad))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if rango:
+                self.send_header("Content-Range", f"bytes {inicio}-{fin}/{total}")
+            self.end_headers()
+            video.seek(inicio)
+            while cantidad and (bloque := video.read(min(cantidad, 65_536))):
+                self.wfile.write(bloque)
+                cantidad -= len(bloque)
+
     def log_message(self, *a):  # silencio
         pass
+
+
+def catalogo_innovacion() -> dict:
+    """Combina las fichas locales de la Oficina con las distribuidas por el canal."""
+    carpeta = PAGINA.parent / "innovacion"
+    fichas = {}
+    for nombre in ("catalogo.json", "catalogo-canal.json"):
+        ruta = carpeta / nombre
+        if not ruta.is_file():
+            continue
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        if datos["schema_version"] != 1:
+            raise ValueError(f"Versión de catálogo no compatible: {nombre}")
+        for ficha in datos["experimentos"]:
+            clave = ficha["id"]
+            previa = fichas.get(clave)
+            if previa:
+                archivos = list(dict.fromkeys(previa.get("archivos", []) + ficha.get("archivos", [])))
+                ficha = {**previa, **ficha, "archivos": archivos}
+            fichas[clave] = ficha
+    return {"schema_version": 1, "experimentos": list(fichas.values())}
+
+
+def archivos_innovacion() -> dict[str, tuple[Path, str]]:
+    """Construye las rutas servibles a partir del catálogo local aprobado."""
+    carpeta = PAGINA.parent / "innovacion"
+    html = "text/html; charset=utf-8"
+    texto = "text/plain; charset=utf-8"
+    tipos = {"index.html": html, "evidencia.json": "application/json", "encargo.txt": texto,
+             "ajuste.txt": texto, "entrega.txt": texto, "correccion-coder.txt": texto, "pruebas.cjs": texto, "README.md": texto, "verificacion.txt": texto,
+             "presentacion.md": texto, "transcripcion.txt": texto, "video.webm": "video/webm",
+             "subtitulos.vtt": "text/vtt; charset=utf-8"}
+    rutas = {}
+    for ficha in catalogo_innovacion()["experimentos"]:
+        clave = ficha["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", clave):
+            continue
+        for nombre in ficha["archivos"]:
+            if nombre in tipos:
+                rutas[f"/innovacion/{clave}/{nombre}"] = (carpeta / clave / nombre, tipos[nombre])
+            if nombre == "index.html":
+                rutas[f"/innovacion/{clave}/codigo.txt"] = (carpeta / clave / nombre, texto)
+    return rutas
 
 
 def main() -> None:

@@ -468,13 +468,22 @@ def carpeta_temporal(cwd: Path) -> Iterator[Path]:
         _borrar_temporal(ruta)
 
 
+class AjusteCodexIncompatible(GuardError):
+    """Un ajuste explícito no satisface el catálogo o los límites de coste."""
+
+
+class TarifaCodexInvalida(GuardError):
+    """Los precios o la reserva del modelo solicitado no son válidos."""
+
+
 def _comprobar_catalogo(modelo: str, esfuerzo: str | None, catalogo: Mapping[str, list[str]]) -> None:
     """ARQ-309: el modelo existe y admite el esfuerzo; si no, el error dice qué opciones hay."""
     if modelo not in catalogo:
-        raise GuardError(f"Codex no ofrece el modelo «{modelo}»; hay: {', '.join(sorted(catalogo)) or 'ninguno'}")
+        raise AjusteCodexIncompatible(
+            f"Codex no ofrece el modelo «{modelo}»; hay: {', '.join(sorted(catalogo)) or 'ninguno'}")
     if esfuerzo and esfuerzo not in catalogo[modelo]:
-        raise GuardError(f"el modelo «{modelo}» no admite el esfuerzo «{esfuerzo}»; "
-                         f"admite: {', '.join(catalogo[modelo]) or 'ninguno'}")
+        raise AjusteCodexIncompatible(f"el modelo «{modelo}» no admite el esfuerzo «{esfuerzo}»; "
+                                      f"admite: {', '.join(catalogo[modelo]) or 'ninguno'}")
 
 
 class CodexAppServerAdapter(AdaptadorMotor):
@@ -530,7 +539,10 @@ class CodexAppServerAdapter(AdaptadorMotor):
                 for ajuste in ajustes:
                     if ajuste.get("modelo"):
                         _comprobar_catalogo(ajuste["modelo"], ajuste.get("esfuerzo"), catalogo)
-                        self._precios_de(ajuste["modelo"])
+                        try:
+                            self._precios_de(ajuste["modelo"])
+                        except TarifaCodexInvalida as exc:
+                            raise AjusteCodexIncompatible(str(exc)) from exc
 
             opciones: dict[str, object] = {"antes_del_hilo": comprobar} if ajustes else {}
             if ajustes and all(ajuste.get("modelo") for ajuste in ajustes):
@@ -544,7 +556,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             return DiagnosticoMotor(True, f"app-server listo; codex-cli {version}; modelo={modelo}; "
                                     f"model_context_window={CONTEXT_WINDOW}{avisos}")
         except Exception as exc:  # el diagnóstico informa; nunca inicia turn/start
-            return DiagnosticoMotor(False, f"Codex app-server no disponible (codex-cli {version}): {exc}")
+            return DiagnosticoMotor(False, f"Codex app-server no disponible (codex-cli {version}): {exc}",
+                                    incompatible_con_ajuste=isinstance(exc, AjusteCodexIncompatible))
         finally:
             if probe is not None:
                 try:
@@ -572,13 +585,17 @@ class CodexAppServerAdapter(AdaptadorMotor):
 
     def _precios_de(self, modelo: str) -> tuple[dict, Decimal]:
         try:
-            precios, tope = gasto.modelo_codex(self._tarifas(), modelo)
+            tarifas = self._tarifas()
         except (OSError, ValueError) as exc:
             raise GuardError(str(exc)) from exc
+        try:
+            precios, tope = gasto.modelo_codex(tarifas, modelo)
+        except ValueError as exc:
+            raise TarifaCodexInvalida(str(exc)) from exc
         reserva = 2 * CONTEXT_WINDOW * precios["output"] / 1_000_000
         if tope <= reserva:
-            raise GuardError(f"tope_usd {tope} del modelo de Codex «{modelo}» no cubre la reserva en curso "
-                             f"({reserva} $); súbelo en config/tarifas.json")
+            raise TarifaCodexInvalida(f"tope_usd {tope} del modelo de Codex «{modelo}» no cubre la reserva en curso "
+                                     f"({reserva} $); súbelo en config/tarifas.json")
         return precios, tope / CAP
 
     @staticmethod

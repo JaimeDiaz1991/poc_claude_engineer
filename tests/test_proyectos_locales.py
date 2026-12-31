@@ -144,7 +144,7 @@ def test_un_local_sin_marcar_no_se_vigila(monkeypatch, todos):
     consultas, revisados, repos = [], [], []
     monkeypatch.setattr(d, "TODOS_LOS_PROYECTOS", todos)
     monkeypatch.setattr(d, "PROYECTOS", {k: todos[k] for k in VERSIONADOS})
-    monkeypatch.setattr(d, "api", lambda m, r, params=None: consultas.append(params["jql"]) or {"issues": []})
+    monkeypatch.setattr(d, "api", lambda m, r, params=None, **_: consultas.append(params["jql"]) or {"issues": []})
     monkeypatch.setattr(d, "sh_resultado", lambda *a, cwd=None, **k: repos.append(cwd) or (0, "[]", ""))
     assert list(d.proyectos_vigilados()) == VERSIONADOS
     d.leer_grafo()
