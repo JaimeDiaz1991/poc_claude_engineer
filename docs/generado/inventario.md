@@ -11,6 +11,7 @@ Fuente: [`.claude/agents`](../../.claude/agents)
 | Agente | Para qué | Herramientas |
 |---|---|---|
 | [`constructor`](../../.claude/agents/constructor.md) | Planifica e implementa un ticket en un solo contexto (planificador + programador fusionados, ARQ-176). Úsalo en lugar de planificador y programador cuando el esquema fusionado esté activo; el revisor sigue separado. | Read, Write, Edit, Glob, Grep, Bash |
+| [`controlador`](../../.claude/agents/controlador.md) | Estima, audita datos y revisa cálculos sobre lo que puede consultar, y devuelve sus conclusiones. Solo lectura. | Read, Glob, Grep |
 | [`planificador`](../../.claude/agents/planificador.md) | Convierte una petición en un plan de trabajo concreto antes de escribir código. Úsalo al inicio de cada tarea nueva. | Read, Glob, Grep, Write |
 | [`programador`](../../.claude/agents/programador.md) | Implementa el plan recibido explícitamente del orquestador, escribiendo primero los tests. Úsalo después del planificador. | Read, Write, Edit, Glob, Grep, Bash |
 | [`python-reviewer`](../../.claude/agents/python-reviewer.md) | Expert Python code reviewer specializing in PEP 8 compliance, Pythonic idioms, type hints, security, and performance. Use for all Python code changes. Invócalo solo desde el revisor o el orquestador, nunca en modo autónomo sin ticket. | Read, Grep, Glob, Bash |

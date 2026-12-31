@@ -155,6 +155,8 @@ Guías: [publicación](publicacion.md#puesta-en-marcha-de-la-publicación-antes-
 
 En Auto, cada selección usa el [orden configurado](generado/inventario.md#preferencia-en-auto) y respeta disponibilidad y afinidad. En modo fijo se aplica el contrato de ese motor. La [referencia de motores](arquitectura/motores-y-recuperacion.md) explica la vía local de OpenCode, los checkpoints y los límites de recuperación.
 
+Los agentes de opencode se generan desde `.claude/agents` con `scripts/sincronizar-agentes.py`. En los agentes sin `Write`, `Edit` ni `Bash` se deniega además todo lo no declarado (`"*": false`). El agente `controlador` (estimador, auditor y revisor de cálculos, solo lectura) se llama a mano: no forma parte del flujo del despachador.
+
 ## 9. Cómo usarlo: ejemplo paso a paso
 
 Este ejemplo sigue un proyecto con fusión automática permitida y publicación mediante `publicar.yml`.
