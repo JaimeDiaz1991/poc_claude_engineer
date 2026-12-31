@@ -81,10 +81,11 @@ def _guardar_estado(ruta: Path, estado: dict) -> None:
 
 
 def evaluar(config: dict, libro: list, registros: list, ruta_estado: Path, ahora: dt.datetime,
-            avisar: Callable[[str], None]) -> dict:
+            avisar: Callable[[str], None], *, solo_lectura: bool = False) -> dict:
     """{motor: % perdido} de los motores frenados ahora. Apagarlo borra el estado (lo rearma)."""
     if not config["activo"]:
-        ruta_estado.unlink(missing_ok=True)
+        if not solo_lectura:
+            ruta_estado.unlink(missing_ok=True)
         return {}
     estado = _leer_estado(ruta_estado)
 
@@ -101,11 +102,14 @@ def evaluar(config: dict, libro: list, registros: list, ruta_estado: Path, ahora
             _guardar_estado(ruta_estado, estado)
 
     if estado.get("desactivado"):
-        avisar_desactivacion()
+        if not solo_lectura:
+            avisar_desactivacion()
         return {}
     activado = _fecha(estado.get("activado"))
     motivo = empeora(registros, activado, ahora) if activado else ""
     if motivo:
+        if solo_lectura:
+            return {}
         estado.update(desactivado=ahora.isoformat(timespec="seconds"), motivo=motivo, aviso_pendiente=(
             f"Freno por gasto perdido desactivado solo: {motivo}. Para rearmarlo, apágalo en "
             "config/despachador.json durante una pasada y vuelve a activarlo."))
@@ -114,6 +118,8 @@ def evaluar(config: dict, libro: list, registros: list, ruta_estado: Path, ahora
         return {}
     frenados = {m: p for m, p in perdido_por_motor(libro, ahora, config["dias"], config["min_tickets"]).items()
                 if p > config["umbral_pct"]}
+    if solo_lectura:
+        return frenados
     if not frenados:
         # El episodio dura al menos una semana: el guardarraíl sigue mirando y no se repiten avisos.
         if not activado or ahora - activado >= dt.timedelta(days=7):

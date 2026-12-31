@@ -1,6 +1,7 @@
 """ARQ-98: retrospectiva de tickets fallidos (claude, git y Jira simulados)."""
 import datetime as dt
 import json
+import subprocess
 from unittest import mock
 
 import pytest
@@ -52,7 +53,9 @@ def test_publica_pr_sin_fusionar(tmp_path):
 
 
 def test_fallo_deja_retrospectiva_en_jira(tmp_path):
-    salida = mock.Mock(stdout=json.dumps({"result": json.dumps(RESPUESTA), "total_cost_usd": 0.1}))
+    salida = subprocess.CompletedProcess(["claude"], 0, json.dumps({
+        "result": json.dumps(RESPUESTA), "total_cost_usd": 0.1,
+    }), "")
     with mock.patch.multiple(d, LOGS=tmp_path, CONSUMO=tmp_path / "c.jsonl"), \
             mock.patch.object(d, "comentar_info") as comentar, mock.patch.object(d, "log"), \
             mock.patch.object(d.subprocess, "run", return_value=salida):

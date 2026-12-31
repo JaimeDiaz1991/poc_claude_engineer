@@ -62,7 +62,7 @@ def e(tmp_path):
 
 
 def _http(codigo):
-    # Sin fp, Python 3.9 lanza KeyError al pedirle atributos (pytest lo hace al generar los ids)
+    # Sin fp, Python 3.9 lanza KeyError ('file') al pedirle atributos (pytest lo hace al generar los ids)
     return urllib.error.HTTPError("https://x", codigo, "", {}, io.BytesIO())
 
 
@@ -148,7 +148,7 @@ def test_un_ci_ilegible_se_rechaza_con_su_motivo(e, roto):
 @pytest.mark.parametrize("jira, codigo, motivo", [
     (_http(404), 409, "No existe"), (_http(401), 502, "Jira"), (OSError("sin red"), 502, "Jira"),
     ({"key": "NUEVA", "name": "x"}, 409, "NUEVA"), ({}, 502, "Jira"), ([], 502, "Jira")],
-    # IDs explícitos: en Python 3.9, pytest falla al nombrar un HTTPError sin cuerpo (KeyError: 'file').
+    # IDs explícitos: en Python 3.9, pytest no puede nombrar un HTTPError sin cuerpo (KeyError: 'file').
     ids=["http-404", "http-401", "sin-red", "clave-distinta", "objeto-vacio", "lista-vacia"])
 def test_la_clave_tiene_que_existir_en_jira(e, jira, codigo, motivo):
     e.jira = jira

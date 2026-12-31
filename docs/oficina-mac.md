@@ -43,6 +43,13 @@ reclamar tickets. La selección se guarda en `logs/motor`; si
 `DESPACHADOR_MOTOR` está definido para el servicio del despachador, ese valor
 mantiene la precedencia.
 
+La previsión en Auto comparte el orden y las comprobaciones de disponibilidad
+del despachador, incluida la lectura de las dos ventanas de Codex sin iniciar
+turnos. Si falta cuota verificable o un motor queda fuera, la cola indica el
+motivo y prueba la siguiente opción. `cola.motor` en `/estado.json` identifica
+el motor previsto para el siguiente ticket cuando se puede determinar. El
+motor efectivo se registra después del enrutado por coste.
+
 El primer arranque puede tardar mientras se consulta Jira. El comando de
 estado comprueba la respuesta y muestra el número de tickets. Si Jira no
 responde, comprueba `jira issue list --paginate 1` y las credenciales de tu
@@ -148,6 +155,10 @@ En la portada, el gasto es solo la cuota de Claude: cuánto queda de la sesión 
 ## Cola y tablero (ARQ-374)
 
 «Cola» abre la vista `#cola`: cada ticket con estado, proyecto, talla, antigüedad y bloqueo o dependencia, filtrable por proyecto, estado y texto (con los filtros activos y el total a la vista). Se agrupa por lo que espera: elegibles (el siguiente primero), en marcha, dependencias, especificación, motor o cuota, acción humana, otros y finalizadas (solo las que envía `estado.json`). Los grupos se pliegan y muestran 20 tickets por tanda. Usa los datos ya recibidos, sin peticiones nuevas. «Tablero» (`#board`) muestra solo el tablero; en la portada sigue debajo de «Necesita tu atención».
+
+## Eventos del despachador (ARQ-375)
+
+«Eventos» abre la vista `#eventos`: cada línea de `logs/despachador.log` resumida, con nivel (error, atención, actividad o rutina), tipo, hora, antigüedad, tickets y enlaces; «Detalle técnico» muestra la línea original, con las líneas sin fecha que la siguen. Las trazas de Python salen como errores. Se filtra por nivel, tipo, proyecto, ticket y texto; la rutina (pasadas vacías, saltos) queda oculta salvo que se pida. Carga 50 y «Cargar más antiguos» añade 50 (hasta 5000; más allá, filtra). Los datos salen de `GET /eventos.json?nivel=&tipo=&proyecto=&ticket=&q=&limite=` y se piden cada 5 s solo con la vista abierta. El registro se considera al día si su última línea tiene menos de dos intervalos de pasada; eso no asegura que el despachador esté operativo. Las reglas de clasificación están en `scripts/eventos.py`: un mensaje sin regla sale como «Trabajo» con su texto recortado.
 
 ## Entregas (ARQ-325)
 

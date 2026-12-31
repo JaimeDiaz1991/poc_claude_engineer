@@ -67,9 +67,10 @@ def test_pagina_escapa_todo_dato_externo_antes_de_innerhtml():
     """Resúmenes de Jira y líneas del log son texto no fiable: la página debe escaparlos (XSS)."""
     html = pagina_oficina.html()
     assert "const esc=" in html
-    for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${ds.motivo}"):
+    for crudo in ("${t.resumen}", "${t.resumen.slice", "${t.clave}", "${t.talla}", "${e.msg}", "${e.resumen}", "${e.original}", "${x.url}",
+                  "${ds.motivo}"):
         assert crudo not in html.replace("${esc(", ""), f"dato sin escapar: {crudo}"
-    assert "${esc(t.resumen)}" in html and "${esc(e.msg)}" in html and "a=esc(a);b=esc(b)" in html
+    assert "${esc(t.resumen)}" in html and "${esc(e.original)}" in html and "a=esc(a);b=esc(b)" in html
 
 
 def test_entorno_jira_sin_security_no_revienta(monkeypatch):
@@ -1387,6 +1388,8 @@ def test_la_portada_no_tiene_ajustes_fuera_del_panel():
     fuera = fuera[:fuera.index('<div id="filtros"')] + fuera[fuera.index('<div id="board"'):]
     # ARQ-374: tampoco los de la vista de cola
     fuera = fuera[:fuera.index('<div id="cola-filtros"')] + fuera[fuera.index('<div id="cola-grupos"'):]
+    # ARQ-375: ni los de la vista de eventos
+    fuera = fuera[:fuera.index('<div id="eventos-filtros"')] + fuera[fuera.index('<ol id="eventos-lista"'):]
     for control in ("<fieldset", "<input", "<select", 'id="nitro"', 'id="despertar"', 'id="reiniciar"'):
         assert control not in fuera
     for dentro in ('id="motor"', 'id="proyectos"', 'id="enfoque"', 'id="franjas"', 'id="nitro"'):
@@ -1418,19 +1421,25 @@ def test_atencion_bloqueado_y_dependiente_dice_de_quien():
     assert oficina.atencion(ts)["bloqueados"][0]["depende"] == ["A-2"]
 
 @pytest.mark.parametrize("topes", [{"tope_diario_total": 1}, {"tope_diario_por_proyecto": {"A": 1}}])
-def test_cola_no_anuncia_como_siguiente_lo_frenado_por_el_tope_diario(topes):
+@pytest.mark.parametrize("auto", [False, True])
+def test_cola_no_anuncia_como_siguiente_lo_frenado_por_el_tope_diario(topes, auto, monkeypatch):
     ahora = dt.datetime(2026, 12, 19, 8, 6)
     d = oficina.motor_cola
+    monkeypatch.setattr(d, "preflight_ticket_motor", lambda *args, **kwargs: None)
     ts = oficina.parsear_tickets([_it("A-2", labels=["talla-s", "spec-ok"])])
     registros = [{"clave": "A-1", "inicio": "2026-12-19T01:00:00", "coste": 0.1, "fase": "refinado"}]
     p = d.Presupuesto(**topes)
-    c = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora)
+    c = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, auto=auto)
     assert c["siguiente"] is None
     assert c["motivo"].startswith("tope diario de tickets")
     assert [x["clave"] for x in c["esperando"]] == ["A-2"]
     assert "se libera mañana a las 00:00" in c["esperando"][0]["motivo"]
-    libre = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, con_topes=False)
+    libre = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora, auto=auto, con_topes=False)
     assert libre["siguiente"] == "A-2"
+    if auto:
+        codex = oficina.cola_despachador(ts, registros=registros, presupuesto=p, ahora=ahora,
+                                         motor="codex", auto=True)
+        assert codex["siguiente"] == "A-2"
 
 def test_el_estado_sirve_la_cache_mientras_jira_tarda(monkeypatch):
     consultando, terminar = threading.Event(), threading.Event()

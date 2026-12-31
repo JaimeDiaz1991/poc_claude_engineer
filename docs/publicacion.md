@@ -29,6 +29,10 @@ Para los proyectos sin `publicar.yml` (su PR sigue subiendo `VERSION`), los PR a
 
 Puede existir además una copia estática del ejemplo en GitHub Pages, desde un repo aparte. **El despachador no la actualiza**: puede quedarse atrás.
 
+## Responder a un PR en espera (ARQ-338)
+
+Desde el propio PR: «Squash and merge» aprueba, `/cambios <texto>` pide correcciones y `/rechazar <motivo>` cierra el PR. El aviso llega cuando se puede fusionar. Detalle y cuentas autorizadas: [despachador.md](despachador.md#órdenes-en-los-pr-que-esperan-a-una-persona-arq-338).
+
 ## Releases de los PR fusionados a mano (autonomía 1, ARQ-261)
 
 Con autonomía 1 la persona solo fusiona el PR. En la siguiente pasada el despachador lee `VERSION` en el commit de fusión y, si no existe la etiqueta `vX.Y.Z` en el remoto, ejecuta `gh release create vX.Y.Z --target <sha> --generate-notes`, con `--notes-start-tag` en la etiqueta anterior (y `--latest=false` si ya hay una superior).

@@ -26,6 +26,5 @@ function pintar(){
    foco.matches(".list")&&el.getAttribute("aria-label")===foco.getAttribute("aria-label")));
   (nuevo||$("grupo-"+grupo))?.focus({preventScroll:true});
  }
- poner($("log"),S.eventos.slice().reverse().map(e=>`<p data-key="${esc(e.ts+e.msg)}"><span class="mut">${esc(e.ts.slice(11))}</span> ${esc(e.msg)}</p>`).join(""));
  conEntrada=true;
 }

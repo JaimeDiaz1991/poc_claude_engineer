@@ -16,12 +16,14 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
-
-import senales
-import validador
 from pathlib import Path
 from typing import Callable, Optional
+
+import ordenes_pr
+import senales
+import validador
 
 FIRMA = "por el despachador de agentes."  # la llevan los dos cuerpos de PR del despachador
 ESTADO = "atender-pr.json"
@@ -79,16 +81,22 @@ def pr_del_ticket(d, proyecto, clave: str) -> Optional[dict]:
     return None
 
 
-def candidatos(d, proyecto) -> list[dict]:
+def abiertos(d, proyecto) -> list[dict]:
+    return _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS)
+
+
+def candidatos(d, proyecto, prs: Optional[list] = None) -> list[dict]:
     """PR propios que chocan, tienen un check rojo o cambios pedidos, el más cercano a fusionarse primero."""
     lista = []
-    for pr in _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS):
+    registro = _leer_registro(d.LOGS)
+    for pr in abiertos(d, proyecto) if prs is None else prs:
         clave = clave_propia(pr, proyecto.clave)
         if not clave or pr.get("mergeable") not in ("MERGEABLE", "CONFLICTING"):
             continue  # UNKNOWN: GitHub aún lo está calculando
         fallidos = rojos_de(d, _checks(d, proyecto, pr["url"]), proyecto.checks)
         cambios = pr.get("reviewDecision") == "CHANGES_REQUESTED"
-        if pr["mergeable"] == "MERGEABLE" and not fallidos and not cambios:
+        if (pr["mergeable"] == "MERGEABLE" and not fallidos and not cambios
+                and not registro.get(pr["url"], {}).get("validacion_auth")):
             continue  # verde o aún en marcha, y sin conflicto: no se toca
         orden = (cambios, len(fallidos), pr.get("reviewDecision") != "APPROVED", pr["number"])
         lista.append({**pr, "clave": clave, "rojos": [c["name"] for c in fallidos], "fallidos": fallidos,
@@ -139,11 +147,61 @@ def _abrir_worktree(d, proyecto, clave: str, rama: str) -> Path:
     d.git_fetch("main", proyecto.repo)
     d.git_fetch(rama, proyecto.repo)
     ruta = d.preparar_raiz_worktrees(proyecto) / f"{clave}-pr"
-    _cerrar_worktree(d, proyecto, ruta)  # restos de una pasada interrumpida
+    ocupacion = _worktree_de_rama(d, proyecto.repo, rama)
+    if ocupacion and Path(ocupacion["ruta"]).resolve() != ruta.resolve():
+        raise ErrorWorktreeOcupado(rama, ocupacion["ruta"], ocupacion["head"])
+    if ocupacion:
+        return ruta  # una pasada anterior dejó el worktree de este PR; se reanuda sin borrarlo
+    _cerrar_worktree(d, proyecto, ruta)  # restos no registrados de una pasada interrumpida
     if not d.rescatar_rama(rama, proyecto.repo):
         raise RuntimeError(f"la rama local {rama} tiene commits que no pude guardar en rescate/")
     d.sh("git", "worktree", "add", "-B", rama, str(ruta), f"origin/{rama}", cwd=proyecto.repo)
     return ruta
+
+
+class ErrorWorktreeOcupado(RuntimeError):
+    """La rama del PR ya está abierta en un worktree ajeno; no se debe rescatar ni mover."""
+
+    def __init__(self, rama: str, ruta: str, head: str):
+        self.marca = {"rama": rama, "ruta": ruta, "head": head}
+        super().__init__(f"la rama {rama} ya está en uso en {ruta} (HEAD {head[:12]}); dejo intacto ese worktree")
+
+
+def _worktree_de_rama(d, repo: Path, rama: str) -> Optional[dict]:
+    """Busca una rama en `git worktree list --porcelain` sin modificar registros ni refs."""
+    salida = d.sh("git", "worktree", "list", "--porcelain", cwd=repo)
+    for bloque in salida.strip().split("\n\n"):
+        campos = {}
+        for linea in bloque.splitlines():
+            clave, separador, valor = linea.partition(" ")
+            if separador:
+                campos[clave] = valor
+        if campos.get("branch") == f"refs/heads/{rama}":
+            return {"ruta": campos.get("worktree", ""), "head": campos.get("HEAD", "")}
+    return None
+
+
+def _esperar_worktree(d, proyecto, pr: dict, estado: dict) -> bool:
+    """Aplaza el PR mientras su rama esté ocupada y emite un único aviso por ocupación/HEAD."""
+    ruta_objetivo = d.preparar_raiz_worktrees(proyecto) / f"{pr['clave']}-pr"
+    ocupacion = _worktree_de_rama(d, proyecto.repo, pr["headRefName"])
+    datos = estado.setdefault(pr["url"], {})
+    anterior = datos.get("worktree_ocupado")
+    if ocupacion and Path(ocupacion["ruta"]).resolve() != ruta_objetivo.resolve():
+        marca = {"rama": pr["headRefName"], "ruta": ocupacion["ruta"], "head": ocupacion["head"]}
+        _registrar_worktree_ocupado(d, pr, estado, marca, anterior)
+        return True
+    datos.pop("worktree_ocupado", None)
+    return False
+
+
+def _registrar_worktree_ocupado(d, pr: dict, estado: dict, marca: dict, anterior: Optional[dict] = None) -> None:
+    datos = estado.setdefault(pr["url"], {})
+    anterior = datos.get("worktree_ocupado") if anterior is None else anterior
+    if anterior != marca:
+        d.log(f"{pr['clave']}: espero para atender {pr['url']}; la rama ya está abierta en "
+              f"{marca['ruta']} (HEAD {marca['head'][:12]}).")
+    datos["worktree_ocupado"] = marca
 
 
 def _cerrar_worktree(d, proyecto, ruta: Path) -> None:
@@ -196,6 +254,9 @@ def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
     rama es rojo y no está en la cabeza, se republica en ella; el verde nunca se copia. False si se acaba de
     recuperar un rojo o no se pudo comprobar: en esta pasada el PR no está listo para fusionar."""
     url, datos = pr["url"], estado.get(pr["url"], {})
+    if (datos.get("revalidar_orden") is not None
+            or _leer_registro(d.LOGS).get(url, {}).get("validacion_auth")):
+        return False  # todavía se debe validar la orden que ya subió cambios
     if pr.get("headRefOid") and datos.get("validacion_vista") == pr["headRefOid"]:
         return True
     try:
@@ -345,6 +406,30 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
              puede_modelo: Callable, ruta: Optional[Path] = None) -> bool:
     """True si este PR gasta el turno del proyecto en esta pasada."""
     clave, datos = pr["clave"], estado.get(pr["url"], {})
+    if datos.get("revalidar_orden") is not None:
+        return False
+    if _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_auth"):
+        t = detalle(clave)
+        if puede_modelo(t):
+            return False
+        propia = ruta is None
+        ruta = ruta or _abrir_worktree(d, proyecto, clave, pr["headRefName"])
+        try:
+            _sin_automerge(d, pr, ruta)
+            sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
+            d.esperar_cabeza(pr["url"], ruta, sha)
+            try:
+                d.validar_pr(t, ruta, pr["headRefName"], pr["url"], sha, desde_cero=True)
+            except d.ErrorValidacionRechaza:
+                # El check y el reintento quedan registrados por publicar_validacion.
+                pass
+            except d.ErrorRevisionHumana as e:
+                d.esperar_humano(t, str(e))
+            anotar_registro(d.LOGS, pr["url"], validacion_auth=False)
+            return True
+        finally:
+            if propia:
+                _cerrar_worktree(d, proyecto, ruta)
     conflicto = pr["mergeable"] == "CONFLICTING"
     rojos, review, arreglados, main = [], None, [], {}
     if not conflicto:
@@ -392,7 +477,8 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
             t = detalle(clave)
             motivo = puede_modelo(t)
             if motivo:
-                d.log(f"{clave}: {causa}; ahora no puedo lanzar al programador: {motivo}")
+                if motivo != f"claude: {d._SESION_CLAUDE}":
+                    d.log(f"{clave}: {causa}; ahora no puedo lanzar al programador: {motivo}")
                 return False
         elif conflicto or arreglados:
             t = detalle(clave)
@@ -405,6 +491,7 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                 datos = estado.setdefault(pr["url"], {})
                 datos["intentos"] = intentos + 1
                 _guardar_estado(d, estado)
+                fallo_auth = False
                 try:
                     if dificil:
                         resolver_con_programador(d, t, ruta, chocan, intentos + 1, corregir)
@@ -419,12 +506,12 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                             and not _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_incompleta")):
                         sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
                         d.esperar_cabeza(pr["url"], ruta, sha)
-                        t["validacion"] = d.validar(t, ruta, sha)[0]
-                        d.publicar_validacion(t, ruta, pr["headRefName"], pr["url"], sha)
+                        d.validar_pr(t, ruta, pr["headRefName"], pr["url"], sha, desde_cero=True)
                     else:
                         arrastrar_validacion(d, proyecto, {**pr, "headRefOid": ""}, estado)
-                except d.ErrorLimiteUso:
-                    datos["intentos"] = intentos  # el límite de uso no gasta intento
+                except (d.ErrorLimiteUso, d.ErrorAutenticacionClaude) as e:
+                    fallo_auth = isinstance(e, d.ErrorAutenticacionClaude)
+                    datos["intentos"] = intentos
                     raise
                 except d.ErrorRevisionHumana as e:  # ARQ-349: validación incompleta
                     d.esperar_humano(t, str(e))
@@ -436,7 +523,8 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                         _avisar_agotado(d, estado, pr, causa)
                     raise
                 finally:  # el programador deja el estado en «corrigiendo»
-                    d.anotar_estado(t, "bloqueado", "espera revisión humana", motivo=f"PR abierto: {pr['url']}")
+                    if not fallo_auth:
+                        d.anotar_estado(t, "bloqueado", "espera revisión humana", motivo=f"PR abierto: {pr['url']}")
             else:
                 poner_al_dia(d, t, ruta, pr)
                 arrastrar_validacion(d, proyecto, {**pr, "headRefOid": ""}, estado)
@@ -444,7 +532,7 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
                     estado.setdefault(pr["url"], {})["repetidos"] = sorted(
                         set(datos.get("repetidos", [])) | set(arreglados))
             estado.get(pr["url"], {}).pop("fallos", None)
-        except d.ErrorLimiteUso:
+        except (d.ErrorLimiteUso, d.ErrorAutenticacionClaude):
             raise
         except Exception as e:  # ya se tocó algo: no se sigue con otro PR en esta pasada
             d.log(f"{clave}: no pude poner al día {pr['url']}: {e}")
@@ -471,25 +559,37 @@ def continuar(d, proyecto, pr: dict, t: dict, ruta: Path, corregir: Optional[Cal
 
 
 def atender_prs(d, *, detalle: Callable, puede_modelo: Callable, corregir: Optional[Callable] = None) -> None:
-    """Como mucho un PR por proyecto. Nunca lanza salvo ErrorLimiteUso."""
+    """Órdenes y avisos (ordenes_pr) y, como mucho, un PR por proyecto. Nunca lanza salvo ErrorLimiteUso."""
     corregir = corregir or d.corregir_con_programador
     estado = _leer_estado(d)
     try:
         for proyecto in d.PROYECTOS.values():
             try:
-                for pr in _propios(d, proyecto):  # también los verdes: pudieron perder el rojo en un push anterior
+                prs = abiertos(d, proyecto)
+                for pr in _propios(d, proyecto, prs):  # también los verdes: pudieron perder el rojo en un push anterior
                     arrastrar_validacion(d, proyecto, pr, estado)
-                lista = candidatos(d, proyecto)
+                if ordenes_pr.atender(d, sys.modules[__name__], proyecto, prs, estado, detalle, corregir,
+                                      puede_modelo):
+                    continue  # la orden gasta el turno del proyecto
+                lista = candidatos(d, proyecto, prs)
+            except d.ErrorLimiteUso:
+                raise
             except Exception as e:
                 d.log(f"{proyecto.clave}: no pude mirar los PR abiertos: {e}")
                 continue
             # los que ya fallaron van detrás: uno que siempre falla no tapa a los demás
             for pr in sorted(lista, key=lambda x: estado.get(x["url"], {}).get("fallos", 0)):
                 try:
+                    if _esperar_worktree(d, proyecto, pr, estado):
+                        continue
                     if _atender(d, proyecto, pr, estado, detalle, corregir, puede_modelo):
                         break
+                except d.ErrorAutenticacionClaude:
+                    break
                 except d.ErrorLimiteUso:
                     raise
+                except ErrorWorktreeOcupado as e:
+                    _registrar_worktree_ocupado(d, pr, estado, e.marca)
                 except Exception as e:
                     d.log(f"{pr['clave']}: no pude atender {pr['url']}: {e}")
     finally:
@@ -525,6 +625,8 @@ def motivo_persona(d, pr: dict, registro: dict) -> str:
         return "reservado a una persona"
     if not datos:
         return "sin registro de validación"
+    if datos.get("validacion_auth"):
+        return d._SESION_CLAUDE
     if datos.get("sha") != pr.get("headRefOid"):
         return "el commit cambió después de validarlo"
     return datos.get("espera_persona", "")
@@ -547,8 +649,8 @@ def _situacion(d, proyecto, pr: dict) -> tuple[str, str]:
     return "listo para fusionar", "listo"
 
 
-def _propios(d, proyecto) -> list[dict]:
-    prs = _json(d, proyecto.repo, "gh", "pr", "list", "--state", "open", "--limit", "100", "--json", CAMPOS)
+def _propios(d, proyecto, prs: Optional[list] = None) -> list[dict]:
+    prs = abiertos(d, proyecto) if prs is None else prs
     return [{**pr, "clave": k} for pr in prs if (k := clave_propia(pr, proyecto.clave))]
 
 
@@ -712,6 +814,8 @@ def fusionar_listos(d, *, detalle: Callable, puede_modelo: Optional[Callable] = 
                     continue
                 if _fusionar(d, proyecto, pr, t, registro[pr["url"]], puede_modelo):
                     break
+            except d.ErrorAutenticacionClaude:
+                break
             except d.ErrorLimiteUso:
                 raise
             except Exception as e:
