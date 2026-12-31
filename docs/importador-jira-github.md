@@ -35,7 +35,7 @@ El inventario del ejemplo requiere declarar también el proyecto `BOLO` en `proy
 
 ## Origen (muestra sintética)
 
-`manifest.json` lista todos los shards (`shards`, `files` o `archivos`, con `file`, `path` o `name` y `sha256`;
+`manifest.json` lista todos los shards (`shards`, `files`, `archivos` o `parts`, con `file`, `path` o `name` y `sha256`;
 o un objeto `nombre -> hash`). Hash ausente o distinto, shard sin listar, ruta externa o id/clave repetida abortan.
 
 ```json
@@ -101,7 +101,9 @@ escribir. Ante límites de peticiones se respeta `Retry-After` / `X-RateLimit-Re
 
 ## Antes de una aplicación real
 
-`--apply` exige `--confirmar-repo` y que `proveedor_activo` no sea `jira`. Quedan pendientes, fuera de esta
+`--apply` exige `--confirmar-repo` y que `proveedor_activo` sea `github` explícitamente. Quedan pendientes, fuera de esta
 herramienta: un dry-run con los datos reales, comprobar el formato de los metadatos de las issues existentes
 (sin sitio aparecerán como `sitio_indeterminado` y no se tocarán), importar el delta de Jira posterior al
 rescate y garantizar que nada más escribe en Jira ni en el tracker durante el corte.
+
+Para el archivo privado con `parts`, nombra la carpeta local como la del snapshot. El prefijo `migration/archive/<snapshot>/` se interpreta únicamente dentro de esa carpeta. Se validan hash, tamaño y recuentos declarados. En issues antiguas sin `site` se exige marcador y metadatos de identidad coincidentes, `source:jira` y un enlace de origen al ticket en el host configurado.

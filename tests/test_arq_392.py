@@ -302,3 +302,42 @@ def test_referencias_reales_se_resuelven_sin_cambiarlas(tmp_path):
     assert gh.escrituras == []
     assert ("ARQ-999", "referencia_clave_desconocida") in excepciones(tmp_path)
     assert resolver(*APLICAR) == [[("ARQ-392", "issue", 2)], *resto, [("ARQ-338", "issue", 1)], archivado]
+
+
+def test_manifest_privado_parts_con_prefijo_y_recuentos(tmp_path):
+    carpeta = tmp_path / "2026-12-29"
+    carpeta.mkdir()
+    datos = gzip.compress(json.dumps(BASICOS).encode(), mtime=0)
+    (carpeta / "part-01.json.gz").write_bytes(datos)
+    manifiesto = {"source_count": len(BASICOS), "parts": [{
+        "path": "migration/archive/2026-12-29/part-01.json.gz",
+        "sha256": hashlib.sha256(datos).hexdigest(), "count": len(BASICOS), "size_bytes": len(datos),
+    }]}
+    ruta = carpeta / "manifest.json"
+    ruta.write_text(json.dumps(manifiesto))
+    assert [t["key"] for t in imp.cargar(carpeta)] == [t["key"] for t in BASICOS]
+    manifiesto["parts"][0]["count"] += 1
+    ruta.write_text(json.dumps(manifiesto))
+    with pytest.raises(imp.Abortar, match="recuento"):
+        imp.cargar(carpeta)
+
+
+@pytest.mark.parametrize("proveedor", [None, "gitub", "desconocido"])
+def test_apply_exige_proveedor_explicito(tmp_path, proveedor):
+    gh = GitHubFalso()
+    assert ejecutar(preparar(tmp_path, BASICOS, proveedor_activo=proveedor), gh, *APLICAR) == 2
+    assert gh.escrituras == []
+
+
+def test_identidad_legada_exige_origen_estructurado():
+    r = imp.inventario(BASICOS, {})[0]["ARQ-2"]
+    t = r["t"]
+    meta = json.dumps({"schema_version": 1, "source": "jira", "origin_id": t["id"], "key": t["key"], "importador": "arq-392"})
+    marca = f"<!-- factory-work-item:v1 jira_id={t['id']} jira_key={t['key']} -->"
+    origen = "**Origen:** https://ejemplo.invalid/browse/ARQ-2"
+    issue = {"labels": [{"name": "source:jira"}], "body": f"{marca}\n{origen}\n```json\n{meta}\n```"}
+    assert imp.buscar([issue], r, "ejemplo.invalid") == (issue, None)
+    assert not imp.issue_propia(issue, "ejemplo.invalid")
+    assert imp.buscar([issue], r, "otra.invalid") == (None, "sitio_distinto")
+    issue["body"] = f"{marca}\n```json\n{meta}\n```\n{origen}"
+    assert imp.buscar([issue], r, "ejemplo.invalid") == (issue, "sitio_indeterminado")

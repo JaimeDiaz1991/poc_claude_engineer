@@ -34,22 +34,41 @@ def cargar(carpeta):
     """Lee los shards declarados en manifest.json. Cualquier incoherencia aborta."""
     carpeta = Path(carpeta).resolve()
     manifiesto = json.loads((carpeta / "manifest.json").read_text(encoding="utf-8"))
-    lista = next((manifiesto[k] for k in ("shards", "files", "archivos") if k in manifiesto), manifiesto)
+    formato_parts = isinstance(manifiesto, dict) and "parts" in manifiesto
+    lista = (manifiesto["parts"] if formato_parts else
+             next((manifiesto[k] for k in ("shards", "files", "archivos") if k in manifiesto), manifiesto))
+    if formato_parts and (not isinstance(lista, list) or type(manifiesto.get("source_count")) is not int):
+        raise Abortar("manifest: parts exige lista y recuento total entero")
     if isinstance(lista, dict):
         lista = [{"file": nombre, "sha256": h} for nombre, h in lista.items()]
     declarados, tickets = set(), []
     for entrada in lista:
+        if formato_parts and (not isinstance(entrada, dict) or not isinstance(entrada.get("path"), str)
+                              or any(type(entrada.get(k)) is not int or entrada[k] < 0
+                                     for k in ("count", "size_bytes"))):
+            raise Abortar("manifest: parts exige path, count y size_bytes")
         nombre = next((entrada[k] for k in ("path", "file", "name") if k in entrada), None)
         if not nombre or not entrada.get("sha256"):
             raise Abortar("manifest: entrada sin fichero o sin sha256")
-        ruta = (carpeta / nombre).resolve()
-        if ".." in Path(nombre).parts or carpeta not in ruta.parents:
+        relativo = Path(nombre)
+        prefijo_partes = ("migration", "archive", carpeta.name)
+        if formato_parts:
+            if relativo.parts[:-1] != prefijo_partes or not relativo.name.endswith(".json.gz"):
+                raise Abortar("manifest: ruta parts fuera del prefijo del snapshot")
+            relativo = Path(relativo.name)
+        ruta = (carpeta / relativo).resolve()
+        if Path(nombre).is_absolute() or ".." in Path(nombre).parts or carpeta not in ruta.parents:
             raise Abortar("manifest: ruta fuera de la carpeta de origen")
         datos = ruta.read_bytes()
         if hashlib.sha256(datos).hexdigest() != entrada["sha256"]:
             raise Abortar(f"manifest: sha256 distinto en {nombre}")
+        if "size_bytes" in entrada and entrada["size_bytes"] != len(datos):
+            raise Abortar(f"manifest: tamaño distinto en {nombre}")
+        parte = json.loads(gzip.decompress(datos))
+        if "count" in entrada and entrada["count"] != len(parte):
+            raise Abortar(f"manifest: recuento distinto en {nombre}")
         declarados.add(ruta)
-        for t in json.loads(gzip.decompress(datos)):
+        for t in parte:
             f = t["fields"]
             textos = [f.get("description")] + [c.get("body") for c in (f.get("comment") or {}).get("comments", [])]
             if any(x is not None and not isinstance(x, str) for x in textos):
@@ -57,6 +76,8 @@ def cargar(carpeta):
             tickets.append({**t, "id": str(t["id"]), "_shard": {"file": nombre, "sha256": entrada["sha256"]}})
     if {p.resolve() for p in carpeta.rglob("*.gz")} - declarados:
         raise Abortar("manifest: hay shards sin listar")
+    if isinstance(manifiesto, dict) and "source_count" in manifiesto and manifiesto["source_count"] != len(tickets):
+        raise Abortar("manifest: recuento total distinto")
     for campo in ("id", "key"):
         if len({t[campo] for t in tickets}) != len(tickets):
             raise Abortar(f"origen: {campo} duplicada")
@@ -231,6 +252,15 @@ def buscar(issues, r, sitio):
         return None, "marcador_en_conflicto"
     meta = meta_de(issue["body"])
     origen = host(meta.get("site") or meta.get("source"))
+    if not meta.get("site") and meta.get("source") == "jira" and (
+            str(meta.get("origin_id")), meta.get("key")) == (t["id"], t["key"]):
+        etiquetas_issue = {e.get("name") for e in issue.get("labels", []) if isinstance(e, dict)}
+        cabecera = issue["body"].partition("\n```json\n")[0]
+        enlaces = re.findall(r"^\*\*Origen:\*\* (https://[^\s]+)$", cabecera, re.MULTILINE)
+        if "source:jira" in etiquetas_issue and len(enlaces) == 1:
+            url = urlsplit(enlaces[0])
+            if url.path == f"/browse/{t['key']}" and not (url.username or url.password or url.query or url.fragment):
+                origen = url.hostname or ""
     if "." not in origen:
         return issue, "sitio_indeterminado"
     return (issue, None) if origen == host(sitio) else (None, "sitio_distinto")
@@ -284,6 +314,13 @@ def comentarios(cliente, repo, issue, r, anotar):
         crear(cliente, ruta, {"body": cuerpo[:MAX_CUERPO]}, lambda: presentes().get(str(c["id"])))
 
 
+def issue_propia(issue, sitio):
+    """Los espejos legados pueden enlazarse, pero quedan fuera de las escrituras."""
+    meta = meta_de(issue.get("body") or "")
+    sitio_declarado = host(meta.get("site"))
+    return bool(sitio_declarado and sitio_declarado == host(sitio) and meta.get("importador") == "arq-392")
+
+
 def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
     mapa_ruta = opciones.salida / f"mapping-{repo.replace('/', '__')}.json"
     mapa = {"schema_version": 1, "repository": repo, "items": {}}
@@ -315,7 +352,7 @@ def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
         if truncado:
             anotar(clave, "cuerpo_truncado")
         if issue:
-            propia = meta_de(issue["body"]).get("importador") == "arq-392"
+            propia = issue_propia(issue, cfg["sitio"])
             if not propia:
                 if issue.get("title") != nueva["title"]:
                     anotar(clave, "diferencia_titulo")
@@ -324,8 +361,10 @@ def procesar_repo(cliente, repo, registros, cfg, opciones, anotar, acciones):
                     anotar(clave, "diferencia_etiquetas")
         elif accion == "crear" and opciones.apply:
             def encontrar(r=r):
-                return buscar(listar_issues(cliente, repo), r, cfg["sitio"])[0]
-            issue, propia = crear(cliente, f"/repos/{repo}/issues", nueva, encontrar), True
+                encontrada, motivo = buscar(listar_issues(cliente, repo), r, cfg["sitio"])
+                return encontrada if not motivo else None
+            issue = crear(cliente, f"/repos/{repo}/issues", nueva, encontrar)
+            propia = issue_propia(issue, cfg["sitio"])
         campos = r["t"]["fields"]
         relacionadas = [nombre_de(campos.get("parent"), "key")] + bloqueantes(campos)
         if any(k and k not in registros for k in relacionadas):
@@ -438,8 +477,8 @@ def ejecutar(opciones, transporte, dormir, entorno):
     if opciones.apply:
         if opciones.sin_red:
             raise Abortar("--apply no admite --sin-red")
-        if cfg.get("proveedor_activo", "jira") == "jira":
-            raise Abortar("apply bloqueado: Jira sigue siendo el proveedor activo")
+        if cfg.get("proveedor_activo") != "github":
+            raise Abortar("apply bloqueado: el proveedor activo debe ser github explícitamente")
         if not set(repos) <= set(opciones.confirmar_repo):
             raise Abortar("apply exige --confirmar-repo por cada tracker")
 
