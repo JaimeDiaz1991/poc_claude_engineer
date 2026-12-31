@@ -134,11 +134,13 @@ def disparadores(yaml: str) -> list[str]:
 
 
 def inventario(raiz: Path = RAIZ) -> str:
+    import config_despachador
     import config_proyecto
     import motores
     import riesgo
     import traspasos
     import traza
+    despachador = _despachador()
     num = lambda v: f"{v:.2f}".replace(".", ",")
     partir = _partir()
     s = ["<!-- GENERADO por scripts/documentacion.py: no lo edites a mano. -->", "", "# Inventario de la factoría", "",
@@ -159,8 +161,14 @@ def inventario(raiz: Path = RAIZ) -> str:
     tabla("Motores", "scripts/motores.py", ("Motor", "Tallas que admite", "Política de coste", "Adaptador", "No atiende prioridad"),
           [(f"`{c.nombre}`", ", ".join(c.tallas) if c.tallas else "todas las despachables", f"`{c.coste}`",
             f"`{c.adaptador}`", ", ".join(c.prioridades_excluidas) or "—") for c in motores.CONTRATOS.values()])
+    orden = config_despachador.cargar(raiz / "config/despachador.json", {}).motores_auto
+    tabla("Preferencia en Auto", "config/despachador.json", ("Configuración del repo", "Orden"),
+          [("motores_auto", " → ".join(f"`{motor}`" for motor in orden))])
+    tabla("Límites de encadenado", "scripts/despachador.py", ("Límite", "Valor"),
+          [("Tickets por pasada", despachador.TICKETS_POR_PASADA),
+           ("Tiempo para iniciar otro ticket (min)", f"{despachador.PASADA_MAX.total_seconds() / 60:g}")])
     tabla("Tallas", "scripts/despachador.py", ("Etiqueta", "Coste estimado ($eq)", "Tope ($eq)", "Flujo"),
-          [(f"`{k}`", num(t.coste_medio), num(t.tope), t.flujo) for k, t in _despachador().TALLAS.items()])
+          [(f"`{k}`", num(t.coste_medio), num(t.tope), t.flujo) for k, t in despachador.TALLAS.items()])
     tabla("Checkpoints de una ejecución", "scripts/traspasos.py", ("Fase", "Puede pasar a"),
           [(f"`{f}`", ", ".join(f"`{x}`" for x in traspasos.FASES if x in traspasos.TRANSICIONES[f]) or "—")
            for f in traspasos.FASES])

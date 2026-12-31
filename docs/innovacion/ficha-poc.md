@@ -1,6 +1,6 @@
 # Ficha de PoC
 
-Copia este fichero a `docs/innovacion/poc/ARQ-N-nombre-corto.md` (una ficha por PoC, `N` es el ticket de Jira) y rellénalo **antes** de gastar nada. Cuando termine la PoC, añade una fila al [registro de decisiones](registro-decisiones.md).
+Copia este fichero a `docs/innovacion/poc/ARQ-N-nombre-corto.md` (una ficha por PoC, `N` es el ticket de Jira) y rellénalo **antes** de gastar nada. Cuando termine la PoC, añade una fila al [registro de decisiones](registro-decisiones.md) y su presentación al catálogo de la Oficina ([cómo se hace](../oficina-mac.md#innovación-arq-404-y-arq-406)); un test comprueba que coinciden.
 
 | Campo | Qué poner |
 |---|---|
