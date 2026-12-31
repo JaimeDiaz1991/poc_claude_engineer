@@ -95,7 +95,7 @@ test("configuración inválida o pausa ilegible: no se reserva", async () => {
     { ZONA_HORARIA: undefined }, { ZONA_HORARIA: "" }, { ZONA_HORARIA: "Marte/Olimpo" },
     { TOPES: "{" }, { TOPES: "" }, { TOPES: null }, { TOPES: [] }, { TOPES: { instagram: 1 } },
     { TOPES: { instagram: { dia: -1 } } }, { TOPES: { instagram: { semana: 1.5 } } },
-    { TOPES: { instagram: { dias: 1 } } }, { TOPES: { otro: { dia: "1" } } },
+    { TOPES: { instagram: { dias: 1 } } }, { TOPES: { Instagram: { dia: 0 } } }, { TOPES: { otro: { dia: "1" } } },
   ]) {
     const t = await preparar(extra);
     await assert.rejects(t.reservar(1), { codigo: "configuracion_invalida" }, JSON.stringify(extra));

@@ -1,5 +1,5 @@
 // Interruptor de emergencia, topes por canal y zona horaria del perfil. Ante la duda no se publica.
-import { ErrorApi, invalido, soloCampos, texto } from "./validacion.js";
+import { ErrorApi, invalido, slug, soloCampos, texto } from "./validacion.js";
 
 export const TOPES_POR_DEFECTO = Object.freeze({ dia: 1, semana: 4 });
 
@@ -19,7 +19,13 @@ export function topes(env, canal) {
   }
   if (!esObjeto(todos)) throw mal("TOPES debe ser un objeto por canal");
   // Se valida todo, no solo el canal pedido: una errata en el nombre de una clave no debe pasar callada.
-  for (const valor of Object.values(todos)) {
+  for (const [canalConfigurado, valor] of Object.entries(todos)) {
+    try {
+      slug(canalConfigurado, "canal de TOPES");
+    } catch (error) {
+      if (!(error instanceof ErrorApi)) throw error;
+      throw mal("cada canal de TOPES debe usar un identificador estable en minúsculas");
+    }
     const bien = esObjeto(valor) && Object.entries(valor).every(([clave, n]) =>
       Object.hasOwn(TOPES_POR_DEFECTO, clave) && Number.isSafeInteger(n) && n >= 0);
     if (!bien) throw mal("cada tope de TOPES es «dia» o «semana», con un entero mayor o igual que 0");
