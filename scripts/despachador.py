@@ -146,6 +146,7 @@ import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, GuardError, leer_limites_codex  # noqa: E402
 import revision_opencode  # noqa: E402
 import enrutado_coste  # noqa: E402
+import innovacion_github  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -8572,7 +8573,8 @@ def motivo_de_pausa(config: config_despachador.Config, momento: dt.datetime, aho
 
 def main_con_latido(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """Ejecuta main() y deja el latido; si hay excepción lo escribe como «error» y la relanza."""
-    if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular", "--atascos")):
+    if any(a in sys.argv for a in ("--consumo", "--pausar", "--reanudar", "--estado", "--estimar", "--simular", "--atascos",
+                                   "--innovacion-github", "--sondear-innovacion-github")):
         return main(reloj)
     import traceback
     inicio = dt.datetime.now()
@@ -9055,6 +9057,53 @@ def diagnosticar_fallos(config: config_despachador.Config, registros: list[dict]
     return True
 
 
+def atender_innovacion_github(momento: Optional[dt.datetime] = None,
+                              fd_cerrojo: Optional[int] = None) -> Optional[int]:
+    """Invocado dentro del mismo cerrojo que Jira. None deja seguir el ciclo habitual."""
+    manual = "--innovacion-github" in sys.argv
+    activo = (LOGS / innovacion_github.ACTIVACION).is_file()
+    if "--simular" in sys.argv or not (manual or activo):
+        return None
+    if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        if manual:
+            log("El canal de innovación solo se ejecuta en el Mac de la factoría.")
+            return 1
+        return None
+    numero = None
+    if manual:
+        argumentos = sys.argv[sys.argv.index("--innovacion-github") + 1:]
+        if len(argumentos) > 1 or (argumentos and not re.fullmatch(r"[1-9][0-9]{0,9}", argumentos[0])):
+            log("Uso: despachador.py --innovacion-github [número de issue]")
+            return 1
+        numero = int(argumentos[0]) if argumentos else None
+    elif momento:
+        try:
+            config = cargar_config()
+        except config_despachador.ErrorConfig:
+            return None  # main informará el error de configuración
+        if motivo_de_pausa(config, momento, momento.astimezone().replace(tzinfo=None)):
+            return None
+    try:
+        atendido = innovacion_github.procesar(
+            LOGS, RAIZ_DESPACHADOR / "scripts", numero=numero, fd_cerrojo=fd_cerrojo,
+        )
+    except innovacion_github.ErrorPublicacion as error:
+        log(f"Innovación GitHub: {error}")
+        _marca("innovacion", "Publicación pendiente de reconciliación")
+        return 1 if manual else 0
+    except (OSError, innovacion_github.ErrorCanal) as error:
+        log(f"Innovación GitHub: {error}")
+        return 1 if manual else None
+    if atendido:
+        log("Innovación GitHub: pasada ejecutada. Consultar el estado final en la issue.")
+        _marca("innovacion", "Consultar la issue de GitHub")
+        return 0
+    if manual:
+        log("Innovación GitHub: sin trabajo nuevo elegible. Estados pendientes conciliados.")
+        return 0
+    return None
+
+
 def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
     """«reloj» devuelve la hora con zona; presupuestos y consumo usan la local sin zona."""
     if "--consumo" in sys.argv:
@@ -9092,12 +9141,21 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         proponer_tallas(config.aceptar_talla_auto)
         return 0
     LOGS.mkdir(parents=True, exist_ok=True)
-    cerrojo = open(LOGS / "despachador.lock", "w")
-    try:
-        fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log("Ya hay un despachador trabajando; salgo.")
-        return 0
+    with (LOGS / "despachador.lock").open("a") as cerrojo:
+        try:
+            fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("Ya hay un despachador trabajando; salgo.")
+            return 0
+        return _pasada_con_cerrojo(momento, ahora, cerrojo.fileno())
+
+
+def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: int) -> int:
+    innovacion = atender_innovacion_github(momento, fd_cerrojo)
+    if innovacion is not None:
+        return innovacion
+    if "--sondear-innovacion-github" in sys.argv:
+        return 3  # Sin turno de innovación. El LaunchAgent puede continuar con su runtime habitual.
 
     if "--simular" not in sys.argv:
         _resolver_gasto_humano()

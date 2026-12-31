@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Conversor de temperatura</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: sans-serif; padding: 20px; }
+        .card { max-width: 390px; width: 100%; margin: 0 auto; padding: 20px; border: 1px solid #ccc; }
+        input, output { width: 100%; padding: 10px; margin: 10px 0; font-size: 16px; }
+        button { padding: 10px 20px; font-size: 16px; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1>Conversor de temperatura</h1>
+        <label for="valor">Temperatura en Celsius</label>
+        <input id="valor" type="number" value="0">
+        <button onclick="convertir()">Convertir</button>
+        <output id="resultado">0 °F</output>
+    </div>
+    <script>
+        function celsiusAFahrenheit(celsius) {
+            return (celsius * 9/5) + 32;
+        }
+        function convertir() {
+            const input = document.getElementById('valor');
+            const output = document.getElementById('resultado');
+            if (input.value === '') {
+                output.textContent = '';
+                return;
+            }
+            const celsius = parseFloat(input.value);
+            const fahrenheit = celsiusAFahrenheit(celsius);
+            output.textContent = `${fahrenheit} °F`;
+        }
+    </script>
+</body>
+</html>
