@@ -26,7 +26,7 @@ for (const desde of ESTADOS) {
       await t.alta();
       t.colocar(desde);
       if (hasta === "publicada" && ["aprobada", "programada"].includes(desde)) {
-        await reservarPublicacion(t.env.DB, { piezaId: "p1", canal: "instagram", version: 1 }, AHORA);
+        await reservarPublicacion(t.env, { piezaId: "p1", canal: "instagram", version: 1 }, AHORA);
       }
       const r = await t.mover(hasta, {
         motivo: "prueba", ...(hasta === "publicada" ? { canal: "instagram", post_id: "123" } : {}),
@@ -44,7 +44,7 @@ test("el camino completo deja un evento por paso, con actor, motivo, hash y cost
   assert.equal((await t.alta({ coste: 0.5 })).status, 201);
   for (const [estado, datos] of PASOS) assert.equal((await t.mover(estado, datos)).status, 200, estado);
   assert.equal((await t.mover("programada", { coste: 0.25, motivo: "a las 18:00" })).pieza.coste, 0.75);
-  await reservarPublicacion(t.env.DB, { piezaId: "p1", canal: "instagram", version: 1 }, AHORA);
+  await reservarPublicacion(t.env, { piezaId: "p1", canal: "instagram", version: 1 }, AHORA);
   assert.equal((await t.mover("publicada", { canal: "instagram", post_id: "123" })).pieza.post_id, "123");
   assert.equal((await t.mover("medida")).status, 200);
 
