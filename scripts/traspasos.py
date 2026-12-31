@@ -187,7 +187,8 @@ class AlmacenEjecuciones:
             raise ErrorRegistro("ticket o execution_id inválido")
         return self.raiz / ticket / execution_id
 
-    def iniciar(self, ticket: str, branch: str, worktree: str, execution_id: str | None = None) -> dict:
+    def iniciar(self, ticket: str, branch: str, worktree: str, execution_id: str | None = None, *,
+                motor: str | None = None) -> dict:
         import uuid
         execution_id = execution_id or str(uuid.uuid4())
         registro = {"schema_version": SCHEMA_VERSION, "execution_id": execution_id,
@@ -196,6 +197,8 @@ class AlmacenEjecuciones:
                     "git_revision": None, "git_snapshot_error": None,
                     "changes": [], "tests": [], "pending": [],
                     "updated_at": datetime.now(timezone.utc).isoformat()}
+        if motor is not None:
+            registro["motor"] = motor
         carpeta = self.ruta(ticket, execution_id)
         _atomico(carpeta / "estado.json", registro)
         _atomico(self.raiz / ticket / "incompleta.json", {"execution_id": execution_id})
