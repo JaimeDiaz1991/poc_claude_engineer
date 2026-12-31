@@ -11,11 +11,13 @@ class Sentencia {
   constructor(sqlite, sql, valores = []) { Object.assign(this, { sqlite, sql, valores }); }
   bind(...valores) { return new Sentencia(this.sqlite, this.sql, valores); }
   ejecutar() {
+    if (/^SELECT/.test(this.sql)) return { success: true, results: this.filas(), meta: { changes: 0 } };
     const { changes } = this.sqlite.prepare(this.sql).run(...this.valores);
     return { success: true, meta: { changes: Number(changes) } };
   }
   async run() { return this.ejecutar(); }
-  async all() { return { results: this.sqlite.prepare(this.sql).all(...this.valores).map((f) => ({ ...f })) }; }
+  filas() { return this.sqlite.prepare(this.sql).all(...this.valores).map((f) => ({ ...f })); }
+  async all() { return { results: this.filas() }; }
   async first() { return (await this.all()).results[0] ?? null; }
 }
 
@@ -41,7 +43,7 @@ export function baseDatos() {
 }
 
 export function entorno(extra = {}) {
-  const env = { DB: baseDatos(), TOKEN_SERVICIO: TOKEN, ...extra };
+  const env = { DB: baseDatos(), TOKEN_SERVICIO: TOKEN, ZONA_HORARIA: "Europe/Madrid", ...extra };
   const pedir = async (metodo, ruta, datos, { token = TOKEN, ahora = AHORA } = {}) => {
     const respuesta = await atender(new Request(`https://redaccion.example${ruta}`, {
       method: metodo,

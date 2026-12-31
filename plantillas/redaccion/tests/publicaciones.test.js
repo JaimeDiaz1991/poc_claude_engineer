@@ -8,7 +8,7 @@ const aprobada = async (datos) => {
   await t.alta(datos);
   t.colocar("aprobada");
   t.reservar = (extra = {}, ahora = AHORA) =>
-    reservarPublicacion(t.env.DB, { piezaId: "p1", canal: "instagram", version: 1, ...extra }, ahora);
+    reservarPublicacion(t.env, { piezaId: "p1", canal: "instagram", version: 1, ...extra }, ahora);
   t.filas = () => t.env.DB.sqlite.prepare("SELECT clave, estado, post_id FROM publicaciones").all()
     .map((f) => ({ ...f }));
   return t;

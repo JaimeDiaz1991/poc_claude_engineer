@@ -32,7 +32,7 @@ Si una actualización **renombra** el aviso de consumo, no hay interrupción por
 
 ## Cómo se elige
 
-La selección de modo mantiene la precedencia `DESPACHADOR_MOTOR` > `logs/motor` > Claude. En modo Auto, activa el orden configurable `motores_auto`; ARQ-355 prioriza Codex para aprovechar su cuota de suscripción antes de gastar Claude. El enrutado por coste y los frenos existentes se mantienen.
+La selección de modo mantiene la precedencia `DESPACHADOR_MOTOR` > `logs/motor` > Claude. Auto usa el [orden configurable de motores](../generado/inventario.md#preferencia-en-auto) y aplica los frenos de cada motor. ARQ-355 prioriza la cuota de suscripción de Codex. El [enrutado por coste y calidad](README.md) es experimental y está apagado por defecto.
 
 ```mermaid
 flowchart TD
@@ -41,7 +41,7 @@ flowchart TD
     m --> p{"Preflight y frenos"}
     p -->|sí| e["Ejecuta ticket admisible"]
     p -->|no| w["Espera o alternativa local configurada"]
-    b -->|sí| c["Codex primero"]
+    b -->|sí| c["Consulta el orden configurado (Codex primero por defecto)"]
     c --> q{"¿Preflight y cuota de 5 h y semanal verificables, con margen?"}
     q -->|sí| t{"¿Ticket admisible?"}
     t -->|sí| e
@@ -53,7 +53,7 @@ flowchart TD
     e --> r["Nueva selección: vuelve a comprobar cuota"]
 ```
 
-Auto usa `codex`, `claude`, `opencode` en ese orden por defecto; un Claude vetado nunca entra en la selección. Los tickets ya empezados mantienen su afinidad. Auto no inicia un ticket Codex si no puede leer ambas ventanas de cuota; Nitro tampoco salta esta comprobación ni permite ejecutar con una ventana al 100 %. El modo explícito no cambia. Activación: `./scripts/despachador-control.sh motor auto` o selector «Auto» de Oficina. El canario completo con cuota real sigue pendiente (ARQ-310).
+Un Claude vetado queda fuera de Auto. Los tickets empezados mantienen su afinidad, con las excepciones documentadas en el [contrato de motores](../despachador.md#modo-auto-y-veto-a-claude-arq-291). Auto requiere conocer ambas ventanas de Codex, incluso con Nitro, y descarta Codex si una está al 100 %. El modo fijo usa su propia política de pausa y alternativa local. Auto se puede seleccionar con `./scripts/despachador-control.sh motor auto` o en Oficina. El canario completo con cuota real sigue pendiente (ARQ-310).
 
 Dentro de Claude, el modelo y el esfuerzo se fijan por talla y rol en [`config/despachador.json`](../ritmo-y-presupuesto.md#modelo-esfuerzo-y-contexto-por-talla-arq-27). Opus está vetado en la ejecución automática. No hay escalado automático a un modelo superior.
 
@@ -63,7 +63,7 @@ Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede req
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/recuperacion-oscuro.svg">
-  <img alt="Con cuota el ticket va a Claude. Al llegar el límite vuelve a la cola sin bloquearse, conservando checkpoints y worktree. Durante la pausa solo avanzan en opencode local los tickets etiquetados. Tras el reinicio se retoma desde la última fase confirmada." src="../assets/recuperacion-claro.svg" width="100%">
+  <img alt="Ejemplo de Claude fijo con ejecución incompleta. Si alcanza el límite, el ticket vuelve a la cola con sus checkpoints. Durante la pausa puede avanzar la alternativa local si la configuración y el ticket lo permiten." src="../assets/recuperacion-claro.svg" width="100%">
 </picture>
 
 <sub>[Versión estática](../assets/recuperacion-estatico-claro.svg)</sub>
@@ -72,11 +72,13 @@ Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede req
 
 1. El ticket vuelve a «Tareas por hacer», **sin** `bloqueado`: no es culpa suya.
 2. Como la ejecución quedó incompleta, el worktree no se borra. El registro conserva plan, fase (`implementada`), revisión de Git y pendientes.
-3. El despachador anota la hora de reinicio y no lanza nada más a Claude hasta entonces.
-4. En la pausa solo avanzan en opencode local los tickets que una persona marcó con `motor-opencode`, de talla XS o S y con `OBJETIVO`, `FICHEROS` y `HECHO CUANDO`. Si este es uno de ellos, opencode lo continúa con el plan de Claude.
+3. El despachador registra la pausa de Claude hasta el reinicio de la cuota.
+4. Si está habilitada la alternativa local, puede continuar con el plan un ticket con `motor-opencode`, talla admisible y una spec con `OBJETIVO`, `FICHEROS` y `HECHO CUANDO`.
 5. Si no, tras el reinicio se vuelve a elegir y Claude arranca en la fase siguiente con el plan ya confirmado.
 
-**Si el límite llega más tarde**, durante la validación o una corrección, no hay nada que retomar: la ejecución ya consta como completada, el worktree se borra y el agente **vuelve a empezar**. Los commits quedan en una rama local `rescate/…`. Si el PR ya estaba abierto, el reintento se bloquea y lo resuelve una persona.
+**Si el límite llega más tarde**, la limpieza depende del registro de ejecución y del estado del worktree. Se conserva el registro incompleto o el worktree con cambios versionados sin commit tras un fallo. Con el registro completado, se puede retirar el worktree y guardar commits locales en `rescate/…`.
+
+Si ya hay un PR propio del despachador, el reintento con rama esperada y spec aprobada puede retomarlo. El [reconciliador](../despachador.md#poner-al-día-los-pr-abiertos-arq-336) también revisa estos PR y comprueba la afinidad, la pausa y los frenos antes de pedir más trabajo al motor. La espera de cuota no consume ni reinicia las dos vueltas de corrección compartidas. Un worktree que todavía ocupa la rama puede aplazar el reintento. Un PR ajeno o una rama remota huérfana requieren intervención.
 
 En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ejecuciones que toparon con un límite de uso.
 
@@ -89,16 +91,16 @@ En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ej
 | Tests en rojo | Relanza al programador con el fallo, máx. 2 vueltas | Worktree |
 | Validación o revisión del PR | Vuelve al programador con los hallazgos, máx. 2 vueltas | PR abierto |
 | Se cae el despachador | Retoma según la [traza](../traza.md#reanudación) | Worktree y checkpoints |
-| Se reinicia el Mac | Archiva el registro y empieza de cero | Commits locales; se pierde lo que no tuviera commit |
+| Se reinicia el Mac | Comprueba si el registro permite reanudar al volver a despachar | Worktree persistente y fases confirmadas que sigan siendo válidas |
 | `main` en rojo | No toma tickets de ese proyecto, salvo `arregla-main` | — |
 | Tres fallos seguidos | Se detiene 60 minutos | — |
 | Falla la publicación tras fusionar | Ticket «En curso» y `bloqueado`: el código ya está en `main` | Se relanza a mano |
 
-**Para no hacer nada dos veces:** el cerrojo impide dos pasadas a la vez; una rama remota o un PR previo bloquean con aviso en lugar de duplicarse; un ticket ya publicado solo se cierra en Jira, y el libro de gasto ignora un evento repetido.
+El cerrojo impide dos pasadas a la vez. Un PR propio recuperable conserva rama y revisión. Si el ticket ya está publicado, se reconcilia el cierre en Jira. El libro de gasto ignora eventos repetidos.
 
 ## Límites conocidos
 
-- **No hay relevo general entre motores.** Claude y opencode comparten el registro de checkpoints, así que un ticket marcado puede pasar de uno a otro (lo cubre un test; no hay un caso real registrado). Codex no puede retomar un trabajo a medias, y Auto no cambia de motor a mitad de un ticket. En tickets nuevos sí elige automáticamente la alternativa disponible. Pendiente en ARQ-206.
-- **La vía automática de opencode no pasa por el validador ni, salvo con `fusion_automatica` o en un proyecto añadido desde la Oficina, por la puerta de riesgo.** Exige los checks `tests` y `revision-claude`, y que solo se toquen los ficheros declarados, pero nadie comprueba los criterios de aceptación aparte ni clasifica el diff. [`FACTORY_RULES.md`](../../FACTORY_RULES.md) pide que lo de riesgo alto lo fusione una persona: hay que evitar poner `motor-opencode` en esos tickets.
+- **El relevo general entre motores sigue pendiente (ARQ-206).** Auto elige entre motores disponibles para tickets nuevos y suele conservar la afinidad de los que ya han empezado. Si Codex u OpenCode devuelven un aplazamiento o un bloqueo y el despachador detecta que necesitan acceso web, registra una reserva para Claude aunque el ticket carezca de la etiqueta `web`. En la siguiente pasada, Auto puede elegir Claude si está habilitado y pasa sus controles, incluso con afinidad previa de otro motor. Claude y OpenCode comparten el registro de checkpoints y un ticket marcado puede pasar de uno a otro según las condiciones descritas arriba.
+- **La vía automática de OpenCode exige los checks `tests` y `revision-claude` y limita el diff a los ficheros declarados.** La puerta de riesgo se aplica con `fusion_automatica` o en proyectos añadidos desde Oficina. Las rutas reservadas requieren aprobación humana conforme a [las reglas de la factoría](../../FACTORY_RULES.md) y a la [política de fusión](../despachador.md#fusión-automática-con-rutas-reservadas-arq-321).
 - **Un checkpoint parcial de Codex exige recuperación manual**: su turno es único y solo se confirma al final.
 - **En GitHub Actions no hay continuidad**: `logs/` desaparece con cada ejecución.

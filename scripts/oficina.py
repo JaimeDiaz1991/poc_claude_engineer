@@ -88,9 +88,9 @@ PAGINA = RAIZ / "oficina" / "index.html"
 COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 # Lista cerrada de ficheros de la página: lo que no esté aquí no se sirve.
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
-    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css")),
+    ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css", "presentacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "innovacion.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "presentacion.js", "innovacion.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -511,7 +511,7 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
                      motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
-                     sin_marcar=(), auto=False, opencode_frenado=False) -> dict:
+                     sin_marcar=(), auto=False, opencode_frenado=False, con_topes=True) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
@@ -555,16 +555,28 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
         candidatos = [c for c in candidatos
                       if d.motor_empezado(c["clave"], registros) in ("", motor)
                       and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
-        if not (nitro or sin_cuota_claude):
-            candidatos = d.aplicar_topes_diarios(candidatos, list(registros), ahora, presupuesto)
-        candidatos = d.aplicar_enfoque(candidatos, d.enfoque_configurado())
-    if candidatos and not pausa and (sin_cuota_claude or not limite):
-        elegido, motivo = d.elegir_ticket(candidatos, list(registros), ahora, presupuesto, nitro,
+    # ARQ-241: como el despachador, lo frenado por el tope diario no puede ser el siguiente.
+    con_cupo = candidatos
+    if con_topes and not (sin_cuota_claude or nitro):
+        con_cupo = d.aplicar_topes_diarios(candidatos, list(registros), ahora, presupuesto)
+    frenados = [c for c in candidatos if c not in con_cupo]
+    if frenados:
+        topes = d.frenos_tope_diario(list(registros), ahora, presupuesto)
+        freno_tope = " | ".join(topes)
+        for c in frenados:  # cada ticket, solo el tope total y el de su proyecto
+            suyos = (" total (", f" de {d.proyecto_de_clave(c['clave'])} (")
+            esperando.append({"clave": c["clave"], "motivo": " | ".join(t for t in topes if any(s in t for s in suyos))})
+        if not con_cupo and not pausa:
+            motivo = freno_tope
+    if auto:
+        con_cupo = d.aplicar_enfoque(con_cupo, d.enfoque_configurado())
+    if con_cupo and not pausa and (sin_cuota_claude or not limite):
+        elegido, motivo = d.elegir_ticket(con_cupo, list(registros), ahora, presupuesto, nitro,
                                           sin_cuota_claude, opencode_frenado)
         siguiente = elegido["clave"] if elegido else None
         if elegido:
             motivo = ""
-        for c in candidatos:
+        for c in con_cupo:
             talla = d.TALLAS["talla-xs"] if c.get("refinar") else d.talla_de(c["etiquetas"])
             cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, sin_cuota_claude)
             if not cabe:
@@ -589,7 +601,10 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
             siguiente = d.alternar_proyecto(aptos, list(registros))[0]["clave"]
             motivo += " · Alternativa local con opencode"
             esperando = [e for e in esperando if e["clave"] != siguiente]
-    return {"siguiente": siguiente, "esperando": esperando, "motivo": motivo}
+    salida = {"siguiente": siguiente, "esperando": esperando, "motivo": motivo}
+    if local and con_topes and (topes := d.frenos_tope_diario(list(registros), ahora, presupuesto)):
+        salida["tope_informativo"] = " | ".join(topes)
+    return salida
 
 
 def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=None):
@@ -2564,10 +2579,10 @@ class Manejador(BaseHTTPRequestHandler):
 
 
 def catalogo_innovacion() -> dict:
-    """Combina las fichas locales de la Oficina con las distribuidas por el canal."""
+    """Combina las fichas locales, las del canal y las del laboratorio, de la más reciente a la más antigua."""
     carpeta = PAGINA.parent / "innovacion"
     fichas = {}
-    for nombre in ("catalogo.json", "catalogo-canal.json"):
+    for nombre in ("catalogo.json", "catalogo-canal.json", "catalogo-laboratorio.json"):
         ruta = carpeta / nombre
         if not ruta.is_file():
             continue
@@ -2581,7 +2596,7 @@ def catalogo_innovacion() -> dict:
                 archivos = list(dict.fromkeys(previa.get("archivos", []) + ficha.get("archivos", [])))
                 ficha = {**previa, **ficha, "archivos": archivos}
             fichas[clave] = ficha
-    return {"schema_version": 1, "experimentos": list(fichas.values())}
+    return {"schema_version": 1, "experimentos": sorted(fichas.values(), key=lambda f: f.get("fecha", ""), reverse=True)}
 
 
 def archivos_innovacion() -> dict[str, tuple[Path, str]]:
@@ -2598,7 +2613,7 @@ def archivos_innovacion() -> dict[str, tuple[Path, str]]:
         clave = ficha["id"]
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", clave):
             continue
-        for nombre in ficha["archivos"]:
+        for nombre in ficha.get("archivos", []):
             if nombre in tipos:
                 rutas[f"/innovacion/{clave}/{nombre}"] = (carpeta / clave / nombre, tipos[nombre])
             if nombre == "index.html":

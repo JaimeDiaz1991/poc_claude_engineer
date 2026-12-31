@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { TOKEN, entorno } from "./apoyo.js";
 
-const RUTAS = [["GET", "/salud"], ["GET", "/piezas?estado=detectada"], ["GET", "/piezas/p1"], ["POST", "/piezas"],
+const RUTAS = [["GET", "/salud"], ["GET", "/control/pausa"], ["POST", "/control/pausa"], ["GET", "/piezas?estado=detectada"], ["GET", "/piezas/p1"], ["POST", "/piezas"],
   ["POST", "/piezas/p1/transiciones"], ["GET", "/"], ["GET", "/no-existe"]];
 
 test("ninguna ruta responde sin el token correcto", async () => {
@@ -29,7 +29,7 @@ test("salud cuenta las piezas y dice el modo", async () => {
   const t = entorno();
   await t.alta();
   assert.deepEqual(await t.pedir("GET", "/salud"),
-    { status: 200, ok: true, modo: "aprobacion", piezas: { detectada: 1 } });
+    { status: 200, ok: true, modo: "aprobacion", pausa: false, piezas: { detectada: 1 } });
 });
 
 test("alta: crea en detectada, y repetirla no duplica ni pisa", async () => {
