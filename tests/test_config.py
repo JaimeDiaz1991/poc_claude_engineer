@@ -24,7 +24,7 @@ class TestConfig(unittest.TestCase):
     def test_fichero_del_repo_es_el_perfil_pro(self):
         cfg = c.cargar(d.RUTA_CONFIG, {})
         self.assertEqual(cfg.plan, "pro")
-        self.assertEqual(d.presupuesto_de_config(cfg), d.Presupuesto(dia_dinamico=True))
+        self.assertEqual(d.presupuesto_de_config(cfg), d.Presupuesto(dia_dinamico=True, aprovechar_horas=36))
         self.assertEqual(cfg.modelo, d.MODELO_AGENTE)
 
     def test_notificar_y_ticket_tracker(self):
