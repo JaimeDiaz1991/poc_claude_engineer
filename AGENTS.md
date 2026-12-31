@@ -37,9 +37,10 @@ de `scripts/`. Cada proyecto conserva sus reglas y su código. `ruta_worktrees` 
 defecto `~/.agentes-lab-worktrees/<repo>-<huella>/local/CLAVE-N`, persistente entre reinicios. En Actions la raíz
 queda bajo `RUNNER_TEMP`. El despachador encadena tickets en serie dentro de los límites del inventario generado.
 
-La entrada parte de los proyectos atendidos en `config/proyecto.json`. Exige estado «Tareas por hacer», talla y spec
-según el proyecto, y filtra épicas, etiquetas `bloqueado`, `manual`, `aplazado` y `atasco`, dependencias pendientes y
-enfoque (Highest lo atraviesa). En modo Auto la preferencia del repo es Codex → Claude → OpenCode, sujeta al contrato
+La entrada parte de los proyectos atendidos en `config/proyecto.json`. Exige estado «Tareas por hacer» y talla, y
+filtra épicas, etiquetas `bloqueado`, `manual`, `aplazado` y `atasco`, dependencias pendientes y enfoque (Highest lo
+atraviesa). Un ticket sin criterios puede entrar a refinado si el motor lo admite. La implementación requiere una
+spec aprobada o criterios presentes según la política del proyecto y las excepciones documentadas. En modo Auto la preferencia del repo es Codex → Claude → OpenCode, sujeta al contrato
 de motor, afinidad, veto, preflight, pausas, cuota y presupuesto. El modo fijo tiene reglas propias. Consulta
 `docs/despachador.md` y `scripts/motores.py`.
 
