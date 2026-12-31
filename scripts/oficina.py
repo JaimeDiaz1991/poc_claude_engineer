@@ -601,7 +601,10 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
             siguiente = d.alternar_proyecto(aptos, list(registros))[0]["clave"]
             motivo += " · Alternativa local con opencode"
             esperando = [e for e in esperando if e["clave"] != siguiente]
-    return {"siguiente": siguiente, "esperando": esperando, "motivo": motivo}
+    salida = {"siguiente": siguiente, "esperando": esperando, "motivo": motivo}
+    if local and con_topes and (topes := d.frenos_tope_diario(list(registros), ahora, presupuesto)):
+        salida["tope_informativo"] = " | ".join(topes)
+    return salida
 
 
 def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=None):

@@ -1507,3 +1507,13 @@ def test_sin_configuracion_legible_no_hay_aviso_ni_se_activa_nitro(tmp_path, mon
     assert _post(servidor, "/nitro", '{"activo": true}')[0] == 409 and not oficina.NITRO.exists()
     oficina.cambiar_nitro(True)  # apagarlo sí se puede siempre
     assert _post(servidor, "/nitro", '{"activo": false}')[0] == 200 and not oficina.NITRO.exists()
+
+
+def test_opencode_muestra_tope_agotado_sin_frenar_la_cola():
+    ahora = dt.datetime(2026, 12, 19, 8, 6)
+    r = [{"clave": "AA-8", "inicio": "2026-12-19T01:00:00", "coste": 0.1, "fase": "refinado"}]
+    p = oficina.motor_cola.Presupuesto(tope_diario_total=1)
+    cola = oficina.cola_despachador([_p("AA-1", ["talla-s", "spec-ok"])], motor="opencode",
+                                     presupuesto=p, ahora=ahora, registros=r, ollama=True)
+    assert cola["siguiente"] == "AA-1" and not cola["motivo"]
+    assert "total (1 de 1); se libera mañana a las 00:00" in cola["tope_informativo"]
