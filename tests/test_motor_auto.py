@@ -623,6 +623,7 @@ def oficina_con_cola(tmp_path, monkeypatch):
     (("claude",), "codex", False, True),
     (("codex",), "claude", True, False),
     (("claude", "codex"), None, True, False),
+    (("claude", "codex"), None, True, True),
 ])
 def test_oficina_explica_la_parada_con_un_ticket_reservado_a_claude(
         monkeypatch, oficina_con_cola, sin_sesion, sin_cuota, semana, pausa_codex):
@@ -680,15 +681,22 @@ def test_oficina_codex_seleccionado_pide_iniciar_sesion(monkeypatch, oficina_con
     assert "codex login" in aviso["accion"]
 
 
-@pytest.mark.parametrize("disponible,sin_sesion,comando", [
-    ("claude", "codex", "codex login"),
-    ("codex", "claude", "claude auth login"),
+@pytest.mark.parametrize("disponible,sin_sesion,comando,pausa_codex", [
+    ("claude", "codex", "codex login", False),
+    ("claude", "codex", "codex login", True),
+    ("codex", "claude", "claude auth login", False),
 ])
 def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
-        monkeypatch, tmp_path, oficina_con_cola, disponible, sin_sesion, comando):
+        monkeypatch, tmp_path, oficina_con_cola, disponible, sin_sesion, comando, pausa_codex):
     oficina = oficina_con_cola
     ruta = tmp_path / "despachador.json"
-    ruta.write_text(json.dumps({"motores_auto": [disponible, sin_sesion]}))
+    # Probar también el caso en que Auto descarta primero a Codex por la pausa.
+    motores_auto = [sin_sesion, disponible] if pausa_codex else [disponible, sin_sesion]
+    ruta.write_text(json.dumps({"motores_auto": motores_auto}))
+    if pausa_codex:
+        monkeypatch.setattr(informe_consumo, "notificar", lambda *a: None)
+        error = d.error_limite_uso("Límite de uso", "codex", AHORA)
+        d.soltar_por_limite({"clave": "ARQ-2", "motor": "codex", "modo_auto": True}, error, mover=False)
     monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", ruta)
     tickets = oficina.parsear_tickets([{"key": "ARQ-2", "fields": {
         "status": {"name": "Tareas por hacer"},
@@ -707,7 +715,9 @@ def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
     assert (cola["siguiente"], cola["motor"]) == ("ARQ-2", disponible)
     aviso, = cola["motores_en_espera"]
     assert aviso["motor"] == sin_sesion
-    assert aviso["motivo"] == detalle
+    assert detalle in aviso["motivo"]
+    if pausa_codex:
+        assert "límite de uso hasta 2026-12-24 13:05" in aviso["motivo"]
     assert comando in aviso["accion"]
     assert "titulo_motores_en_espera" not in cola
 

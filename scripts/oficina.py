@@ -682,7 +682,15 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                         if agotada:
                             fuera = d._TEXTOS_DESPACHADOR["oficina_cuota_y_pausa"].format(
                                 cuota=agotada, pausa=fuera)
-                    motivos.append(_motivo_motor(candidato, fuera))
+                    entrada = _motivo_motor(candidato, fuera)
+                    # El preflight de Oficina es independiente de la pausa de seguridad.
+                    # Mantener el freno y su motivo, sin ocultar una sesión realmente cerrada.
+                    if candidato == "codex" and codex and not codex.get("disponible"):
+                        sesion = _motivo_motor(candidato, codex.get("detalle", ""))
+                        if sesion.get("accion") and not entrada.get("accion"):
+                            entrada["motivo"] = " · ".join([fuera, sesion["motivo"]])
+                            entrada["accion"] = sesion["accion"]
+                    motivos.append(entrada)
                     continue
                 cola = cola_despachador(tickets, presupuesto=p_motor, motor=candidato, auto=True,
                                         opencode_frenado=candidato != "opencode" and "opencode" in frenados,
@@ -694,7 +702,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                     # Una sesión cerrada requiere atención aunque ya haya un motor previsto.
                     if "codex" in orden and codex and not codex.get("disponible"):
                         entrada = _motivo_motor("codex", codex.get("detalle", ""))
-                        if entrada.get("accion") and entrada not in acciones:
+                        if entrada.get("accion") and not any(a["motor"] == "codex" for a in acciones):
                             acciones.append(entrada)
                     if "claude" in orden[indice + 1:]:
                         entrada = _motivo_motor("claude", d.motor_fuera("claude", ahora))

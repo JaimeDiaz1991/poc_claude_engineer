@@ -55,7 +55,10 @@ reinicia la cuota si se conoce la hora, incluso si solo hay datos de la ventana
 de 5 horas de Codex. Si coincide con una pausa de seguridad, indica ambas horas.
 Una sesión cerrada detectada durante la previsión aparece como acción pendiente
 con el comando correspondiente, `claude auth login` o `codex login`, aunque
-otro motor pueda coger el siguiente ticket. La previsión excluye los tickets
+otro motor pueda coger el siguiente ticket. En Auto, una pausa de seguridad de
+Codex no oculta una sesión cerrada confirmada por el preflight: se conservan
+el motivo de la pausa y la acción personal, sin levantar el freno.
+La previsión excluye los tickets
 con la etiqueta `atasco`, igual que el despachador.
 `cola.motores_en_espera` contiene las entradas `motor`, `motivo` y, cuando hay
 que iniciar sesión, `accion`. Los paros generales, como el horario o una
