@@ -76,6 +76,8 @@ Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede req
 4. Si está habilitada la alternativa local, puede continuar con el plan un ticket con `motor-opencode`, talla admisible y una spec con `OBJETIVO`, `FICHEROS` y `HECHO CUANDO`.
 5. Si no, tras el reinicio se vuelve a elegir y Claude arranca en la fase siguiente con el plan ya confirmado.
 
+**En modo Auto (ARQ-423)**, el límite de un motor no termina necesariamente la pasada. Tras confirmar su pausa o veto y la devolución del ticket (o si era refinado sin reclamar), se excluye ese ticket hasta el siguiente ciclo y se repite la selección habitual. Otro motor puede avanzar con otro ticket admisible, sin transferir el trabajo empezado ni eludir frenos comunes. Si la identidad del motor, la devolución o los efectos de un PR son inciertos, la pasada termina.
+
 **Si el límite llega más tarde**, la limpieza depende del registro de ejecución y del estado del worktree. Se conserva el registro incompleto o el worktree con cambios versionados sin commit tras un fallo. Con el registro completado, se puede retirar el worktree y guardar commits locales en `rescate/…`.
 
 Si el límite corta una **corrección de Codex**, sus cambios quedan sin commit, porque Codex no puede hacerlo. El intento siguiente los confirma sin otra llamada al modelo si el árbol es exactamente el que dejó ese turno, y pasan por las puertas de siempre. Si no se pueden atribuir, el ticket se bloquea con una copia en `rescate/…` ([condiciones](../despachador.md)) (ARQ-408).

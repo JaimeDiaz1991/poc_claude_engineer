@@ -149,6 +149,7 @@ from motor_codex import CodexAppServerAdapter, GuardError, leer_limites_codex  #
 import revision_opencode  # noqa: E402
 import enrutado_coste  # noqa: E402
 import innovacion_github  # noqa: E402
+import telemetria_capacidad  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
 # --- Configuración -------------------------------------------------------------------------
@@ -1484,6 +1485,7 @@ def log(msg: str) -> None:
 def anotar_estado(t: dict, fase: str, detalle: str, timeout_s: Optional[float] = None,
                   motivo: Optional[str] = None, hasta: Optional[dt.datetime] = None) -> None:
     """ARQ-156: fase actual del ticket en LOGS/<CLAVE>.estado.json."""
+    telemetria_capacidad.fase(fase)
     estado_ticket.anotar(LOGS, t, fase, detalle, timeout_s=timeout_s, motivo=motivo, log=log, hasta=hasta)
 
 
@@ -6492,6 +6494,56 @@ def preparar_motor_auto(motor: str, presupuesto: Presupuesto, ahora: dt.datetime
     return p, freno_codex(p, ahora, nitro)
 
 
+def estado_fuera(motivo: str, p: Optional[Presupuesto] = None) -> str:
+    """ARQ-425: estado del contrato del supervisor para un motor que `preparar_motor_auto` ha descartado."""
+    if motivo == "vetado a mano":
+        return "pausa"
+    if motivo.startswith("límite de uso"):
+        return "cuota"
+    if motivo == _SESION_CLAUDE:
+        return "sesion"
+    if motivo.startswith("cuota de Codex no verificable"):
+        return "desconocido"
+    if motivo.startswith("cuota real de Codex"):
+        ventanas = ((p.cuota_codex if p else None) or {}).values()
+        return "cuota" if any(isinstance(v, Mapping) and (v.get("pct") or 0) >= 100 for v in ventanas) else "reserva"
+    return "error"
+
+
+def estado_sin_ticket(espera: dict, rechazos: Iterable[str] = ()) -> str:
+    """ARQ-425: por qué un motor disponible no eligió ticket, según la espera que dejó `siguiente_ticket`."""
+    motivo = espera.get("motivo") or ""
+    if espera.get("parcial"):
+        return "desconocido"
+    if not espera.get("hay_candidatos"):
+        return "sin_candidato"
+    if motivo in set(rechazos):
+        return "incompatible"
+    return "reserva"
+
+
+def apuntar_evaluacion(config, modo: str, motores: Mapping[str, str] | str, motivo: str = "", freno: str = "") -> None:
+    """ARQ-425: deja en la telemetría en sombra la decisión ya tomada. No consulta nada ni falla.
+    Un texto en `motores` es el mismo estado para todos los habilitados."""
+    if not telemetria_capacidad.activa():
+        return
+    try:
+        if isinstance(motores, str):
+            motores = dict.fromkeys(config.motores_auto if modo == MODO_AUTO else (modo,), motores)
+        if not freno:
+            descanso = motivo.startswith(MOTIVO_DESCANSO)  # tras fallos es una protección, no un ritmo
+            freno = "ninguno" if not descanso else "seguridad" if "fallo" in motivo else "tope"
+        telemetria_capacidad.evaluacion(modo, dict(motores), freno=freno, politica=telemetria_capacidad.huella_politica(
+            config, modo, (LOGS / "nitro").exists()))
+    except Exception:  # noqa: BLE001
+        telemetria_capacidad.sin_evaluar()
+
+
+def freno_de_pausa(motivo: str) -> str:
+    """ARQ-425: freno del contrato para un texto de `motivo_de_pausa`."""
+    return "horario" if motivo.startswith("Fuera de franja") else "manual"
+
+
 def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: dt.datetime,
                 excluidos: frozenset[str] = frozenset(),
                 comprobados: Optional[dict] = None) -> tuple[Optional[dict], str, str, bool]:
@@ -6529,6 +6581,7 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
 
     # ARQ-254: un motor frenado por gasto perdido se prueba el último, sin vetarlo
     frenados = {} if "--simular" in sys.argv else motores_frenados(config, registros, ahora)
+    estados = dict.fromkeys(config.motores_auto, "desconocido")  # ARQ-425: los que no se llegan a mirar
     orden, p_cuotas = orden_auto(config.motores_auto, presupuesto, ahora, frenados)
     if presupuesto.aprovechar_horas:
         log(texto_cuotas(p_cuotas, ahora))
@@ -6539,10 +6592,12 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
     for motor in orden:
         if motor in comprobados:
             motivos.append(f"{motor}: {comprobados[motor]}")
+            estados[motor] = "sesion" if comprobados[motor] == _SESION_CLAUDE else "error"
             hay_espera = True
             continue
         p_motor, fuera = preparar_motor_auto(motor, presupuesto, ahora, nitro)
         if fuera:
+            estados[motor] = estado_fuera(fuera, p_motor)
             motivos.append(f"{motor}: {fuera}")
             if fuera != _SESION_CLAUDE or "--simular" in sys.argv:
                 log(f"Motor auto: {motor}: {fuera}")
@@ -6557,6 +6612,8 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
                                  issues=recorrer(), aceptar=aceptar)
         except (contrato_motores.ErrorPreflightMotor, ErrorAutenticacionClaude) as e:
             comprobados[motor] = str(e)
+            estados[motor] = ("sesion" if isinstance(e, ErrorAutenticacionClaude) or str(e) == _SESION_CLAUDE
+                              else "error")
             motivos.append(f"{motor}: {e}")
             hay_espera = True
             continue
@@ -6565,19 +6622,25 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
             # el descanso entre tickets y el corte por fallos frenan la factoría entera: no se prueba otro
             if espera.get("parcial") or motivo.startswith(MOTIVO_DESCANSO):
                 os.environ["DESPACHADOR_MOTOR"] = MODO_AUTO
+                apuntar_evaluacion(config, MODO_AUTO, estados, motivo)
                 return None, "", motivo, True
             hay_espera = hay_espera or bool(espera.get("hay_candidatos"))
+            estados[motor] = estado_sin_ticket(
+                espera, (v for k, v in comprobados.items() if isinstance(k, tuple) and k[0] == motor and v))
             motivos.append(f"{motor}: {motivo or 'sin tickets admisibles'}")
             continue
         t["motor"], t["modo_auto"] = motor, True
+        estados[motor] = "apto"
+        apuntar_evaluacion(config, MODO_AUTO, estados)
         return t, motor, "", True
     os.environ["DESPACHADOR_MOTOR"] = MODO_AUTO
+    apuntar_evaluacion(config, MODO_AUTO, estados)
     return None, "", "; ".join(motivos), hay_espera
 
 
-def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
-    """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
-    despachador no lanza nada hasta la hora de reinicio."""
+def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> bool:
+    """Registra la pausa y devuelve el ticket sin bloquearlo. True si no hubo que reclamarlo
+    (refinado) o Jira confirmó la devolución. En modo fijo se conserva la pausa de siempre."""
     motor = t.get("motor") or "claude"
     if isinstance(e, ErrorVetoClaude):
         log(f"Claude vetado a mano: suelto {t['clave']} sin pausa.")
@@ -6598,12 +6661,33 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
     except Exception:
         pass
     if not mover:  # ARQ-93: el refinado no reclama el ticket
-        return
+        return True
     anotar_estado(t, "bloqueado", "en pausa por límite de uso", motivo=f"Límite de uso ({e.tipo}): {e}")
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as err:
         log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
+        return False
+    return True
+
+
+def relevo_tras_limite(t: dict, e: "ErrorLimiteUso", devuelto: bool) -> bool:
+    """ARQ-423: solo Auto puede buscar otro ticket tras un corte de cuota de su propio motor.
+    No cambia de motor el ticket afectado; no encadena con devolución o publicación inciertas."""
+    motor = t.get("motor")
+    if (not t.get("modo_auto") or not devuelto or motor not in MOTORES_DESPACHADOR or motor != e.motor
+            or any(t.get(campo) for campo in ("publicacion_iniciada", "url_pr", "pr_abierto", "pr_fusionado"))):
+        return False
+    if isinstance(e, ErrorVetoClaude):
+        pausado = motor == "claude" and claude_vetado()
+    else:
+        pausa = leer_pausa(ruta_pausa_motor(motor))
+        pausado = pausa is not None and pausa.tzinfo is None and dt.datetime.now() < pausa
+    if not pausado:
+        return False
+    t["relevo_limite"] = True  # también excluye un refinado de la nueva selección
+    log(f"{t['clave']}: {motor} no disponible; Auto vuelve a seleccionar otro ticket.")
+    return True
 
 
 def integrar_main(ruta: Path, dejar_conflicto: bool = False) -> None:
@@ -7685,6 +7769,7 @@ def continuar_pr_si_hay(t: dict, rama: str, ruta: Path) -> None:
         texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
         t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
         t.setdefault("inicio_ticket", dt.datetime.now().isoformat(timespec="seconds"))  # ARQ-343
+        t["publicacion_iniciada"] = True  # un PR existente puede tener efectos remotos inciertos
         atender_pr.continuar(sys.modules[__name__], proyecto, pr, t, ruta)
         t["pr_abierto"] = (pr["url"], rama)
         raise ErrorRevisionHumana(f"Continúo el PR abierto {pr['url']}: se fusiona a mano cuando esté en verde.")
@@ -9129,14 +9214,18 @@ def _marca(resultado: str, motivo: str = "", ticket: str = "") -> None:
     _PASADA.update(resultado=resultado, motivo=motivo, ticket=ticket)
 
 
+def version_runtime() -> str:
+    try:
+        return (RAIZ_DESPACHADOR / "VERSION").read_text().strip()
+    except OSError:
+        return ""
+
+
 def escribir_latido(inicio: dt.datetime, resultado: str, motivo: str = "", ticket: str = "", traza: str = "",
                     ruta: Optional[Path] = None, fin: Optional[dt.datetime] = None, motor: str = "") -> None:
     """ARQ-163: latido atómico (tmp + replace) de la pasada. Nunca propaga errores."""
     ruta = ruta or LATIDO
-    try:
-        version = (RAIZ_DESPACHADOR / "VERSION").read_text().strip()
-    except OSError:
-        version = ""
+    version = version_runtime()
     datos = {"inicio": inicio.isoformat(timespec="seconds"),
              "fin": (fin or dt.datetime.now()).isoformat(timespec="seconds"),
              "resultado": resultado, "motivo": (motivo or "")[:300], "ticket": ticket or "",
@@ -9741,12 +9830,21 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
             log("Ya hay un despachador trabajando; salgo.")
             return 0
         os.utime(cerrojo.fileno(), None)  # inicio de la pasada para el diagnóstico de fase
-        return _pasada_con_cerrojo(momento, ahora, cerrojo.fileno())
+        # ARQ-425: en sombra, no condiciona la pasada. El sondeo de innovación solo se apunta si trabaja.
+        if "--simular" not in sys.argv and not any("innovacion-github" in a for a in sys.argv):
+            telemetria_capacidad.iniciar(LOGS, version_runtime())
+        try:
+            return _pasada_con_cerrojo(momento, ahora, cerrojo.fileno())
+        finally:
+            telemetria_capacidad.terminar()
 
 
 def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: int) -> int:
     innovacion = atender_innovacion_github(momento, fd_cerrojo)
     if innovacion is not None:
+        if not telemetria_capacidad.activa():
+            telemetria_capacidad.iniciar(LOGS, version_runtime())
+        telemetria_capacidad.sin_evaluar()
         return innovacion
     if "--sondear-innovacion-github" in sys.argv:
         return 3  # Sin turno de innovación. El LaunchAgent puede continuar con su runtime habitual.
@@ -9789,9 +9887,11 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
     motivo = motivo_de_pausa(config, momento, ahora)
     if not motivo and not en_pausa:
         presupuesto = con_cuota_codex(presupuesto)
+    modo = motor if motor in (MODO_AUTO, *MOTORES_DESPACHADOR) else "claude"
     if motivo:
         log(motivo)
         _marca("pausa", motivo)
+        apuntar_evaluacion(config, modo, {}, freno=freno_de_pausa(motivo))
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
@@ -9824,32 +9924,38 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
     if parado:
         log(parado)
         _marca("error", parado)
+        apuntar_evaluacion(config, modo, "error")  # ARQ-227 corta todos los motores
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
     if "--simular" not in sys.argv:
         if not diagnosticar_fallos(config, registros, ahora, presupuesto, en_pausa, auto):
+            telemetria_capacidad.sin_evaluar()
             return 0
         registros = leer_consumo(CONSUMO)
     if en_pausa:  # sin Claude por el límite de uso: solo la alternativa local (ARQ-35)
         _marca("pausa", "Claude vetado a mano" if veto else f"Límite de uso hasta {pausa:%Y-%m-%d %H:%M}")
+        telemetria_capacidad.sin_evaluar()  # la alternativa local no pasa por la admisión normal
         return intentar_con_opencode(config, registros, ahora)
     if "--simular" not in sys.argv:
         proponer_tallas(config.aceptar_talla_auto)
     if "--simular" not in sys.argv and local and not ollama_responde():
         log("Ollama no responde en 127.0.0.1:11434: no cojo ningún ticket ni bloqueo nada.")
         _marca("espera", "Ollama no responde")
+        apuntar_evaluacion(config, modo, {"opencode": "error"})
         return 0
     frenado = freno_pr_abiertos(config)
     if frenado:
         log(frenado)
         _marca("espera", frenado)
+        apuntar_evaluacion(config, modo, {}, freno="ci")  # ARQ-379: los que esperan a una persona no cuentan
         if "--simular" in sys.argv:
             escribir_salida(None, os.environ)
         return 0
     if "--simular" not in sys.argv:
         rc = desviar_a_opencode(config, registros, ahora, motor)
         if rc is not None:
+            telemetria_capacidad.sin_evaluar()
             return rc
     nitro = nitro_activo()
     if nitro:
@@ -9870,7 +9976,10 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
         if (t is None and espera.get("hay_candidatos") and "--simular" not in sys.argv
                 and not (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO)):
             _marca("espera", espera.get("motivo") or "presupuesto")
+            telemetria_capacidad.sin_evaluar()
             return intentar_con_opencode(config, registros, ahora)  # el presupuesto no deja lanzar Claude
+        apuntar_evaluacion(config, modo, {modo: "apto" if t else estado_sin_ticket(espera)},
+                           (espera.get("motivo") or "") if t is None else "")
     if "--simular" in sys.argv:
         log(estado_presupuesto(registros, ahora, presupuesto))
         escribir_salida(t, os.environ)
@@ -9888,16 +9997,20 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
     rc = hechos = 0
     procesados: set[str] = set()
     while True:
+        telemetria_capacidad.ocupar(t.get("motor") or modo)
         codigo, seguir = procesar_ticket(t, config, registros)
+        telemetria_capacidad.soltar("espera" if t.get("no_disponible") else _PASADA.get("resultado") or "espera")
         if not t.get("no_disponible") and not t.get("fallo_autenticacion"):  # ARQ-294: un ticket saltado no cuenta ni cambia el código de salida
             rc = codigo
             hechos += 1
-        if not t.get("refinar") or codigo or t.get("relevo_web") or t.get("fallo_autenticacion"):
+        if (not t.get("refinar") or codigo or t.get("relevo_web") or t.get("relevo_limite")
+                or t.get("fallo_autenticacion")):
             procesados.add(t["clave"])
         parado = freno_motor(leer_consumo(CONSUMO))
         if parado:
             log(parado)
             _marca("error", parado, t["clave"])
+            apuntar_evaluacion(config, modo, "error")
             return rc
         if not seguir:
             return rc
@@ -9914,6 +10027,7 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
         frenado = freno_pr_abiertos(config)
         if frenado:
             log(f"Pasada terminada sin encadenar: {frenado}")
+            apuntar_evaluacion(config, modo, {}, freno="ci")
             return rc
         registros = leer_consumo(CONSUMO)
         if motor in (MODO_AUTO, "claude"):
@@ -9924,9 +10038,12 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
         if auto:
             t = elegir_auto(config, registros, presupuesto, ahora, frozenset(procesados), comprobados)[0]
         else:
-            t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida={},
+            espera = {}
+            t = siguiente_ticket(registros, presupuesto, ahora, nitro=nitro_activo(), salida=espera,
                                  exigir_spec=True, sin_cuota_claude=local, excluidos=frozenset(procesados),
                                  opencode_frenado=opencode_frenado(config, registros, ahora, motor))
+            apuntar_evaluacion(config, modo, {modo: "apto" if t else estado_sin_ticket(espera)},
+                               (espera.get("motivo") or "") if t is None else "")
         if t is None:
             return rc
         log(f"Siguiente ticket: {t['clave']} [{t['tipo']}, {t['talla'].nombre}] {t['resumen']}")
@@ -10019,11 +10136,8 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
     except ErrorLimiteUso as e:
         final = "limite"
         _marca("pausa", f"Límite de uso con {clave}", clave)
-        soltar_por_limite(t, e, mover=False)
-        if t.get("modo_auto") and t.get("motor") == "claude" and requiere_claude_web(t):
-            t["relevo_web"] = True  # excluido de la selección hasta la próxima pasada
-            return 0, True
-        return 0, False
+        devuelto = soltar_por_limite(t, e, mover=False)
+        return 0, relevo_tras_limite(t, e, devuelto)
     except ErrorRelevoWeb as e:
         reservar_web(t, e, mover=False)
         final = "espera"
@@ -10313,6 +10427,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             reintento = None if falta_aprobacion(t) else reintento_de(t["clave"])
             hecho = None if reintento else _reanudar_trabajo(t, previa, resultado)
             if reintento:
+                t["publicacion_iniciada"] = True  # ya hay un PR que se va a retomar
                 t["preparando"] = True
                 recuperado = recuperar_para_reintento(t, reintento)
                 t["_turno_recuperado"] = bool(recuperado)
@@ -10354,6 +10469,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
                 anotar_estado(t, "verificacion", "validando los criterios de aceptación")
                 validar_con_correccion(t, ruta)
+                t["publicacion_iniciada"] = True
                 version, url_pr = publicar(t, ruta, rama, datos)
                 _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}", **_traza_datos_publicados(t, ruta))
         cerrar_en_jira(t, version, url_pr)
@@ -10379,8 +10495,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         _marca("pausa", f"{'Claude vetado' if isinstance(e, ErrorVetoClaude) else 'Límite de uso'} con {t['clave']}",
                t["clave"])
         cerrar_turno_reintento(t["clave"], sin_contar=True)
-        soltar_por_limite(t, e)
-        return 0, bool(t.get("modo_auto") and motor == "claude" and requiere_claude_web(t))
+        devuelto = soltar_por_limite(t, e)
+        return 0, relevo_tras_limite(t, e, devuelto)
     except ErrorRelevoWeb as e:
         try:
             reservar_web(t, e, mover=True)

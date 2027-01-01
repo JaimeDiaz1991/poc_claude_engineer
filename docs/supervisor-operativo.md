@@ -1,6 +1,6 @@
-# Supervisor operativo de la factoría (ARQ-424)
+# Supervisor operativo de la factoría (ARQ-424, ARQ-425)
 
-**Estado: PoC offline de solo lectura, no instalada ni conectada al runtime.** El despacho sigue siendo serie; no hay un segundo planificador. La hipótesis es que una vista común de admisión, ocupación y esperas permite descubrir incidentes que hoy parecen una pausa o una cola vacía. No es evidencia de una mejora real de ritmo todavía.
+**Estado: clasificador offline (ARQ-424) y productor de datos en sombra (ARQ-425). El canario en el Mac está pendiente.** El despacho sigue siendo serie; no hay un segundo planificador. La hipótesis es que una vista común de admisión, ocupación y esperas permite descubrir incidentes que hoy parecen una pausa o una cola vacía. No es evidencia de una mejora real de ritmo todavía.
 
 ## Fronteras y responsabilidades
 
@@ -16,7 +16,7 @@ flowchart TD
     R --> D
 ```
 
-La línea de telemetría y las conexiones a Oficina/I+D son el diseño objetivo, no integraciones ya desplegadas. El componente actual solo procesa una entrada JSON y devuelve un informe. Reutiliza en fases posteriores los registros y decisiones de [despacho](despachador.md), [diagnóstico](diagnostico-oficina.md), [métricas](evaluar-factoria.md) y [laboratorio](laboratorio-innovacion.md). El guardián sigue vigilando el servicio, el vigía las dependencias, el resolutor las recetas conocidas y el despachador ejecuta efectos bajo su cerrojo. El supervisor no reclama tickets, modifica prioridades, desactiva pausas, relanza procesos, cambia motor ni fusiona PR.
+La telemetría del despachador es el [productor en sombra](#productor-en-sombra-arq-425). Las líneas de guardián, vigía y resolutor y las conexiones a Oficina/I+D son el diseño objetivo, no integraciones ya desplegadas. `supervisor.py` solo procesa una entrada JSON y devuelve un informe. Reutiliza en fases posteriores los registros y decisiones de [despacho](despachador.md), [diagnóstico](diagnostico-oficina.md), [métricas](evaluar-factoria.md) y [laboratorio](laboratorio-innovacion.md). El guardián sigue vigilando el servicio, el vigía las dependencias, el resolutor las recetas conocidas y el despachador ejecuta efectos bajo su cerrojo. El supervisor no reclama tickets, modifica prioridades, desactiva pausas, relanza procesos, cambia motor ni fusiona PR.
 
 ## Contrato de la PoC
 
@@ -50,7 +50,7 @@ Ejemplo **sintético**: un motor apto y otro limitado, con capacidad libre y sel
 
 | Campo | Semántica |
 |---|---|
-| `origen` | `fixture` o `runtime_declarado`. La etiqueta es una declaración del productor, no una certificación. La PoC no dispone de un adaptador real. |
+| `origen` | `fixture` o `runtime_declarado`. La etiqueta es una declaración del productor, no una certificación. El productor en sombra usa `runtime_declarado`. |
 | `confirmado` | Solo `true` acredita cobertura continua del estado; falso o ausente no autoriza inferencia. |
 | `capacidad` | `libre`, `ocupada`, `desconocida` del único slot de despacho. `motor_efectivo` opcional para atribuir actividad a un motor. |
 | `freno` | `ninguno`, `manual`, `horario`, `tope`, `seguridad`, `ci`, `revision_humana`, `publicacion`, `desconocido`. Solo un **freno de admisión efectivo y acreditado**; un PR en CI o revisión no implica que la cola deba esperar. Un freno legítimo evita clasificar como oportunidad. |
@@ -59,6 +59,73 @@ Ejemplo **sintético**: un motor apto y otro limitado, con capacidad libre y sel
 | `causa`, `causa_confirmada` | `selector`, `relevo_cuota`, `checkpoint`, `espera_ci`, `sin_despacho` o `desconocida`. Se atribuye una causa únicamente si el productor acredita `causa_confirmada: true`; no se deduce del nombre de un ticket. |
 
 Una entrada estructuralmente inválida se rechaza (código 2, sin eco de datos). La ausencia de una evidencia de admisión o de frescura válida produce desconocido. El resultado contiene segundos por clase, motivos, cobertura, oportunidad de cada motor y actividad atribuida. La suma de clases es la ventana total. La oportunidad de motores **no es aditiva**: dos motores aptos para el mismo slot no son dos minutos de ociosidad. Un motor sin tiempo evaluado tiene `oportunidad_s: null`; una ventana enteramente desconocida tiene porcentaje de ociosidad `null`, no 0. `actividad_atribuida_s` es solo el tiempo observado y atribuido; `actividad_sin_motor_s` expone el resto. Los segundos de clase evitable son observados, no una estimación del total desconocido.
+
+## Productor en sombra (ARQ-425)
+
+[`scripts/telemetria_capacidad.py`](../scripts/telemetria_capacidad.py) apunta las decisiones que el despachador ya ha tomado y las convierte en el contrato anterior. No decide nada: no consulta motores ni Jira, no llama a modelos y, si falla, la pasada sigue igual.
+
+```mermaid
+flowchart LR
+    D[Despachador, bajo su cerrojo] -->|decisión tomada| E[("logs/capacidad/<br/>AAAA-MM-DD.jsonl")]
+    E --> C[construir: intervalos acreditados y huecos]
+    C --> S[[supervisor.analizar]]
+    S --> I[Informe de capacidad]
+```
+
+**Ver el informe** (solo lectura): `python3 scripts/telemetria_capacidad.py --horas 48`. Con `--snapshot` imprime la entrada de `supervisor.py`. Si los logs no están en `logs/` del repo, añade `--logs RUTA` o define `DESPACHADOR_LOGS`.
+
+### Qué se apunta
+
+Cada línea lleva versión del contrato, identificador aleatorio de la pasada, número de orden, hora UTC, reloj monotónico y versión del runtime. No lleva clave de ticket, textos, rutas ni importes: un evento con un campo o valor fuera de las listas no se escribe.
+
+| Evento | Cuándo | Datos propios |
+|---|---|---|
+| `inicio`, `fin` | La pasada toma el cerrojo y termina, también con una excepción | — |
+| `evaluacion` | Admisión decidida | `modo`, `freno`, estado por motor y `politica` (huella de la configuración, el modo y Nitro) |
+| `ocupada`, `libre` | Empieza y acaba un ticket | `motor`; cómo acabó (`cierre`) |
+| `pulso` | Cada 5 min con un ticket en marcha | — |
+| `fase` | Cambia la fase del ticket (agente, verificación, CI…) | `fase` |
+| `sin_evaluar` | El turno se usó fuera de la admisión normal (canal de innovación, alternativa local) | — |
+
+En Auto, la evaluación se detiene en el primer motor con ticket: los siguientes quedan `desconocido`. Si falta una página de la cola, también. Correspondencia de frenos: pausa manual y sesión interactiva son `manual`; fuera de franja, `horario`; demasiados PR abiertos, `ci`; descanso entre tickets, `tope`; descanso o corte tras fallos, `seguridad`. El freno por fallos del motor (ARQ-227) se apunta como `error` en todos los motores, porque los para a todos.
+
+### Qué se acredita
+
+- **Ocupada**: entre dos eventos seguidos de la misma pasada separados como mucho 600 s.
+- **Libre**: desde una evaluación hasta que arranca la pasada siguiente, y solo si esta llega a la misma conclusión con la misma versión y política. Nunca más de 600 s por evaluación.
+- **Todo lo demás es desconocido**, con su motivo en `sin_acreditar_s`:
+
+| Motivo | Significado |
+|---|---|
+| `mantenimiento` | Trabajo de la pasada antes de decidir (conciliar, atender PR, diagnosticar) |
+| `tras_hecho`, `tras_bloqueado`, `tras_pausa`… | Entre el final de un ticket y la siguiente evaluación |
+| `cambio_de_estado`, `cambio_de_configuracion` | Las dos evaluaciones difieren: no se sabe cuándo cambió |
+| `evidencia_caducada`, `sin_pulso` | Pasaron más de 600 s sin evidencia |
+| `reposo_o_reloj`, `reinicio` | El reloj de pared y el monotónico no avanzan igual, o este retrocede |
+| `ejecucion_interrumpida`, `eventos_perdidos` | Falta el `fin` de una pasada o algún número de orden |
+| `otro_canal`, `sin_evaluar`, `sin_cierre`, `sin_datos` | Turno usado fuera de la cola, pasada sin decisión, tramo aún abierto o sin registros |
+
+`libre_por_estado_s` reparte el tiempo libre acreditado por combinación exacta (por ejemplo, `codex=sin_candidato claude=cuota`), así que separa cuota, reserva, falta de trabajo y falta de sesión sin sumar motores. `sin_candidato` significa que el motor estaba disponible y ningún ticket superó los filtros; no que la cola esté vacía. Incluye los tickets cuya talla o prioridad no admite ese motor. `incompatible` es un rechazo del preflight.
+
+**La ociosidad evitable será casi siempre 0, y no es una buena noticia por sí sola.** Cuando hay motor y ticket, el despachador lo coge al momento. La capacidad perdida se ve en `tras_*` (espera hasta la siguiente pasada) y en `sin_candidato` (motor sin ticket admisible). El productor nunca atribuye una causa.
+
+### Operación, límites y permisos
+
+- **Apagar**: `touch logs/capacidad/desactivado`. **Encender**: borrar ese fichero. Vale al momento y no afecta al despacho.
+- **Volver atrás**: revertir el PR, o volver a la versión anterior del runtime. Los ficheros de `logs/capacidad/` se pueden borrar sin consecuencias.
+- **Tamaño**: un fichero por día UTC, máximo 2 MB por día y 14 días. Al llegar al máximo deja de escribir y el resto del día queda desconocido.
+- **Permisos**: escribe con `0600` en `logs/capacidad/`, fuera de Git. Un solo escritor: la pasada que tiene el cerrojo. `--simular` no escribe.
+- **Reloj**: la detección de reposo supone que el reloj monotónico se para con el equipo dormido, como en macOS y Linux. Hay que comprobarlo en el canario.
+
+### Canario
+
+Pendiente. Empieza cuando el runtime del Mac instale la versión con este cambio. Necesita 48 h sin cambiar reparto ni límites:
+
+1. Guardar el informe de 48 h y comprobar que la cobertura explica la mayor parte de la ventana.
+2. Contrastar los segundos ocupados y los `HECHO`/`BLOQUEADO` con `logs/despachador.log` del mismo periodo.
+3. Comprobar que un reposo conocido del Mac aparece como `reposo_o_reloj`.
+
+Hasta entonces no hay resultados. Después: conectar las métricas por motor (ARQ-371) y validar las propuestas de I+D sin duplicados.
 
 ## Memoria e I+D
 
@@ -72,7 +139,7 @@ Hipótesis: distinguir un slot libre con candidato y motor aptos de una espera l
 
 | Etapa | Alcance y puerta |
 |---|---|
-| P0: observación | Adaptar el productor a latido, selección/preflight, trazas, cierres de PR y libro de gasto. No reproducir las reglas del scheduler; snapshot consistente, identificador de ejecución, caducidad y fuente/versiones. Integrar con ARQ-371. Comparar ventanas de la misma demanda y cobertura. |
+| P0: observación | Productor del despachador hecho en sombra (ARQ-425); falta el canario. Alcance completo: adaptar el productor a latido, selección/preflight, trazas, cierres de PR y libro de gasto. No reproducir las reglas del scheduler; snapshot consistente, identificador de ejecución, caducidad y fuente/versiones. Integrar con ARQ-371. Comparar ventanas de la misma demanda y cobertura. |
 | P0: recuperación | Reutilizar ARQ-408/411/412/415/416/422/423 y ARQ-420; el supervisor propone una acción tipada, el despachador la valida bajo el cerrojo y registra antes/después, límites, deduplicación, precondiciones y resultado. No hay un segundo escritor. |
 | P1: I+D | Vincular hallazgos con tickets existentes y con la ficha del laboratorio. El canal privado de innovación conserva su aprobación; no iniciar experimentos por texto no confiable ni cambiar sus permisos. |
 | P1: Oficina | Vista de estado, ociosidad y cobertura por motor, actividad vs espera, incidentes, decisiones de I+D y evolución de las entregas. Sin cambiar las métricas históricas en silencio. |
