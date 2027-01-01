@@ -2,6 +2,7 @@
 import datetime as dt
 import fcntl
 import json
+import os
 import plistlib
 import subprocess
 import sys
@@ -39,6 +40,7 @@ class Sistema:
 
     def notificar(self, titulo, texto, activo=False):
         self.avisos.append((titulo, texto, activo))
+        return True
 
     def kicks(self):
         return [o for o in self.llamadas if o[:2] == ["launchctl", "kickstart"]]
@@ -96,6 +98,154 @@ def test_no_hace_nada(tmp_path, caso):
     assert not s.kicks() and not s.avisos and not registro(tmp_path)
     if cerrojo:
         cerrojo.close()
+
+
+@pytest.mark.parametrize("emitir", [False, True])
+def test_consumo_de_la_fase_real_con_lock_ocupado(tmp_path, monkeypatch, emitir):
+    muestra = Path(__file__).parent / "fixtures" / "arq412_fase_agente.json"
+    fase = json.loads(muestra.read_text())
+    desde, vence = map(guardian._fecha, (fase["desde"], fase["timeout"]))
+    estado = tmp_path / "ARQ-338.estado.json"
+    with (tmp_path / "despachador.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        inicio = (desde - dt.timedelta(minutes=1)).timestamp()
+        os.utime(lock.fileno(), (inicio, inicio))
+        if emitir:
+            import despachador as d
+            monkeypatch.setattr(d, "LOGS", tmp_path)
+            monkeypatch.setattr(d.estado_ticket, "_ahora", lambda: desde.astimezone())
+            d.anotar_estado({"clave": "ARQ-338", "vueltas": fase["vuelta"]}, fase["fase"],
+                            "programador corrigiendo", (vence - desde).total_seconds())
+        else:
+            estado.write_text(muestra.read_text())
+        os.utime(estado, (desde.timestamp(), desde.timestamp()))
+        s = Sistema(despertado=desde - dt.timedelta(hours=1))
+        assert pasar(tmp_path, s, desde) == "ejecucion_activa"
+        assert pasar(tmp_path, Sistema(), vence) == "host_no_observable"
+        assert pasar(tmp_path, s, vence) == "ejecucion_activa" and not s.avisos  # margen para que corte el despachador
+        vencida = vence + dt.timedelta(seconds=guardian.GRACIA_FASE)
+        assert pasar(tmp_path, s, vencida) == "ejecucion_colgada"
+        assert pasar(tmp_path, s, vencida + dt.timedelta(minutes=5)) == "ejecucion_colgada"
+        assert len(s.avisos) == 1
+        if emitir:
+            d.anotar_estado({"clave": "ARQ-338"}, "ci", "esperando el CI", 3600)
+            os.utime(estado, (desde.timestamp(), desde.timestamp()))
+            assert pasar(tmp_path, s, desde) == "espera_saludable"
+            assert pasar(tmp_path, s, vence) == "sondeo_atrasado"
+            t = {"clave": "ARQ-338", "_limite_fusion": vence.astimezone()}
+            aviso = d._aviso_de_fase(t, ("tests", d.CHECK_REVISION))
+            checks = [{"name": nombre, "workflow": d._workflow_de(nombre), "bucket": "pass"}
+                      for nombre in ("tests", d.CHECK_REVISION)]
+            aviso(checks)
+            os.utime(estado, (desde.timestamp(), desde.timestamp()))
+            assert json.loads(estado.read_text())["fase"] == "fusion"
+            assert pasar(tmp_path, s, desde) == "espera_saludable"
+            assert pasar(tmp_path, Sistema(), desde) == "host_no_observable"
+            assert pasar(tmp_path, s, vence) == "sondeo_atrasado"
+            assert len(s.avisos) == 1
+        assert not s.kicks()
+
+
+@pytest.fixture
+def pasada(tmp_path):
+    """Pasada con el cerrojo tomado desde hace 2 h y un agente con el plazo vencido hace media."""
+    def estado(nombre="ARQ-1", minutos=90, **campos):
+        desde = AHORA - dt.timedelta(minutes=minutos)
+        ruta = tmp_path / f"{nombre}.estado.json"
+        ruta.write_text(json.dumps({"fase": "agente", "desde": desde.isoformat(),
+                                    "timeout": (desde + dt.timedelta(hours=1)).isoformat(), **campos}))
+        os.utime(ruta, (desde.timestamp(), desde.timestamp()))
+        return ruta
+
+    with (tmp_path / "despachador.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        inicio = (AHORA - dt.timedelta(hours=2)).timestamp()
+        os.utime(lock.fileno(), (inicio, inicio))
+        yield estado
+
+
+DESPIERTO = AHORA - dt.timedelta(hours=8)
+
+
+def test_el_veto_de_claude_no_calla_a_otro_motor(tmp_path, pasada):
+    pasada()
+    (tmp_path / "veto-claude").touch()
+    s = Sistema(despertado=DESPIERTO)
+    assert pasar(tmp_path, s) == "ejecucion_colgada" and len(s.avisos) == 1
+
+
+def test_ignora_el_estado_de_una_pasada_anterior(tmp_path, pasada):
+    """También en una pasada de innovación, que no escribe estado de ticket."""
+    pasada(minutos=121)
+    s = Sistema(despertado=DESPIERTO)
+    assert pasar(tmp_path, s) == "" and not s.avisos
+
+
+@pytest.mark.parametrize("campos", [{"timeout": None}, {"timeout": "basura"}, {"desde": None}, {"fase": "otra"}])
+def test_estado_sin_plazo_legible_no_avisa(tmp_path, pasada, campos):
+    pasada(**campos)
+    s = Sistema(despertado=DESPIERTO)
+    assert pasar(tmp_path, s) == "" and not s.avisos
+
+
+def test_estado_corrupto_no_tumba_al_guardian(tmp_path, pasada):
+    ruta = pasada()
+    hora = ruta.stat().st_mtime
+    ruta.write_text("{")
+    os.utime(ruta, (hora, hora))
+    assert pasar(tmp_path, Sistema(despertado=DESPIERTO)) == ""
+
+
+def test_un_aviso_que_no_sale_se_reintenta(tmp_path, pasada):
+    pasada()
+    s = Sistema(despertado=DESPIERTO)
+    intentos = []
+    s.notificar = lambda *a: intentos.append(a) or len(intentos) > 1
+    for _ in range(3):
+        assert pasar(tmp_path, s) == "ejecucion_colgada"
+    assert len(intentos) == 2
+
+
+@pytest.mark.parametrize("ocupado", [False, True])
+def test_solo_la_pasada_que_toma_el_cerrojo_renueva_su_inicio(tmp_path, monkeypatch, ocupado):
+    import despachador as d
+    ruta = tmp_path / "despachador.lock"
+    ruta.touch()
+    os.utime(ruta, (1000, 1000))
+    vistos = []
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["despachador.py"])
+    monkeypatch.setattr(d, "_pasada_con_cerrojo", lambda *a: vistos.append(ruta.stat().st_mtime) or 0)
+    with ruta.open("a") as otro:
+        if ocupado:
+            fcntl.flock(otro, fcntl.LOCK_EX)
+        assert d.main() == 0
+    if ocupado:
+        assert not vistos and ruta.stat().st_mtime == 1000
+    else:
+        assert vistos[0] > 1000
+
+
+def test_cada_turno_de_opencode_estrena_plazo(tmp_path, monkeypatch):
+    """Planificador, programador y revisor suman más de una hora sin que ninguno agote la suya."""
+    import despachador as d
+    monkeypatch.setattr(d, "LOGS", tmp_path)
+    reloj = [AHORA.astimezone()]
+    monkeypatch.setattr(d.estado_ticket, "_ahora", lambda: reloj[0])
+    plazos = []
+
+    def lanzar(*_, al_empezar, **__):
+        for turno, rol in enumerate(("planificador", "programador", "revisor"), 1):
+            al_empezar(rol, turno)
+            plazos.append(json.loads((tmp_path / "ARQ-1.estado.json").read_text())["timeout"])
+            reloj[0] += dt.timedelta(minutes=40)
+        return {"veredicto": "APROBADO", "plan": "Plan", "resumen": "", "total_cost_usd": 0}
+
+    monkeypatch.setattr(d, "lanzar_opencode", lanzar)
+    d._ejecutar_opencode_legacy({"ticket": {"clave": "ARQ-1"}, "ruta": tmp_path, "prompt": "", "fase": "completa",
+                                 "log_agente": tmp_path / "a.log", "resultado": tmp_path / "r.json"})
+    esperados = [AHORA.astimezone() + dt.timedelta(minutes=60 + 40 * i) for i in range(3)]
+    assert [dt.datetime.fromisoformat(p) for p in plazos] == esperados
 
 
 @pytest.mark.parametrize("motor,accion", [("claude", ""), ("codex", ""), ("opencode", "kickstart")])

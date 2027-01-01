@@ -78,6 +78,8 @@ Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede req
 
 **Si el límite llega más tarde**, la limpieza depende del registro de ejecución y del estado del worktree. Se conserva el registro incompleto o el worktree con cambios versionados sin commit tras un fallo. Con el registro completado, se puede retirar el worktree y guardar commits locales en `rescate/…`.
 
+Si el límite corta una **corrección de Codex**, sus cambios quedan sin commit, porque Codex no puede hacerlo. El intento siguiente los confirma sin otra llamada al modelo si el árbol es exactamente el que dejó ese turno, y pasan por las puertas de siempre. Si no se pueden atribuir, el ticket se bloquea con una copia en `rescate/…` ([condiciones](../despachador.md)) (ARQ-408).
+
 Si ya hay un PR propio del despachador, el reintento con rama esperada y spec aprobada puede retomarlo. El [reconciliador](../despachador.md#poner-al-día-los-pr-abiertos-arq-336) también revisa estos PR y comprueba la afinidad, la pausa y los frenos antes de pedir más trabajo al motor. La espera de cuota no consume ni reinicia las dos vueltas de corrección compartidas. Un worktree que todavía ocupa la rama puede aplazar el reintento. Un PR ajeno o una rama remota huérfana requieren intervención.
 
 En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ejecuciones que toparon con un límite de uso.

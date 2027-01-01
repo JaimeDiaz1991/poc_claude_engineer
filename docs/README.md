@@ -58,6 +58,7 @@ Cada documento tiene una sola responsabilidad. Si dos parecen decir lo mismo, ma
 | Documento | Contiene |
 |---|---|
 | [ADR](adr) | Decisiones de arquitectura con sus alternativas |
+| [Reconciliación por etapas](adr/ADR-412-reconciliacion-por-etapas.md) y [ficha de PoC](innovacion/poc/ARQ-412-reconciliacion.md) | Simulación de capacidad durante CI, revisión humana y publicación |
 | [Laboratorio de innovación](laboratorio-innovacion.md) | Cómo se prueba una idea antes de adoptarla, y su [registro de decisiones](innovacion/registro-decisiones.md) |
 | [Lecciones](lecciones.md) | Qué enseñó cada ticket fallido |
 | [Spike de modern-web-guidance](spike-modern-web-guidance.md) | Evaluación de esa skill |

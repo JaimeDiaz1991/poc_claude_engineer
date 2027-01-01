@@ -206,6 +206,7 @@ def _registrar_worktree_ocupado(d, pr: dict, estado: dict, marca: dict, anterior
 
 def _cerrar_worktree(d, proyecto, ruta: Path) -> None:
     if ruta.exists():
+        d.rescatar_turno_codex(ruta.name.removesuffix("-pr"), ruta)  # ARQ-408
         d.sh("git", "worktree", "remove", "--force", str(ruta), cwd=proyecto.repo, check=False)
         shutil.rmtree(ruta, ignore_errors=True)
 

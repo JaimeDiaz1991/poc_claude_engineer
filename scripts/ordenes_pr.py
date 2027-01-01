@@ -14,6 +14,9 @@ import senales
 
 MARCA = "<!-- despachador -->"
 ORDEN = re.compile(r"/(cambios|rechazar)(?:\s+(.*))?$")
+PETICION_OFICINA = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+MARCA_OFICINA = re.compile(r"<!-- oficina:(" + PETICION_OFICINA.pattern + r") -->\Z")
+PIE_OFICINA = re.compile(r"\n\nCommit visto: `[0-9a-f]{40}`\n\n" + MARCA_OFICINA.pattern)
 
 
 def comentar_pr(d, proyecto, url: str, texto: str) -> None:
@@ -28,9 +31,9 @@ def _responder(d, proyecto, url: str, texto: str) -> None:
         d.log(f"No pude contestar en {url}: {e}")
 
 
-def leer_comentarios(d, proyecto, url: str) -> list[dict]:
+def leer_comentarios(d, proyecto, url: str, ejecutar=None) -> list[dict]:
     numero = url.rstrip("/").rsplit("/", 1)[-1]
-    codigo, salida, error = d.sh_resultado(
+    codigo, salida, error = (ejecutar or d.sh_resultado)(
         "gh", "api", "--paginate", f"repos/{d.repo_de_url_pr(url)}/issues/{numero}/comments?per_page=100",
         "--jq", ".[] | {id, body, user: .user.login}", cwd=proyecto.repo)
     if codigo != 0:
@@ -54,7 +57,8 @@ def ordenes(comentarios: list[dict], cuentas, hechas) -> list[tuple[int, str, st
         primera, _, resto = cuerpo.partition("\n")
         m = ORDEN.match(primera.rstrip())
         if m and MARCA not in cuerpo and c["id"] not in hechas:
-            pendientes.append((c["id"], m.group(1), f"{m.group(2) or ''}\n{resto}".strip()))
+            texto = f"{m.group(2) or ''}\n{resto}".rstrip()
+            pendientes.append((c["id"], m.group(1), PIE_OFICINA.sub("", texto).strip()))
     return pendientes
 
 
