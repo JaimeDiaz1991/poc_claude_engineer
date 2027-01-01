@@ -15,6 +15,6 @@ Estas consultas sirven para diagnosticar sin modificar Jira ni GitHub. La simula
 
 Fuentes de la lógica implementada: `informe_estado`, `aplicar_enfoque`, `preparar_motor_auto` y `atender_prs_abiertos` en [despachador.py](../scripts/despachador.py), `estado_abiertos` en [atender_pr.py](../scripts/atender_pr.py) y [contratos de motor](../scripts/motores.py). Para las puertas y límites de recuperación, consulta [Despachador](despachador.md#poner-al-día-los-pr-abiertos-arq-336).
 
-## Supervisor operativo (ARQ-424)
+## Supervisor operativo (ARQ-424, ARQ-425)
 
-Para ensayar la clasificación de ociosidad, esperas, cobertura y causas recurrentes, consulta [Supervisor operativo](supervisor-operativo.md). La PoC procesa snapshots acreditados o fixtures sintéticos sin tocar el servicio; no sustituye el diagnóstico de esta página ni permite afirmar que el Mac está activo. El productor del runtime y el canario quedan pendientes.
+Para ensayar la clasificación de ociosidad, esperas, cobertura y causas recurrentes, consulta [Supervisor operativo](supervisor-operativo.md). La PoC procesa snapshots acreditados o fixtures sintéticos sin tocar el servicio; no sustituye el diagnóstico de esta página ni permite afirmar que el Mac está activo. Para ver en qué se fue la capacidad de las últimas 48 h según el despachador: `python3 scripts/telemetria_capacidad.py --horas 48` ([cómo leerlo](supervisor-operativo.md#productor-en-sombra-arq-425)). El canario en el Mac queda pendiente.

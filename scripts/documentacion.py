@@ -55,7 +55,7 @@ IMPACTO = {
     "costes": (("config/tarifas.json", "scripts/gasto.py", "scripts/costes.py", "scripts/cuadre.py"),
                ("docs/costes.md", "docs/ritmo-y-presupuesto.md")),
     "traza": (("scripts/traza.py",), ("docs/traza.md",)),
-    "supervisor operativo": (("scripts/supervisor.py", "tests/test_supervisor.py", "scripts/guardian.py",
+    "supervisor operativo": (("scripts/supervisor.py", "scripts/telemetria_capacidad.py", "tests/test_supervisor.py", "scripts/guardian.py",
                               "scripts/resolutor.py", "scripts/vigia.py", "scripts/ritmo_entregas.py",
                               "scripts/metricas_factoria.py"),
                              ("docs/supervisor-operativo.md", "docs/diagnostico-oficina.md",

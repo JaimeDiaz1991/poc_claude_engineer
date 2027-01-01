@@ -49,7 +49,7 @@
 
 Tres ideas sostienen el diseño:
 
-- **Operaciones y rendimiento (PoC).** El [supervisor operativo](docs/supervisor-operativo.md) ensaya la detección de ociosidad y fallos recurrentes para orientar I+D; aún no está conectado al runtime.
+- **Operaciones y rendimiento (PoC).** El [supervisor operativo](docs/supervisor-operativo.md) mide en sombra la capacidad del despachador para detectar ociosidad y fallos recurrentes y orientar I+D; no actúa y su canario está pendiente.
 - **El orquestador es determinista.** [`despachador.py`](scripts/despachador.py) decide y publica; el modelo solo trabaja dentro de un worktree, sin los tokens de Jira, GitHub ni Cloudflare en su entorno.
 - **Quien construye no se aprueba.** Un validador independiente prueba los criterios de aceptación sobre una copia limpia, sin ver el plan ni el historial. La vía automática de opencode [aún no tiene esta puerta ni la de riesgo](docs/arquitectura/motores-y-recuperacion.md#límites-conocidos).
 - **El motor es una pieza.** Claude, opencode y Codex cumplen el [mismo contrato](docs/arquitectura/motores-y-recuperacion.md).
