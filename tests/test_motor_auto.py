@@ -680,6 +680,38 @@ def test_oficina_codex_seleccionado_pide_iniciar_sesion(monkeypatch, oficina_con
     assert "codex login" in aviso["accion"]
 
 
+@pytest.mark.parametrize("disponible,sin_sesion,comando", [
+    ("claude", "codex", "codex login"),
+    ("codex", "claude", "claude auth login"),
+])
+def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
+        monkeypatch, tmp_path, oficina_con_cola, disponible, sin_sesion, comando):
+    oficina = oficina_con_cola
+    ruta = tmp_path / "despachador.json"
+    ruta.write_text(json.dumps({"motores_auto": [disponible, sin_sesion]}))
+    monkeypatch.setattr(oficina, "CONFIG_DESPACHADOR", ruta)
+    tickets = oficina.parsear_tickets([{"key": "ARQ-2", "fields": {
+        "status": {"name": "Tareas por hacer"},
+        "labels": ["talla-s", "spec-ok"],
+        "priority": {"name": "Medium"},
+    }}])
+    monkeypatch.setattr(oficina, "_snapshot_tickets", lambda: {"tickets": tickets, "consumo": "", "freno": ""})
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 10))
+    detalle = d._TEXTOS_DESPACHADOR[f"{sin_sesion}_auth_titulo"]
+    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, motores.CONTRATOS[sin_sesion].adaptador,
+                        SimpleNamespace(diagnosticar=lambda: motores.DiagnosticoMotor(False, detalle)))
+
+    estado = oficina.estado(AHORA)
+    cola = estado["cola"]
+
+    assert (cola["siguiente"], cola["motor"]) == ("ARQ-2", disponible)
+    aviso, = cola["motores_en_espera"]
+    assert aviso["motor"] == sin_sesion
+    assert aviso["motivo"] == detalle
+    assert comando in aviso["accion"]
+    assert "titulo_motores_en_espera" not in cola
+
+
 @pytest.mark.parametrize("atascado,sin_sesion", [
     (False, ("claude", "codex")),
     (True, ("claude", "codex")),

@@ -673,7 +673,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
             frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
             motivos = []
             orden, p_orden = d.orden_auto(config.motores_auto, p, ahora, frenados)
-            for candidato in orden:
+            for indice, candidato in enumerate(orden):
                 p_motor, fuera = d.preparar_motor_auto(candidato, p, ahora, nitro)
                 if fuera:
                     if candidato == "codex" and d.en_pausa_o_vetado(candidato, ahora):
@@ -691,6 +691,15 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                     resumen = [f"{entrada['motor']}: {entrada['motivo']}" for entrada in motivos]
                     previsto = candidato if cola["siguiente"] else None
                     acciones = [entrada for entrada in motivos if entrada.get("accion")]
+                    # Una sesión cerrada requiere atención aunque ya haya un motor previsto.
+                    if "codex" in orden and codex and not codex.get("disponible"):
+                        entrada = _motivo_motor("codex", codex.get("detalle", ""))
+                        if entrada.get("accion") and entrada not in acciones:
+                            acciones.append(entrada)
+                    if "claude" in orden[indice + 1:]:
+                        entrada = _motivo_motor("claude", d.motor_fuera("claude", ahora))
+                        if entrada.get("accion"):
+                            acciones.append(entrada)
                     return {**cola, "motor": previsto,
                             "motores_en_espera": acciones,
                             "motivo": " · ".join(filter(None, [previsto, *resumen, cola["motivo"]]))}
