@@ -30,6 +30,7 @@ Cada documento tiene una sola responsabilidad. Si dos parecen decir lo mismo, ma
 | [Publicación](publicacion.md) | Desplegar, relanzar y poner en marcha los secretos |
 | [Preview por PR](preview.md) | Publicar una vista previa de cada PR |
 | [Diagnóstico de la Oficina](diagnostico-oficina.md) | Distinguir una cola vacía de un bloqueo |
+| [Supervisor operativo](supervisor-operativo.md) | PoC de ociosidad, fiabilidad e I+D; contrato, canario y límites |
 | [Oficina en el Mac](oficina-mac.md) y [en el Dock](oficina-dock.md) | Tener el panel siempre a mano |
 | [Evaluar la factoría](evaluar-factoria.md) | Medir un cambio del arnés con tickets dorados |
 

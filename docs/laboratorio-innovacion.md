@@ -23,7 +23,7 @@ flowchart LR
     I --> R
 ```
 
-1. **Detección**: una idea sale del radar (sección 3) o de una persona. Se crea un ticket `ARQ` con la etiqueta `innovacion`.
+1. **Detección**: una idea sale del radar (sección 3), de una persona o de un problema operativo demostrado. Se busca primero un ticket existente; si no lo hay, se propone uno `ARQ` con la etiqueta `innovacion`. La [PoC del supervisor operativo](supervisor-operativo.md) ya genera propuestas offline de causas recurrentes; no crea tickets, ejecuta experimentos ni altera las aprobaciones del canal de innovación.
 2. **PoC**: se copia la [ficha de PoC](innovacion/ficha-poc.md) y se rellenan hipótesis, fuente, métrica, línea base y **tope de gasto** antes de empezar. La PoC es lo mínimo que mide la métrica; no se programa la versión final.
 3. **Análisis**: se anota el resultado medido y se puntúa mejora, coste, esfuerzo, riesgo y aprendizaje del 1 al 5 (criterios en la ficha).
 4. **Decisión**: `adoptar`, `ajustar` o `descartar`, con su motivo, anotada en el [registro de decisiones](innovacion/registro-decisiones.md).

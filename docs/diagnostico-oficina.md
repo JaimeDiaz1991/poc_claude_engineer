@@ -14,3 +14,7 @@ Desde la copia operativa del Mac, consulta el servicio, el tracker, el motor y l
 Estas consultas sirven para diagnosticar sin modificar Jira ni GitHub. La simulación puede actualizar registros locales, incluido el recuento de PR abiertos. Si el ticket tiene `bloqueado`, lee el motivo en Jira y comprueba su PR antes de intervenir. Conserva la rama y el PR existentes. Un PR propio recuperable se retoma sobre la misma rama. Una rama huérfana o un PR ajeno requiere diagnóstico aparte. Verifica la causa antes de actuar sobre `bloqueado`, Nitro o las cuotas. Respeta las reservas, el veto, los permisos y los checks requeridos.
 
 Fuentes de la lógica implementada: `informe_estado`, `aplicar_enfoque`, `preparar_motor_auto` y `atender_prs_abiertos` en [despachador.py](../scripts/despachador.py), `estado_abiertos` en [atender_pr.py](../scripts/atender_pr.py) y [contratos de motor](../scripts/motores.py). Para las puertas y límites de recuperación, consulta [Despachador](despachador.md#poner-al-día-los-pr-abiertos-arq-336).
+
+## Supervisor operativo (ARQ-424)
+
+Para ensayar la clasificación de ociosidad, esperas, cobertura y causas recurrentes, consulta [Supervisor operativo](supervisor-operativo.md). La PoC procesa snapshots acreditados o fixtures sintéticos sin tocar el servicio; no sustituye el diagnóstico de esta página ni permite afirmar que el Mac está activo. El productor del runtime y el canario quedan pendientes.

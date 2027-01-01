@@ -1,0 +1,82 @@
+# Supervisor operativo de la factoría (ARQ-424)
+
+**Estado: PoC offline de solo lectura, no instalada ni conectada al runtime.** El despacho sigue siendo serie; no hay un segundo planificador. La hipótesis es que una vista común de admisión, ocupación y esperas permite descubrir incidentes que hoy parecen una pausa o una cola vacía. No es evidencia de una mejora real de ritmo todavía.
+
+## Fronteras y responsabilidades
+
+```mermaid
+flowchart TD
+    D[Despachador: único escritor y ejecutor] -.-> T[(Telemetría y snapshots acreditados)]
+    G[Guardián, vigía y resolutor] -.-> T
+    T -.-> S[[Supervisor: observación y diagnóstico]]
+    S -.-> O[Oficina e informe operativo]
+    S -.-> I[Propuestas de I+D]
+    I --> P[PoC y decisión]
+    P --> R[Ticket normal, revisión, CI y canario]
+    R --> D
+```
+
+La línea de telemetría y las conexiones a Oficina/I+D son el diseño objetivo, no integraciones ya desplegadas. El componente actual solo procesa una entrada JSON y devuelve un informe. Reutiliza en fases posteriores los registros y decisiones de [despacho](despachador.md), [diagnóstico](diagnostico-oficina.md), [métricas](evaluar-factoria.md) y [laboratorio](laboratorio-innovacion.md). El guardián sigue vigilando el servicio, el vigía las dependencias, el resolutor las recetas conocidas y el despachador ejecuta efectos bajo su cerrojo. El supervisor no reclama tickets, modifica prioridades, desactiva pausas, relanza procesos, cambia motor ni fusiona PR.
+
+## Contrato de la PoC
+
+Ejecutar `python3 scripts/supervisor.py < snapshot.json`; la salida JSON se limita a enumeraciones, contadores y propuestas, no copia textos del ticket ni logs. Entrada de hasta 1 MB, ventana cerrada de hasta 7 días, máximo 10.000 intervalos. Fechas ISO 8601 con zona, normalizadas a UTC. Intervalos ordenados, sin solapes, dentro de la ventana; cada estado debe estar **acreditado durante todo el intervalo**, no extrapolado a partir de un latido. `observado` debe ser anterior o igual a `inicio`; la evidencia caduca a los 600 s desde `observado` (límite provisional de ensayo, no configuración de producción). Los huecos, señales no confirmadas, evaluación incompleta y datos caducados se contabilizan como desconocidos.
+
+Ejemplo **sintético**: un motor apto y otro limitado, con capacidad libre y selector que no admitió trabajo. No contiene datos reales del Mac.
+
+```json
+{
+  "version": 1,
+  "origen": "fixture",
+  "desde": "2027-01-01T10:00:00+01:00",
+  "hasta": "2027-01-01T10:05:00+01:00",
+  "intervalos": [
+    {
+      "inicio": "2027-01-01T10:00:00+01:00",
+      "fin": "2027-01-01T10:05:00+01:00",
+      "observado": "2027-01-01T10:00:00+01:00",
+      "confirmado": true,
+      "capacidad": "libre",
+      "freno": "ninguno",
+      "evaluacion_completa": true,
+      "motores_habilitados": ["codex", "claude", "opencode"],
+      "motores": {"codex": "apto", "claude": "cuota", "opencode": "incompatible"},
+      "causa": "selector",
+      "causa_confirmada": true
+    }
+  ]
+}
+```
+
+| Campo | Semántica |
+|---|---|
+| `origen` | `fixture` o `runtime_declarado`. La etiqueta es una declaración del productor, no una certificación. La PoC no dispone de un adaptador real. |
+| `confirmado` | Solo `true` acredita cobertura continua del estado; falso o ausente no autoriza inferencia. |
+| `capacidad` | `libre`, `ocupada`, `desconocida` del único slot de despacho. `motor_efectivo` opcional para atribuir actividad a un motor. |
+| `freno` | `ninguno`, `manual`, `horario`, `tope`, `seguridad`, `ci`, `revision_humana`, `publicacion`, `desconocido`. Solo un **freno de admisión efectivo y acreditado**; un PR en CI o revisión no implica que la cola deba esperar. Un freno legítimo evita clasificar como oportunidad. |
+| `evaluacion_completa` | `true` si el productor evaluó todos los motores habilitados por la política vigente y el conjunto de candidatos. Una paginación parcial debe marcarse incompleta. |
+| `motores_habilitados`, `motores` | Lista sin duplicados de motores considerados según el modo vigente, y estados por motor. `apto` significa preflight, autenticación, cuota, reservas, presupuesto, política y al menos un candidato elegible confirmados. Otros estados: `cuota`, `reserva`, `sesion`, `error`, `incompatible`, `sin_candidato`, `pausa`, `desconocido`. Una CLI instalada no es evidencia de aptitud. Si todos los motores habilitados se evaluaron, ninguno es apto y hay una sesión ausente o error confirmado, se informa `bloqueada` por disponibilidad del motor, no espera legítima ni ociosidad evitable comprobada; no demuestra que hubiera demanda compatible. |
+| `causa`, `causa_confirmada` | `selector`, `relevo_cuota`, `checkpoint`, `espera_ci`, `sin_despacho` o `desconocida`. Se atribuye una causa únicamente si el productor acredita `causa_confirmada: true`; no se deduce del nombre de un ticket. |
+
+Una entrada estructuralmente inválida se rechaza (código 2, sin eco de datos). La ausencia de una evidencia de admisión o de frescura válida produce desconocido. El resultado contiene segundos por clase, motivos, cobertura, oportunidad de cada motor y actividad atribuida. La suma de clases es la ventana total. La oportunidad de motores **no es aditiva**: dos motores aptos para el mismo slot no son dos minutos de ociosidad. Un motor sin tiempo evaluado tiene `oportunidad_s: null`; una ventana enteramente desconocida tiene porcentaje de ociosidad `null`, no 0. `actividad_atribuida_s` es solo el tiempo observado y atribuido; `actividad_sin_motor_s` expone el resto. Los segundos de clase evitable son observados, no una estimación del total desconocido.
+
+## Memoria e I+D
+
+Cuando dos episodios separados tienen la misma causa confirmada en una ventana, se genera una propuesta por causa con segundos, episodios e hipótesis; varias muestras contiguas cuentan como un episodio. No se crea un ticket ni se ejecuta una receta. La persistencia entre ventanas, el fingerprint por incidente, deduplicación frente al tracker activo y la validación del productor son parte de la siguiente fase. Una propuesta puede acabar en un ticket existente, una receta determinista revisada o una investigación del laboratorio con hipótesis, línea base, tope, fixture, benchmark y decisión. Las causas ARQ-410 (selección), ARQ-416 (checkpoint), ARQ-423 (relevo) se representan mediante escenarios sintéticos; no se atribuyen a una parada concreta ni se reconstruyen logs privados.
+
+## Validación, presupuesto y adopción
+
+Hipótesis: distinguir un slot libre con candidato y motor aptos de una espera legítima permite cuantificar desperdicio sin sumar tres motores. Línea base de comparación: minutos globales de los fixtures, no producción. Coste de ejecución de esta PoC: cero llamadas a motores, sin red, sin dependencias nuevas. Ejecutar `python3 -m unittest discover -s tests -p test_supervisor.py -v`. Los fixtures comprueban oportunidades, causa no confirmada, esperas, modo fijo, cobertura, frescura, solapamiento, atribución y recurrencia. En el ensayo sintético con dos motores aptos durante 5 min y uno apto otros 5 min, la oportunidad global es 600 s, no 900 s; el ejemplo de JSON anterior produce 300 s. Decisión provisional: continuar hacia observación real; no activar en producción ni afirmar ahorros. Pendientes: CI completo, revisión independiente y contraste del productor con el runtime.
+
+## Plan incremental y criterio de salida
+
+| Etapa | Alcance y puerta |
+|---|---|
+| P0: observación | Adaptar el productor a latido, selección/preflight, trazas, cierres de PR y libro de gasto. No reproducir las reglas del scheduler; snapshot consistente, identificador de ejecución, caducidad y fuente/versiones. Integrar con ARQ-371. Comparar ventanas de la misma demanda y cobertura. |
+| P0: recuperación | Reutilizar ARQ-408/411/412/415/416/422/423 y ARQ-420; el supervisor propone una acción tipada, el despachador la valida bajo el cerrojo y registra antes/después, límites, deduplicación, precondiciones y resultado. No hay un segundo escritor. |
+| P1: I+D | Vincular hallazgos con tickets existentes y con la ficha del laboratorio. El canal privado de innovación conserva su aprobación; no iniciar experimentos por texto no confiable ni cambiar sus permisos. |
+| P1: Oficina | Vista de estado, ociosidad y cobertura por motor, actividad vs espera, incidentes, decisiones de I+D y evolución de las entregas. Sin cambiar las métricas históricas en silencio. |
+
+Canario inicial: >=48 h comparables con telemetría y cobertura explícitas, sin cambios de reparto ni de límites. Objetivos **propuestos**, no resultados: -50% de ociosidad evitable e intervenciones manuales no planificadas, >=90% de fallos recuperables resueltos sin intervención, >=6 tickets integrados/día combinados cuando haya demanda elegible, calidad y coste sin regresión. Diferenciar PR integrado, publicado y cierre reconciliado; contar por ticket y no por commit de versionado. Medir lead time, MTTR, retrabajo y gasto por motor con denominadores; excluir revisión reservada de las intervenciones no planificadas. Si falta muestra/cobertura, mantener el resultado como no concluyente. El paso a acción requiere revisión humana, política de riesgo intacta, interruptor, rollback y pruebas de no duplicación; mientras Jira sea la fuente activa, no escribir también en GitHub Issues.
+
+Referentes de diseño: [controladores Kubernetes](https://kubernetes.io/docs/concepts/architecture/controller/), [instrumentación Prometheus](https://prometheus.io/docs/practices/instrumentation/), [SLO Google SRE](https://sre.google/workbook/alerting-on-slos/), [ejecución durable Temporal](https://docs.temporal.io/durable-execution). Se reutilizan patrones, no nuevas plataformas ni suscripciones.
