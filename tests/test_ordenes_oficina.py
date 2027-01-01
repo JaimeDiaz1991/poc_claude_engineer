@@ -140,6 +140,18 @@ def test_doble_envio_y_fusion_mientras_esta_pedido(libro):
     assert len(gh.de("osascript")) == len(gh.publicados) == 1
 
 
+def test_con_la_orden_recogida_se_puede_fusionar_con_aviso_o_enviar_otra(libro):
+    gh = GitHub()
+    assert enviar(gh, libro)[0] == 200
+    gh.hilo.append({"id": 2, "user": gh.login, "body": "<!-- recibida:1 -->\n<!-- despachador -->"})
+    gh.dialogo = (1, "", "")
+    assert ao.fusionar("ARQ-1", 12, SHA, libro, PROYECTOS, gh)[0] == 409
+    assert any("quedarán fuera" in str(x) for x in gh.de("osascript")[0])
+    gh.dialogo = (0, "Rechazar", "")
+    assert enviar(gh, libro, "rechazar", peticion=OTRA)[0] == 200
+    assert gh.publicados[1].startswith("/rechazar ")
+
+
 def test_solo_publica_la_cuenta_autorizada(libro):
     gh = GitHub()
     gh.login = "tercero"

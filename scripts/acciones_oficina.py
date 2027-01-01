@@ -295,7 +295,9 @@ def _fusionar(proyecto, clave: str, numero: int, commit: str, ejecutar: Callable
     commit = pr["commit"]
     mensaje = (f"Proyecto {proyecto.clave}: ¿aprobar y fusionar el PR {numero} en main?\n\nTicket: {clave}\n"
                f"Título: {pr['titulo']}\nRiesgo: {_limpio(pr['riesgo'], 20) or 'sin dato'}\nCommit: {commit[:7]}\n\n"
-               "Si no has pulsado tú el botón de la Oficina, cancela.")
+               + ("La factoría recogió una orden sobre este PR: si está haciendo cambios, quedarán fuera.\n\n"
+                  if pr.get("orden") == "recogida" else "")
+               + "Si no has pulsado tú el botón de la Oficina, cancela.")
     if not confirmar("Oficina de agentes", mensaje, ejecutar):
         raise Rechazo("Sin confirmar en el Mac: no se ha fusionado")
     ahora = consultar(proyecto, clave, numero, ejecutar)  # pudo cambiar con el diálogo abierto

@@ -119,7 +119,7 @@ dialogoOrden.addEventListener("close",()=>{
 });
 $("atencion").addEventListener("click",e=>{
  const b=e.target.closest("button[data-orden-pr]");
- if(!b||b.disabled||dialogoOrden.open)return;
+ if(!b||b.disabled||dialogoOrden.open||enviandoOrden)return;
  const {ordenPr,ticket,numero,commit}=b.dataset;
  ordenAbierta={boton:b,accion:ordenPr,cuerpo:{clave:ticket,numero:Number(numero),commit,peticion:crypto.randomUUID()}};
  $("h-orden-pr").textContent=TEXTO_PR[ordenPr]+" "+ticket;
