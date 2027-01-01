@@ -147,7 +147,8 @@ def test_solo_publica_la_cuenta_autorizada(libro):
     assert not gh.publicados and not gh.de("osascript")
 
 
-def test_rechazo_cerrado_mantiene_el_acuse_en_la_bandeja(libro):
+@pytest.mark.parametrize("acuse", [True, False])
+def test_rechazo_cerrado_se_ve_dos_minutos_y_caduca(libro, acuse, monkeypatch):
     gh = GitHub()
     assert enviar(gh, libro, "rechazar")[0] == 200
     gh.pr["state"] = "CLOSED"
@@ -158,12 +159,16 @@ def test_rechazo_cerrado_mantiene_el_acuse_en_la_bandeja(libro):
             return 0, "[]", ""
         return consultar(*args, **kwargs)
 
-    gh.hilo.append({"id": 2, "user": gh.login, "body": "<!-- orden:1 -->\n<!-- despachador -->"})
+    if acuse:  # sin él, alguien cerró el PR a mano
+        gh.hilo.append({"id": 2, "user": gh.login, "body": "<!-- orden:1 -->\n<!-- despachador -->"})
     assert ao._refresco.acquire(blocking=False)
     ao._refrescar({"ARQ-1"}, PROYECTOS, ejecutar)
     pr = ao.situacion({"ARQ-1"}, PROYECTOS, ejecutar)["ARQ-1"]
-    assert pr["situacion"] == "cerrado" and pr["orden"] == "terminada"
+    assert pr["situacion"] == "cerrado" and pr["orden"] == ("terminada" if acuse else "pedida")
     assert "ARQ-1" in ao.rechazos_en_seguimiento()
+    ahora = ao.time.time()
+    monkeypatch.setattr(ao.time, "time", lambda: ahora + 121)
+    assert not ao.rechazos_en_seguimiento()
 
 
 @pytest.mark.parametrize("texto", ["", " \n ", "x" * 2001])

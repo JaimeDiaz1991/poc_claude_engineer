@@ -173,7 +173,9 @@ def _ordenes_oficina(comentarios: list[dict]) -> dict[str, tuple[int, str]]:
 
 
 def _bloqueo_orden(ordenes: dict) -> bool:
-    return any(estado != "terminada" for _, estado in ordenes.values())
+    """Solo mientras está «pedida»: el despachador puede consumir una orden ya recogida sin publicar su marca
+    final (límite de uso tras el push, pasada interrumpida, respuesta fallida) y el PR quedaría bloqueado."""
+    return any(estado == "pedida" for _, estado in ordenes.values())
 
 
 def _datos_orden(ordenes: dict) -> dict:
@@ -236,8 +238,7 @@ def _refrescar(claves: set, proyectos: dict, ejecutar: Callable) -> None:
                     continue
                 try:
                     datos[k] = consultar(p, k, max(suyos) if suyos else seguimiento[0], ejecutar)
-                    if (seguimiento and datos[k]["situacion"] == "cerrado"
-                            and datos[k].get("orden") in ("recogida", "terminada") and seguimiento[1] is None):
+                    if seguimiento and datos[k]["situacion"] == "cerrado" and seguimiento[1] is None:
                         _rechazos[k] = (seguimiento[0], time.time() + 120)
                 except Rechazo:
                     pass

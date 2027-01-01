@@ -105,9 +105,10 @@ $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data
 const dialogoOrden=$("orden-pr"),campoOrden=$("texto-orden-pr"),estadoOrden=$("estado-orden-pr");
 const cancelarOrden=$("cancelar-orden-pr"),enviarOrden=$("enviar-orden-pr");
 let ordenAbierta=null,enviandoOrden=false;
+function errorOrden(texto){estadoOrden.textContent=texto;campoOrden.ariaInvalid=texto?"true":"false"}
 cancelarOrden.textContent=TEXTO_PR.cancelar;
 enviarOrden.textContent=TEXTO_PR.enviar;
-$("aviso-orden-pr").textContent=TEXTO_PR.aviso;
+$("aviso-orden-pr").textContent=TEXTO_PR.aviso+" "+TEXTO_PR.maximo;
 cancelarOrden.onclick=()=>dialogoOrden.close();
 dialogoOrden.addEventListener("cancel",e=>{if(enviandoOrden)e.preventDefault()});
 dialogoOrden.addEventListener("close",()=>{
@@ -123,7 +124,7 @@ $("atencion").addEventListener("click",e=>{
  ordenAbierta={boton:b,accion:ordenPr,cuerpo:{clave:ticket,numero:Number(numero),commit,peticion:crypto.randomUUID()}};
  $("h-orden-pr").textContent=TEXTO_PR[ordenPr]+" "+ticket;
  $("etiqueta-orden-pr").textContent=TEXTO_PR[ordenPr==="rechazar"?"motivo":"texto"];
- estadoOrden.textContent="";
+ errorOrden("");
  campoOrden.value="";
  dialogoOrden.showModal();
 });
@@ -132,16 +133,17 @@ $("form-orden-pr").addEventListener("submit",async e=>{
  if(enviandoOrden||!ordenAbierta)return;
  const texto=campoOrden.value;
  if(!texto.trim()||[...texto].length>2000){
-  estadoOrden.textContent=TEXTO_PR.maximo;
+  errorOrden(TEXTO_PR.maximo);
   campoOrden.focus();
   return;
  }
  const {accion,cuerpo}=ordenAbierta;
  enviandoOrden=cancelarOrden.disabled=enviarOrden.disabled=campoOrden.readOnly=true;
+ errorOrden("");
  estadoOrden.textContent=accion==="rechazar"?TEXTO_PR.ventana:"";
  let r=null,d={};try{r=await enviar("/"+accion,{...cuerpo,texto});d=await r.json()}catch(e){}
  enviandoOrden=cancelarOrden.disabled=enviarOrden.disabled=campoOrden.readOnly=false;
- if(!r?.ok){estadoOrden.textContent=d.error||TEXTO_PR.enviarError;campoOrden.focus();return}
+ if(!r?.ok){const fallo=d.error||TEXTO_PR.enviarError;errorOrden(fallo);if(dialogoOrden.open)campoOrden.focus();else avisar(fallo);return}
  ordenesEnviadas.set(cuerpo.clave,cuerpo);
  paneles();
  dialogoOrden.close();

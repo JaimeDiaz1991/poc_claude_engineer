@@ -97,6 +97,14 @@ El paso de gasto de `revision-claude.yml` usa el código del commit base y publi
 - **Commit fijado**: `gh pr merge <url> --squash --match-head-commit <sha>`. Nunca usa `--admin`, `--auto` ni `--force`; si la ruleset lo impide, no se fusiona.
 - **Límite conocido**: protege la Oficina, no la cuenta. Un proceso con las credenciales de `gh` del Mac podría fusionar sin pasar por aquí.
 
+## Pedir cambios y rechazar desde la Oficina (ARQ-340)
+
+`POST /cambios` y `POST /rechazar` publican texto en un PR, que en ARQ es público. Comparten con `/fusionar` la cabecera `X-Oficina`, el origen local y la comprobación del PR y del commit visto. Además:
+
+- **Quién**: la cuenta activa de `gh` debe estar en `cuentas_revision`; los comentarios de terceros no cuentan como órdenes ni como respuestas.
+- **Texto**: hasta 2.000 caracteres, enviado como JSON por la entrada estándar de `gh`, nunca por una shell. `<!--` se escapa para que no pueda imitar las marcas del despachador.
+- **Confirmación**: «Rechazar» exige el diálogo nativo del Mac. «Pedir cambios» no: no cierra ni fusiona nada, pero un proceso del propio Mac podría pedirlos.
+
 ## Añadir proyectos desde la Oficina (ARQ-352)
 
 Un proyecto nuevo es un repo donde trabajarán los agentes, así que `POST /proyectos/alta` lleva los controles de `/fusionar` (el uso, en [Oficina en el Mac](oficina-mac.md#añadir-un-proyecto-arq-352)):

@@ -1,5 +1,6 @@
 """ARQ-338: /cambios, /rechazar y aviso de «se puede fusionar», con git temporal y gh simulado."""
 import dataclasses
+import datetime as dt
 import json
 import subprocess
 import sys
@@ -105,12 +106,37 @@ def test_oficina_lee_los_acuses_que_publica_el_despachador(m):
     peticion = "aaaabbbb-cccc-dddd-eeee-ffff00001111"
     m.escribir_comentario(f"/cambios usa otro nombre\n\n<!-- oficina:{peticion} -->")
     assert ao._ordenes_oficina(m.hilo) == {peticion: (1, "pedida")}
+    assert ao._bloqueo_orden(ao._ordenes_oficina(m.hilo))
     m.atender("sin cuota")
     ordenes = ao._ordenes_oficina(m.hilo)
-    assert ordenes == {peticion: (1, "recogida")} and ao._bloqueo_orden(ordenes)
+    assert ordenes == {peticion: (1, "recogida")} and not ao._bloqueo_orden(ordenes)
     m.atender()
     ordenes = ao._ordenes_oficina(m.hilo)
     assert ordenes == {peticion: (1, "terminada")} and not ao._bloqueo_orden(ordenes)
+
+
+@pytest.mark.parametrize("corte", ["limite_tras_push", "interrumpida", "respuesta_fallida"])
+def test_una_orden_consumida_sin_marca_final_no_bloquea_la_oficina(m, corte, monkeypatch):
+    m.escribir_comentario("/cambios x\n\n<!-- oficina:aaaabbbb-cccc-dddd-eeee-ffff00001111 -->")
+    if corte == "limite_tras_push":
+        def sin_cuota(*a):
+            raise d.ErrorLimiteUso("límite", dt.datetime(2026, 12, 20, 12))
+        monkeypatch.setattr(d, "validar", sin_cuota)
+    elif corte == "interrumpida":
+        def cortar():
+            raise KeyboardInterrupt
+        with pytest.raises(KeyboardInterrupt):
+            m.atender(antes_de_corregir=cortar)
+    else:
+        monkeypatch.setattr(ordenes_pr, "_responder", lambda *a: None)
+    if corte != "interrumpida":
+        try:
+            m.atender()
+        except d.ErrorLimiteUso:
+            pass
+    assert len(m.correcciones) == 1
+    ordenes = ao._ordenes_oficina(m.hilo)
+    assert [e for _, e in ordenes.values()] == ["recogida"] and not ao._bloqueo_orden(ordenes)
 
 
 @pytest.mark.parametrize("accion", ["cambios", "rechazar"])
