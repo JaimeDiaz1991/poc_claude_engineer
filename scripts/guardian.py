@@ -4,6 +4,7 @@
 Lo lanza launchd cada 5 minutos (dev.agentes-lab.guardian, scripts/guardian.plist). Actúa solo si
 el latido lleva más de 2 intervalos sin actualizarse, el cerrojo está libre, no hay pausa (manual
 o por límite) y el servicio del despachador está cargado. Anota en logs/guardian.jsonl.
+Con el cerrojo ocupado observa el plazo de fase de la pasada en curso.
 """
 import datetime as dt
 import fcntl
@@ -18,9 +19,12 @@ from typing import Callable, Optional
 import config_despachador
 import horarios
 import informe_consumo
+from traspasos import _atomico
 
 SERVICIO = "dev.agentes-lab.despachador"
 MAX_INTENTOS_HORA = 3
+GRACIA_FASE = 5 * 60  # segundos: el plazo se anota antes de lanzar y el despachador debe poder cortar él mismo
+DIAGNOSTICOS_SANOS = {"ejecucion_activa", "espera_saludable", "host_no_observable", "inactivo"}
 INTERVALO_DEFECTO = 10  # minutos; el mismo que despachador-control.sh
 
 
@@ -103,15 +107,65 @@ def ultimo_despertar(ejecutar: Callable) -> Optional[dt.datetime]:
         return None
 
 
+def evaluar_progreso(fase: str, ahora: float, latido: float, timeout: float, *,
+                     host_disponible: bool, despertar: Optional[float] = None) -> str:
+    """Diagnóstico puro para la PoC ARQ-412. Las marcas usan el mismo reloj.
+
+    El latido de espera se renueva al observar el proveedor. En ejecución lo
+    renueva el progreso del trabajo. El arranque del supervisor queda intacto.
+    """
+    if not host_disponible or (despertar is not None and despertar > latido):
+        return "host_no_observable"
+    if fase == "Running":
+        return "ejecucion_colgada" if ahora - latido >= timeout else "ejecucion_activa"
+    if fase in {"WaitingCI", "WaitingHuman", "WaitingMerge", "WaitingPublish", "RetryAt"}:
+        return "sondeo_atrasado" if ahora - latido >= timeout else "espera_saludable"
+    return "inactivo"
+
+
+def observar_fase(logs: Path, ahora: dt.datetime, ejecutar: Callable, notificar: Callable) -> str:
+    """Observa la última fase de la pasada con lock ocupado, aunque no haya latido final."""
+    try:
+        inicio = (logs / "despachador.lock").stat().st_mtime
+        recientes = [(ruta.stat().st_mtime, ruta) for ruta in logs.glob("*.estado.json")]
+        actualizado, ruta = max(recientes, default=(0, None))
+    except OSError:
+        return ""
+    if ruta is None or actualizado < inicio:
+        return ""
+    estado = _leer_json(ruta)
+    fase = {"agente": "Running", "ci": "WaitingCI", "revision": "WaitingCI", "fusion": "WaitingMerge",
+            "publicacion": "WaitingPublish"}.get(str(estado.get("fase")))
+    desde, limite = map(_fecha, (estado.get("desde"), estado.get("timeout")))
+    if not fase or not desde or not limite or limite <= desde:
+        return ""
+    despertar = ultimo_despertar(ejecutar)
+    # El timeout del agente es un plazo absoluto. Reescribir la fase no lo amplía.
+    plazo = limite.timestamp() - actualizado + (GRACIA_FASE if fase == "Running" else 0)
+    diagnostico = evaluar_progreso(fase, ahora.timestamp(), actualizado, plazo,
+                                   host_disponible=despertar is not None,
+                                   despertar=despertar.timestamp() if despertar else None)
+    if diagnostico == "ejecucion_colgada":
+        ruta_aviso = logs / "guardian-fase.json"
+        incidente = {"ticket": ruta.name.removesuffix(".estado.json"),
+                     "desde": estado["desde"], "pasada": inicio}
+        if _leer_json(ruta_aviso) != incidente:
+            if notificar("Despachador con fase vencida", f"El agente de {incidente['ticket']} agotó su plazo.", True):
+                _atomico(ruta_aviso, incidente)  # si el aviso no salió, se reintenta en la próxima pasada
+    return diagnostico
+
+
 def revisar(logs: Path, ahora: dt.datetime, *, ejecutar: Callable = subprocess.run,
             notificar: Callable = informe_consumo.notificar, uid: Optional[int] = None) -> str:
-    """Una pasada. Devuelve la acción anotada («» si no había nada que hacer)."""
+    """Una pasada. Devuelve la acción anotada o, con el cerrojo ocupado, el diagnóstico de la fase («» si nada)."""
     logs.mkdir(parents=True, exist_ok=True)
     destino = f"gui/{os.getuid() if uid is None else uid}/{SERVICIO}"
     if ejecutar(["launchctl", "print", destino], capture_output=True, text=True, timeout=30).returncode != 0:
         return ""  # apagado a propósito
-    if en_pausa(logs, ahora) or en_pasada(logs):
+    if en_pausa(logs, ahora):
         return ""
+    if en_pasada(logs):
+        return observar_fase(logs, ahora, ejecutar, notificar)
 
     ruta_estado = logs / "guardian.json"
     previo = _leer_json(ruta_estado)
@@ -164,7 +218,7 @@ def revisar(logs: Path, ahora: dt.datetime, *, ejecutar: Callable = subprocess.r
 def main() -> int:
     logs = Path(os.environ.get("DESPACHADOR_LOGS") or Path(__file__).resolve().parent.parent / "logs")
     accion = revisar(logs, dt.datetime.now())
-    if accion:
+    if accion and accion not in DIAGNOSTICOS_SANOS:
         print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} guardián: {accion}")
     return 0
 

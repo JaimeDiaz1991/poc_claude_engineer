@@ -69,6 +69,68 @@
       "puntos_nota": "provisional; simulación"
     },
     {
+      "id": "arq-412",
+      "ticket": "ARQ-412",
+      "titulo": "Aprovechar las esperas de un PR",
+      "fecha": "2027-01-01",
+      "pregunta": "¿Puede la factoría avanzar otro ticket mientras un PR espera al CI o a la publicación, sin repetir efectos ni saltarse puertas?",
+      "decision_registro": "ajustar",
+      "puntos": 16,
+      "leccion": "En la simulación, otro ticket independiente deja de hacer cola mientras el primero espera; falta medirlo en el Mac.",
+      "siguiente": "Probarlo en un canario aislado, con interruptor apagado por defecto, tras el corte seguro de ARQ-394.",
+      "ficha": "docs/innovacion/poc/ARQ-412-reconciliacion.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Una espera retiene todo el turno",
+          "texto": "Mientras un PR espera al CI o a la publicación, la pasada puede impedir que empiece otro ticket independiente."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Dos tickets con un reloj simulado",
+          "texto": "Se comparó la pasada actual con una que guarda la etapa de cada ticket y cede el turno al esperar.",
+          "pasos": [
+            "Guardar la etapa, la revisión y el efecto pedido",
+            "Ceder el turno durante la espera",
+            "Comprobar qué pasó antes de repetir nada"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "El segundo ticket no hizo cola",
+          "texto": "Con el CI en espera, la cola simulada pasó de 7 a 0 minutos, sin efectos duplicados ni fusiones indebidas. Esperar a una persona ya no bloqueaba antes. No es una medición del Mac.",
+          "barras": {
+            "unidad": "min",
+            "valores": [
+              {
+                "nombre": "Cola con la pasada actual",
+                "valor": 7
+              },
+              {
+                "nombre": "Cola por etapas",
+                "valor": 0
+              }
+            ]
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Ninguna llamada a modelos al ejecutar la prueba",
+          "texto": "La simulación usa solo la biblioteca estándar. El ahorro real de tiempo y de cuota sigue sin medir.",
+          "cifras": [
+            {
+              "valor": "0",
+              "etiqueta": "llamadas a modelos en la PoC"
+            },
+            {
+              "valor": null,
+              "etiqueta": "ahorro real de tiempo"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "arq-410",
       "ticket": "ARQ-410",
       "titulo": "Recuperar candidatos compatibles en Auto",

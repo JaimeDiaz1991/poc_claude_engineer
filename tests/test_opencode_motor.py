@@ -206,6 +206,17 @@ class TestLanzarOpencode(unittest.TestCase):
         self.assertEqual(salida["veredicto"], "APROBADO")
         self.assertEqual(salida["subagent_stats"]["by_type"]["revisor"], 2)
 
+    def test_arq412_avisa_del_turno_antes_de_lanzarlo(self):
+        simular, orden = self.jsonl(["Plan", "Código", "CAMBIOS", "Corregido", "OK"]), []
+
+        def correr(argv, **kwargs):
+            orden.append("lanza")
+            return simular(argv, **kwargs)
+
+        d.lanzar_opencode("P", self.ruta, self.log, correr=correr, al_empezar=lambda rol, n: orden.append((rol, n)))
+        roles = ("planificador", "programador", "revisor", "programador", "revisor")
+        self.assertEqual(orden, [x for n, rol in enumerate(roles, 1) for x in ((rol, n), "lanza")])
+
     SIN_MODELO = {"type": "error", "error": {"type": "provider.no-route", "message": "Model unavailable"}}
 
     def fallar_antes(self, veces, simular, eventos, llamadas):
