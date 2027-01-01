@@ -1,4 +1,7 @@
 {
+  "opencode_tiempo_motivo": "opencode reached its {minutos}-minute timeout",
+  "opencode_tiempo_salto": "Skipping {clave} with opencode because it previously timed out",
+  "opencode_tiempo_verificacion": "Could not confirm the ticket has no remote branch or PR.",
   "selector_busqueda_parcial": "Partial ticket search in the provider.",
   "selector_motor_en_espera": "Auto engine: {motor}: {motivo}. Deferring {clave}.",
   "claude_auth_titulo": "Claude Code session expired or signed out",
