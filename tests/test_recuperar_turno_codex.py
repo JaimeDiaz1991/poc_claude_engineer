@@ -344,6 +344,13 @@ def test_con_pr_abierto_recupera_y_no_vuelve_a_corregir(con_pr, entorno, worktre
     corregir.assert_not_called()
 
 
+def test_con_pr_recupera_tambien_la_segunda_vuelta(con_pr, entorno, worktree, ticket):
+    git(worktree, "commit", "-q", "--allow-empty", "-m", "ARQ-1: vuelta 1, sin subir")
+    cortar(ticket, worktree, origen="tests")
+    assert d.recuperar_para_reintento(ticket, con_pr) == (worktree, "ARQ-1-x")
+    assert git(worktree, "show", "HEAD:a.txt") == "v2"
+
+
 def test_con_el_pr_avanzado_sigue_la_via_normal(con_pr, entorno, worktree, ticket, tmp_path):
     cortar(ticket, worktree)
     otro = tmp_path / "otro"

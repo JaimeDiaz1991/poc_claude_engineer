@@ -5799,8 +5799,8 @@ def rescatar_turno_codex(clave: str, ruta: Path) -> str:
 
 
 def recuperar_para_reintento(t: dict, reintento: dict) -> Optional[tuple[Path, str]]:
-    """ARQ-408: el worktree del PR con la corrección ya confirmada, si un turno de Codex se cortó sobre la cabeza
-    remota del PR. None: sigue la vía normal, que copia los cambios en rescate/ y empieza desde la rama remota."""
+    """ARQ-408: el worktree del PR con la corrección ya confirmada, si un turno de Codex se cortó y la rama
+    remota del PR no ha avanzado. None: sigue la vía normal, que copia los cambios en rescate/ y empieza desde la rama remota."""
     ruta = proyecto_de(t["clave"]).worktrees / t["clave"]
     turno = turno_codex_pendiente(t["clave"], ruta)
     if not turno or turno.get("estado") not in turnos_codex.RECUPERABLES or turno.get("rama") != reintento["rama"]:
@@ -5808,7 +5808,9 @@ def recuperar_para_reintento(t: dict, reintento: dict) -> Optional[tuple[Path, s
     rama = reintento["rama"]
     try:
         git_fetch(rama, proyecto_de(t["clave"]).repo)
-        if sh("git", "rev-parse", f"refs/remotes/origin/{rama}", cwd=ruta) != turno.get("base"):
+        # la base puede llevar commits aún sin subir de una vuelta anterior
+        if sh_resultado("git", "merge-base", "--is-ancestor", f"refs/remotes/origin/{rama}", str(turno.get("base")),
+                        cwd=ruta)[0] != 0:
             return None  # el PR avanzó por otro lado
         return (ruta, rama) if recuperar_turno_codex(t, ruta) else None
     except (RuntimeError, traspasos.ErrorRegistro) as e:
