@@ -282,3 +282,104 @@ def test_limpiar_conserva_el_worktree_si_codex_solo_creo_ficheros(entorno, workt
         turno(ticket, worktree, motor)
     d.limpiar(ticket, worktree, "ARQ-1-x", rescatar=True)
     assert (worktree / "nuevo.txt").exists()
+
+
+def solo_nuevo(_t, ruta, *a, **kw):
+    (ruta / "nuevo.txt").write_text("n", encoding="utf-8")
+    raise d.ErrorLimiteUso(LIMITE, dt.datetime.now())
+
+
+def cortar_solo_nuevo(t, ruta):
+    with pytest.raises(d.ErrorLimiteUso):
+        turno(t, ruta, solo_nuevo)
+
+
+def test_limpiar_tambien_conserva_con_el_motor_del_entorno(entorno, worktree, ticket, monkeypatch):
+    del ticket["motor"]
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "codex")
+    cortar_solo_nuevo(ticket, worktree)
+    d.limpiar(ticket, worktree, "ARQ-1-x", rescatar=True)
+    assert (worktree / "nuevo.txt").exists()
+
+
+def test_un_registro_antiguo_no_retiene_un_worktree_limpio(entorno, worktree, ticket):
+    cortar(ticket, worktree)
+    git(worktree, "stash", "-qu")
+    assert turnos_codex.leer(d.LOGS, "ARQ-1")
+    assert d.turno_codex_pendiente("ARQ-1", worktree) is None
+
+
+@pytest.mark.parametrize("origen", ["tope", "integración con main"])
+def test_las_puertas_previas_al_pr_se_recuperan(entorno, worktree, ticket, origen):
+    cortar(ticket, worktree, origen=origen)
+    d.verificar_con_correccion(ticket, worktree)
+    entorno["_ejecutar_motor"].assert_not_called()
+    assert git(worktree, "show", "HEAD:a.txt") == "v2"
+
+
+@pytest.fixture
+def con_pr(entorno, worktree, tmp_path, monkeypatch):
+    """Worktree de un ticket con PR abierto: la rama local está en la cabeza remota."""
+    proyecto = mock.Mock(repo=tmp_path / "repo", worktrees=tmp_path)
+    monkeypatch.setattr(d, "proyecto_de", lambda clave: proyecto)
+    git(worktree, "remote", "add", "pr", str(tmp_path / "remoto"))
+    git(tmp_path, "clone", "-q", "--bare", str(tmp_path / "repo"), str(tmp_path / "remoto"))
+    git(worktree, "remote", "set-url", "origin", str(tmp_path / "remoto"))
+    git(worktree, "fetch", "-q", "origin", "ARQ-1-x:refs/remotes/origin/ARQ-1-x")
+    return {"rama": "ARQ-1-x"}
+
+
+def test_con_pr_abierto_recupera_y_no_vuelve_a_corregir(con_pr, entorno, worktree, ticket):
+    cortar(ticket, worktree)
+    assert d.recuperar_para_reintento(ticket, con_pr) == (worktree, "ARQ-1-x")
+    assert git(worktree, "show", "HEAD:nuevo.txt") == "n"
+    ticket["_turno_recuperado"] = True
+    previo = {"url_pr": "https://github.com/o/r/pull/7", "rama": "ARQ-1-x", "reintentos": 0}
+    with mock.patch.object(d, "automerge_parado", return_value=True), \
+            mock.patch.object(d, "desactivar_automerge"), mock.patch.object(d, "corregir_con_programador") as corregir, \
+            mock.patch.object(d, "version_al_fusionar", return_value=True), \
+            mock.patch.object(d, "verificar_con_correccion", side_effect=InterruptedError), \
+            pytest.raises(InterruptedError):
+        d.reintentar_validacion(ticket, worktree, "ARQ-1-x", previo)
+    corregir.assert_not_called()
+
+
+def test_con_el_pr_avanzado_sigue_la_via_normal(con_pr, entorno, worktree, ticket, tmp_path):
+    cortar(ticket, worktree)
+    otro = tmp_path / "otro"
+    git(tmp_path, "clone", "-q", "-b", "ARQ-1-x", str(tmp_path / "remoto"), str(otro))
+    git(otro, "commit", "-q", "--allow-empty", "-m", "de una persona")
+    git(otro, "push", "-q", "origin", "ARQ-1-x")
+    assert d.recuperar_para_reintento(ticket, con_pr) is None
+    assert (worktree / "nuevo.txt").exists()
+
+
+@pytest.mark.parametrize("preparar", ["bloqueado", "ajeno"])
+def test_con_pr_lo_no_atribuible_no_bloquea(con_pr, entorno, worktree, ticket, preparar):
+    if preparar == "bloqueado":
+        bloquear_turno(ticket, worktree, MOTIVO_SOCKETS)
+    else:
+        cortar(ticket, worktree)
+        (worktree / "ajeno.txt").write_text("x", encoding="utf-8")
+    antes = git(worktree, "rev-parse", "HEAD")
+    assert d.recuperar_para_reintento(ticket, con_pr) is None
+    assert git(worktree, "rev-parse", "HEAD") == antes and git(worktree, "status", "--porcelain")
+
+
+def test_el_worktree_de_un_pr_se_copia_antes_de_borrarlo(entorno, worktree, ticket, tmp_path):
+    cortar_solo_nuevo(ticket, worktree)
+    d.atender_pr._cerrar_worktree(d, mock.Mock(repo=tmp_path / "repo"), worktree)
+    assert not worktree.exists()
+    rama = git(tmp_path / "repo", "branch", "--list", "rescate/*", "--format=%(refname:short)")
+    assert git(tmp_path / "repo", "show", f"{rama}:nuevo.txt") == "n"
+    assert turnos_codex.leer(d.LOGS, "ARQ-1") is None
+
+
+def test_el_reintento_copia_los_ficheros_nuevos_antes_de_rehacer_el_worktree(con_pr, entorno, worktree, ticket, tmp_path):
+    ticket["resumen"] = "x"
+    cortar_solo_nuevo(ticket, worktree)
+    with mock.patch.object(d, "preparar_raiz_worktrees", return_value=tmp_path):
+        ruta, rama = d.preparar_worktree(ticket)
+    assert (ruta, rama) == (worktree, "ARQ-1-x") and not (worktree / "nuevo.txt").exists()
+    copia = next(r for r in ticket["rescates"] if "-wip-" in r)
+    assert git(tmp_path / "repo", "show", f"{copia}:nuevo.txt") == "n"

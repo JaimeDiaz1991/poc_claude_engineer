@@ -15,8 +15,8 @@ from typing import Optional
 
 # Cortado desde fuera, o acabado con «ok» y caído antes del commit. Lo demás no se recupera
 RECUPERABLES = ("interrumpido", "terminado")
-# Sus hallazgos los vuelven a comprobar los tests y la validación. Los de una revisión de PR, no
-ORIGENES = ("tests", "validación")
+# Sus hallazgos los vuelven a comprobar las puertas anteriores al PR. Los de una revisión de PR, no
+ORIGENES = ("tests", "validación", "tope", "integración con main")
 SIN_REGISTRO = "sin_registro"
 
 _NOMBRES_SENSIBLES = re.compile(

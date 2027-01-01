@@ -4548,7 +4548,7 @@ def preparar_worktree(t: dict) -> tuple[Path, str]:
             raise traspasos.ErrorRegistro(f"registro de ejecución incompleto inválido: {pendiente}: {e}") from e
     git_fetch("main", p.repo)
     rescates = t.setdefault("rescates", [])
-    if ruta.exists() and cambios_sin_commit(ruta):
+    if ruta.exists() and (cambios_sin_commit(ruta) or turno_codex_pendiente(t["clave"], ruta)):
         # ARQ-228: limpiar() lo conservó con trabajo sin commit; se copia antes de retirarlo.
         try:
             rescates.append(liberar_worktree_ajeno(ruta, sh("git", "branch", "--show-current", cwd=ruta), p.repo))
@@ -5767,11 +5767,61 @@ def cerrar_turno_codex(t: dict, ruta: Path, puntero: Optional[bytes], estado: st
         log(f"{t['clave']}: no pude anotar el final del turno de Codex: {e}")
 
 
-def _rechazar_trabajo_sin_commit(t: dict, turno: Optional[dict], motivo: str, rama: str = "") -> None:
+def turno_codex_pendiente(clave: str, ruta: Path) -> Optional[dict]:
+    """El registro del turno si es de este worktree y quedan cambios, también si solo son ficheros nuevos."""
+    turno = turnos_codex.leer(LOGS, clave)
+    if not turno or turno.get("worktree") != str(Path(ruta).resolve()) or not Path(ruta).is_dir():
+        return None
+    try:
+        exigir_git_intacto(ruta, puntero_git(ruta))
+        return turno if sh("git", "status", "--porcelain", cwd=ruta) else None
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return turno  # ante la duda, no se borra nada
+
+
+def rescatar_turno_codex(clave: str, ruta: Path) -> str:
+    """Antes de borrar un worktree: copia en rescate/ lo que dejó un turno de Codex cortado. Nunca lanza."""
+    turno = turno_codex_pendiente(clave, ruta)
+    if not turno:
+        return ""
+    try:
+        puntero = puntero_git(ruta)
+        if puntero is None or turno.get("puntero") != turnos_codex.huella_puntero(puntero):
+            raise RuntimeError("el puntero .git no es el de ese turno")
+        exigir_git_intacto(ruta, puntero)
+        copia = turnos_codex.rescatar(ruta, sh("git", "branch", "--show-current", cwd=ruta), turnos_codex.arbol(ruta))
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        log(f"{clave}: no pude copiar en rescate/ los cambios sin commit de {ruta}: {e}")
+        return ""
+    log(f"{clave}: cambios sin commit de {ruta} copiados en {copia}.")
+    turnos_codex.borrar(LOGS, clave)
+    return copia
+
+
+def recuperar_para_reintento(t: dict, reintento: dict) -> Optional[tuple[Path, str]]:
+    """ARQ-408: el worktree del PR con la corrección ya confirmada, si un turno de Codex se cortó sobre la cabeza
+    remota del PR. None: sigue la vía normal, que copia los cambios en rescate/ y empieza desde la rama remota."""
+    ruta = proyecto_de(t["clave"]).worktrees / t["clave"]
+    turno = turno_codex_pendiente(t["clave"], ruta)
+    if not turno or turno.get("estado") not in turnos_codex.RECUPERABLES or turno.get("rama") != reintento["rama"]:
+        return None
+    rama = reintento["rama"]
+    try:
+        git_fetch(rama, proyecto_de(t["clave"]).repo)
+        if sh("git", "rev-parse", f"refs/remotes/origin/{rama}", cwd=ruta) != turno.get("base"):
+            return None  # el PR avanzó por otro lado
+        return (ruta, rama) if recuperar_turno_codex(t, ruta) else None
+    except (RuntimeError, traspasos.ErrorRegistro) as e:
+        log(f"{t['clave']}: no recupero la corrección cortada del PR; se repite: {e}")
+        return None
+
+
+def _rechazar_trabajo_sin_commit(t: dict, ruta: Path, turno: Optional[dict], motivo: str, rama: str = "") -> None:
     """Diagnóstico para una persona, sin lanzar el modelo. El mismo caso no se explica dos veces."""
     huella = f"{rama}|{motivo}"
     repetido = (turno or {}).get("diagnostico") == huella
-    turnos_codex.guardar(LOGS, t["clave"], {**(turno or {"estado": turnos_codex.SIN_REGISTRO}), "diagnostico": huella})
+    turnos_codex.guardar(LOGS, t["clave"], {
+        **(turno or {"estado": turnos_codex.SIN_REGISTRO, "worktree": str(Path(ruta).resolve())}), "diagnostico": huella})
     if repetido:
         raise ErrorTrabajoSinCommit("Los cambios sin commit siguen igual que en el aviso anterior. "
                                     "No se ha lanzado el modelo.")
@@ -5797,7 +5847,7 @@ def recuperar_turno_codex(t: dict, ruta: Path) -> bool:
                 and turno.get("puntero") != turnos_codex.huella_puntero(puntero)):
             raise RuntimeError("el puntero .git del worktree no es el de ese turno")
     except RuntimeError as e:
-        _rechazar_trabajo_sin_commit(t, turno, str(e))
+        _rechazar_trabajo_sin_commit(t, ruta, turno, str(e))
     if not sh("git", "status", "--porcelain", cwd=ruta):
         turnos_codex.borrar(LOGS, t["clave"])
         return False
@@ -5822,7 +5872,7 @@ def recuperar_turno_codex(t: dict, ruta: Path) -> bool:
         copia = turnos_codex.rescatar(ruta, rama, arbol)
         if copia not in t.setdefault("rescates", []):
             t["rescates"].append(copia)
-        _rechazar_trabajo_sin_commit(t, turno, motivo, copia)
+        _rechazar_trabajo_sin_commit(t, ruta, turno, motivo, copia)
     turnos_codex.borrar(LOGS, t["clave"])
     t["sin_revisor_interno"] = True  # el revisor interno no vio estos cambios
     sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
@@ -7681,7 +7731,8 @@ def reintentar_validacion(t: dict, ruta: Path, rama: str, previo: dict) -> tuple
     validador.guardar_reintento(LOGS, t["clave"], estado)
     if not automerge_parado(desactivar_automerge(url_pr, ruta)):
         raise RuntimeError(f"No pude confirmar que el PR siga abierto y sin auto-merge: {url_pr}")
-    if not previo.get("corregido"):  # ya subida antes de un límite de uso: solo falta validar
+    # ya subida antes de un límite de uso, o recuperada de un turno cortado (ARQ-408): solo falta validar
+    if not previo.get("corregido") and not t.pop("_turno_recuperado", False):
         corregir_con_programador(t, ruta, validador.texto_fallidos(previo.get("fallidos") or []), vuelta,
                                  "validación", verificar_fn=lambda _r: None)
     t["sin_revisor_interno"] = True
@@ -8631,7 +8682,7 @@ def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
             log(f"Conservo {ruta}: no pude validar el registro incompleto: {e}")
             return
     # ARQ-228: aunque el registro esté en «completada». ARQ-408: o si Codex solo dejó ficheros nuevos
-    if rescatar and (cambios_sin_commit(ruta) or t.get("motor") == "codex" and turnos_codex.leer(LOGS, t["clave"])):
+    if rescatar and (cambios_sin_commit(ruta) or turno_codex_pendiente(t["clave"], ruta)):
         log(f"Conservo {ruta}: el ticket no acabó bien y hay cambios sin commit")
         return
     repo = proyecto_de(t["clave"]).repo
@@ -10192,7 +10243,9 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             hecho = None if reintento else _reanudar_trabajo(t, previa, resultado)
             if reintento:
                 t["preparando"] = True
-                ruta, rama = preparar_worktree(t)
+                recuperado = recuperar_para_reintento(t, reintento)
+                t["_turno_recuperado"] = bool(recuperado)
+                ruta, rama = recuperado or preparar_worktree(t)
                 t["preparando"] = False
                 t["rama"] = rama
                 version, url_pr = reintentar_validacion(t, ruta, rama, reintento)
