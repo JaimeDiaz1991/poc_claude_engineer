@@ -5862,9 +5862,9 @@ def recuperar_turno_codex(t: dict, ruta: Path) -> bool:
     motivo = turnos_codex.motivo_no_recuperable(turno, clave=t["clave"], rama=rama, worktree=ruta, base=base,
                                                 arbol_actual=arbol)
     if not motivo:
-        secretos = turnos_codex.ficheros_con_secretos(ruta, base, arbol)
-        if secretos:
-            motivo = "parecen contener secretos: " + ", ".join(secretos[:10])
+        vetados = turnos_codex.ficheros_vetados(ruta, base, arbol)  # rutas, nunca valores
+        if vetados:
+            motivo = "parecen contener secretos: " + ", ".join(vetados[:10])
     if not motivo:
         confirmar_trabajo_codex(t, ruta, puntero)
         if sh("git", "rev-parse", "HEAD^{tree}", cwd=ruta) != arbol:

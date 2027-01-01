@@ -238,7 +238,7 @@ def test_los_secretos_no_entran_en_el_commit_ni_en_el_aviso(entorno, worktree, t
 
 def test_un_ejemplo_de_entorno_no_es_un_secreto(worktree):
     (worktree / ".env.example").write_text("TOKEN=", encoding="utf-8")
-    assert turnos_codex.ficheros_con_secretos(worktree, "HEAD", turnos_codex.arbol(worktree)) == []
+    assert turnos_codex.ficheros_vetados(worktree, "HEAD", turnos_codex.arbol(worktree)) == []
 
 
 def test_si_cambia_durante_el_commit_se_deshace(entorno, worktree, ticket):

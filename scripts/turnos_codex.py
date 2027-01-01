@@ -100,7 +100,7 @@ def motivo_no_recuperable(turno: Optional[dict], *, clave: str, rama: str, workt
     return ""
 
 
-def ficheros_con_secretos(ruta: Path, base: str, arbol_actual: str) -> list[str]:
+def ficheros_vetados(ruta: Path, base: str, arbol_actual: str) -> list[str]:
     """Ficheros que no deben entrar en un commit automático. Devuelve rutas, nunca valores."""
     opciones = ("--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=d")
     nombres = [n for n in _git(ruta, "diff", *opciones, "--name-only", "-z", base, arbol_actual).split("\0") if n]
