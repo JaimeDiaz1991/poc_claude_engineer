@@ -44,7 +44,8 @@ function pintarSaludo(ok=true){
  const[f,d]=frase(ok),a=S.atencion||{},n=a.total||0,c=S.cola||{},v=viajeActual();
  const partes=[["bloqueados","bloqueado","bloqueados"],["humanos","PR espera tu visto bueno","PR esperan tu visto bueno"],["tallas","talla por confirmar","tallas por confirmar"],["xl","XL por partir","XL por partir"]]
   .filter(([k])=>(a[k]||[]).length).map(([k,una,varias])=>cuantas(a[k].length,una,varias));
- const motivos=ok&&!enCurso()&&!c.siguiente?c.motores_en_espera||[]:[];
+ const mostrarTodos=!enCurso()&&!c.siguiente;
+ const motivos=ok?(c.motores_en_espera||[]).filter(m=>mostrarTodos||m.accion):[];
  poner($("saludo"),`<p class="frase">${esc(f)}</p>${d?`<p class="porque">${esc(d)}</p>`:""}
   ${motivos.length?`<ul>${motivos.map(({motor,motivo,accion})=>`<li><strong>${esc(NOMBRE_MOTOR[motor]||motor)}</strong> · ${esc(motivo)}${accion?`<br>${esc(accion)}`:""}</li>`).join("")}</ul>`:""}
   ${n?`<p class="pendiente"><a id="te-espera" href="#atencion">${cuantas(n,"cosa te espera","cosas te esperan")}</a>${partes.length?" <span>"+partes.join(" · ")+"</span>":""}</p>`:motivos.some(m=>m.accion)?"":'<p class="pendiente">Nada te espera.</p>'}

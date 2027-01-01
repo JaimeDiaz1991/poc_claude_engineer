@@ -500,6 +500,8 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
         return "aplazado"
     if "bloqueado" in et:
         return "bloqueado"
+    if motor_cola.ETIQUETA_ATASCO in et:
+        return "atasco"
     if pend:
         return "depende de " + ", ".join(pend)
     if "talla-xl" in et:
@@ -525,13 +527,14 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
                    key=lambda t: (PRIORIDADES.get(t.get("prioridad"), 2), t["creado"]))
     esperando, candidatos = [], []
     consultados = 0
+    etiquetas_excluidas = {d.ETIQUETA_BLOQUEO, *d.ETIQUETAS_EN_ESPERA, d.ETIQUETA_ATASCO}
     for t in orden:
         etiquetas = t["etiquetas"]
         if t["clave"].rsplit("-", 1)[0] in sin_marcar:  # ARQ-352: el despachador ni lo consulta
             esperando.append({"clave": t["clave"], "motivo": "proyecto sin marcar en Control"})
             continue
         motivo = motivo_no_elegible(t, tickets)
-        if d.talla_de(etiquetas) and not t["bloqueado"]:
+        if d.talla_de(etiquetas) and etiquetas_excluidas.isdisjoint(etiquetas):
             consultados += 1
             if consultados > 100:
                 motivo = "Fuera de los primeros 100 resultados del despachador"
@@ -687,7 +690,9 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                 if cola["siguiente"] or cola["motivo"].startswith(d.MOTIVO_DESCANSO):
                     resumen = [f"{entrada['motor']}: {entrada['motivo']}" for entrada in motivos]
                     previsto = candidato if cola["siguiente"] else None
+                    acciones = [entrada for entrada in motivos if entrada.get("accion")]
                     return {**cola, "motor": previsto,
+                            "motores_en_espera": acciones,
                             "motivo": " · ".join(filter(None, [previsto, *resumen, cola["motivo"]]))}
                 cuota = _freno_cuota_claude(p_motor, ahora, nitro) if candidato == "claude" else ""
                 motivos.append(_motivo_motor(candidato, cuota or cola["motivo"]))

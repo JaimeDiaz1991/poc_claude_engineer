@@ -680,6 +680,51 @@ def test_oficina_codex_seleccionado_pide_iniciar_sesion(monkeypatch, oficina_con
     assert "codex login" in aviso["accion"]
 
 
+@pytest.mark.parametrize("atascado,sin_sesion", [
+    (False, ("claude", "codex")),
+    (True, ("claude", "codex")),
+    (True, ("claude",)),
+])
+def test_oficina_auto_con_alternativa_local(
+        monkeypatch, oficina_con_cola, atascado, sin_sesion):
+    oficina = oficina_con_cola
+    etiquetas = ["talla-s", "spec-ok"]
+    if atascado:
+        etiquetas.append("atasco")
+    tickets = oficina.parsear_tickets([{"key": "ARQ-2", "fields": {
+        "status": {"name": "Tareas por hacer"},
+        "labels": etiquetas,
+        "priority": {"name": "Medium"},
+    }}])
+    monkeypatch.setattr(oficina, "_snapshot_tickets", lambda: {"tickets": tickets, "consumo": "", "freno": ""})
+    reinicio = AHORA + dt.timedelta(hours=1)
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: {
+        "sesion": {"pct": 100, "reinicio": reinicio.timestamp()},
+        "semana": {"pct": 10},
+    })
+    for motor in sin_sesion:
+        adaptador = motores.CONTRATOS[motor].adaptador
+        detalle = d._TEXTOS_DESPACHADOR[f"{motor}_auth_titulo"]
+        monkeypatch.setitem(d.ADAPTADORES_EJECUCION, adaptador, SimpleNamespace(
+            diagnosticar=lambda detalle=detalle: motores.DiagnosticoMotor(False, detalle)))
+
+    cola = oficina.estado(AHORA)["cola"]
+
+    motivos = {entrada["motor"]: entrada for entrada in cola["motores_en_espera"]}
+    assert "claude auth login" in motivos["claude"]["accion"]
+    if "codex" in sin_sesion:
+        assert "codex login" in motivos["codex"]["accion"]
+    else:
+        assert "se reinicia a las 13:00" in motivos["codex"]["motivo"]
+    if atascado:
+        assert cola["siguiente"] is None
+        assert motivos["opencode"]["motivo"] == "Sin tickets admisibles"
+        assert {"clave": "ARQ-2", "motivo": "atasco"} in cola["esperando"]
+    else:
+        assert (cola["siguiente"], cola["motor"]) == ("ARQ-2", "opencode")
+        assert "titulo_motores_en_espera" not in cola
+
+
 def test_codex_avisa_una_vez_por_cierre_confirmado(monkeypatch, tmp_path):
     avisos = []
     # Línea real de stderr de `codex login status` con un perfil vacío, sin rutas del equipo.

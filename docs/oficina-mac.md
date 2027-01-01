@@ -53,8 +53,10 @@ Si ningún motor puede coger un ticket, la portada enumera los motivos por motor
 En Auto incluye los motores configurados para ese modo. Muestra cuándo se
 reinicia la cuota si se conoce la hora, incluso si solo hay datos de la ventana
 de 5 horas de Codex. Si coincide con una pausa de seguridad, indica ambas horas.
-Una sesión cerrada aparece como acción
-pendiente con el comando correspondiente, `claude auth login` o `codex login`.
+Una sesión cerrada detectada durante la previsión aparece como acción pendiente
+con el comando correspondiente, `claude auth login` o `codex login`, aunque
+otro motor pueda coger el siguiente ticket. La previsión excluye los tickets
+con la etiqueta `atasco`, igual que el despachador.
 `cola.motores_en_espera` contiene las entradas `motor`, `motivo` y, cuando hay
 que iniciar sesión, `accion`. Los paros generales, como el horario o una
 consulta incompleta de Jira, conservan su propio diagnóstico.

@@ -36,6 +36,19 @@ test("la portada muestra cada motor y la acción para recuperar la sesión", () 
     assert.match(elementos.saludo, /opencode \(local\)<\/strong> · Sin tickets admisibles/);
     assert.doesNotMatch(elementos.saludo, /Nada te espera/);
 
+    S.cola = {
+        siguiente: "ARQ-1",
+        motores_en_espera: [
+            {motor: "claude", motivo: "Sesión cerrada", accion: "Acción pendiente. Ejecuta claude auth login."},
+            {motor: "codex", motivo: "Sesión cerrada", accion: "Acción pendiente. Ejecuta codex login."},
+        ],
+    };
+    vm.runInContext("pintarSaludo()", contexto);
+    assert.match(elementos.saludo, /Siguiente previsto: <strong>ARQ-1/);
+    assert.match(elementos.saludo, /Acción pendiente.*claude auth login/);
+    assert.match(elementos.saludo, /Acción pendiente.*codex login/);
+    assert.doesNotMatch(elementos.saludo, /Ningún motor puede coger un ticket ahora|Nada te espera/);
+
     S.cola = {siguiente: "ARQ-1"};
     vm.runInContext("pintarSaludo()", contexto);
     assert.match(elementos.saludo, /Siguiente previsto: <strong>ARQ-1/);
