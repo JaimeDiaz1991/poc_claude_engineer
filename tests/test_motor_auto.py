@@ -693,6 +693,7 @@ def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
     # Probar también el caso en que Auto descarta primero a Codex por la pausa.
     motores_auto = [sin_sesion, disponible] if pausa_codex else [disponible, sin_sesion]
     ruta.write_text(json.dumps({"motores_auto": motores_auto}))
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 10))
     if pausa_codex:
         monkeypatch.setattr(informe_consumo, "notificar", lambda *a: None)
         error = d.error_limite_uso("Límite de uso", "codex", AHORA)
@@ -704,7 +705,6 @@ def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
         "priority": {"name": "Medium"},
     }}])
     monkeypatch.setattr(oficina, "_snapshot_tickets", lambda: {"tickets": tickets, "consumo": "", "freno": ""})
-    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 10))
     detalle = d._TEXTOS_DESPACHADOR[f"{sin_sesion}_auth_titulo"]
     monkeypatch.setitem(d.ADAPTADORES_EJECUCION, motores.CONTRATOS[sin_sesion].adaptador,
                         SimpleNamespace(diagnosticar=lambda: motores.DiagnosticoMotor(False, detalle)))
@@ -715,9 +715,13 @@ def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
     assert (cola["siguiente"], cola["motor"]) == ("ARQ-2", disponible)
     aviso, = cola["motores_en_espera"]
     assert aviso["motor"] == sin_sesion
-    assert detalle in aviso["motivo"]
     if pausa_codex:
-        assert "límite de uso hasta 2026-12-24 13:05" in aviso["motivo"]
+        hasta = d.leer_pausa(d.ruta_pausa_motor("codex"))
+        assert hasta is not None and hasta > AHORA
+        assert detalle in aviso["motivo"]
+        assert f"límite de uso hasta {hasta:%Y-%m-%d %H:%M}" in aviso["motivo"]
+    else:
+        assert aviso["motivo"] == detalle
     assert comando in aviso["accion"]
     assert "titulo_motores_en_espera" not in cola
 

@@ -652,6 +652,9 @@ def test_estado_expone_freno_cola_y_atencion(monkeypatch):
     oficina._cache["t"] = 0
     monkeypatch.setattr(oficina.motor_cola, "motivo_de_pausa", lambda *a, **kw: "")
     monkeypatch.setattr(oficina, "leer_motor", lambda: "claude")
+    # Se prueba la cola con Claude disponible, no la instalación/autenticación del host de CI.
+    monkeypatch.setattr(oficina.motor_cola, "diagnosticar_motor", lambda motor:
+                        oficina.motor_cola.contrato_motores.DiagnosticoMotor(True, ""))
     e = oficina.estado()
     assert e["freno"] == "Freno actual: ninguno" and e["cola"]["siguiente"] == "A-1" and e["atencion"]["total"] == 0
     oficina._cache["t"] = 0
