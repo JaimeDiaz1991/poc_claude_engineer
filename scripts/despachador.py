@@ -6543,9 +6543,9 @@ def elegir_auto(config, registros: list[dict], presupuesto: Presupuesto, ahora: 
     return None, "", "; ".join(motivos), hay_espera
 
 
-def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
-    """Límite de uso: el ticket vuelve a «Tareas por hacer» SIN etiqueta ni comentario, y el
-    despachador no lanza nada hasta la hora de reinicio."""
+def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> bool:
+    """Registra la pausa y devuelve el ticket sin bloquearlo. True si no hubo que reclamarlo
+    (refinado) o Jira confirmó la devolución. En modo fijo se conserva la pausa de siempre."""
     motor = t.get("motor") or "claude"
     if isinstance(e, ErrorVetoClaude):
         log(f"Claude vetado a mano: suelto {t['clave']} sin pausa.")
@@ -6566,12 +6566,33 @@ def soltar_por_limite(t: dict, e: "ErrorLimiteUso", mover: bool = True) -> None:
     except Exception:
         pass
     if not mover:  # ARQ-93: el refinado no reclama el ticket
-        return
+        return True
     anotar_estado(t, "bloqueado", "en pausa por límite de uso", motivo=f"Límite de uso ({e.tipo}): {e}")
     try:
         jira("issue", "move", t["clave"], T_POR_HACER)
     except Exception as err:
         log(f"No pude devolver {t['clave']} a «Tareas por hacer»: {err}")
+        return False
+    return True
+
+
+def relevo_tras_limite(t: dict, e: "ErrorLimiteUso", devuelto: bool) -> bool:
+    """ARQ-423: solo Auto puede buscar otro ticket tras un corte de cuota de su propio motor.
+    No cambia de motor el ticket afectado; no encadena con devolución o publicación inciertas."""
+    motor = t.get("motor")
+    if (not t.get("modo_auto") or not devuelto or motor not in MOTORES_DESPACHADOR or motor != e.motor
+            or any(t.get(campo) for campo in ("publicacion_iniciada", "url_pr", "pr_abierto", "pr_fusionado"))):
+        return False
+    if isinstance(e, ErrorVetoClaude):
+        pausado = motor == "claude" and claude_vetado()
+    else:
+        pausa = leer_pausa(ruta_pausa_motor(motor))
+        pausado = pausa is not None and pausa.tzinfo is None and dt.datetime.now() < pausa
+    if not pausado:
+        return False
+    t["relevo_limite"] = True  # también excluye un refinado de la nueva selección
+    log(f"{t['clave']}: {motor} no disponible; Auto vuelve a seleccionar otro ticket.")
+    return True
 
 
 def integrar_main(ruta: Path, dejar_conflicto: bool = False) -> None:
@@ -7649,6 +7670,7 @@ def continuar_pr_si_hay(t: dict, rama: str, ruta: Path) -> None:
         texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
         t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
         t.setdefault("inicio_ticket", dt.datetime.now().isoformat(timespec="seconds"))  # ARQ-343
+        t["publicacion_iniciada"] = True  # un PR existente puede tener efectos remotos inciertos
         atender_pr.continuar(sys.modules[__name__], proyecto, pr, t, ruta)
         t["pr_abierto"] = (pr["url"], rama)
         raise ErrorRevisionHumana(f"Continúo el PR abierto {pr['url']}: se fusiona a mano cuando esté en verde.")
@@ -9840,7 +9862,8 @@ def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: in
         if not t.get("no_disponible") and not t.get("fallo_autenticacion"):  # ARQ-294: un ticket saltado no cuenta ni cambia el código de salida
             rc = codigo
             hechos += 1
-        if not t.get("refinar") or codigo or t.get("relevo_web") or t.get("fallo_autenticacion"):
+        if (not t.get("refinar") or codigo or t.get("relevo_web") or t.get("relevo_limite")
+                or t.get("fallo_autenticacion")):
             procesados.add(t["clave"])
         parado = freno_motor(leer_consumo(CONSUMO))
         if parado:
@@ -9967,11 +9990,8 @@ def refinar_ticket(t: dict, log_agente: Path, resultado: Path) -> tuple[int, boo
     except ErrorLimiteUso as e:
         final = "limite"
         _marca("pausa", f"Límite de uso con {clave}", clave)
-        soltar_por_limite(t, e, mover=False)
-        if t.get("modo_auto") and t.get("motor") == "claude" and requiere_claude_web(t):
-            t["relevo_web"] = True  # excluido de la selección hasta la próxima pasada
-            return 0, True
-        return 0, False
+        devuelto = soltar_por_limite(t, e, mover=False)
+        return 0, relevo_tras_limite(t, e, devuelto)
     except ErrorRelevoWeb as e:
         reservar_web(t, e, mover=False)
         final = "espera"
@@ -10257,6 +10277,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             reintento = None if falta_aprobacion(t) else reintento_de(t["clave"])
             hecho = None if reintento else _reanudar_trabajo(t, previa, resultado)
             if reintento:
+                t["publicacion_iniciada"] = True  # ya hay un PR que se va a retomar
                 t["preparando"] = True
                 recuperado = recuperar_para_reintento(t, reintento)
                 t["_turno_recuperado"] = bool(recuperado)
@@ -10298,6 +10319,7 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
                 _traza(t, "validando", checks={"tests": "ok", "veredicto_revisor": datos.get("veredicto", "-")})
                 anotar_estado(t, "verificacion", "validando los criterios de aceptación")
                 validar_con_correccion(t, ruta)
+                t["publicacion_iniciada"] = True
                 version, url_pr = publicar(t, ruta, rama, datos)
                 _traza(t, "en_pr", pr_url=url_pr, despliegue=f"v{version}", **_traza_datos_publicados(t, ruta))
         cerrar_en_jira(t, version, url_pr)
@@ -10323,8 +10345,8 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
         _marca("pausa", f"{'Claude vetado' if isinstance(e, ErrorVetoClaude) else 'Límite de uso'} con {t['clave']}",
                t["clave"])
         cerrar_turno_reintento(t["clave"], sin_contar=True)
-        soltar_por_limite(t, e)
-        return 0, bool(t.get("modo_auto") and motor == "claude" and requiere_claude_web(t))
+        devuelto = soltar_por_limite(t, e)
+        return 0, relevo_tras_limite(t, e, devuelto)
     except ErrorRelevoWeb as e:
         try:
             reservar_web(t, e, mover=True)
