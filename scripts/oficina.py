@@ -48,6 +48,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acciones_oficina  # noqa: E402
 import alta_proyecto  # noqa: E402
+import atender_pr  # noqa: E402
 import config_proyecto  # noqa: E402
 import despachador as motor_cola  # noqa: E402
 from gasto import DEPARTAMENTOS  # noqa: E402
@@ -55,6 +56,7 @@ import hitos  # noqa: E402
 import metricas_factoria  # noqa: E402
 import oficina_copia  # noqa: E402
 import ritmo_entregas  # noqa: E402
+from riesgo import ETIQUETA_HUMANO  # noqa: E402
 import runtime_descartado  # noqa: E402
 import informe_consumo  # noqa: E402
 import eventos as registro_eventos  # noqa: E402
@@ -90,7 +92,7 @@ COPIA = oficina_copia.instalada(RAIZ)  # ARQ-373: lo que se cargó al arrancar
 ESTATICOS = {f"/{n}": tipo for tipo, nombres in (
     ("text/css; charset=utf-8", ("tokens.css", "base.css", "paneles.css", "saco.css", "portada.css", "entregas.css", "innovacion.css", "presentacion.css")),
     ("text/javascript; charset=utf-8", ("datos.js", "ritmo.js", "despachador.js", "atencion.js", "historico.js",
-                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "presentacion.js", "innovacion.js")),
+                                        "saco.js", "linea.js", "portada.js", "entregas.js", "eventos.js", "tablero.js", "detalle.js", "pintado.js", "dom.js", "decisiones.js", "acciones.js", "alta.js", "arranque.js", "presentacion.js", "innovacion.js", "locales-pr.js")),
     ("application/manifest+json", ("manifest.webmanifest",)),
     ("image/png", ("icon-192.png", "icon-512.png")),
 ) for n in nombres}
@@ -652,7 +654,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 
 
-_prs_abiertas: dict = {"t": 0.0, "claves": None}  # ARQ-280: caché corta de las PR abiertas
+_prs_abiertas: dict = {"t": 0.0, "claves": None, "humanos": set()}  # ARQ-280: caché corta de las PR abiertas
 
 
 _urls_pr: dict = {}  # ARQ-278: URL de cada PR abierta, para el detalle del ticket
@@ -672,13 +674,19 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
     if _prs_abiertas["claves"] is not None and ahora - _prs_abiertas["t"] < 60:
         return _prs_abiertas["claves"]
     claves: set = set()
+    humanos: set = set()
     try:
         for repo in _repos_proyectos():
-            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json", "headRefName,title,url", "--limit", "200"],
+            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--json",
+                                "headRefName,title,url,labels,baseRefName,isCrossRepository,body", "--limit", "200"],
                                capture_output=True, text=True, timeout=30, cwd=str(repo))
             if r.returncode:
                 return None
             for pr in json.loads(r.stdout or "[]"):
+                if any(e.get("name") == ETIQUETA_HUMANO for e in pr.get("labels") or []):
+                    proyecto = (pr.get("headRefName") or "").partition("-")[0]
+                    if clave := atender_pr.clave_propia(pr, proyecto):
+                        humanos.add(clave)
                 for texto in (pr.get("headRefName") or "", pr.get("title") or ""):
                     m = RE_CLAVE.search(texto)
                     if m:
@@ -688,7 +696,7 @@ def claves_con_pr_abierta(ahora: Optional[float] = None) -> Optional[set]:
                         break
     except (subprocess.SubprocessError, OSError, ValueError):
         return None
-    _prs_abiertas.update(t=ahora, claves=claves)
+    _prs_abiertas.update(t=ahora, claves=claves, humanos=humanos)
     return claves
 
 
@@ -703,7 +711,8 @@ def _accion_de_bloqueo(t: dict, tickets: list[dict], con_pr: Optional[set]) -> d
     return {"accion": "reintentar", "pr_abierta": t["clave"] in (con_pr or ())}
 
 
-def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
+def atencion(tickets: list[dict], con_pr: Optional[set] = None, rechazos: Optional[set] = None,
+             etiquetados_gh: Optional[set] = None) -> dict:
     """Lo que necesita a una persona: bloqueados, tallas propuestas por confirmar y XL por partir."""
     # ARQ-223: las épicas no se despachan (ARQ-174) y una XL «dividido» ya está partida: no piden a nadie.
     vivos = [t for t in tickets if t["estado"] != "hecho" and not t.get("epica")]
@@ -717,10 +726,11 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
               for t in vivos if t.get("talla_propuesta")]
     xl = [{"clave": t["clave"], "resumen": t["resumen"]} for t in vivos
           if "talla-xl" in (t.get("etiquetas") or []) and "dividido" not in (t.get("etiquetas") or [])]
-    # ARQ-280: «a la espera de una persona» solo si la PR sigue abierta (si no se sabe, como antes).
+    # Conserva el rechazo recién recogido en la bandeja aunque la factoría ya haya cerrado el PR.
+    en_revision_humana = (etiquetados_gh or set()) | (rechazos or set())
     humanos = [{"clave": t["clave"], "resumen": t["resumen"], "riesgo": t.get("riesgo")}
-               for t in vivos if "revision-humana" in (t.get("etiquetas") or [])
-               and (con_pr is None or t["clave"] in con_pr)]
+               for t in vivos if t["clave"] in en_revision_humana
+               or (ETIQUETA_HUMANO in (t.get("etiquetas") or []) and (con_pr is None or t["clave"] in con_pr))]
     en_espera = [{"clave": t["clave"], "resumen": t["resumen"],
                   "motivo": "manual" if "manual" in t["etiquetas"] else "aplazado"} for t in espera]
     # ARQ-342: specs que el despachador espera (sin criterios no construye) y decisiones pendientes.
@@ -754,7 +764,9 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None) -> dict:
 
 def _atencion_con_pr(tickets: list[dict]) -> dict:
     """ARQ-339: la bandeja, con la situación en GitHub de cada PR que espera a una persona."""
-    a = atencion(tickets, claves_con_pr_abierta())
+    con_pr = claves_con_pr_abierta()
+    etiquetados_gh = con_pr & _prs_abiertas.get("humanos", set()) if con_pr is not None else set()
+    a = atencion(tickets, con_pr, acciones_oficina.rechazos_en_seguimiento(), etiquetados_gh)
     registros = leer_consumo_seguro(CONSUMO)[0]
     for x in a["bloqueados"]:
         if x.get("accion") == "reintentar":
@@ -2006,7 +2018,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         ruta = self.path.split("?")[0]
-        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/proyectos/alta", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/reintentar", "/relanzar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
+        if ruta not in ("/reiniciar", "/nitro", "/motor", "/veto-claude", "/proyectos", "/proyectos/alta", "/enfoque", "/ritmo", "/ritmo/previa", "/cuota", "/hoy", "/talla", "/fusionar", "/cambios", "/rechazar", "/reintentar", "/relanzar", "/spec", "/decidir", "/despertar", "/pausar", "/reanudar"):
             self.send_error(404)
             return
         if not peticion_local_valida(self.client_address[0], self.headers.get("Host", ""),
@@ -2043,8 +2055,8 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "/talla":
             self._talla()
             return
-        if ruta == "/fusionar":
-            self._fusionar()
+        if ruta in ("/fusionar", "/cambios", "/rechazar"):
+            self._accion_pr(ruta[1:])
             return
         if ruta in ("/reintentar", "/relanzar"):
             self._accion_de_ticket(ruta[1:])
@@ -2124,14 +2136,23 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
-    def _fusionar(self) -> None:
-        """Cuerpo {"clave": "ARQ-12", "numero": 34, "commit": "<sha visto>"} y nada más. Espera al diálogo del Mac."""
+    def _accion_pr(self, accion: str) -> None:
+        """Las órdenes añaden texto y una petición idempotente al cuerpo de /fusionar."""
+        orden = accion != "fusionar"
+        host = self.headers.get("Host", "")
+        if orden and self.headers.get("Origin", f"http://{host}") != f"http://{host}":
+            self.send_error(403)
+            return
         try:
             largo = int(self.headers.get("Content-Length", "0"))
-            if not 0 < largo <= MAX_CUERPO:
+            # Hasta 12 bytes por carácter si el JSON escapa un carácter astral.
+            if not 0 < largo <= MAX_CUERPO + (12 * acciones_oficina.MAX_ORDEN if orden else 0):
                 raise ValueError
             d = json.loads(self.rfile.read(largo))
-            if not isinstance(d, dict) or set(d) != {"clave", "numero", "commit"}:
+            campos = {"clave", "numero", "commit"}
+            if orden:
+                campos.update(("texto", "peticion"))
+            if not isinstance(d, dict) or set(d) != campos:
                 raise ValueError
             clave, numero, commit = d["clave"], d["numero"], d["commit"]
             if not (isinstance(clave, str) and re.fullmatch(r"[A-Z][A-Z0-9]{1,19}-[0-9]{1,9}", clave)
@@ -2143,6 +2164,12 @@ class Manejador(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         if self._sin_marcar(clave):
+            return
+        if orden:
+            if not isinstance(d["peticion"], str):
+                self.send_error(400)
+                return
+            self._json(*acciones_oficina.pedir_orden(accion, clave, numero, commit, d["texto"], d["peticion"], ACCIONES))
             return
         status, res = acciones_oficina.fusionar(clave, numero, commit, ACCIONES)
         if status == 200:
