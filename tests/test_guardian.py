@@ -2,6 +2,7 @@
 import datetime as dt
 import fcntl
 import json
+import os
 import plistlib
 import subprocess
 import sys
@@ -96,6 +97,50 @@ def test_no_hace_nada(tmp_path, caso):
     assert not s.kicks() and not s.avisos and not registro(tmp_path)
     if cerrojo:
         cerrojo.close()
+
+
+@pytest.mark.parametrize("emitir", [False, True])
+def test_consumo_de_la_fase_real_con_lock_ocupado(tmp_path, monkeypatch, emitir):
+    muestra = Path(__file__).parent / "fixtures" / "arq412_fase_agente.json"
+    fase = json.loads(muestra.read_text())
+    desde, vence = map(guardian._fecha, (fase["desde"], fase["timeout"]))
+    estado = tmp_path / "ARQ-338.estado.json"
+    with (tmp_path / "despachador.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        inicio = (desde - dt.timedelta(minutes=1)).timestamp()
+        os.utime(lock.fileno(), (inicio, inicio))
+        if emitir:
+            import despachador as d
+            monkeypatch.setattr(d, "LOGS", tmp_path)
+            monkeypatch.setattr(d.estado_ticket, "_ahora", lambda: desde.astimezone())
+            d.anotar_estado({"clave": "ARQ-338", "vueltas": fase["vuelta"]}, fase["fase"],
+                            "programador corrigiendo", (vence - desde).total_seconds())
+        else:
+            estado.write_text(muestra.read_text())
+        os.utime(estado, (desde.timestamp(), desde.timestamp()))
+        s = Sistema(despertado=desde - dt.timedelta(hours=1))
+        assert pasar(tmp_path, s, desde) == "ejecucion_activa"
+        assert pasar(tmp_path, Sistema(), vence) == "host_no_observable"
+        assert pasar(tmp_path, s, vence) == "ejecucion_colgada"
+        assert pasar(tmp_path, s, vence + dt.timedelta(minutes=5)) == "ejecucion_colgada"
+        assert len(s.avisos) == 1
+        if emitir:
+            d.anotar_estado({"clave": "ARQ-338"}, "ci", "esperando el CI", 3600)
+            os.utime(estado, (desde.timestamp(), desde.timestamp()))
+            assert pasar(tmp_path, s, desde) == "espera_saludable"
+            assert pasar(tmp_path, s, vence) == "sondeo_atrasado"
+            t = {"clave": "ARQ-338", "_limite_fusion": vence.astimezone()}
+            aviso = d._aviso_de_fase(t, ("tests", d.CHECK_REVISION))
+            checks = [{"name": nombre, "workflow": d._workflow_de(nombre), "bucket": "pass"}
+                      for nombre in ("tests", d.CHECK_REVISION)]
+            aviso(checks)
+            os.utime(estado, (desde.timestamp(), desde.timestamp()))
+            assert json.loads(estado.read_text())["fase"] == "fusion"
+            assert pasar(tmp_path, s, desde) == "espera_saludable"
+            assert pasar(tmp_path, Sistema(), desde) == "host_no_observable"
+            assert pasar(tmp_path, s, vence) == "sondeo_atrasado"
+            assert len(s.avisos) == 1
+        assert not s.kicks()
 
 
 @pytest.mark.parametrize("motor,accion", [("claude", ""), ("codex", ""), ("opencode", "kickstart")])

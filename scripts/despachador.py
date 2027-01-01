@@ -9676,6 +9676,7 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         except BlockingIOError:
             log("Ya hay un despachador trabajando; salgo.")
             return 0
+        os.utime(cerrojo.fileno(), None)  # inicio de la pasada para el diagnóstico de fase
         return _pasada_con_cerrojo(momento, ahora, cerrojo.fileno())
 
 
