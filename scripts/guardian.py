@@ -23,6 +23,8 @@ from traspasos import _atomico
 
 SERVICIO = "dev.agentes-lab.despachador"
 MAX_INTENTOS_HORA = 3
+GRACIA_FASE = 5 * 60  # segundos: el plazo se anota antes de lanzar y el despachador debe poder cortar él mismo
+DIAGNOSTICOS_SANOS = {"ejecucion_activa", "espera_saludable", "host_no_observable", "inactivo"}
 INTERVALO_DEFECTO = 10  # minutos; el mismo que despachador-control.sh
 
 
@@ -139,22 +141,23 @@ def observar_fase(logs: Path, ahora: dt.datetime, ejecutar: Callable, notificar:
         return ""
     despertar = ultimo_despertar(ejecutar)
     # El timeout del agente es un plazo absoluto. Reescribir la fase no lo amplía.
-    diagnostico = evaluar_progreso(fase, ahora.timestamp(), actualizado, limite.timestamp() - actualizado,
+    plazo = limite.timestamp() - actualizado + (GRACIA_FASE if fase == "Running" else 0)
+    diagnostico = evaluar_progreso(fase, ahora.timestamp(), actualizado, plazo,
                                    host_disponible=despertar is not None,
                                    despertar=despertar.timestamp() if despertar else None)
-    if diagnostico == "ejecucion_colgada" and not (logs / "veto-claude").exists():
+    if diagnostico == "ejecucion_colgada":
         ruta_aviso = logs / "guardian-fase.json"
         incidente = {"ticket": ruta.name.removesuffix(".estado.json"),
                      "desde": estado["desde"], "pasada": inicio}
         if _leer_json(ruta_aviso) != incidente:
-            _atomico(ruta_aviso, incidente)
-            notificar("Despachador con fase vencida", f"El agente de {incidente['ticket']} agotó su plazo.", True)
+            if notificar("Despachador con fase vencida", f"El agente de {incidente['ticket']} agotó su plazo.", True):
+                _atomico(ruta_aviso, incidente)  # si el aviso no salió, se reintenta en la próxima pasada
     return diagnostico
 
 
 def revisar(logs: Path, ahora: dt.datetime, *, ejecutar: Callable = subprocess.run,
             notificar: Callable = informe_consumo.notificar, uid: Optional[int] = None) -> str:
-    """Una pasada. Devuelve la acción anotada («» si no había nada que hacer)."""
+    """Una pasada. Devuelve la acción anotada o, con el cerrojo ocupado, el diagnóstico de la fase («» si nada)."""
     logs.mkdir(parents=True, exist_ok=True)
     destino = f"gui/{os.getuid() if uid is None else uid}/{SERVICIO}"
     if ejecutar(["launchctl", "print", destino], capture_output=True, text=True, timeout=30).returncode != 0:
@@ -215,7 +218,7 @@ def revisar(logs: Path, ahora: dt.datetime, *, ejecutar: Callable = subprocess.r
 def main() -> int:
     logs = Path(os.environ.get("DESPACHADOR_LOGS") or Path(__file__).resolve().parent.parent / "logs")
     accion = revisar(logs, dt.datetime.now())
-    if accion:
+    if accion and accion not in DIAGNOSTICOS_SANOS:
         print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} guardián: {accion}")
     return 0
 
