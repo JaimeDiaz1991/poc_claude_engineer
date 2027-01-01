@@ -10,6 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_atender_pr import Mundo, atender_pr, d, escribir, git  # noqa: E402
 import ordenes_pr  # noqa: E402
+import acciones_oficina as ao  # noqa: E402
+from tests.test_ordenes_oficina import GitHub, enviar  # noqa: E402
 
 
 class MundoOrdenes(Mundo):
@@ -97,6 +99,35 @@ def test_sin_fichero_de_estado_la_marca_del_pr_evita_repetir(m):
     (d.LOGS / atender_pr.ESTADO).unlink()
     m.atender()
     assert len(m.correcciones) == 1
+
+
+def test_oficina_lee_los_acuses_que_publica_el_despachador(m):
+    peticion = "aaaabbbb-cccc-dddd-eeee-ffff00001111"
+    m.escribir_comentario(f"/cambios usa otro nombre\n\n<!-- oficina:{peticion} -->")
+    assert ao._ordenes_oficina(m.hilo) == {peticion: (1, "pedida")}
+    m.atender("sin cuota")
+    ordenes = ao._ordenes_oficina(m.hilo)
+    assert ordenes == {peticion: (1, "recogida")} and ao._bloqueo_orden(ordenes)
+    m.atender()
+    ordenes = ao._ordenes_oficina(m.hilo)
+    assert ordenes == {peticion: (1, "terminada")} and not ao._bloqueo_orden(ordenes)
+
+
+@pytest.mark.parametrize("accion", ["cambios", "rechazar"])
+def test_texto_publicado_por_la_oficina_llega_sin_el_pie(m, accion, tmp_path, monkeypatch):
+    monkeypatch.setattr(ao.motor, "cargar_config", d.cargar_config)  # otros tests recargan el módulo
+    gh = GitHub()
+    gh.login = m.cuentas[0]
+    texto = "Revisa la salida.\nExplica el cambio."
+    assert enviar(gh, tmp_path / "acciones-humanas.jsonl", accion, texto)[0] == 200
+    m.hilo.extend(gh.hilo)
+    m.atender()
+
+    if accion == "cambios":
+        assert m.correcciones == [texto]
+    else:
+        assert m.cerrado()
+        assert [c.partition("Motivo: ")[2] for _, c in m.comentarios if "Motivo: " in c] == [texto]
 
 
 @pytest.mark.parametrize("cuentas,autor,cuerpo", [

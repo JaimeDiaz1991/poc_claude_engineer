@@ -221,6 +221,17 @@
 </dialog>
 <div id="estado" class="ocultar" role="status" aria-live="polite"></div>
 <div id="aviso" hidden><span id="aviso-texto" aria-hidden="true"></span><button type="button" id="deshacer">Deshacer</button></div>
+<dialog id="orden-pr" aria-labelledby="h-orden-pr" aria-describedby="aviso-orden-pr">
+<form id="form-orden-pr">
+<h2 id="h-orden-pr"></h2>
+<p id="aviso-orden-pr"></p>
+<label for="texto-orden-pr" id="etiqueta-orden-pr"></label>
+<textarea id="texto-orden-pr" required rows="5" autofocus></textarea>
+<p id="estado-orden-pr" role="status"></p>
+<button id="cancelar-orden-pr" type="button"></button>
+<button id="enviar-orden-pr" type="submit"></button>
+</form>
+</dialog>
 <dialog id="detalle-ticket" closedby="any" aria-labelledby="h-detalle">
 <div class="tapa"><h2 id="h-detalle">Ticket</h2><form method="dialog"><button autofocus>Cerrar</button></form></div>
 <div id="dt-cuerpo"></div>
@@ -229,6 +240,7 @@
 <script src="/dom.js"></script>
 <script src="/ritmo.js"></script>
 <script src="/despachador.js"></script>
+<script src="/locales-pr.js"></script>
 <script src="/atencion.js"></script>
 <script src="/historico.js"></script>
 <script src="/saco.js"></script>

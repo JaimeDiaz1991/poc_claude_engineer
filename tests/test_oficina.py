@@ -1319,6 +1319,7 @@ def test_humanos_solo_si_la_pr_sigue_abierta():
         _it("A-2", "En revisión", labels=["revision-humana"])])
     assert [h["clave"] for h in oficina.atencion(ts, {"A-2"})["humanos"]] == ["A-2"]
     assert [h["clave"] for h in oficina.atencion(ts, None)["humanos"]] == ["A-1", "A-2"]
+    assert [h["clave"] for h in oficina.atencion(ts, set(), {"A-1"})["humanos"]] == ["A-1"]
 
 
 def test_claves_con_pr_abierta_lee_rama_o_titulo_en_cada_repo(monkeypatch):

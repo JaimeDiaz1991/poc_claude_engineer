@@ -1496,10 +1496,11 @@ def sh(*args: str, cwd: Path | None = None, timeout: int = 600, check: bool = Tr
     return r.stdout.strip()
 
 
-def sh_resultado(*args: str, cwd: Path | None = None, timeout: int = 120) -> tuple[int, str, str]:
+def sh_resultado(*args: str, cwd: Path | None = None, timeout: int = 120, entrada: str | None = None) -> tuple[int, str, str]:
     """Como sh(), pero nunca lanza: devuelve (código, stdout, stderr). Es el ejecutor inyectable."""
     try:
-        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        opciones = {} if entrada is None else {"input": entrada}
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout, **opciones)
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout tras {timeout} s"
     return r.returncode, r.stdout.strip(), r.stderr.strip()

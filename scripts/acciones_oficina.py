@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import despachador as motor
+import atender_pr
+import ordenes_pr
 import resolutor
 from riesgo import ETIQUETA_HUMANO
 
@@ -31,6 +33,9 @@ BOTON_RELANZAR = "Relanzar"
 MARCA_PUBLICACION = "⚠️ El código ya está en main"  # lo escribe despachador.bloquear
 MARCA_INDICACION = "🧑 Indicación para el agente (desde la Oficina):"
 MAX_INDICACION = 1000
+MAX_ORDEN = 2000
+ORDENES_PR = ("cambios", "rechazar")
+_PETICION = ordenes_pr.PETICION_OFICINA
 RUN_FALLIDO = {"failure", "cancelled", "timed_out", "startup_failure"}
 MAX_NOTA = 500
 ETIQUETA_DECISION, ETIQUETA_DECIDIDO = "decision", "decidido"
@@ -53,6 +58,7 @@ _accion = threading.Lock()     # una sola acción a la vez: el segundo clic no l
 _en_curso = ""
 _refresco = threading.Lock()
 _cache: dict = {"t": 0.0, "datos": {}}
+_rechazos: dict[str, tuple[int, Optional[float]]] = {}
 
 
 class Rechazo(Exception):
@@ -143,16 +149,67 @@ def _riesgo(pr: dict) -> Optional[str]:
     return next((e[7:] for e in _etiquetas(pr) if e.startswith("riesgo-")), None)
 
 
+def _comentarios(proyecto, url: str, ejecutar: Callable) -> list[dict]:
+    try:
+        return ordenes_pr.de_autorizados(
+            ordenes_pr.leer_comentarios(motor, proyecto, url, ejecutar), motor.cargar_config().cuentas_revision)
+    except (OSError, RuntimeError, ValueError) as e:
+        raise Rechazo("No se pudieron consultar las órdenes en GitHub", 502) from e
+
+
+def _ordenes_oficina(comentarios: list[dict]) -> dict[str, tuple[int, str]]:
+    """Petición → (ID de GitHub, estado). ARQ-338 identifica sus acuses por el ID."""
+    ordenes, acuses, terminadas = {}, set(), set()
+    for c in comentarios:
+        cuerpo = (c.get("body") or "").rstrip()
+        if ordenes_pr.MARCA in cuerpo:
+            acuses.update(map(int, re.findall(r"<!-- (?:recibida|pendiente):(\d+) -->", cuerpo)))
+            terminadas.update(map(int, re.findall(r"<!-- orden:(\d+) -->", cuerpo)))
+        elif marca := ordenes_pr.MARCA_OFICINA.search(cuerpo):
+            if ordenes_pr.ORDEN.fullmatch(cuerpo.partition("\n")[0].rstrip()):
+                ordenes[marca[1]] = c["id"]
+    return {p: (i, "terminada" if i in terminadas else "recogida" if i in acuses else "pedida")
+            for p, i in ordenes.items()}
+
+
+def _bloqueo_orden(ordenes: dict) -> bool:
+    return any(estado != "terminada" for _, estado in ordenes.values())
+
+
+def _datos_orden(ordenes: dict) -> dict:
+    if not ordenes:
+        return {}
+    peticion, (_, estado) = max(ordenes.items(), key=lambda entrada: entrada[1][0])
+    return {"orden": estado, "peticion": peticion, "orden_bloquea": _bloqueo_orden(ordenes)}
+
+
+def _es_pr_del_motor(pr: dict, proyecto, clave: str) -> bool:
+    return (atender_pr.clave_propia(pr, proyecto.clave) == clave
+            and pr.get("isCrossRepository") is False and ETIQUETA_HUMANO in _etiquetas(pr))
+
+
+def rechazos_en_seguimiento() -> set:
+    ahora = time.time()
+    return {clave for clave, (_, hasta) in _rechazos.copy().items() if hasta is None or hasta > ahora}
+
+
 def consultar(proyecto, clave: str, numero: int, ejecutar: Callable) -> dict:
     """El PR tal como está ahora en GitHub, con lo que enseña la página. Lanza Rechazo si no se puede saber."""
-    pr = _gh(ejecutar, proyecto.repo, "pr", "view", str(numero), "--json", CAMPOS)
+    pr = _gh(ejecutar, proyecto.repo, "pr", "view", str(numero), "--json", CAMPOS + ",body")
     try:
         if pr["number"] != numero or motor.numero_de_url_pr(pr["url"]) != str(numero):
             raise ValueError("otro PR")
-        situacion, texto = evaluar(pr, clave, _requeridos(ejecutar, proyecto, pr["url"]))
+        situacion, texto = evaluar(pr, clave, _requeridos(ejecutar, proyecto, pr["url"]) if pr["state"] == "OPEN" else ())
+        orden = {}
+        if _es_pr_del_motor(pr, proyecto, clave):
+            try:
+                orden = {"ordenable": situacion not in ("cerrado", "ajeno"),
+                         **_datos_orden(_ordenes_oficina(_comentarios(proyecto, pr["url"], ejecutar)))}
+            except Rechazo:
+                orden = {"orden": "desconocida", "orden_bloquea": True}
         return {"numero": numero, "url": pr["url"], "titulo": _limpio(pr["title"]), "commit": pr["headRefOid"],
                 "riesgo": _riesgo(pr), "mas": pr.get("additions"), "menos": pr.get("deletions"),
-                "ficheros": pr.get("changedFiles"), "situacion": situacion, "texto": texto}
+                "ficheros": pr.get("changedFiles"), "situacion": situacion, "texto": texto, **orden}
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise Rechazo("GitHub devolvió un PR que no se entiende", 502) from e
 
@@ -171,11 +228,17 @@ def _refrescar(claves: set, proyectos: dict, ejecutar: Callable) -> None:
             for k in (k for k in claves if k.rsplit("-", 1)[0] == prefijo):
                 suyos = [x["number"] for x in abiertos if str(x.get("headRefName")).startswith(k + "-")
                          and not x.get("isCrossRepository") and ETIQUETA_HUMANO in _etiquetas(x)]
-                if not suyos:
+                seguimiento = _rechazos.get(k)
+                if seguimiento and seguimiento[1] is not None and seguimiento[1] <= time.time():
+                    seguimiento = None
+                if not suyos and not seguimiento:
                     datos[k] = {"situacion": "ajeno", "texto": f"Sin PR abierto con la etiqueta «{ETIQUETA_HUMANO}»"}
                     continue
                 try:
-                    datos[k] = consultar(p, k, max(suyos), ejecutar)
+                    datos[k] = consultar(p, k, max(suyos) if suyos else seguimiento[0], ejecutar)
+                    if (seguimiento and datos[k]["situacion"] == "cerrado"
+                            and datos[k].get("orden") in ("recogida", "terminada") and seguimiento[1] is None):
+                        _rechazos[k] = (seguimiento[0], time.time() + 120)
                 except Rechazo:
                     pass
     finally:
@@ -220,6 +283,8 @@ def _exigir_listo(visto: dict, commit: str) -> None:
         raise Rechazo("El PR tiene un commit nuevo desde que lo viste: revísalo y vuelve a intentarlo")
     if visto["situacion"] != "listo":
         raise Rechazo(visto["texto"])
+    if visto.get("orden_bloquea"):
+        raise Rechazo("Hay una orden en trámite o no se pudo consultar su estado en GitHub")
 
 
 def _fusionar(proyecto, clave: str, numero: int, commit: str, ejecutar: Callable) -> None:
@@ -313,6 +378,83 @@ def fusionar(clave: str, numero: int, commit: str, registro: Path, proyectos: Op
         "Algo falló: comprueba el PR en GitHub")
     if estado == 200:
         _cache.update(t=0.0, datos={k: v for k, v in _cache["datos"].items() if k != clave})
+    return estado, res
+
+
+def _pr_para_orden(proyecto, clave: str, numero: int, commit: str, repo: str, ejecutar: Callable) -> dict:
+    pr = _gh(ejecutar, proyecto.repo, "pr", "view", str(numero), "--json",
+             "number,url,title,state,headRefName,headRefOid,baseRefName,isCrossRepository,labels,body")
+    if pr.get("number") != numero or pr.get("url", "").casefold() != f"https://github.com/{repo}/pull/{numero}".casefold():
+        raise Rechazo("El PR no pertenece al repositorio del proyecto")
+    if pr.get("state") != "OPEN":
+        raise Rechazo("El PR ya no está abierto")
+    if not _es_pr_del_motor(pr, proyecto, clave):
+        raise Rechazo(f"El PR no está a la espera de revisión humana para {clave}")
+    if pr.get("headRefOid") != commit:
+        raise Rechazo("El PR tiene un commit nuevo desde que lo viste: revísalo y vuelve a intentarlo")
+    return pr
+
+
+def texto_orden_valido(texto) -> bool:
+    return (isinstance(texto, str) and len(texto) <= MAX_ORDEN
+            and bool(texto.strip()) and not re.search(r"[\x00\ud800-\udfff]", texto))
+
+
+def _publicar_orden(proyecto, clave, numero, commit, accion, texto, peticion, ejecutar):
+    repo = _gh(ejecutar, proyecto.repo, "repo", "view", "--json", "nameWithOwner").get("nameWithOwner")
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII):
+        raise Rechazo("No se pudo identificar el repositorio del proyecto", 502)
+    pr = _pr_para_orden(proyecto, clave, numero, commit, repo, ejecutar)
+    usuario = _gh(ejecutar, proyecto.repo, "api", "user")
+    login = usuario.get("login") if isinstance(usuario, dict) else None
+    if not ordenes_pr.de_autorizados([{"user": login}], motor.cargar_config().cuentas_revision):
+        raise Rechazo("La cuenta de GitHub no está autorizada para enviar órdenes al despachador")
+
+    def comprobar() -> bool:
+        ordenes = _ordenes_oficina(_comentarios(proyecto, pr["url"], ejecutar))
+        if peticion in ordenes:
+            return False  # un reintento de la misma petición conserva su comentario
+        if _bloqueo_orden(ordenes):
+            raise Rechazo("Ya hay una orden en trámite en este PR")
+        return True
+
+    if not comprobar():
+        return
+    if accion == "rechazar":
+        mensaje = (f"Proyecto {proyecto.clave}: ¿rechazar el PR {numero}?\n\nTicket: {clave}\n"
+                   f"Título: {_limpio(pr['title'])}\nCommit: {commit[:7]}\nMotivo: {_limpio(texto, MAX_ORDEN)}\n\n"
+                   "El motivo se publica en GitHub. Si no has pulsado tú el botón de la Oficina, cancela.")
+        if not confirmar("Oficina de agentes", mensaje, ejecutar, "Rechazar", "enviado la orden"):
+            raise Rechazo("Sin confirmar en el Mac: no se ha enviado la orden")
+        if not comprobar():
+            return
+    _pr_para_orden(proyecto, clave, numero, commit, repo, ejecutar)
+    # Los comentarios HTML del usuario se muestran como texto y no pueden suplantar marcas del protocolo.
+    literal = texto.strip().replace("\r\n", "\n").replace("\r", "\n").replace("<!--", "&lt;!--")
+    cuerpo = f"/{accion} {literal}\n\nCommit visto: `{commit}`\n\n<!-- oficina:{peticion} -->"
+    codigo, _, _ = ejecutar("gh", "api", "--method", "POST", f"repos/{repo}/issues/{numero}/comments",
+                            "--input", "-", cwd=proyecto.repo, timeout=30, entrada=json.dumps({"body": cuerpo}))
+    if codigo != 0:
+        raise Rechazo("No se pudo confirmar la publicación del comentario en GitHub. Comprueba el PR o reintenta", 502)
+
+
+def pedir_orden(accion: str, clave: str, numero: int, commit: str, texto: str, peticion: str, registro: Path,
+                proyectos: Optional[dict] = None, ejecutar: Optional[Callable] = None) -> tuple[int, dict]:
+    if accion not in ORDENES_PR or not texto_orden_valido(texto) or not _PETICION.fullmatch(peticion):
+        return 400, {"error": "Escribe un texto de entre 1 y 2.000 caracteres"}
+    proyecto = (motor.TODOS_LOS_PROYECTOS if proyectos is None else proyectos).get(clave.rsplit("-", 1)[0])
+    if proyecto is None:
+        return 400, {"error": "El proyecto no está configurado"}
+    estado, res = _registrada(
+        registro, {"accion": accion, "clave": clave, "pr": numero, "commit": commit, "peticion": peticion},
+        f"{clave}, PR {numero}",
+        lambda: _publicar_orden(proyecto, clave, numero, commit, accion, texto, peticion, ejecutar or motor.sh_resultado),
+        "pedido", "Orden enviada a GitHub. La factoría la atenderá en una próxima pasada",
+        "orden sin confirmar", "No se pudo enviar la orden. Comprueba el PR en GitHub")
+    if estado == 200:
+        if accion == "rechazar":
+            _rechazos[clave] = (numero, None)
+        _cache.update(t=0.0, datos=_cache["datos"])
     return estado, res
 
 

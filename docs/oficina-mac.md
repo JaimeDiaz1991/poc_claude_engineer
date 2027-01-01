@@ -217,6 +217,16 @@ El grupo «PR a la espera de una persona» enseña, por cada PR con la etiqueta 
 
 Solo hay una acción a la vez. Mientras dura, la Oficina no se reinicia desde la página. Cada intento anota su inicio y su resultado en `logs/acciones-humanas.jsonl` (fecha, acción, clave, PR, commit y resultado). El código está en `scripts/acciones_oficina.py`; por qué la confirmación va fuera de la página, en [seguridad](seguridad.md#fusionar-desde-la-oficina-arq-339).
 
+### Pedir cambios y rechazar un PR (ARQ-340)
+
+En un PR del despachador con `revision-humana` en GitHub, «Pedir cambios» y «Rechazar» están disponibles incluso con conflictos o checks en rojo. Basta con la etiqueta del PR para que aparezca en la bandeja. Escribe qué debe cambiar o el motivo del rechazo (entre 1 y 2.000 caracteres). El formulario conserva el borrador cuando se actualiza la bandeja. Para rechazar, confirma también en el diálogo nativo del Mac.
+
+La Oficina publica `/cambios <texto>` o `/rechazar <motivo>` como primera línea de un comentario en GitHub. El comentario incluye el commit que viste y en ARQ es público. La cuenta activa de `gh` debe estar en `cuentas_revision`. Si cambió el commit, abre los cambios del PR y vuelve a decidir.
+
+«Pedido» indica que la orden se publicó y «Recogido» que la factoría respondió en el PR. Hasta que confirma el resultado, puedes consultar el PR, pero la Oficina desactiva el envío de más órdenes y la fusión. La factoría procesa el comentario por el [flujo habitual](despachador.md#órdenes-en-los-pr-que-esperan-a-una-persona-arq-338) y se encarga de cerrar el PR y devolver el ticket si lo rechazas. La bandeja mantiene visible durante dos minutos el rechazo recogido del PR que acaba de cerrarse en la sesión de la Oficina.
+
+Cada intento registra la acción, el ticket, el PR, el commit, la petición y el resultado en `logs/acciones-humanas.jsonl`. El texto queda en GitHub. Si falla el envío, comprueba los comentarios del PR o reintenta desde el mismo formulario, que reutiliza la petición.
+
 ## Reintentar un ticket y relanzar una publicación (ARQ-341)
 
 Los avisos de bloqueo se resuelven desde la propia fila. Cada botón actúa sobre un solo ticket; no hay reintento en bloque.

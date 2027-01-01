@@ -41,10 +41,19 @@ function dependencia(clave,esperas){
 // ARQ-339: situación en GitHub de un PR en espera. El motivo va siempre con texto; el icono solo acompaña.
 const ICONO_PR={listo:"✅",conflicto:"⚔",rojo:"❌",cambios:"↩",comprobando:"⏳"};
 const textoPR=p=>p?`<span aria-hidden="true">${ICONO_PR[p.situacion]||"❔"}</span> ${esc(p.texto)}`:"Consultando GitHub…";
+const ordenesEnviadas=new Map();
 function filaPR(x,esperas){
  const p=x.pr,riesgo=p?.riesgo||x.riesgo,k=esc(x.clave);
+ const enviada=ordenesEnviadas.get(x.clave);
+ if(enviada&&(enviada.peticion===p?.peticion||(p?.numero&&enviada.numero!==p.numero)))ordenesEnviadas.delete(x.clave);
+ const pendiente=ordenesEnviadas.has(x.clave),orden=pendiente?"pedida":p?.orden;
+ const bloqueo=pendiente||p?.orden_bloquea;
+ const datos=p?.numero?`data-numero="${esc(p.numero)}" data-commit="${esc(p.commit)}"`:"";
+ const botones=p?.ordenable?["cambios","rechazar"].map(a=>` <button type="button" data-orden-pr="${a}" data-ticket="${k}" ${datos}
+  aria-haspopup="dialog"${bloqueo?" disabled":""}>${esc(TEXTO_PR[a])} ${k}</button>`).join(""):"";
  return `<li data-key="${k}" class="pr">${abrir(x.clave)} ${esc(x.resumen)}<br><span class="mut">Riesgo ${esc(riesgo||"sin dato")}${p?.numero?` · +${esc(p.mas)} −${esc(p.menos)} líneas en ${esc(p.ficheros)} ficheros · commit ${esc(p.commit.slice(0,7))} · <a href="${esc(p.url)}/files" target="_blank" rel="noopener">Ver los cambios del PR ${esc(p.numero)}</a>`:""}</span>
-  <br><span id="pr-${k}">${textoPR(p)}</span>${p?.numero?` <button type="button" class="fusionar" data-fusionar="${k}" data-numero="${esc(p.numero)}" data-commit="${esc(p.commit)}" aria-describedby="pr-${k}"${p.situacion==="listo"?"":" disabled"}>Aprobar y fusionar ${k}</button>`:""}${dependencia(x.clave,esperas)}</li>`;
+  <br><span id="pr-${k}">${textoPR(p)}</span>${p?.numero&&p.situacion!=="cerrado"?` <button type="button" class="fusionar" data-fusionar="${k}" ${datos} aria-describedby="pr-${k}"${p.situacion==="listo"&&!bloqueo?"":" disabled"}>Aprobar y fusionar ${k}</button>`:""}${botones}
+  ${orden?`<br><span role="status">${esc(TEXTO_PR[orden])}</span>`:""}${dependencia(x.clave,esperas)}</li>`;
 }
 function bandeja(a,esperando){
  const esperas=new Map([...a.bloqueados,...a.tallas,...a.xl,...(a.humanos||[]),...(a.specs||[]),...(a.decisiones||[])].filter(x=>x.depende?.length).map(x=>[x.clave,"depende de "+x.depende.join(", ")]));
@@ -56,7 +65,7 @@ function bandeja(a,esperando){
    return lista("bloq-"+[...k].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7),`${tipo}: ${esc((xs[0].motivo||"Motivo no disponible").replace(/^(?:⛔|⚠️?)\s*/,"").split("\n")[0].slice(0,90))}`,xs,sig,x=>incidencia(x,esperas))}),
   lista("tallas","Tallas por confirmar",a.tallas,"Confirma la talla para que entre en la cola",x=>`<li data-key="${esc(x.clave)}">${abrir(x.clave)} ${esc(x.resumen)} <button type="button" data-clave="${esc(x.clave)}" data-talla="${esc(x.talla.toLowerCase())}">Confirmar ${esc(x.talla)} ${esc(x.clave)}</button>${dependencia(x.clave,esperas)}</li>`),
   lista("grandes","XL por partir",a.xl,"Parte el ticket en otros más pequeños en Jira",simple),
-  lista("humanos","PR a la espera de una persona",a.humanos||[],"Mira los cambios y apruébalo aquí, o ciérralo en GitHub",x=>filaPR(x,esperas)),
+  lista("humanos","PR a la espera de una persona",a.humanos||[],TEXTO_PR.siguiente,x=>filaPR(x,esperas)),
   lista("specs","Especificaciones por aprobar",a.specs||[],"Abre la especificación y apruébala, o corrígela en Jira",x=>filaSpec(x,esperas)),
   lista("decisiones","Decisiones",a.decisiones||[],"Responde a la pregunta",x=>filaDecision(x,esperas))];
  return grupos.filter(g=>g.claves.length).map(g=>({...g,peso:desbloquea(g,todas)})).sort((x,y)=>y.peso-x.peso||(y.titulo.startsWith("Fallo de CI")-x.titulo.startsWith("Fallo de CI")));
@@ -91,6 +100,54 @@ $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data
   // el botón se apaga o desaparece si el PR ya no está listo: el foco no se pierde
   if(conFoco&&(b.disabled||!b.isConnected))($("grupo-humanos")||$("prevision-atencion")).focus({preventScroll:true});
   return !!(r&&r.ok)})});
+
+// El formulario vive fuera de #atencion y conserva el PR y el borrador durante el repintado.
+const dialogoOrden=$("orden-pr"),campoOrden=$("texto-orden-pr"),estadoOrden=$("estado-orden-pr");
+const cancelarOrden=$("cancelar-orden-pr"),enviarOrden=$("enviar-orden-pr");
+let ordenAbierta=null,enviandoOrden=false;
+cancelarOrden.textContent=TEXTO_PR.cancelar;
+enviarOrden.textContent=TEXTO_PR.enviar;
+$("aviso-orden-pr").textContent=TEXTO_PR.aviso;
+cancelarOrden.onclick=()=>dialogoOrden.close();
+dialogoOrden.addEventListener("cancel",e=>{if(enviandoOrden)e.preventDefault()});
+dialogoOrden.addEventListener("close",()=>{
+ const anterior=ordenAbierta?.boton;
+ if(anterior?.isConnected&&!anterior.disabled)anterior.focus();
+ else ($("grupo-humanos")||$("prevision-atencion")).focus({preventScroll:true});
+ ordenAbierta=null;
+});
+$("atencion").addEventListener("click",e=>{
+ const b=e.target.closest("button[data-orden-pr]");
+ if(!b||b.disabled||dialogoOrden.open)return;
+ const {ordenPr,ticket,numero,commit}=b.dataset;
+ ordenAbierta={boton:b,accion:ordenPr,cuerpo:{clave:ticket,numero:Number(numero),commit,peticion:crypto.randomUUID()}};
+ $("h-orden-pr").textContent=TEXTO_PR[ordenPr]+" "+ticket;
+ $("etiqueta-orden-pr").textContent=TEXTO_PR[ordenPr==="rechazar"?"motivo":"texto"];
+ estadoOrden.textContent="";
+ campoOrden.value="";
+ dialogoOrden.showModal();
+});
+$("form-orden-pr").addEventListener("submit",async e=>{
+ e.preventDefault();
+ if(enviandoOrden||!ordenAbierta)return;
+ const texto=campoOrden.value;
+ if(!texto.trim()||[...texto].length>2000){
+  estadoOrden.textContent=TEXTO_PR.maximo;
+  campoOrden.focus();
+  return;
+ }
+ const {accion,cuerpo}=ordenAbierta;
+ enviandoOrden=cancelarOrden.disabled=enviarOrden.disabled=campoOrden.readOnly=true;
+ estadoOrden.textContent=accion==="rechazar"?TEXTO_PR.ventana:"";
+ let r=null,d={};try{r=await enviar("/"+accion,{...cuerpo,texto});d=await r.json()}catch(e){}
+ enviandoOrden=cancelarOrden.disabled=enviarOrden.disabled=campoOrden.readOnly=false;
+ if(!r?.ok){estadoOrden.textContent=d.error||TEXTO_PR.enviarError;campoOrden.focus();return}
+ ordenesEnviadas.set(cuerpo.clave,cuerpo);
+ paneles();
+ dialogoOrden.close();
+ avisar(d.mensaje||TEXTO_PR.pedida);
+ huella="";await cargar();
+});
 $("atencion").addEventListener("click",e=>{const b=e.target.closest("button[data-reintentar],button[data-relanzar]");if(!b||b.dataset.estado==="pendiente")return;
  const clave=b.dataset.reintentar||b.dataset.relanzar,ruta=b.dataset.reintentar?"/reintentar":"/relanzar",cuerpo={clave};
  const nota=b.dataset.reintentar&&b.parentElement.querySelector("input[data-indicacion]")?.value.trim();
