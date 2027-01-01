@@ -552,10 +552,14 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
         else:
             candidatos.append(candidato)
     siguiente = None
-    motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
+    sin_tickets = (d._TEXTOS_DESPACHADOR["oficina_sin_tickets_admisibles"] if auto else
+                   "Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
+    motivo = pausa or sin_tickets
     if auto:
+        # La reserva web para Claude prevalece sobre la afinidad del ticket.
         candidatos = [c for c in candidatos
-                      if d.motor_empezado(c["clave"], registros) in ("", motor)
+                      if (motor == "claude" if d.requiere_claude_web(c)
+                          else d.motor_empezado(c["clave"], registros) in ("", motor))
                       and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
     # ARQ-241: como el despachador, lo frenado por el tope diario no puede ser el siguiente.
     con_cupo = candidatos
@@ -573,8 +577,27 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     if auto:
         con_cupo = d.aplicar_enfoque(con_cupo, d.enfoque_configurado())
     if con_cupo and not pausa and (sin_cuota_claude or not limite):
-        elegido, motivo = d.elegir_ticket(con_cupo, list(registros), ahora, presupuesto, nitro,
-                                          sin_cuota_claude, opencode_frenado)
+        comprobados = {}
+
+        def aceptar(talla, refinar):
+            efectiva = d.talla_calibrada(talla, registros)
+            combinacion = efectiva.nombre, efectiva.tope, refinar
+            if combinacion not in comprobados:
+                try:
+                    d.preflight_ticket_motor(motor, talla=efectiva.nombre, presupuesto_usd=efectiva.tope,
+                                             refinar=refinar)
+                except (d.contrato_motores.ErrorPreflightCandidato, d.GuardError) as err:
+                    comprobados[combinacion] = str(err)
+                else:
+                    comprobados[combinacion] = ""
+            return comprobados[combinacion]
+
+        try:
+            elegido, motivo = d.elegir_ticket(con_cupo, list(registros), ahora, presupuesto, nitro,
+                                              sin_cuota_claude, opencode_frenado,
+                                              aceptar=aceptar if auto else None)
+        except (ValueError, KeyError, d.ErrorAutenticacionClaude) as err:
+            elegido, motivo = None, str(err)
         siguiente = elegido["clave"] if elegido else None
         if elegido:
             motivo = ""
@@ -583,12 +606,6 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
             cabe, razon = d.cabe(talla, registros, ahora, presupuesto, nitro, sin_cuota_claude)
             if not cabe:
                 esperando.append({"clave": c["clave"], "motivo": razon})
-        if auto and elegido:
-            talla = d.TALLAS["talla-xs"] if elegido.get("refinar") else d.talla_de(elegido["etiquetas"])
-            try:
-                d.preflight_ticket_motor(motor, talla=talla.nombre, presupuesto_usd=talla.tope)
-            except (ValueError, KeyError) as err:
-                siguiente, motivo = None, str(err)
     # El intento local excepcional nunca refina ni consume presupuesto de Claude.
     sin_presupuesto = candidatos and not siguiente and not motivo.startswith(d.MOTIVO_DESCANSO)
     if not auto and not pausa and not local and (limite or sin_presupuesto):
@@ -607,6 +624,30 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     if local and con_topes and (topes := d.frenos_tope_diario(list(registros), ahora, presupuesto)):
         salida["tope_informativo"] = " | ".join(topes)
     return salida
+
+
+def _motivo_motor(motor: str, motivo: str) -> dict:
+    textos = motor_cola._TEXTOS_DESPACHADOR
+    entrada = {"motor": motor, "motivo": motivo}
+    if motivo == textos.get(f"{motor}_auth_titulo") and motivo:
+        entrada["accion"] = textos["oficina_accion_pendiente"].format(aviso=textos[f"{motor}_auth_aviso"])
+    return entrada
+
+
+def _sin_motor(cola: dict, motivos: list[dict]) -> dict:
+    return {**cola, "motores_en_espera": motivos,
+            "titulo_motores_en_espera": motor_cola._TEXTOS_DESPACHADOR["oficina_motores_en_espera"]}
+
+
+def _freno_cuota_claude(p, ahora, nitro):
+    freno = None if nitro else motor_cola.freno_cuota(p, ahora)
+    if not freno:
+        return ""
+    motivo, reinicio = freno
+    if reinicio is not None:
+        return motor_cola._TEXTOS_DESPACHADOR["oficina_cuota_reinicio"].format(
+            motivo=motivo, reinicio=motor_cola.texto_momento(reinicio, ahora))
+    return motivo
 
 
 def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=None):
@@ -628,28 +669,62 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                 return cola
             frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
             motivos = []
-            for candidato in d.orden_auto(config.motores_auto, p, ahora, frenados)[0]:
+            orden, p_orden = d.orden_auto(config.motores_auto, p, ahora, frenados)
+            for candidato in orden:
                 p_motor, fuera = d.preparar_motor_auto(candidato, p, ahora, nitro)
                 if fuera:
-                    motivos.append(f"{candidato}: {fuera}")
+                    if candidato == "codex" and d.en_pausa_o_vetado(candidato, ahora):
+                        cuota = p_orden if p_orden.cuota_codex else d.con_cuota_codex(p, candidato)
+                        agotada = d.freno_codex(cuota, ahora, nitro=True)
+                        if agotada:
+                            fuera = d._TEXTOS_DESPACHADOR["oficina_cuota_y_pausa"].format(
+                                cuota=agotada, pausa=fuera)
+                    motivos.append(_motivo_motor(candidato, fuera))
                     continue
                 cola = cola_despachador(tickets, presupuesto=p_motor, motor=candidato, auto=True,
                                         opencode_frenado=candidato != "opencode" and "opencode" in frenados,
                                         **opciones)
                 if cola["siguiente"] or cola["motivo"].startswith(d.MOTIVO_DESCANSO):
+                    resumen = [f"{entrada['motor']}: {entrada['motivo']}" for entrada in motivos]
                     previsto = candidato if cola["siguiente"] else None
                     return {**cola, "motor": previsto,
-                            "motivo": " · ".join(filter(None, [previsto, *motivos, cola["motivo"]]))}
-                motivos.append(f"{candidato}: {cola['motivo']}")
-            return {**cola, "motor": None, "motivo": " · ".join(motivos)}
-        if not pausa and motor not in MOTORES:
+                            "motivo": " · ".join(filter(None, [previsto, *resumen, cola["motivo"]]))}
+                cuota = _freno_cuota_claude(p_motor, ahora, nitro) if candidato == "claude" else ""
+                motivos.append(_motivo_motor(candidato, cuota or cola["motivo"]))
+            resumen = " · ".join(f"{entrada['motor']}: {entrada['motivo']}" for entrada in motivos)
+            return _sin_motor({**cola, "motor": None, "motivo": resumen}, motivos)
+        if pausa:
+            return cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, **opciones)
+        sesion = ""
+        if motor not in MOTORES:
             pausa = "Motor no válido"
-        elif not pausa and motor == "opencode" and not ollama:
+        elif motor == "opencode" and not ollama:
             pausa = "Ollama no responde"
-        elif not pausa and motor == "codex" and not (codex or {}).get("disponible"):
-            detalle = (codex or {}).get("detalle") or "preflight no disponible"
-            pausa = f"Codex no disponible: {detalle}"
-        return cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, limite=limite, **opciones)
+        elif motor == "claude":
+            diagnostico = d.diagnosticar_motor(motor)
+            if not diagnostico.disponible:
+                pausa = diagnostico.detalle
+        elif motor == "codex":
+            if not (codex or {}).get("disponible"):
+                detalle = (codex or {}).get("detalle") or "preflight no disponible"
+                pausa = f"Codex no disponible: {detalle}"
+                if detalle == d._TEXTOS_DESPACHADOR["codex_auth_titulo"]:
+                    sesion = detalle
+            else:
+                p = d.con_cuota_codex(p, motor)
+        cola = cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, limite=limite, **opciones)
+        if cola["siguiente"] or motor not in MOTORES or cola["motivo"].startswith(d.MOTIVO_DESCANSO):
+            return cola
+        motivo = cola["motivo"]
+        if sesion:
+            motivo = sesion
+        elif motor == "claude" and not pausa:
+            motivo = limite or _freno_cuota_claude(p, ahora, nitro) or motivo
+        elif motor == "codex" and not pausa:
+            motivo = d.freno_codex(p, ahora, nitro) or motivo
+        if motivo in ("Ningún ticket se puede coger ahora", "No hay tickets por hacer"):
+            motivo = d._TEXTOS_DESPACHADOR["oficina_sin_tickets_admisibles"]
+        return _sin_motor(cola, [_motivo_motor(motor, motivo)])
     except (OSError, ValueError, KeyError, TypeError):
         return {"siguiente": None, "esperando": [], "motivo": "No se pudo leer la configuración o el consumo"}
 

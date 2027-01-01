@@ -145,7 +145,9 @@ import runtime_descartado  # noqa: E402
 import turnos_codex  # noqa: E402
 import diagnostico  # noqa: E402
 import motores as contrato_motores  # noqa: E402
-from motor_codex import CodexAppServerAdapter, GuardError, leer_limites_codex  # noqa: E402
+from motor_codex import (  # noqa: E402
+    CodexAppServerAdapter, GuardError, codex_child_environment, leer_limites_codex,
+)
 import revision_opencode  # noqa: E402
 import enrutado_coste  # noqa: E402
 import innovacion_github  # noqa: E402
@@ -534,13 +536,18 @@ def con_cuota_codex(p: "Presupuesto", motor: Optional[str] = None) -> "Presupues
     return replace(p, cuota_codex=limites) if limites else p
 
 
+def ventana_codex_valida(ventana: object) -> bool:
+    pct = ventana.get("pct") if isinstance(ventana, Mapping) else None
+    return isinstance(pct, (int, float)) and not isinstance(pct, bool) and 0 <= pct <= 100
+
+
 def freno_codex(p: "Presupuesto", ahora: dt.datetime, nitro: bool = False) -> str:
     """ARQ-304: motivo si alguna ventana de Codex está en la reserva (con Nitro, solo al 100 %)."""
     partes = []
     for clave, nombre, reserva in (("sesion", "sesión (5 h)", p.reserva_codex_sesion_pct),
                                    ("semana", "semana", p.reserva_codex_semana_pct)):
         ventana = (p.cuota_codex or {}).get(clave)
-        if not ventana:
+        if not ventana_codex_valida(ventana):
             continue
         fin = momento_de_reinicio(ventana)
         if clave == "semana":
@@ -548,7 +555,7 @@ def freno_codex(p: "Presupuesto", ahora: dt.datetime, nitro: bool = False) -> st
         if ventana["pct"] < (100 if nitro else 100 - reserva):
             continue
         cuando = "reinicio desconocido" if fin is None else f"se reinicia {texto_momento(fin, ahora)}"
-        detalle = "agotada" if nitro else f"reserva {reserva:g} %"
+        detalle = _TEXTOS_DESPACHADOR["cuota_agotada"] if ventana["pct"] == 100 else f"reserva {reserva:g} %"
         partes.append(f"{nombre} al {ventana['pct']:g} % ({detalle}), {cuando}")
     return "cuota real de Codex: " + "; ".join(partes) if partes else ""
 
@@ -911,12 +918,14 @@ def tope_dia(registros: list[dict], ahora: dt.datetime, p: Presupuesto) -> Optio
 def freno_cuota(p: Presupuesto, ahora: dt.datetime) -> Optional[tuple[str, Optional[dt.datetime]]]:
     """ARQ-165: (motivo, reinicio real) si la cuota real de Claude Code ya no deja arrancar."""
     if p.cuota_sesion_pct is not None and p.cuota_sesion_pct >= 100 - p.reserva_sesion_pct:
-        return (f"cuota real: sesión al {p.cuota_sesion_pct:g} % (reserva {p.reserva_sesion_pct:g} %)",
+        detalle = _TEXTOS_DESPACHADOR["cuota_agotada"] if p.cuota_sesion_pct == 100 else f"reserva {p.reserva_sesion_pct:g} %"
+        return (f"cuota real: sesión al {p.cuota_sesion_pct:g} % ({detalle})",
                 p.inicio_5h + dt.timedelta(hours=5) if p.inicio_5h else None)
     fin = semana_de("claude", p)[1]
     reserva = reserva_viva(p.reserva_pct, fin, ahora, p.aprovechar_horas)
     if p.cuota_semana_pct is not None and p.cuota_semana_pct >= 100 - reserva:
-        return f"cuota real: semana al {p.cuota_semana_pct:g} % (reserva {reserva:g} %)", fin
+        detalle = _TEXTOS_DESPACHADOR["cuota_agotada"] if p.cuota_semana_pct == 100 else f"reserva {reserva:g} %"
+        return f"cuota real: semana al {p.cuota_semana_pct:g} % ({detalle})", fin
     return None
 
 
@@ -4685,19 +4694,47 @@ class ErrorAutenticacionClaude(RuntimeError):
 
 
 def avisar_autenticacion_claude() -> None:
+    avisar_sesion_cerrada("claude")
+
+
+def avisar_sesion_cerrada(motor: str) -> None:
     if "--simular" in sys.argv:
         return
     try:
-        (LOGS / "claude-auth-pendiente").touch(exist_ok=False)
+        (LOGS / f"{motor}-auth-pendiente").touch(exist_ok=False)
     except OSError:
         return  # una sola vez hasta observar una sesión válida
-    aviso = _TEXTOS_DESPACHADOR["claude_auth_aviso"]
-    log(f"{_SESION_CLAUDE}. {aviso}")
+    titulo = _TEXTOS_DESPACHADOR[f"{motor}_auth_titulo"]
+    aviso = _TEXTOS_DESPACHADOR[f"{motor}_auth_aviso"]
+    log(f"{titulo}. {aviso}")
     try:
         import informe_consumo
-        informe_consumo.notificar(_SESION_CLAUDE, aviso, cargar_config().notificar)
+        informe_consumo.notificar(titulo, aviso, cargar_config().notificar)
     except Exception:
         pass  # el aviso ya está en el log
+
+
+def cerrar_incidencia_sesion(motor: str) -> None:
+    if "--simular" not in sys.argv:
+        try:
+            (LOGS / f"{motor}-auth-pendiente").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def diagnosticar_sesion_codex() -> Optional[contrato_motores.DiagnosticoMotor]:
+    """Detecta el cierre explícito sin iniciar un turno ni publicar la salida de la CLI."""
+    try:
+        r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True,
+                           errors="replace", timeout=5, env=codex_child_environment())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        cerrar_incidencia_sesion("codex")
+    elif r.returncode == 1 and "Not logged in" in (r.stdout + "\n" + r.stderr).splitlines():
+        avisar_sesion_cerrada("codex")
+        return contrato_motores.DiagnosticoMotor(False, _TEXTOS_DESPACHADOR["codex_auth_titulo"])
+    return None
 
 
 def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
@@ -4712,10 +4749,7 @@ def diagnosticar_sesion_claude() -> contrato_motores.DiagnosticoMotor:
             avisar_autenticacion_claude()
             return contrato_motores.DiagnosticoMotor(False, _SESION_CLAUDE)
         if estado.get("loggedIn") is True and r.returncode == 0:
-            try:
-                (LOGS / "claude-auth-pendiente").unlink(missing_ok=True)
-            except OSError:
-                pass
+            cerrar_incidencia_sesion("claude")
             return contrato_motores.DiagnosticoMotor(True, "")
     return contrato_motores.DiagnosticoMotor(False, _TEXTOS_DESPACHADOR["claude_auth_sin_estado"])
 
@@ -5432,7 +5466,7 @@ ADAPTADORES_EJECUCION = {
     "legacy-opencode": contrato_motores.AdaptadorCallable(
         "opencode", lambda: diagnosticar_motor("opencode"), _ejecutar_opencode_legacy,
         contrato_motores.CONTRATOS["opencode"]),
-    "codex-app-server": CodexAppServerAdapter(),
+    "codex-app-server": CodexAppServerAdapter(comprobar_sesion=diagnosticar_sesion_codex),
 }
 
 
@@ -6450,15 +6484,11 @@ def preparar_motor_auto(motor: str, presupuesto: Presupuesto, ahora: dt.datetime
     if fuera or motor != "codex":
         return presupuesto, fuera
     p = con_cuota_codex(presupuesto, motor)
-    sin_dato = []
-    for clave in ("sesion", "semana"):
-        ventana = (p.cuota_codex or {}).get(clave)
-        pct = ventana.get("pct") if isinstance(ventana, Mapping) else None
-        if (isinstance(pct, bool) or not isinstance(pct, (int, float))
-                or not 0 <= pct <= 100):
-            sin_dato.append(clave)
+    sin_dato = [clave for clave in ("sesion", "semana")
+                if not ventana_codex_valida((p.cuota_codex or {}).get(clave))]
     if sin_dato:
-        return p, f"cuota de Codex no verificable ({', '.join(sin_dato)})"
+        agotada = freno_codex(p, ahora, nitro=True)
+        return p, agotada or f"cuota de Codex no verificable ({', '.join(sin_dato)})"
     return p, freno_codex(p, ahora, nitro)
 
 
@@ -6468,7 +6498,7 @@ def estado_fuera(motivo: str, p: Optional[Presupuesto] = None) -> str:
         return "pausa"
     if motivo.startswith("límite de uso"):
         return "cuota"
-    if motivo == _SESION_CLAUDE:
+    if motivo in (_SESION_CLAUDE, _TEXTOS_DESPACHADOR["codex_auth_titulo"]):
         return "sesion"
     if motivo.startswith("cuota de Codex no verificable"):
         return "desconocido"

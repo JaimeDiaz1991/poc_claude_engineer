@@ -491,10 +491,12 @@ class CodexAppServerAdapter(AdaptadorMotor):
                  binary_exists: Callable[[], bool] | None = None,
                  cwd: str | os.PathLike[str] | None = None,
                  version_reader: Callable[[], str] | None = None,
-                 tarifas: Callable[[], dict] | None = None):
+                 tarifas: Callable[[], dict] | None = None,
+                 comprobar_sesion: Callable[[], DiagnosticoMotor | None] | None = None):
         self._version_reader = version_reader or (lambda: leer_version_cli(codex_child_environment()))
         self._tarifas = tarifas or gasto.cargar_tarifas
         self._process_factory = process_factory
+        self._comprobar_sesion = comprobar_sesion
         self._probe_factory = probe_factory
         self._binary_exists = binary_exists or (lambda: shutil.which("codex") is not None)
         self._cwd = Path(cwd or Path.cwd()).resolve()
@@ -519,6 +521,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             return DiagnosticoMotor(False, "No se encuentra el ejecutable codex")
         if not self._cwd.is_dir():
             return DiagnosticoMotor(False, "El directorio de trabajo de Codex no existe")
+        if self._comprobar_sesion and (sin_sesion := self._comprobar_sesion()) is not None:
+            return sin_sesion
         proceso = probe = None
         version = self._version_cli()
         try:

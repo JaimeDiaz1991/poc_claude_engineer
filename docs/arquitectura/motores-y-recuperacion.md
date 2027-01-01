@@ -6,7 +6,7 @@ Cómo se elige el motor de IA y qué ocurre cuando algo falla.
 
 Cada motor declara en [`motores.py`](../../scripts/motores.py) sus roles, las tallas que admite y su política de coste. Antes de reclamar un ticket, un *preflight* comprueba que el motor existe, está disponible y puede acotar su gasto. Si no, el ticket ni se toca.
 
-En Auto, un diagnóstico puede indicar que el rechazo corresponde al ajuste solicitado. El contrato lo representa con `ErrorPreflightCandidato` y el selector prueba la siguiente combinación admisible del mismo motor. Un fallo de disponibilidad excluye al motor de esa elección. El preflight previo al claim sigue siendo obligatorio. [Selección en Auto](../despachador.md#modo-auto-y-veto-a-claude-arq-291).
+En Auto, un diagnóstico puede indicar que el rechazo corresponde al ajuste solicitado. El contrato lo representa con `ErrorPreflightCandidato` y el selector prueba la siguiente combinación admisible del mismo motor. Un fallo de disponibilidad excluye al motor de esa elección. El preflight de Codex consulta también `codex login status` y descarta el motor si la CLI confirma el cierre de sesión. El preflight previo al claim sigue siendo obligatorio. [Selección en Auto](../despachador.md#modo-auto-y-veto-a-claude-arq-291).
 
 La respuesta se normaliza a una misma forma (`ResultadoMotor`). Un coste que el motor no informa queda como **desconocido, nunca como cero**; para el presupuesto se cuenta entonces el tope completo, marcado como supuesto.
 

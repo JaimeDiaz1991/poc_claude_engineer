@@ -449,11 +449,7 @@ def test_prevision_oficina_auto(monkeypatch, ventanas, pausa, esperado, motivo):
     from tests.test_oficina import _it
     monkeypatch.setattr(oficina, "motor_cola", d)
 
-    def leer_cuota():
-        assert not pausa
-        return ventanas
-
-    monkeypatch.setattr(d, "leer_limites_codex", leer_cuota)
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: ventanas)
     monkeypatch.setattr(d, "motivo_de_pausa", lambda *a: "")
     monkeypatch.setattr(d, "con_ajustes_manuales", lambda p, a: p)
     monkeypatch.setattr(d, "con_ventanas_reales", lambda p, a: p)
@@ -593,3 +589,163 @@ def test_auth_status_no_verificable_no_expone_la_salida(monkeypatch):
     assert not diagnostico.disponible
     assert "valor-simulado" not in diagnostico.detalle
     assert "example.test" not in diagnostico.detalle
+
+
+@pytest.fixture
+def oficina_con_cola(tmp_path, monkeypatch):
+    import oficina
+
+    monkeypatch.setattr(oficina, "motor_cola", d)
+    for atributo, fichero in (("MOTOR", "motor"), ("LOG", "despachador.log"),
+                              ("PAUSA", "pausa-hasta"), ("CONSUMO", "consumo.jsonl")):
+        monkeypatch.setattr(oficina, atributo, tmp_path / fichero)
+    oficina.MOTOR.write_text("auto\n")
+    monkeypatch.setattr(oficina, "nitro_restante", lambda: 0)
+    monkeypatch.setattr(oficina, "ollama_cacheado", lambda: True)
+    monkeypatch.setattr(oficina, "_cache_codex", {"t": 0.0, "diagnostico": None})
+    monkeypatch.setattr(d, "motivo_de_pausa", lambda *a: "")
+    monkeypatch.setattr(d, "con_ajustes_manuales", lambda p, a: p)
+    monkeypatch.setattr(d, "con_ventanas_reales", lambda p, a: p)
+    monkeypatch.setattr(oficina, "locales_sin_marcar", lambda: ())
+    tickets = oficina.parsear_tickets([{"key": "ARQ-1", "fields": {
+        "status": {"name": "Tareas por hacer"},
+        "labels": ["talla-s", "spec-ok", "web"],
+        "priority": {"name": "Medium"},
+    }}])
+    monkeypatch.setattr(oficina, "_snapshot_tickets", lambda: {"tickets": tickets, "consumo": "", "freno": ""})
+    return oficina
+
+
+@pytest.mark.parametrize("sin_sesion,sin_cuota,semana,pausa_codex", [
+    (("claude",), "codex", True, False),
+    (("claude",), "codex", True, True),
+    (("claude",), "codex", False, False),
+    (("claude",), "codex", False, True),
+    (("codex",), "claude", True, False),
+    (("claude", "codex"), None, True, False),
+])
+def test_oficina_explica_la_parada_con_un_ticket_reservado_a_claude(
+        monkeypatch, oficina_con_cola, sin_sesion, sin_cuota, semana, pausa_codex):
+    reinicio = AHORA + dt.timedelta(hours=1)
+    ventanas = {"sesion": {"pct": 100, "reinicio": reinicio.timestamp()}}
+    if semana:
+        ventanas["semana"] = {"pct": 10}
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: ventanas)
+    if pausa_codex:
+        monkeypatch.setattr(informe_consumo, "notificar", lambda *a: None)
+        error = d.error_limite_uso("Límite de uso", "codex", AHORA)
+        d.soltar_por_limite({"clave": "ARQ-1", "motor": "codex", "modo_auto": True}, error, mover=False)
+    monkeypatch.setattr(d, "presupuesto_de_config", lambda c: d.Presupuesto(
+        cuota_sesion_pct=100 if sin_cuota == "claude" else None,
+        inicio_5h=reinicio - dt.timedelta(hours=5)))
+    for motor in sin_sesion:
+        adaptador = motores.CONTRATOS[motor].adaptador
+        detalle = d._TEXTOS_DESPACHADOR[f"{motor}_auth_titulo"]
+        monkeypatch.setitem(d.ADAPTADORES_EJECUCION, adaptador, SimpleNamespace(
+            diagnosticar=lambda detalle=detalle: motores.DiagnosticoMotor(False, detalle)))
+    estado = oficina_con_cola.estado(AHORA)
+    assert estado["despachador"]["motor"] == "auto"
+    cola = estado["cola"]
+
+    assert cola["siguiente"] is None
+    motivos = {entrada["motor"]: entrada for entrada in cola["motores_en_espera"]}
+    comandos = {"claude": "claude auth login", "codex": "codex login"}
+    for motor in sin_sesion:
+        assert "cerrada" in motivos[motor]["motivo"]
+        assert "Acción pendiente" in motivos[motor]["accion"]
+        assert comandos[motor] in motivos[motor]["accion"]
+    if sin_cuota:
+        assert "cuota" in motivos[sin_cuota]["motivo"]
+        assert "agotada" in motivos[sin_cuota]["motivo"]
+        assert "se reinicia a las 13:00" in motivos[sin_cuota]["motivo"]
+    if pausa_codex:
+        assert "límite de uso hasta 2026-12-24 13:05" in motivos["codex"]["motivo"]
+    assert motivos["opencode"]["motivo"] == "Sin tickets admisibles"
+
+
+def test_oficina_codex_seleccionado_pide_iniciar_sesion(monkeypatch, oficina_con_cola):
+    monkeypatch.setenv("DESPACHADOR_MOTOR", "claude")
+    oficina_con_cola.MOTOR.write_text("codex\n")
+    detalle = d._TEXTOS_DESPACHADOR["codex_auth_titulo"]
+    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, motores.CONTRATOS["codex"].adaptador,
+                        SimpleNamespace(diagnosticar=lambda: motores.DiagnosticoMotor(False, detalle)))
+
+    estado = oficina_con_cola.estado(AHORA)
+
+    assert estado["despachador"]["motor"] == "codex"
+    assert estado["cola"]["siguiente"] is None
+    aviso, = estado["cola"]["motores_en_espera"]
+    assert aviso["motor"] == "codex"
+    assert aviso["motivo"] == detalle
+    assert "codex login" in aviso["accion"]
+
+
+def test_codex_avisa_una_vez_por_cierre_confirmado(monkeypatch, tmp_path):
+    avisos = []
+    # Línea real de stderr de `codex login status` con un perfil vacío, sin rutas del equipo.
+    sin_sesion = (1, (Path(__file__).parent / "fixtures/codex_login_status_sin_sesion.txt").read_text())
+    estado = sin_sesion
+
+    def ejecutar(cmd, **kwargs):
+        assert cmd == ["codex", "login", "status"]
+        return subprocess.CompletedProcess(cmd, estado[0], "", estado[1])
+
+    monkeypatch.setattr(d.subprocess, "run", ejecutar)
+    monkeypatch.setattr(informe_consumo, "notificar", lambda titulo, aviso, activo: avisos.append(aviso))
+    adaptador = d.CodexAppServerAdapter(binary_exists=lambda: True, comprobar_sesion=d.diagnosticar_sesion_codex)
+    diagnostico = adaptador.diagnosticar()
+    assert diagnostico.disponible is False
+    assert diagnostico.detalle == d._TEXTOS_DESPACHADOR["codex_auth_titulo"]
+    assert d.diagnosticar_sesion_codex().disponible is False
+    estado = (1, "Unable to read login status")
+    assert d.diagnosticar_sesion_codex() is None
+    estado = sin_sesion
+    d.diagnosticar_sesion_codex()
+    assert len(avisos) == 1
+    estado = (0, "Logged in using ChatGPT")
+    assert d.diagnosticar_sesion_codex() is None
+    assert not (tmp_path / "codex-auth-pendiente").exists()
+    estado = sin_sesion
+    d.diagnosticar_sesion_codex()
+    assert len(avisos) == 2
+    assert all("codex login" in aviso for aviso in avisos)
+
+
+@pytest.mark.parametrize("motor,comando", [("claude", "claude auth login"), ("codex", "codex login")])
+def test_prevision_de_motor_fijo_pide_iniciar_sesion(monkeypatch, motor, comando):
+    import oficina
+
+    monkeypatch.setattr(oficina, "motor_cola", d)
+    monkeypatch.setattr(d, "motivo_de_pausa", lambda *a: "")
+    monkeypatch.setattr(oficina, "locales_sin_marcar", lambda: ())
+    detalle = d._TEXTOS_DESPACHADOR[f"{motor}_auth_titulo"]
+    monkeypatch.setattr(d, "diagnosticar_motor", lambda _: motores.DiagnosticoMotor(False, detalle))
+    cola = oficina._prevision([], AHORA, motor, False, False, set(), False,
+                              {"disponible": False, "detalle": detalle})
+    assert cola["siguiente"] is None
+    assert comando in cola["motores_en_espera"][0]["accion"]
+
+
+def test_prevision_auto_prueba_otro_ticket_si_falla_el_preflight_de_una_talla(monkeypatch):
+    import oficina
+
+    monkeypatch.setattr(oficina, "motor_cola", d)
+
+    def preflight(motor, *, talla, presupuesto_usd, refinar):
+        assert motor == "codex"
+        if talla == "XS" and refinar:
+            raise motores.ErrorPreflightCandidato("Ajuste incompatible")
+        assert talla == "S" and not refinar
+
+    monkeypatch.setattr(d, "preflight_ticket_motor", preflight)
+    tickets = oficina.parsear_tickets([
+        {"key": f"ARQ-{i}", "fields": {
+            "status": {"name": "Tareas por hacer"},
+            "labels": etiquetas,
+            "priority": {"name": prioridad},
+        }} for i, (prioridad, etiquetas) in enumerate(
+            (("High", ["talla-s"]), ("Medium", ["talla-s", "spec-ok"])), start=1)
+    ])
+    cola = oficina.cola_despachador(tickets, motor="codex", auto=True, ahora=AHORA)
+
+    assert cola["siguiente"] == "ARQ-2"
