@@ -142,6 +142,7 @@ import vigia  # noqa: E402
 import estado_ticket  # noqa: E402
 import resolutor  # noqa: E402
 import runtime_descartado  # noqa: E402
+import turnos_codex  # noqa: E402
 import diagnostico  # noqa: E402
 import motores as contrato_motores  # noqa: E402
 from motor_codex import CodexAppServerAdapter, GuardError, leer_limites_codex  # noqa: E402
@@ -5736,6 +5737,103 @@ def confirmar_trabajo_codex(t: dict, ruta: Path, puntero: Optional[bytes]) -> No
     sh("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", f"{t['clave']}: {titulo}", cwd=ruta)
 
 
+class ErrorTrabajoSinCommit(ErrorRescateCheckpoint):
+    """ARQ-408: hay cambios sin commit que no se pueden atribuir a un turno de Codex; los mira una persona."""
+
+
+def abrir_turno_codex(t: dict, ruta: Path, puntero: Optional[bytes], base: str, vuelta: int, origen: str) -> bool:
+    """ARQ-408: anota desde qué commit limpio parte la corrección. Con el árbol ya sucio (un merge a medias)
+    no se podría saber de quién es cada cambio: no se anota y no habrá recuperación."""
+    turnos_codex.borrar(LOGS, t["clave"])
+    if puntero is None or sh("git", "status", "--porcelain", cwd=ruta):
+        return False
+    turnos_codex.abrir(LOGS, t["clave"], rama=sh("git", "branch", "--show-current", cwd=ruta), worktree=ruta,
+                       base=base, puntero=puntero, vuelta=vuelta, origen=origen)
+    return True
+
+
+def cerrar_turno_codex(t: dict, ruta: Path, puntero: Optional[bytes], estado: str) -> None:
+    """Anota cómo acabó el turno y el árbol que dejó. Si falla, el turno queda sin árbol y no se recupera."""
+    try:
+        turno = turnos_codex.leer(LOGS, t["clave"])
+        if not turno:
+            return
+        exigir_git_intacto(ruta, puntero)
+        if not sh("git", "status", "--porcelain", cwd=ruta):
+            turnos_codex.borrar(LOGS, t["clave"])
+            return
+        turnos_codex.guardar(LOGS, t["clave"], {**turno, "estado": estado, "arbol": turnos_codex.arbol(ruta)})
+    except Exception as e:  # noqa: BLE001 - no debe tapar el resultado del turno
+        log(f"{t['clave']}: no pude anotar el final del turno de Codex: {e}")
+
+
+def _rechazar_trabajo_sin_commit(t: dict, turno: Optional[dict], motivo: str, rama: str = "") -> None:
+    """Diagnóstico para una persona, sin lanzar el modelo. El mismo caso no se explica dos veces."""
+    huella = f"{rama}|{motivo}"
+    repetido = (turno or {}).get("diagnostico") == huella
+    turnos_codex.guardar(LOGS, t["clave"], {**(turno or {"estado": turnos_codex.SIN_REGISTRO}), "diagnostico": huella})
+    if repetido:
+        raise ErrorTrabajoSinCommit("Los cambios sin commit siguen igual que en el aviso anterior. "
+                                    "No se ha lanzado el modelo.")
+    raise ErrorTrabajoSinCommit(
+        f"Hay cambios sin commit en el worktree y no los confirmo: {motivo}. No se ha lanzado el modelo: Codex no "
+        f"puede hacer commit. {f'Copia en la rama local {rama}. ' if rama else ''}Revisa el worktree y haz commit de lo "
+        "que valga o descártalo; después el ticket sigue desde ahí. Cuenta como intento fallido "
+        f"(límite: {MAX_FALLOS_SEGUIDOS} seguidos).")
+
+
+def recuperar_turno_codex(t: dict, ruta: Path) -> bool:
+    """ARQ-408: confirma lo que dejó un turno de Codex cortado antes del commit, sin volver a lanzar el modelo.
+    Solo si el árbol es exactamente el que se anotó. Después pasa por las mismas puertas que cualquier cambio."""
+    if (t.get("motor") or motor_de(os.environ)) != "codex" or not os.path.lexists(Path(ruta) / ".git"):
+        return False
+    turno = turnos_codex.leer(LOGS, t["clave"])
+    try:  # antes de cualquier Git sobre el worktree
+        puntero = puntero_git(ruta)
+        if puntero is None:
+            return False
+        exigir_git_intacto(ruta, puntero)
+        if (turno and turno.get("estado") != turnos_codex.SIN_REGISTRO
+                and turno.get("puntero") != turnos_codex.huella_puntero(puntero)):
+            raise RuntimeError("el puntero .git del worktree no es el de ese turno")
+    except RuntimeError as e:
+        _rechazar_trabajo_sin_commit(t, turno, str(e))
+    if not sh("git", "status", "--porcelain", cwd=ruta):
+        turnos_codex.borrar(LOGS, t["clave"])
+        return False
+    if merge_a_medias(ruta):  # ARQ-238: lo lleva la integración con main
+        return False
+    exigir_guardarrailes(ruta)
+    rama = sh("git", "branch", "--show-current", cwd=ruta)
+    base = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    arbol = turnos_codex.arbol(ruta)
+    motivo = turnos_codex.motivo_no_recuperable(turno, clave=t["clave"], rama=rama, worktree=ruta, base=base,
+                                                arbol_actual=arbol)
+    if not motivo:
+        secretos = turnos_codex.ficheros_con_secretos(ruta, base, arbol)
+        if secretos:
+            motivo = "parecen contener secretos: " + ", ".join(secretos[:10])
+    if not motivo:
+        confirmar_trabajo_codex(t, ruta, puntero)
+        if sh("git", "rev-parse", "HEAD^{tree}", cwd=ruta) != arbol:
+            sh("git", "reset", "-q", "--soft", base, cwd=ruta)
+            motivo = "los ficheros cambiaron mientras se hacía el commit"
+    if motivo:
+        copia = turnos_codex.rescatar(ruta, rama, arbol)
+        if copia not in t.setdefault("rescates", []):
+            t["rescates"].append(copia)
+        _rechazar_trabajo_sin_commit(t, turno, motivo, copia)
+    turnos_codex.borrar(LOGS, t["clave"])
+    t["sin_revisor_interno"] = True  # el revisor interno no vio estos cambios
+    sha = sh("git", "rev-parse", "HEAD", cwd=ruta)
+    aviso = (f"Recuperados en {sha[:12]} los cambios que Codex dejó sin commit (vuelta {turno['vuelta']}, "
+             f"{turno['origen']}; turno {turno['estado']}). Sin otra llamada al modelo: su presupuesto no aplica. "
+             "Pasan ahora por los tests y la validación.")
+    log(f"{t['clave']}: {aviso}")
+    comentar_info(t["clave"], f"🤖 {aviso}")
+    return True
+
+
 MAX_CONTINUACIONES_CODEX = 2
 
 
@@ -6023,19 +6121,28 @@ def corregir_con_programador(t: dict, ruta: Path, hallazgos: str, vuelta: int, o
         t["findings"] = acotar(hallazgos)
     puntero = puntero_git(ruta) if es_codex else None
     anotar_estado(t, "agente", "programador corrigiendo", TIEMPO_MAX_AGENTE, t["_motivo_correccion"])
-    lanzar(t, ruta, prompt, talla, tope, log_vuelta, resultado, fase="correccion", vuelta=vuelta, origen=origen)
+    anotado = es_codex and abrir_turno_codex(t, ruta, puntero, sha_antes, vuelta, origen)
+    try:
+        lanzar(t, ruta, prompt, talla, tope, log_vuelta, resultado, fase="correccion", vuelta=vuelta, origen=origen)
+    except Exception as e:
+        if anotado:  # ARQ-408: solo un corte ajeno al trabajo deja cambios recuperables
+            cerrar_turno_codex(t, ruta, puntero, "interrumpido" if isinstance(e, (ErrorLimiteUso, ErrorRed)) else "fallido")
+        raise
 
     if not resultado.exists():
         raise RuntimeError(f"El programador no escribió {resultado.name} en la vuelta {vuelta}. Ver {log_vuelta}")
     datos = json.loads(resultado.read_text())
     rechazados = datos.get("rechazados") or []
     texto_rechazos = "\n".join(f"- {r.get('hallazgo', '?')}: {r.get('motivo', '?')}" for r in rechazados)
+    if anotado:
+        cerrar_turno_codex(t, ruta, puntero, "terminado" if datos.get("resultado") == "ok" else "bloqueado")
     if datos.get("resultado") == "bloqueado":
         raise RuntimeError("El programador no pudo corregir: " + datos.get("motivo", "sin motivo"))
     if datos.get("resultado") == "rechazado":
         raise ErrorSinCambios("El programador rechazó todos los hallazgos con esta justificación:\n" + texto_rechazos)
     if es_codex:
         confirmar_trabajo_codex(t, ruta, puntero)
+        turnos_codex.borrar(LOGS, t["clave"])
     sha = correr("git", "rev-parse", "HEAD", cwd=ruta)
     if sha == sha_antes:
         raise ErrorSinCambios(f"El programador dijo haber corregido (vuelta {vuelta}) pero no hizo ningún commit nuevo.")
@@ -6065,6 +6172,7 @@ def verificar_con_correccion(t: dict, ruta: Path, *, verificar_fn: Optional[Call
     verificar_fn = verificar_fn or verificar
     # La verificación de la vuelta la hace este bucle en la iteración siguiente: no se duplica
     corregir_fn = corregir_fn or (lambda *a: corregir_con_programador(*a, verificar_fn=lambda _r: None))
+    recuperar_turno_codex(t, ruta)  # ARQ-408: antes de la puerta, que rechaza un árbol sucio
     try:
         for vuelta in range(VUELTAS_REVISOR + 1):
             if t.get("vueltas"):
@@ -8522,7 +8630,8 @@ def limpiar(t: dict, ruta: Path, rama: str, rescatar: bool = False) -> None:
         except (OSError, ValueError, KeyError, TypeError) as e:
             log(f"Conservo {ruta}: no pude validar el registro incompleto: {e}")
             return
-    if rescatar and cambios_sin_commit(ruta):  # ARQ-228: aunque el registro esté en «completada»
+    # ARQ-228: aunque el registro esté en «completada». ARQ-408: o si Codex solo dejó ficheros nuevos
+    if rescatar and (cambios_sin_commit(ruta) or t.get("motor") == "codex" and turnos_codex.leer(LOGS, t["clave"])):
         log(f"Conservo {ruta}: el ticket no acabó bien y hay cambios sin commit")
         return
     repo = proyecto_de(t["clave"]).repo
