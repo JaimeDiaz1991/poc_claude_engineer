@@ -76,6 +76,8 @@ Al recalcular una VERSION propia de un PR listo en Auto, si su preview puede req
 4. Si está habilitada la alternativa local, puede continuar con el plan un ticket con `motor-opencode`, talla admisible y una spec con `OBJETIVO`, `FICHEROS` y `HECHO CUANDO`.
 5. Si no, tras el reinicio se vuelve a elegir y Claude arranca en la fase siguiente con el plan ya confirmado.
 
+**En modo Auto (ARQ-423)**, el límite de un motor no termina necesariamente la pasada. Tras confirmar su pausa o veto y la devolución del ticket (o si era refinado sin reclamar), se excluye ese ticket hasta el siguiente ciclo y se repite la selección habitual. Otro motor puede avanzar con otro ticket admisible, sin transferir el trabajo empezado ni eludir frenos comunes. Si la identidad del motor, la devolución o los efectos de un PR son inciertos, la pasada termina.
+
 **Si el límite llega más tarde**, la limpieza depende del registro de ejecución y del estado del worktree. Se conserva el registro incompleto o el worktree con cambios versionados sin commit tras un fallo. Con el registro completado, se puede retirar el worktree y guardar commits locales en `rescate/…`.
 
 Si ya hay un PR propio del despachador, el reintento con rama esperada y spec aprobada puede retomarlo. El [reconciliador](../despachador.md#poner-al-día-los-pr-abiertos-arq-336) también revisa estos PR y comprueba la afinidad, la pausa y los frenos antes de pedir más trabajo al motor. La espera de cuota no consume ni reinicia las dos vueltas de corrección compartidas. Un worktree que todavía ocupa la rama puede aplazar el reintento. Un PR ajeno o una rama remota huérfana requieren intervención.
