@@ -2,6 +2,73 @@
   "schema_version": 1,
   "experimentos": [
     {
+      "id": "arq-424",
+      "ticket": "ARQ-424",
+      "titulo": "Medir la ociosidad de la factoría",
+      "fecha": "2027-01-01",
+      "pregunta": "¿Podemos distinguir el tiempo que se desaprovecha de las esperas necesarias, sin contar dos veces la capacidad?",
+      "decision_registro": "ajustar",
+      "puntos": 20,
+      "leccion": "La prueba simulada contó correctamente la oportunidad global, separó las esperas y propuso investigar causas repetidas; falta medir el Mac.",
+      "siguiente": "Observar al menos 48 horas con datos reales y demanda comparable antes de plantear la activación (ARQ-425).",
+      "ficha": "docs/innovacion/poc/ARQ-424-supervisor.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Tener motores disponibles no basta para aprovecharlos",
+          "texto": "Sin evidencia de la cola, la capacidad y la elegibilidad no se puede distinguir un atasco de una espera legítima."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Diez minutos de capacidad simulada",
+          "texto": "La PoC observa intervalos y no ejecuta agentes ni cambia el funcionamiento.",
+          "pasos": [
+            "Comprobar actividad, elegibilidad y frescura",
+            "Clasificar oportunidad, espera, bloqueo o dato desconocido",
+            "Agrupar causas repetidas y proponer investigación"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Una plaza, no dos",
+          "texto": "En el escenario ficticio, sumar las oportunidades de los motores daría 900 s; la capacidad global real del escenario era solo 600 s. No es una medición del Mac.",
+          "barras": {
+            "unidad": "s",
+            "valores": [
+              {
+                "nombre": "Suma por motor (no aditiva)",
+                "valor": 900
+              },
+              {
+                "nombre": "Oportunidad global simulada",
+                "valor": 600
+              }
+            ]
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "Ninguna llamada a modelos al ejecutar la prueba",
+          "texto": "No se midió el coste de desarrollo ni el ahorro de cuota en producción.",
+          "cifras": [
+            {
+              "valor": "0",
+              "etiqueta": "llamadas a modelos en la PoC"
+            },
+            {
+              "valor": null,
+              "etiqueta": "gasto de desarrollo"
+            },
+            {
+              "valor": null,
+              "etiqueta": "ahorro real de cuota"
+            }
+          ]
+        }
+      ],
+      "puntos_nota": "provisional; simulación"
+    },
+    {
       "id": "arq-410",
       "ticket": "ARQ-410",
       "titulo": "Recuperar candidatos compatibles en Auto",
