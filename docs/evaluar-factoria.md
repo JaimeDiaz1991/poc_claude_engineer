@@ -70,3 +70,7 @@ Si Jira falla no se reintenta durante un minuto y la respuesta lleva `desactuali
 
 Contrastado con Jira del 18 al 25/12/2026: 131 entregas (114 de ARQ y 17 de BOLO), 2 épicas y 20 sustituidos
 que no cuentan. Los datos, sin títulos, están en `tests/datos/entregas-jira-2026-12.json`.
+
+## Ociosidad y fiabilidad (ARQ-424, PoC)
+
+El [supervisor operativo](supervisor-operativo.md) ensaya una clasificación offline por ventana con cobertura explícita. Distingue espera legítima, actividad y ociosidad evitable; sus candidatos por motor no se suman como minutos globales. No sustituye a `ritmo_entregas` ni a `metricas_factoria`: los datos reales, las fases de entrega (merge/publicación/cierre) y la separación de aprobación humana reservada e intervención imprevista se incorporarán tras el canario (ARQ-371).

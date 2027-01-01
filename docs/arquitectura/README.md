@@ -6,7 +6,7 @@ Qué piezas tiene la factoría, dónde están sus fronteras y qué está constru
 
 La guía de diagnóstico, las instrucciones de agentes, la guía de usuario, la arquitectura, el flujo y la documentación viva se contrastaron con `bbcec71600aaaaab3ca22decf6c8a831b3567d01` (v1.206.0). «Implementado» indica presencia en ese código. En el Mac, la versión efectiva se comprueba en el [runtime](../despachador.md#runtime-del-despachador).
 
-El tracker activo sigue siendo Jira hasta el cutover aprobado. ARQ-413 forma parte del delta de migración de ARQ-394. Los cambios de ARQ-410, ARQ-411 y ARQ-412 quedan pendientes de documentar en sus respectivos PR y de comprobar en una release antes de tratarlos como desplegados.
+El tracker activo sigue siendo Jira hasta el cutover aprobado. ARQ-413 forma parte del delta de migración de ARQ-394. ARQ-410 (selección compatible) y ARQ-416 (rescate de checkpoint entre motores) están integrados en main v1.220.0; no se ha verificado el runtime del Mac. ARQ-411 y ARQ-412 siguen pendientes. ARQ-424 añade una [PoC offline de supervisor operativo](../supervisor-operativo.md); no es un servicio desplegado y no altera el despachador.
 
 ## Contexto del sistema
 
@@ -76,6 +76,7 @@ El único acoplamiento es el [contrato de proyecto](../config-proyecto.md). `ini
 | Planificar y programar en un solo agente | Experimental, desactivado (`esquema_agentes`) | [PoC ARQ-176](../innovacion/poc/ARQ-176-informe-comparativo.md) |
 | Coste por rol dentro de una ejecución | Experimental: estimado en Claude, sin dato en Codex | [Detalle](../ritmo-y-presupuesto.md#coste-por-rol-dentro-de-la-ejecución-arq-252-fase-5a) |
 | Relevo general y automático entre los tres motores | Pendiente (ARQ-206). Existe una vía limitada entre Claude fijo y OpenCode | [Límites](motores-y-recuperacion.md#límites-conocidos) |
+| Supervisor operativo e I+D dirigido por incidencias | PoC offline de observación; integración runtime pendiente | [Supervisor](../supervisor-operativo.md) |
 | Varios tickets en paralelo | Planificado: solo está la base | [Traza](../traza.md#paralelismo-base-preparada) |
 | Selección de motor para tickets nuevos en Auto | Implementada | [Preferencia y disponibilidad](../despachador.md#modo-auto-y-veto-a-claude-arq-291) |
 | Enrutado por coste entre motores | Experimental, apagado por defecto | `aplicar_enrutado_coste` en [despachador.py](../../scripts/despachador.py) |

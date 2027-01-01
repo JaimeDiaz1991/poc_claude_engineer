@@ -40,6 +40,8 @@ Antes de dar un trabajo por terminado:
 
 Las áreas y sus documentos están en `IMPACTO`, dentro de [`scripts/documentacion.py`](../scripts/documentacion.py). Es el único mapa: si añades un documento de referencia, añádelo ahí.
 
+El área «supervisor operativo» enlaza las fuentes de diagnóstico, ritmo, métricas y recuperación con el [contrato y canario del supervisor](supervisor-operativo.md) y sus guías de operación, arquitectura e I+D. Una PoC sin conexión al runtime no se representa como componente desplegado en el SVG generado.
+
 ## Qué se genera y qué se escribe
 
 | | Generado, no se edita | Escrito a mano |
