@@ -217,6 +217,7 @@ def respuesta_sin_sesion(request):
 def claude_sin_sesion(monkeypatch, tmp_path, respuesta_sin_sesion):
     codigo, respuesta = respuesta_sin_sesion
     monkeypatch.setattr(d, "LOGS", tmp_path)
+    monkeypatch.setattr(d, "comprobar_pytest", lambda clave: None)
 
     def correr(cmd, **kw):
         assert cmd[:2] == ["claude", "-p"]

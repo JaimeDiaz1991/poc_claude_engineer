@@ -1,0 +1,13 @@
+{
+  "number": 462,
+  "headRefOid": "b4368cb7ac065e79b1dfb95d542f7ec482c5de7a",
+  "checks": ["tests", "CodeQL", "revision-claude"],
+  "statuses": [
+    {
+      "context": "validacion-aceptacion",
+      "state": "failure",
+      "description": "2 escenario(s) fallan",
+      "created_at": "2027-01-02T11:50:30Z"
+    }
+  ]
+}

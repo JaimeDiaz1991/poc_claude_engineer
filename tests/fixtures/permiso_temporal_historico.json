@@ -1,0 +1,691 @@
+{
+ "nota": "Muestra real: avisos del log del despachador (hora local pasada a UTC) y diff del commit fusionado. Sin SHA de HEAD, checks, revisión ni aceptación: no se guardaron. permiso es HIPOTÉTICO, solo para simular.",
+ "permiso": {
+  "version": 1,
+  "origen": "propietario",
+  "activado_utc": "2026-12-31T00:00:00Z",
+  "fin_utc": "2027-01-03T00:00:00Z",
+  "proyectos": [
+   "ARQ",
+   "BOLO"
+  ],
+  "tallas": [
+   "XS",
+   "S"
+  ]
+ },
+ "registros": [
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-409",
+    "pr": 416,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/despachador.md",
+      4
+     ],
+     [
+      "scripts/atender_pr.py",
+      54
+     ],
+     [
+      "scripts/despachador.py",
+      302
+     ],
+     [
+      "scripts/locales/en.json",
+      7
+     ],
+     [
+      "scripts/locales/es.json",
+      7
+     ],
+     [
+      "scripts/ordenes_pr.py",
+      60
+     ],
+     [
+      "tests/fixtures/claude_auth_arq409.txt",
+      1
+     ],
+     [
+      "tests/test_atender_pr.py",
+      28
+     ],
+     [
+      "tests/test_cache_ttl.py",
+      4
+     ],
+     [
+      "tests/test_diagnostico.py",
+      3
+     ],
+     [
+      "tests/test_fallo_motor.py",
+      44
+     ],
+     [
+      "tests/test_fases_claude.py",
+      159
+     ],
+     [
+      "tests/test_humo_producto.py",
+      3
+     ],
+     [
+      "tests/test_motor_auto.py",
+      76
+     ],
+     [
+      "tests/test_ordenes_pr.py",
+      60
+     ],
+     [
+      "tests/test_retrospectiva.py",
+      5
+     ],
+     [
+      "tests/test_validador.py",
+      10
+     ]
+    ],
+    "borrados": [
+     "scripts/atender_pr.py",
+     "scripts/despachador.py",
+     "scripts/ordenes_pr.py",
+     "tests/test_cache_ttl.py",
+     "tests/test_diagnostico.py",
+     "tests/test_ordenes_pr.py",
+     "tests/test_retrospectiva.py",
+     "tests/test_validador.py"
+    ]
+   },
+   "evaluado_utc": "2026-12-30T08:26:39Z",
+   "eventos": {
+    "aviso_utc": "2026-12-30T04:13:35Z",
+    "fusion_utc": "2026-12-30T08:26:39Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-410",
+    "pr": 419,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/arquitectura/motores-y-recuperacion.md",
+      2
+     ],
+     [
+      "docs/despachador.md",
+      4
+     ],
+     [
+      "docs/innovacion/poc/ARQ-410-selector.md",
+      30
+     ],
+     [
+      "docs/innovacion/registro-decisiones.md",
+      1
+     ],
+     [
+      "scripts/despachador.py",
+      255
+     ],
+     [
+      "scripts/locales/en.json",
+      2
+     ],
+     [
+      "scripts/locales/es.json",
+      2
+     ],
+     [
+      "scripts/motor_codex.py",
+      33
+     ],
+     [
+      "scripts/motores.py",
+      10
+     ],
+     [
+      "tests/test_en_espera.py",
+      5
+     ],
+     [
+      "tests/test_enlaces.py",
+      6
+     ],
+     [
+      "tests/test_oficina.py",
+      2
+     ],
+     [
+      "tests/test_opencode_motor.py",
+      6
+     ],
+     [
+      "tests/test_proyectos_locales.py",
+      2
+     ],
+     [
+      "tests/test_selector_auto.py",
+      327
+     ],
+     [
+      "tests/test_vigia_despachador.py",
+      2
+     ]
+    ],
+    "borrados": [
+     "docs/despachador.md",
+     "scripts/despachador.py",
+     "scripts/motor_codex.py",
+     "scripts/motores.py",
+     "tests/test_en_espera.py",
+     "tests/test_enlaces.py",
+     "tests/test_oficina.py",
+     "tests/test_opencode_motor.py",
+     "tests/test_proyectos_locales.py",
+     "tests/test_vigia_despachador.py"
+    ]
+   },
+   "evaluado_utc": "2026-12-31T09:56:51Z",
+   "eventos": {
+    "aviso_utc": "2026-12-30T14:02:33Z",
+    "fusion_utc": "2026-12-31T09:56:51Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-416",
+    "pr": 421,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/despachador.md",
+      4
+     ],
+     [
+      "scripts/despachador.py",
+      182
+     ],
+     [
+      "scripts/locales/en.json",
+      6
+     ],
+     [
+      "scripts/locales/es.json",
+      6
+     ],
+     [
+      "scripts/traspasos.py",
+      5
+     ],
+     [
+      "tests/fixtures/checkpoints_opencode_arq414_415.json",
+      60
+     ],
+     [
+      "tests/fixtures/consumo_opencode_bolo258.jsonl",
+      1
+     ],
+     [
+      "tests/test_fallo_motor.py",
+      16
+     ],
+     [
+      "tests/test_rescate_checkpoints.py",
+      180
+     ],
+     [
+      "tests/test_traspasos.py",
+      3
+     ]
+    ],
+    "borrados": [
+     "scripts/despachador.py",
+     "scripts/locales/en.json",
+     "scripts/locales/es.json",
+     "scripts/traspasos.py",
+     "tests/test_traspasos.py"
+    ]
+   },
+   "evaluado_utc": "2026-12-31T10:04:07Z",
+   "eventos": {
+    "aviso_utc": "2026-12-30T20:30:37Z",
+    "fusion_utc": "2026-12-31T10:04:07Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-414",
+    "pr": 427,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/despachador.md",
+      1
+     ],
+     [
+      "scripts/despachador.py",
+      56
+     ],
+     [
+      "tests/test_tests_rojos_tras_validacion.py",
+      122
+     ]
+    ],
+    "borrados": [
+     "scripts/despachador.py"
+    ]
+   },
+   "evaluado_utc": "2026-12-31T11:06:52Z",
+   "eventos": {
+    "aviso_utc": "2026-12-31T11:06:44Z",
+    "fusion_utc": "2026-12-31T11:06:52Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "BOLO",
+    "ticket": "BOLO-249",
+    "pr": 197,
+    "talla": "S",
+    "ficheros": [
+     [
+      "VERSION",
+      2
+     ],
+     [
+      "data/README.md",
+      3
+     ],
+     [
+      "src/radar.py",
+      33
+     ],
+     [
+      "src/radar_ticketmaster.py",
+      13
+     ],
+     [
+      "tests/test_radar.py",
+      89
+     ]
+    ],
+    "borrados": [
+     "VERSION",
+     "src/radar.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-01T10:38:36Z",
+   "eventos": {
+    "aviso_utc": "2026-12-31T12:11:14Z",
+    "fusion_utc": "2027-01-01T10:38:36Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-415",
+    "pr": 448,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/despachador.md",
+      6
+     ],
+     [
+      "scripts/despachador.py",
+      80
+     ],
+     [
+      "scripts/locales/en.json",
+      3
+     ],
+     [
+      "scripts/locales/es.json",
+      3
+     ],
+     [
+      "tests/datos/consumo-arq-415.jsonl",
+      1
+     ],
+     [
+      "tests/test_enrutado_coste.py",
+      11
+     ],
+     [
+      "tests/test_opencode_evidencia.py",
+      3
+     ],
+     [
+      "tests/test_tiempo_opencode.py",
+      179
+     ]
+    ],
+    "borrados": [
+     "docs/despachador.md",
+     "scripts/despachador.py",
+     "tests/test_opencode_evidencia.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-02T10:18:56Z",
+   "eventos": {
+    "aviso_utc": "2027-01-01T22:56:53Z",
+    "fusion_utc": "2027-01-02T10:18:56Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-427",
+    "pr": 452,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/despachador.md",
+      16
+     ],
+     [
+      "scripts/despachador.py",
+      57
+     ],
+     [
+      "scripts/resolutor.py",
+      82
+     ],
+     [
+      "tests/test_resolutor.py",
+      106
+     ]
+    ],
+    "borrados": [
+     "docs/despachador.md",
+     "scripts/despachador.py",
+     "scripts/resolutor.py",
+     "tests/test_resolutor.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-02T10:19:02Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T00:55:45Z",
+    "fusion_utc": "2027-01-02T10:19:02Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-428",
+    "pr": 453,
+    "talla": "S",
+    "ficheros": [
+     [
+      "config/despachador.json",
+      1
+     ],
+     [
+      "docs/despachador.md",
+      12
+     ],
+     [
+      "oficina/atencion.js",
+      13
+     ],
+     [
+      "oficina/paneles.css",
+      1
+     ],
+     [
+      "scripts/config_despachador.py",
+      8
+     ],
+     [
+      "scripts/despachador.py",
+      91
+     ],
+     [
+      "scripts/oficina.py",
+      15
+     ],
+     [
+      "tests/conftest.py",
+      2
+     ],
+     [
+      "tests/test_aviso_cola.py",
+      124
+     ],
+     [
+      "tests/test_vigia_despachador.py",
+      1
+     ]
+    ],
+    "borrados": [
+     "oficina/atencion.js",
+     "scripts/config_despachador.py",
+     "scripts/despachador.py",
+     "tests/conftest.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-02T10:19:11Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T02:53:16Z",
+    "fusion_utc": "2027-01-02T10:19:11Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-429",
+    "pr": 454,
+    "talla": "XS",
+    "ficheros": [
+     [
+      "config/despachador.json",
+      2
+     ],
+     [
+      "docs/despachador.md",
+      6
+     ],
+     [
+      "docs/generado/inventario.md",
+      2
+     ],
+     [
+      "scripts/config_despachador.py",
+      2
+     ],
+     [
+      "scripts/despachador.py",
+      28
+     ],
+     [
+      "scripts/oficina.py",
+      2
+     ],
+     [
+      "tests/test_atender_pr.py",
+      18
+     ],
+     [
+      "tests/test_motor_auto.py",
+      43
+     ]
+    ],
+    "borrados": [
+     "config/despachador.json",
+     "docs/despachador.md",
+     "docs/generado/inventario.md",
+     "scripts/config_despachador.py",
+     "scripts/despachador.py",
+     "scripts/oficina.py",
+     "tests/test_atender_pr.py",
+     "tests/test_motor_auto.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-02T11:05:07Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T03:26:06Z",
+    "fusion_utc": "2027-01-02T11:05:07Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-422",
+    "pr": 455,
+    "talla": "S",
+    "ficheros": [
+     [
+      "docs/despachador.md",
+      8
+     ],
+     [
+      "docs/flujo-de-trabajo.md",
+      2
+     ],
+     [
+      "scripts/despachador.py",
+      152
+     ],
+     [
+      "scripts/locales/en.json",
+      5
+     ],
+     [
+      "scripts/locales/es.json",
+      5
+     ],
+     [
+      "scripts/traspasos.py",
+      11
+     ],
+     [
+      "tests/test_aviso_cola.py",
+      7
+     ],
+     [
+      "tests/test_rescate_checkpoints.py",
+      109
+     ],
+     [
+      "tests/test_revision_pr.py",
+      1
+     ]
+    ],
+    "borrados": [
+     "scripts/despachador.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-02T11:08:17Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T04:20:53Z",
+    "fusion_utc": "2027-01-02T11:08:17Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-430",
+    "pr": 456,
+    "talla": "S",
+    "ficheros": [
+     [
+      "config/despachador.json",
+      2
+     ],
+     [
+      "docs/despachador.md",
+      3
+     ],
+     [
+      "docs/ritmo-y-presupuesto.md",
+      2
+     ],
+     [
+      "scripts/despachador.py",
+      47
+     ],
+     [
+      "scripts/locales/en.json",
+      1
+     ],
+     [
+      "scripts/locales/es.json",
+      1
+     ],
+     [
+      "tests/test_estimar_talla.py",
+      122
+     ]
+    ],
+    "borrados": [
+     "config/despachador.json",
+     "docs/ritmo-y-presupuesto.md",
+     "scripts/despachador.py"
+    ]
+   },
+   "evaluado_utc": "2027-01-02T11:12:36Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T05:16:14Z",
+    "fusion_utc": "2027-01-02T11:12:36Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "ARQ",
+    "ticket": "ARQ-377",
+    "pr": 457,
+    "talla": "S"
+   },
+   "evaluado_utc": "2027-01-02T06:23:40Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T06:23:40Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "BOLO",
+    "ticket": "BOLO-259",
+    "pr": 203,
+    "talla": "S"
+   },
+   "evaluado_utc": "2027-01-02T06:39:43Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T06:39:43Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "BOLO",
+    "ticket": "BOLO-260",
+    "pr": 204,
+    "talla": "S"
+   },
+   "evaluado_utc": "2027-01-02T07:11:40Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T07:11:40Z"
+   }
+  },
+  {
+   "candidato": {
+    "proyecto": "BOLO",
+    "ticket": "BOLO-262",
+    "pr": 205,
+    "talla": "S"
+   },
+   "evaluado_utc": "2027-01-02T07:29:54Z",
+   "eventos": {
+    "aviso_utc": "2027-01-02T07:29:54Z"
+   }
+  }
+ ]
+}

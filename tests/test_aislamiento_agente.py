@@ -38,6 +38,7 @@ class TestAislamiento(unittest.TestCase):
             logs = Path(tmp) / "logs"
             logs.mkdir()
             with mock.patch.object(d, "LOGS", logs), mock.patch.object(d, "CONSUMO", logs / "c.jsonl"), \
+                    mock.patch.object(d, "comprobar_pytest"), \
                     mock.patch.object(d.subprocess, "run") as run, \
                     mock.patch.object(d, "leer_salida_claude", return_value={}), \
                     mock.patch.dict(d.os.environ, {}, clear=True):
@@ -61,6 +62,7 @@ class TestAislamiento(unittest.TestCase):
             logs.mkdir()
             carpeta = str(logs / "ejecuciones" / "ARQ-9" / "id1")
             with mock.patch.object(d, "LOGS", logs), mock.patch.object(d, "CONSUMO", logs / "c.jsonl"), \
+                    mock.patch.object(d, "comprobar_pytest"), \
                     mock.patch.object(d.subprocess, "run") as run, \
                     mock.patch.object(d, "leer_salida_claude", return_value={}), \
                     mock.patch.dict(d.os.environ, {}, clear=True):

@@ -459,6 +459,7 @@ class TestLanzarAgenteElige(unittest.TestCase):
     def test_claude_no_llama_a_opencode(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"DESPACHADOR_MOTOR": "claude"}), \
                 mock.patch.object(d, "exigir_guardarrailes"), mock.patch.object(d, "lanzar_opencode") as lo, \
+                mock.patch.object(d, "comprobar_pytest"), \
                 mock.patch.object(d.subprocess, "run", side_effect=ok) as run, \
                 mock.patch.object(d, "anotar_consumo"), mock.patch.object(d, "leer_consumo", return_value=[]), \
                 mock.patch.object(d, "aviso_talla"), mock.patch.object(d, "alertas_presupuesto"), \
