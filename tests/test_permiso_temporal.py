@@ -90,12 +90,20 @@ def test_ningun_permiso_abre_rutas_reservadas_ni_a_si_mismo(ruta):
     assert pt.evaluar(candidato, PERMISO, AHORA)["decision"] == "no_elegible"
 
 
-def test_anadir_un_test_vale_y_recortarlo_no():
-    ficheros = [["tests/test_saludo.py", 5]]
-    assert pt.evaluar(_con(CANDIDATO, ficheros=ficheros), PERMISO, AHORA)["decision"] == "elegible"
-    for borrados in (["tests/test_saludo.py"], None):
-        r = pt.evaluar(_con(CANDIDATO, ficheros=ficheros, borrados=borrados), PERMISO, AHORA)
-        assert "tests recortados" in "; ".join(r["causas"])
+@pytest.mark.parametrize("ruta", [
+    "src/auth.py", "src/credenciales.py", "src/login.py", "src/token.py", "src/pagos.py", "src/saludo.py",
+    "data/bands/supersubmarina.json", "data/usuarios.csv", "setup.py", "pip.conf", "CONTRIBUTING.md",
+    "tests/test_saludo.py", "examples/x/app.js", "docs/datos/consumo.json", "docs/lecciones.md",
+])
+def test_solo_la_prosa_de_docs_es_elegible_aunque_el_diff_solo_anada(ruta):
+    r = pt.evaluar(_con(CANDIDATO, ficheros=[[ruta, 1]], borrados=[]), PERMISO, AHORA)
+    assert r["decision"] == "no_elegible"
+
+
+def test_un_fichero_no_admitido_deniega_todo_el_diff():
+    ficheros = [["docs/costumbres.md", 5], ["src/auth.py", 1]]
+    r = pt.evaluar(_con(CANDIDATO, ficheros=ficheros), PERMISO, AHORA)
+    assert r["decision"] == "no_elegible" and "src/auth.py" in "; ".join(r["causas"])
 
 
 def test_rutas_del_proyecto_solo_anaden_y_el_candidato_no_las_cambia():
@@ -125,4 +133,4 @@ def test_historico_real_no_inventa_evidencia():
     assert {f["ticket"].split("-")[0] for f in r["filas"]} == {"ARQ", "BOLO"}
     assert r["resumen"]["elegibles"]["prs"] == 0 and r["evitable"]["minutos"] is None
     assert r["resumen"]["todos"]["esperas"]["aprobacion"]["minutos"] is None
-    assert [f["ticket"] for f in r["filas"] if f["diff_candidato"]] == ["BOLO-249"]
+    assert [f["ticket"] for f in r["filas"] if f["diff_candidato"]] == []

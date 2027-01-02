@@ -21,14 +21,14 @@ TALLAS = ("XS", "S")
 CHECKS_EXIGIDOS = {"ARQ": ("tests", "revision-claude"), "BOLO": ("tests",)}
 CLAVES_PERMISO = {"version", "origen", "activado_utc", "fin_utc", "revocado_utc", "meta_alcanzada_utc",
                   "proyectos", "tallas"}
-# Además de lo reservado por ARQ-321. Ningún permiso las abre.
+# Lista de lo admitido, no de lo prohibido: el nombre de un fichero no dice si toca seguridad, gasto, datos o
+# dependencias. Solo la prosa de docs/ puede ser elegible; código, tests, datos, configuración y raíz deniegan.
+RUTAS_ADMITIDAS = ("docs/*.md",)
+# Dentro de docs/: instrucciones de los agentes, protecciones y la propia autorización. Ningún permiso las abre
 RUTAS_EXCLUIDAS = (
-    "*autoriza*", "*caducidad*", "*permiso*", "*segur*", "*security*", "*privacidad*", "*escaneo*",
-    "*publica*", "*cuota*", "*concurren*", "*ruleset*", "*codeowners*",
-    # Motor y plantillas: enteros, sin clasificar fichero a fichero. Y los tests que hacen cumplir protecciones
-    "scripts/*", "plantillas/*", "*gitleaks*", "tests/test_ci*", "tests/test_guardarrailes*", "tests/test_workflow*",
-    "tests/test_revision*", "tests/test_despachador*", "tests/test_guia_factoria*", "tests/test_traspasos*",
-    "docs/checklist-revision.md", "*gemfile*", "*cargo.*", "*go.mod", "*go.sum")
+    "*autoriza*", "*caducidad*", "*permiso*", "*segur*", "*security*", "*privacidad*", "*publica*", "*cuota*",
+    "*concurren*", "*ruleset*", "docs/checklist-revision.md", "docs/lecciones.md", "docs/buenas-practicas.md",
+    "docs/documentacion-viva.md", "docs/plantilla-spec.md", "docs/skills.md")
 
 
 def _utc(texto) -> datetime:
@@ -88,12 +88,10 @@ def causas_diff(candidato, rutas_altas=()) -> list[str]:
     if borrados is not None:
         politica["borrados"] = set(borrados)
     causas = riesgo.reservados(ficheros, politica)
+    if fuera := [r for r, _ in ficheros if not any(fnmatchcase(r.lower(), p) for p in RUTAS_ADMITIDAS)]:
+        causas.append(f"ruta fuera de lo admitido: {', '.join(fuera[:3])}")
     if excluidas := [r for r, _ in ficheros if any(fnmatchcase(r.lower(), p) for p in RUTAS_EXCLUIDAS)]:
         causas.append(f"ruta excluida de la autorización: {', '.join(excluidas[:3])}")
-    # Quitar líneas de un test puede desarmar una protección; sin el dato, cualquier cambio cuenta
-    if recortados := [r for r, _ in ficheros if fnmatchcase(r.lower(), "*test*")
-                      and (borrados is None or r in borrados)]:
-        causas.append(f"tests recortados: {', '.join(recortados[:3])}")
     if any(n < 0 for _, n in ficheros):
         causas.append("diff no legible: binarios")
     if (total := riesgo._lineas(ficheros)) > 600:
