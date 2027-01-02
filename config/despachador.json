@@ -18,7 +18,7 @@
     "diagnostico": {"modelo": null, "esfuerzo": null}
   },
   "diagnostico": {"max_dia": 3, "tope": 0.20},
-  "motores_auto": ["codex", "claude", "opencode"],
+  "motores_auto": ["codex", "claude"],
   "aprovechar_cuota_horas": 36,
   "codex": {
     "tallas": {"xs": {"modelo": null, "esfuerzo": null}, "s": {"modelo": null, "esfuerzo": null}, "m": {"modelo": null, "esfuerzo": null}, "l": {"modelo": null, "esfuerzo": null}},

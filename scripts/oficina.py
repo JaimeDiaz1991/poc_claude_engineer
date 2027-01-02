@@ -555,7 +555,7 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
     if auto:
         candidatos = [c for c in candidatos
-                      if d.motor_empezado(c["clave"], registros) in ("", motor)
+                      if d.afinidad_auto(c["clave"], registros, d.cargar_config().motores_auto) in ("", motor)
                       and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
     # ARQ-241: como el despachador, lo frenado por el tope diario no puede ser el siguiente.
     con_cupo = candidatos

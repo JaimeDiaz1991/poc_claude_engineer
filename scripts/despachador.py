@@ -3639,7 +3639,7 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
                 if motor != "claude":
                     log(f"Salto {c['clave']} con {motor} en auto: requiere acceso a la web en vivo (Claude)")
                     continue
-            elif motor_empezado(c["clave"], registros) not in ("", motor):
+            elif afinidad_auto(c["clave"], registros, cargar_config().motores_auto) not in ("", motor):
                 log(f"Salto {c['clave']} con {motor}: empezado por otro motor")
                 continue
             propios.append(c)
@@ -6515,6 +6515,25 @@ def motor_del_ticket(clave: str, registros: list[dict]) -> str:
     return motor_empezado(clave, registros) or "claude"
 
 
+def afinidad_auto(clave: str, registros: list[dict], motores_auto: Iterable[str]) -> str:
+    """ARQ-429: motor empezado que aún retiene el ticket en auto; un motor fuera de motores_auto lo deja libre."""
+    motor = motor_empezado(clave, registros)
+    return motor if motor in motores_auto else ""
+
+
+def motor_relevo(clave: str, registros: list[dict], motores_auto: Iterable[str], presupuesto: Presupuesto,
+                 ahora: dt.datetime) -> str:
+    """ARQ-429: motor que sigue en auto un PR abierto. El que lo empezó si sigue en motores_auto; si no, el
+    primero disponible de motores_auto (sin ninguno, el primero, y el PR espera a su cuota)."""
+    motores_auto = tuple(motores_auto)
+    motor = motor_del_ticket(clave, registros)
+    if motor in motores_auto:
+        return motor
+    orden, _ = orden_auto(motores_auto, presupuesto, ahora)
+    nitro = nitro_activo()
+    return next((m for m in orden if not preparar_motor_auto(m, presupuesto, ahora, nitro)[1]), orden[0])
+
+
 def tickets_agotados_opencode(registros: list[dict]) -> set[str]:
     return {r["clave"] for r in registros
             if r.get("clave") and r.get("motor") == "opencode" and r.get("causa_fallo") == "tiempo"
@@ -7855,7 +7874,8 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
         texto = aplicar_bloques(RUTA_PROMPT_AGENTE.read_text(encoding="utf-8"), proyecto.bloques)
         t["plantilla_hallazgos"] = plantilla_de(texto, "hallazgos")
         if motor_de(os.environ) == MODO_AUTO:  # el PR lo sigue el motor que lo empezó
-            t["motor"], t["modo_auto"] = motor_del_ticket(clave, leer_consumo(CONSUMO)), True
+            t["motor"] = motor_relevo(clave, leer_consumo(CONSUMO), cargar_config().motores_auto, presupuesto, ahora)
+            t["modo_auto"] = True
             usado.update(t)
         return t
 
@@ -7867,8 +7887,6 @@ def atender_prs_abiertos(presupuesto: Presupuesto, ahora: dt.datetime, en_pausa:
             return "en pausa por límite de uso"
         auto = bool(t.get("modo_auto"))
         motor = t.get("motor") or motor_de(os.environ)
-        if auto and motor not in cargar_config().motores_auto:
-            return f"{motor}: fuera de motores_auto"
         nitro = nitro_activo()
         p_motor, fuera = (preparar_motor_auto(motor, presupuesto, ahora, nitro) if auto else
                           (presupuesto, motor_fuera(motor, ahora) if motor == "claude" else ""))
@@ -9752,7 +9770,7 @@ def _motor_diagnostico(config: config_despachador.Config, etiquetas: set, auto: 
     """Motor que puede diagnosticar ahora; vacío si hay que esperar. Respeta el veto a Claude y las pausas de cada
     motor (ARQ-291/355). Codex nunca: su sandbox solo limita escritura y red, y podría leer ficheros del equipo
     siguiendo lo que diga el registro (ARQ-320)."""
-    if ETIQUETA_OPENCODE in etiquetas and auto:
+    if ETIQUETA_OPENCODE in etiquetas and auto and "opencode" in config.motores_auto:
         opciones = ("opencode",)
     elif not auto:
         motor = motor_auxiliar({"motor": "opencode" if ETIQUETA_OPENCODE in etiquetas else None})
