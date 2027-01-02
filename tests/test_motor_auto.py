@@ -56,7 +56,7 @@ def test_auto_admitido_en_entorno_y_fichero(tmp_path):
 
 def test_config_motores_auto(tmp_path):
     base = json.loads((Path(d.__file__).parents[1] / "config" / "despachador.json").read_text())
-    assert base["motores_auto"] == ["codex", "claude", "opencode"]
+    assert base["motores_auto"] == ["codex", "claude"] == list(config_despachador.MOTORES_AUTO_POR_DEFECTO)
     ruta = tmp_path / "c.json"
     for valor in ([], ["claude", "claude"], ["auto"], "claude"):
         ruta.write_text(json.dumps({**base, "motores_auto": valor}))
@@ -324,7 +324,7 @@ def test_encadenado_tras_codex_no_arrastra_su_cuota(monkeypatch):
     assert len(presupuestos) == 2 and not presupuestos[1].cuota_codex
 
 
-@pytest.mark.parametrize("previo", ["claude", "opencode"])
+@pytest.mark.parametrize("previo", ["claude", "codex"])
 def test_ticket_empezado_sin_fichero_no_cambia_de_motor(monkeypatch, previo):
     """Empezado en manual, o soltado el fichero tras un fallo: mandan los registros de consumo."""
     vistos = []
@@ -335,13 +335,16 @@ def test_ticket_empezado_sin_fichero_no_cambia_de_motor(monkeypatch, previo):
     monkeypatch.setattr(d, "dependencias_textuales_pendientes", lambda *a: [])
     monkeypatch.setattr(d, "filtrar_main_en_rojo", lambda c: vistos.extend(c) or [])
     registros = [{"clave": "ARQ-1", "motor": previo, "resultado": "fallo"}]
-    otro = "opencode" if previo == "claude" else "claude"
+    otro = "codex" if previo == "claude" else "claude"
     d.siguiente_ticket(registros, motor=otro)
     assert vistos == []
     d.siguiente_ticket(registros, motor=previo)
     assert [c["clave"] for c in vistos] == ["ARQ-1"]
     assert d.motor_empezado("ARQ-1", [{**registros[0], "fase": "refinado"}]) == ""
     assert d.motor_empezado("ARQ-1", [{**registros[0], "devuelto_motor": True}]) == ""
+    vistos.clear()  # ARQ-429: lo empezado por un motor fuera de motores_auto lo releva otro
+    d.siguiente_ticket([{"clave": "ARQ-1", "motor": "opencode"}], motor=otro)
+    assert [c["clave"] for c in vistos] == ["ARQ-1"]
 
 
 def test_guardian_en_auto_no_da_por_pausado_por_claude(monkeypatch, tmp_path):
@@ -440,7 +443,7 @@ def test_presupuesto_codex_no_contamina_otro_motor(entorno):
 @pytest.mark.parametrize("ventanas,pausa,esperado,motivo", [
     ({"sesion": {"pct": 10}, "semana": {"pct": 10}}, False, "codex", ""),
     ({"sesion": {"pct": 10}}, False, "claude", "cuota de Codex no verificable"),
-    ({}, False, "opencode", "cuota de Codex no verificable"),
+    ({}, False, None, "cuota de Codex no verificable"),  # ARQ-429: sin opencode
     ({"sesion": {"pct": 10}, "semana": {"pct": 90}}, False, "claude", "reserva"),
     ({}, True, "claude", "límite de uso"),
 ])
@@ -464,7 +467,8 @@ def test_prevision_oficina_auto(monkeypatch, ventanas, pausa, esperado, motivo):
         d.ruta_pausa_motor("codex").write_text((AHORA + dt.timedelta(hours=1)).isoformat())
     tickets = oficina.parsear_tickets([_it("ARQ-1", labels=["talla-xs", "spec-ok"])])
     cola = oficina._prevision(tickets, AHORA, "auto", True, False, set(), False)
-    assert (cola["siguiente"], cola["motor"]) == ("ARQ-1", esperado)
+    assert (cola["siguiente"], cola["motor"]) == ("ARQ-1" if esperado else None, esperado)
+    assert "opencode" not in cola["motivo"]
     assert motivo in cola["motivo"]
     assert d.os.environ["DESPACHADOR_MOTOR"] == "auto"
 
@@ -593,3 +597,32 @@ def test_auth_status_no_verificable_no_expone_la_salida(monkeypatch):
     assert not diagnostico.disponible
     assert "valor-simulado" not in diagnostico.detalle
     assert "example.test" not in diagnostico.detalle
+
+
+CONFIG_REPO = config_despachador.cargar(Path(d.__file__).parents[1] / "config" / "despachador.json", {})
+
+
+def test_auto_sin_cuota_espera_y_no_lanza_opencode(entorno, monkeypatch, tmp_path):
+    """ARQ-429"""
+    d.VETO_CLAUDE.write_text("x")
+    (tmp_path / "pausa-hasta-codex").write_text((AHORA + dt.timedelta(hours=1)).isoformat())
+    t, _, motivo, hay_espera = d.elegir_auto(CONFIG_REPO, [], d.Presupuesto(), AHORA)
+    assert t is None and hay_espera and "opencode" not in motivo
+    assert all(m != "opencode" for m, _, _ in entorno)
+
+
+def test_motor_retirado_no_retiene_el_ticket():
+    """ARQ-429"""
+    registros = [{"clave": "ARQ-1", "motor": "opencode"}]
+    assert d.afinidad_auto("ARQ-1", registros, ("codex", "claude")) == ""
+    assert d.afinidad_auto("ARQ-1", registros, ("claude", "opencode")) == "opencode"
+
+
+@pytest.mark.parametrize("auto_con_opencode, esperado", [(False, "claude"), (True, "opencode")])
+def test_diagnostico_auto_solo_usa_opencode_si_esta_en_motores_auto(monkeypatch, auto_con_opencode, esperado):
+    """ARQ-429"""
+    monkeypatch.setattr(d, "ollama_responde", lambda: True)
+    monkeypatch.setattr(d, "cabe", lambda *a, **k: (True, ""))
+    motores_auto = ("claude", "opencode") if auto_con_opencode else ("claude",)
+    config = SimpleNamespace(motores_auto=motores_auto)
+    assert d._motor_diagnostico(config, {d.ETIQUETA_OPENCODE}, True, AHORA, d.Presupuesto(), [], False) == esperado

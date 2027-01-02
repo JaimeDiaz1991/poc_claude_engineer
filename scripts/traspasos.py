@@ -129,6 +129,17 @@ def _atomico(path: Path, datos: Any) -> None:
             pass
 
 
+def registrar_apartamiento(ruta: Path, evidencia: dict) -> bool:
+    """Guarda la última evidencia del conflicto y devuelve si cambió."""
+    try:
+        if json.loads(ruta.read_text(encoding="utf-8")) == evidencia:
+            return False
+    except (FileNotFoundError, ValueError):
+        pass
+    _atomico(ruta, evidencia)
+    return True
+
+
 CONTRATO_TRASPASOS = 1
 MAX_TRASPASO = 200_000
 DESCRIPCION_CONTRATO = ("Contrato de traspaso: el plan no puede estar vacío; la última línea de los hallazgos es solo "

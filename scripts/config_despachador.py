@@ -35,7 +35,7 @@ PERFILES = {
               "cuota_5h": None, "cuota_semana": None},
 }
 PLAN_POR_DEFECTO = "pro"
-MOTORES_AUTO_POR_DEFECTO = ("codex", "claude", "opencode")  # ARQ-355: aprovecha cuota de Codex primero
+MOTORES_AUTO_POR_DEFECTO = ("codex", "claude")  # ARQ-355: Codex primero; ARQ-429: opencode solo a mano
 CLAVES = ("motores_auto", "aprovechar_cuota_horas", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",
@@ -43,7 +43,7 @@ CLAVES = ("motores_auto", "aprovechar_cuota_horas", "plan", "presupuestos", "rei
           "nitro_horas", "max_pr_abiertos", "tope_diario", "pesos_proyectos", "reintentos", "enfoque", "esquema_agentes",
           "cuentas_revision",
           "enrutado_coste", "freno_gasto_perdido", "topes_fases", "diagnostico",
-          "cache_ttl", "cache_ttl_fases", "fases", "codex")
+          "cache_ttl", "cache_ttl_fases", "fases", "codex", "aviso_cola_minimo")
 CACHE_TTLS = ("5m", "1h")  # duración de la caché de prompts del agente principal (ARQ-315); null = la de la CLI
 FASES_CACHE_TTL = ("validacion", "correccion", "retrospectiva")
 FASES_CLAUDE = ("refinado", "validacion", "correccion", "retrospectiva", "diagnostico")  # ARQ-316
@@ -110,6 +110,7 @@ class Config:
     enfoque: tuple = ()                  # etiquetas de Jira a las que se limita Claude (vacío = todas)
     esquema_agentes: str = "tres_agentes"  # ARQ-176: «constructor» fusiona planificador+programador
     nitro_horas: Optional[float] = 2
+    aviso_cola_minimo: int = 5  # ARQ-428: avisa con menos tickets disponibles; 0 = desactivado
     max_pr_abiertos: Optional[int] = 3  # ARQ-323: null = sin límite
     freno_gasto_perdido: dict = field(default_factory=lambda: dict(FRENO_POR_DEFECTO))  # ARQ-254
     topes_fases: dict = field(default_factory=lambda: dict(TOPES_FASES_POR_DEFECTO))
@@ -458,6 +459,9 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
     notificar = datos.get("notificar", False)
     if not isinstance(notificar, bool):
         raise ErrorConfig(f"{ruta}: notificar: usa true o false, no {notificar!r}")
+    cola_minimo = datos.get("aviso_cola_minimo", 5)
+    if type(cola_minimo) is not int or cola_minimo < 0:
+        raise ErrorConfig(f"{ruta}: aviso_cola_minimo: usa un entero de 0 o más, no {cola_minimo!r}")
     tracker = datos.get("ticket_tracker")
     if tracker is not None and (not isinstance(tracker, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", tracker)):
         raise ErrorConfig(f"{ruta}: ticket_tracker: usa una clave tipo ARQ-1, no {tracker!r}")
@@ -529,5 +533,5 @@ def cargar(ruta: Optional[Path], env: Mapping[str, str], ritmo: Optional[Path] =
                   freno_gasto_perdido=freno, topes_fases=topes_fases, enrutado_coste=enrutado, cache_ttl=cache_ttl,
                   cache_ttl_fases={k: v for k, v in cache_ttl_fases.items() if v}, max_pr_abiertos=max_pr,
                   fases={k: v for k, v in fases.items() if v}, motores_auto=tuple(motores_auto), codex=codex,
-                  aprovechar_cuota_horas=aprovechar,
+                  aprovechar_cuota_horas=aprovechar, aviso_cola_minimo=cola_minimo,
                   cuentas_revision=tuple(c.strip() for c in cuentas), **reservas_codex)
