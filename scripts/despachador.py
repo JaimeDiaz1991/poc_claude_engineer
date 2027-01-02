@@ -343,6 +343,7 @@ ETIQUETAS_EN_ESPERA = ("manual", "aplazado")               # ARQ-223: nunca se d
 ETIQUETA_ATASCO = vigia.ETIQUETA_ATASCO                   # ARQ-132: en un ciclo de bloqueos; la gestiona el vigía
 ETIQUETA_SPEC_PROPUESTA = "spec-propuesta"               # ARQ-93: espera la aprobación humana
 ETIQUETA_SPEC_OK = "spec-ok"                             # ARQ-93: spec aprobada, se construye
+ETIQUETA_DECISION = "decision"                           # ARQ-428: idea que espera una respuesta
 MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del comentario con la spec
 MAX_SPEC = 8000
 MAX_DESCRIPCION_CONTEXTO = 4000  # ARQ-351: por ticket de contexto (épica o bloqueante)
@@ -2781,19 +2782,27 @@ def hallazgos_de_pr(e: ErrorCambiosPedidos, url_pr: str, cwd: Path, ejecutar: Op
     return acotar(texto)
 
 
-def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = None) -> None:
-    """Mitigación del riesgo de reintentar con un PR/rama remota de un intento anterior (límite de uso,
-    revisión rechazada...): se bloquea con un aviso claro en vez de fallar en el push. Si gh/git no
-    responden no se bloquea (se registra)."""
+def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = None, *,
+                          estricto: bool = False) -> None:
+    """Impide reintentar si hay rama remota o PR abierto de un intento anterior.
+    En modo estricto exige comprobar la ausencia de ambos y consulta todos los estados del PR.
+    En modo normal registra los errores de consulta y permite continuar."""
     ejecutar = ejecutar or (lambda *a, **k: sh_resultado(*a, **k))
     codigo, salida, error = ejecutar("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=cwd)
     if codigo == 0 and salida.strip():
         raise ErrorRamaPrevia(f"Ya existe la rama remota {rama} de un intento anterior. Cierra su PR (si lo hay) "
                               "y borra la rama a mano antes de reintentar.")
     if codigo != 0:
+        if estricto:
+            raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
         log(f"No pude comprobar la rama remota {rama}: {error[-200:]}")
-    codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", "open", "--json", "url", cwd=cwd)
-    lista = _leer_json(codigo, salida, error, "los PR abiertos") if codigo == 0 else None
+    estado = "all" if estricto else "open"
+    codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", estado, "--json", "url", cwd=cwd)
+    lista = _leer_json(codigo, salida, error, "los PR" if estricto else "los PR abiertos") if codigo == 0 else None
+    if estricto:
+        if not isinstance(lista, list) or lista:
+            raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
+        return
     if isinstance(lista, list) and lista:
         raise ErrorRamaPrevia(f"Ya hay un PR abierto de un intento anterior ({lista[0].get('url', '?')}). "
                               "Ciérralo o resuélvelo a mano antes de reintentar.")
@@ -3145,7 +3154,7 @@ def tiene_criterios(descripcion) -> bool:
     return all(any(re.match(p + r"\b", l) for l in lineas) for p in ("dado", "cuando", "entonces"))
 
 
-def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[dict]:
+def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool, registrar: bool = True) -> list[dict]:
     """Deja los listos y, si `refina`, marca para refinar los que no tienen criterios ni spec."""
     salida, esperan = [], []
     for c in candidatos:
@@ -3156,7 +3165,7 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
             esperan.append(c["clave"])
         elif refina:
             salida.append({**c, "refinar": True})
-    if esperan:
+    if esperan and registrar:
         log(f"Esperan «{ETIQUETA_SPEC_OK}»: {', '.join(esperan)}"[:300])
     return salida
 
@@ -3397,6 +3406,68 @@ def _leer_estado_vigia() -> dict:
         return {}
 
 
+# --- Aviso de cola baja (ARQ-428) ------------------------------------------------------------
+def tickets_disponibles(config) -> list[str]:
+    """Claves que la factoría puede coger ahora, con las reglas de admisión de la selección.
+    No cuentan la cuota, los topes diarios ni main en rojo: frenan el ritmo, no vacían la cola."""
+    candidatos, _ = _sin_dependencias(list(_issues_pendientes()))
+    candidatos = aplicar_definicion_de_listo(
+        [c for c in candidatos if talla_de(c["etiquetas"])], refina=False, registrar=False)
+    candidatos = [c for c in candidatos if config.pesos_proyectos.get(proyecto_de_clave(c["clave"]), 1) > 0]
+    return [c["clave"] for c in aplicar_enfoque(candidatos, enfoque_configurado())]
+
+
+def pendientes_de_persona() -> dict:
+    """Specs por aprobar, tallas por confirmar e ideas (etiqueta «decision») por responder."""
+    propuestas = [vigia.PREFIJO_PROPUESTA + t.split("-", 1)[1] for t in (*TALLAS, vigia.ETIQUETA_XL)]
+    etiquetas = [ETIQUETA_SPEC_PROPUESTA, ETIQUETA_DECISION, *propuestas]
+    issues = _issues_jira({"jql": f"project IN ({', '.join(PROYECTOS)}) AND statusCategory != Done "
+                                  f"AND labels IN ({', '.join(etiquetas)})",
+                           "fields": "status,labels,description,issuetype"})
+    salida: dict = {"specs": [], "tallas": [], "ideas": []}
+    for i in issues:
+        campos = i["fields"]
+        marcas = set(campos.get("labels") or [])
+        if (campos.get("issuetype") or {}).get("name", "").lower() in vigia.TIPOS_EPICA:
+            continue
+        if ETIQUETA_DECISION in marcas:
+            salida["ideas"].append(i["key"])
+        if marcas & set(vigia.ETIQUETAS_EN_ESPERA):
+            continue
+        if (ETIQUETA_SPEC_PROPUESTA in marcas and ETIQUETA_SPEC_OK not in marcas
+                and (campos.get("status") or {}).get("name", "").lower() in vigia.ESTADOS_POR_HACER
+                and not tiene_criterios(campos.get("description"))):
+            salida["specs"].append(i["key"])
+        if marcas & set(propuestas) and talla_de(marcas) is None and vigia.ETIQUETA_XL not in marcas:
+            salida["tallas"].append(i["key"])
+    return salida
+
+
+def _revisar_cola(config, estado: dict) -> bool:
+    """Actualiza `estado` y avisa una vez por bajada. True si ha salido la notificación."""
+    umbral = config.aviso_cola_minimo
+    if not umbral:
+        estado.pop("cola", None)
+        estado.pop("cola_avisada", None)
+        return False
+    try:
+        disponibles = len(tickets_disponibles(config))
+        bajo = disponibles < umbral
+        pendientes = pendientes_de_persona() if bajo else {}
+    except Exception as e:  # sin Jira no se avisa ni cambia el estado
+        log(f"Vigía: no pude contar la cola: {e}")
+        return False
+    estado["cola"] = {"disponibles": disponibles, "umbral": umbral, **pendientes}
+    avisar = bajo and not estado.get("cola_avisada")
+    estado["cola_avisada"] = bajo
+    if avisar:
+        import informe_consumo
+        cuantos = ", ".join(f"{len(pendientes[k])} {k}" for k in ("specs", "tallas", "ideas"))
+        informe_consumo.notificar("Quedan pocos tickets",
+                                  f"{disponibles} disponibles. Esperan tu sí: {cuantos}.", config.notificar)
+    return avisar
+
+
 def vigilar_atascos(config, escribir: bool = True) -> None:
     """Una pasada del vigía: arreglos seguros, etiqueta, comentarios y aviso. Nunca tumba la pasada."""
     def intentar(que: str, accion: Callable) -> bool:
@@ -3436,18 +3507,20 @@ def vigilar_atascos(config, escribir: bool = True) -> None:
             if cabeza["clave"] not in comentadas and intentar(
                     f"comentar {cabeza['clave']}", lambda: _comentar_cabeza(cabeza)):
                 comentadas.append(cabeza["clave"])
+        cola_avisada = _revisar_cola(config, estado)
         atasco = plan["atasco"]
         if atasco is None or atasco["codigo"] in ("vacio", "solo_manuales"):  # no son aviso
             ciclos, avisado = 0, False
         else:
             ciclos, avisado = int(estado.get("ciclos_atasco") or 0) + 1, bool(estado.get("avisado"))
             if ciclos >= CICLOS_AVISO and not avisado:
-                import informe_consumo
-                informe_consumo.notificar("Despachador atascado",
-                                          f"Nada que despachar: {atasco['codigo']}", config.notificar)
+                if not cola_avisada:  # ARQ-428: una sola notificación por pasada
+                    import informe_consumo
+                    informe_consumo.notificar("Despachador atascado",
+                                              f"Nada que despachar: {atasco['codigo']}", config.notificar)
                 avisado = True
-        estado = {"ciclos_atasco": ciclos, "avisado": avisado, "comentadas": comentadas}
-        if estado != previo and (previo or ciclos or comentadas):
+        estado.update(ciclos_atasco=ciclos, avisado=avisado, comentadas=comentadas)
+        if estado != previo and (previo or ciclos or comentadas or "cola" in estado):
             VIGIA_ESTADO.parent.mkdir(parents=True, exist_ok=True)
             VIGIA_ESTADO.write_text(json.dumps(estado))
     except Exception as e:
@@ -3528,9 +3601,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     return None
 
 
-def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
-                      exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar):
-    """Aplica las políticas existentes a una tanda ordenable de candidatos."""
+def _sin_dependencias(issues, excluidos=frozenset()) -> tuple[list[dict], list[str]]:
+    """Candidatos sin épicas ni dependencias pendientes, y los saltados por dependencias."""
     candidatos = []
     saltados: list[str] = []
     for i in issues:
@@ -3545,8 +3617,21 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
             candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", []),
                                "descripcion": i["fields"].get("description"),
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
+    return candidatos, saltados
+
+
+def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
+                      exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar):
+    """Aplica las políticas existentes a una tanda ordenable de candidatos."""
+    candidatos, saltados = _sin_dependencias(issues, excluidos)
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
+    if solo_opencode or (motor or motor_de(os.environ)) == "opencode":
+        agotados = tickets_agotados_opencode(registros)
+        for c in candidatos:
+            if c["clave"] in agotados:
+                log(_TEXTOS_DESPACHADOR["opencode_tiempo_salto"].format(clave=c["clave"]))
+        candidatos = [c for c in candidatos if c["clave"] not in agotados]
     if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
         propios = []
         for c in candidatos:
@@ -4856,14 +4941,26 @@ def opencode_sin_modelo(lineas) -> bool:
     return sin_ruta
 
 
+class ErrorTiempoAgenteOpencode(TimeoutError):
+    """Venció el plazo del proceso de un rol del equipo OpenCode."""
+
+    def __init__(self):
+        super().__init__(_TEXTOS_DESPACHADOR["opencode_tiempo_motivo"].format(minutos=round(TIEMPO_MAX_AGENTE / 60)))
+
+
 def correr_opencode(correr: Callable, argv: list[str], salida, rol: str, *, cwd: Path, env: Mapping[str, str]):
     """Lanza opencode sobre `salida` (abierta en w+) y repite solo si arrancó sin el modelo.
     Devuelve el proceso y la posición donde empieza la salida del último intento."""
     intento = 0
     while True:
         inicio = salida.tell()
-        r = correr(argv, cwd=cwd, stdout=salida, stderr=subprocess.STDOUT, text=True,
-                   timeout=TIEMPO_MAX_AGENTE, env=env)
+        try:
+            r = correr(argv, cwd=cwd, stdout=salida, stderr=subprocess.STDOUT, text=True,
+                       timeout=TIEMPO_MAX_AGENTE, env=env)
+        except subprocess.TimeoutExpired:
+            if rol in ("planificador", "programador", "revisor"):
+                raise ErrorTiempoAgenteOpencode() from None
+            raise
         if r.returncode == 0 or intento == REINTENTOS_SIN_MODELO:
             return r, inicio
         salida.flush()
@@ -6437,6 +6534,12 @@ def motor_relevo(clave: str, registros: list[dict], motores_auto: Iterable[str],
     return next((m for m in orden if not preparar_motor_auto(m, presupuesto, ahora, nitro)[1]), orden[0])
 
 
+def tickets_agotados_opencode(registros: list[dict]) -> set[str]:
+    return {r["clave"] for r in registros
+            if r.get("clave") and r.get("motor") == "opencode" and r.get("causa_fallo") == "tiempo"
+            and r.get("devuelto_motor") is True}
+
+
 def en_pausa_o_vetado(motor: str, ahora: dt.datetime) -> bool:
     pausa = leer_pausa(ruta_pausa_motor(motor))
     return bool((motor == "claude" and claude_vetado()) or (pausa and ahora < pausa))
@@ -6856,7 +6959,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         log(f"Sin Claude disponible: intento {t['clave']} con opencode.")
         log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
         resultado = ruta_resultado(t["clave"])
-        ruta, rama, final, verificado = None, "", "fallo", False
+        ruta, rama, final, verificado, causa = None, "", "fallo", False, ""
         if cortar_reintentos(t):
             return 0
         if reclamar_seguro(t):
@@ -6937,6 +7040,10 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         apartar(t, e, log_agente)
         limpiar(t, ruta, rama)
         return 0
+    except ErrorTiempoAgenteOpencode as e:
+        causa = "tiempo"
+        resolver_tiempo_opencode(t, e, ruta, rama, log_agente)
+        return 0
     except Exception as e:
         if es_fallo_motor(t, e):
             devolver_por_motor(t, str(e), log_agente)
@@ -6947,7 +7054,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         return 0
     finally:
         _cerrar_gasto(t, final, registros)
-        anotar_resultado(t, final, verificado, registros, "motor" if t.get("devuelto_motor") else "")
+        anotar_resultado(t, final, verificado, registros, causa or ("motor" if t.get("devuelto_motor") else ""))
         if final == "fallo":
             cortar_reintentos(t)
         if ruta is not None and final == "ok":
@@ -8715,6 +8822,22 @@ def devolver_por_motor(t: dict, motivo: str, log_agente: Path) -> None:
                               f"{motivo[:1500]}\n\n{descripcion_log(log_agente, os.environ)}")
 
 
+def resolver_tiempo_opencode(t: dict, error: ErrorTiempoAgenteOpencode, ruta: Path, rama: str,
+                            log_agente: Path) -> None:
+    try:
+        exigir_sin_rama_previa(rama, ruta, estricto=True)
+    except (ErrorRamaPrevia, OSError, subprocess.SubprocessError):
+        motivo = f"{error}. {_TEXTOS_DESPACHADOR['opencode_tiempo_verificacion']}"
+        _marca("bloqueado", motivo, t["clave"])
+        cerrar_turno_reintento(t["clave"], sin_contar=False)
+        bloquear(t, motivo, log_agente)
+        return
+    _marca("espera", str(error), t["clave"])
+    cerrar_turno_reintento(t["clave"], sin_contar=True)
+    ruta_motor_ticket(t["clave"]).unlink(missing_ok=True)
+    devolver_por_motor(t, str(error), log_agente)
+
+
 def freno_motor(registros: list[dict]) -> str:
     """ARQ-227: motivo para no coger tickets si los últimos MAX_FALLOS_MOTOR intentos fallaron por el
     motor; cadena vacía si no. «--reanudar» descarta lo anterior (logs/motor-rearme)."""
@@ -9289,7 +9412,9 @@ def _anotar_resolutor(a: "resolutor.Accion", resultado: str) -> None:
         f.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                             "ticket": a.ticket, "causa": a.causa, "receta": a.receta, "intento": a.intento,
                             "resultado": resultado, "evento": a.evento, "huella": a.huella,
-                            **({"motivo": diagnostico.limpiar(a.motivo)} if a.motivo else {})},
+                            **({"motivo": diagnostico.limpiar(a.motivo)} if a.motivo else {}),
+                            **({"dependencias": list(a.claves), "dependencias_terminadas": a.terminadas}
+                               if a.claves else {})},
                            ensure_ascii=False) + "\n")
 
 
@@ -9306,12 +9431,30 @@ def _diff_del_ticket(clave: str) -> Optional[list[str]]:
     return sorted(ficheros) or None
 
 
+def _fin_dependencia(clave: str) -> Optional[str]:
+    """Cuándo terminó la dependencia (o "" si Jira no lo dice). None si sigue abierta, no se puede
+    consultar o Jira responde con otro ticket."""
+    try:
+        issue = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "status,statuscategorychangedate"})
+        campos = issue["fields"]
+        if issue["key"] != clave or campos["status"]["statusCategory"]["key"] != "done":
+            return None
+    except Exception as e:  # noqa: BLE001 - sin verificar no se toca
+        log(f"Resolutor: no pude verificar la dependencia {clave}: {e}")
+        return None
+    fecha = _fecha_jira(campos.get("statuscategorychangedate"))
+    return fecha.isoformat() if fecha else ""
+
+
 def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> dict:
     clave, campos = issue["key"], issue["fields"]
     categoria = ((campos.get("status") or {}).get("statusCategory") or {}).get("key")
     t = {"clave": clave, "etiquetas": campos.get("labels") or [],
          "estado": {"new": "por_hacer", "indeterminate": "en_curso"}.get(categoria)}
-    if set(t["etiquetas"]) & resolutor.ETIQUETAS_INTOCABLES:
+    intocables = resolutor.ETIQUETAS_INTOCABLES
+    if t["estado"] == "por_hacer":
+        intocables = intocables - {"aplazado"}  # ARQ-427: puede estar esperando dependencias
+    if set(t["etiquetas"]) & intocables:
         return t
     if t["estado"] == "en_curso" and ETIQUETA_BLOQUEO not in t["etiquetas"]:
         t["mio"] = (campos.get("assignee") or {}).get("accountId") == cuenta
@@ -9331,6 +9474,12 @@ def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> 
                 break
             if texto.startswith(("🔁 Retrospectiva", MARCA_DIAGNOSTICO, MARCA_VIGIA)):
                 continue
+            apartado = resolutor.motivo_apartado(texto)
+            if apartado:
+                t["apartado"] = apartado[0]
+                t["espera"] = resolutor.claves_en_espera(apartado[1], clave)
+                fecha = _fecha_jira(c.get("created"))
+                t["fecha"] = fecha.isoformat() if fecha else ""
             if texto.startswith("⛔"):
                 fecha = _fecha_jira(c.get("created"))
                 t["fecha"] = fecha.isoformat() if fecha else ""
@@ -9341,7 +9490,9 @@ def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> 
             break
         if resolutor.tests_con_tiempo_agotado(t.get("motivo", "")):
             t["diff"] = _diff_del_ticket(clave)
-        if resolutor.clasificar(t):
+        if t.get("espera"):
+            t["dependencias"] = {k: _fin_dependencia(k) for k in t["espera"]}
+        if resolutor.clasificar(t) or t.get("espera"):
             t["pr"] = pr_abierto_de(clave)
             t["reintento"] = reintento_vivo(validador.leer_reintento(LOGS, clave))
     return t
@@ -9407,10 +9558,16 @@ def resolver_atascos(simular: bool = False) -> list:
         ahora = dt.datetime.now(dt.timezone.utc)
         historial = _historial_resolutor()
         arranque = resolutor.parsear_arranque(sh_resultado("sysctl", "-n", "kern.boottime")[1])
-        issues = api("GET", "/rest/api/3/search/jql", params={
-            "jql": f'project IN ({", ".join(PROYECTOS)}) AND (labels = "{ETIQUETA_BLOQUEO}" AND statusCategory '
-                   '!= Done OR status = "In Progress" AND assignee = currentUser())',
-            "fields": "status,labels,assignee", "maxResults": "100"})["issues"]
+        consulta = {
+            "jql": f'project IN ({", ".join(PROYECTOS)}) AND (labels IN ("{ETIQUETA_BLOQUEO}", "aplazado") AND '
+                   'statusCategory != Done OR status = "In Progress" AND assignee = currentUser())',
+            "fields": "status,labels,assignee", "maxResults": "100"}
+        pagina = api("GET", "/rest/api/3/search/jql", params=consulta)
+        issues = list(pagina["issues"])
+        while pagina.get("nextPageToken"):
+            pagina = api("GET", "/rest/api/3/search/jql",
+                         params={**consulta, "nextPageToken": pagina["nextPageToken"]})
+            issues += pagina["issues"]
         cuenta = api("GET", "/rest/api/3/myself")["accountId"] if issues else None
         tickets = []
         for issue in issues:
@@ -9425,13 +9582,18 @@ def resolver_atascos(simular: bool = False) -> list:
     motor: dict[str, object] = {}  # causa → resultado de crear o actualizar su ticket
     for a in acciones:
         if simular:
-            log(f"Resolutor (simulado): {a.ticket} · {a.causa or 'sin causa'} · {a.receta}")
+            cambio = (f" · quitaría «{a.etiqueta}» (terminadas: {', '.join(a.claves)}) y comentaría"
+                      if a.claves and a.receta == "devolver" else "")
+            log(f"Resolutor (simulado): {a.ticket} · {a.causa or 'sin causa'} · {a.receta}{cambio}")
             continue
         try:
             resultado = a.resultado
             if a.receta == "devolver":
-                jira("issue", "edit", a.ticket, "--label", f"-{ETIQUETA_BLOQUEO}", "--no-input")
+                jira("issue", "edit", a.ticket, "--label", f"-{a.etiqueta}", "--no-input")
                 resultado = "ok"
+                if a.claves:
+                    comentar_info(a.ticket, f"Resolutor: ya terminaron las dependencias que esperaba "
+                                            f"({', '.join(a.claves)}). Quito «{a.etiqueta}» y vuelve a la cola.")
             elif a.receta == "huerfano":
                 resultado = _recoger_tras_reinicio(a.ticket)
             elif a.receta == "escalar":
@@ -10278,10 +10440,14 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
         if not enrutado_coste.comparable(stats.get(actual), minimo):
             return
         candidatos = []
+        agotados = tickets_agotados_opencode(registros)
         for m in enrutado_coste.PERMITIDOS[actual]:
             if m == actual or not enrutado_coste.comparable(stats.get(m), minimo):
                 continue
             if not elegibles_para_motor([t], m):
+                continue
+            if m == "opencode" and t["clave"] in agotados:
+                log(_TEXTOS_DESPACHADOR["opencode_tiempo_salto"].format(clave=t["clave"]))
                 continue
             if auto:
                 if m not in config.motores_auto:
@@ -10473,6 +10639,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             t["conservar_rama"] = True
             guardar_trabajo_tope(t, ruta, rama)
         apartar(t, e, log_agente)
+    except ErrorTiempoAgenteOpencode as e:
+        causa = "tiempo"
+        resolver_tiempo_opencode(t, e, ruta, rama, log_agente)
+        return 1, True
     except Exception as e:
         fallo = str(e)
         if t["clave"] not in CLAVES_SENSIBLES:
