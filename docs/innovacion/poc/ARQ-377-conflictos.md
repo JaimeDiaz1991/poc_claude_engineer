@@ -16,6 +16,8 @@ python3 scripts/poc/arq377_conflictos.py 3fa099edf47d949054768527aa6023d01c8d9f2
 
 Para ensayar la publicación, añade `--pruebas` seguido del comando de comprobación completo de la revisión. Para la factoría, incluye tanto pytest en la raíz como los tests Python y JS de los ejemplos que ejecuta CI. Usa revisiones y comandos de confianza, ya que el generador y las pruebas ejecutan código de las copias locales. La comprobación de ancestros y el diff estructural no demuestran por sí solos que se preserve la intención de los cambios.
 
+Para analizar una muestra en una sola invocación, indica todas las referencias de rama seguidas de la referencia principal común. Con varias ramas la salida es una lista JSON en el mismo orden, con el campo `rama` en cada resultado. Si Git no puede leer una referencia, el caso queda como `no_medida` con la referencia que falló. Excluye ese caso del cálculo de aciertos. La PoC sigue con las demás ramas. Si Git rechaza el push, el caso queda en `revision` con el código de salida y el motivo de Git.
+
 ## Fuente y línea base
 
 - Los comentarios de ARQ-377 sobre los diagnósticos de ARQ-362 recogen dos cortes de línea base. Primero hubo 10 de 13 PR en conflicto. Después hubo 7 de 11, con `VERSION` en 3 (2 en exclusiva) y `tests/test_alta_proyecto.py` en 3. Tiempo hasta resolución e intervenciones humanas: **sin dato**.

@@ -135,3 +135,57 @@ def test_sin_pruebas_o_sin_comando_ejecutable(tmp_path, monkeypatch):
     resultado = poc.analizar(origen, "trabajo", "main", "trabajo", [str(tmp_path / "ausente")])
     assert resultado["estado"] == "revision"
     assert resultado["mensaje"] == "arq377_tests_no_completados"
+
+
+def test_push_rechazado_conserva_el_avance_remoto(tmp_path, monkeypatch, capfd):
+    crear_repositorio(tmp_path / "origen", {"VERSION": "mecanico"}, None)
+    monkeypatch.chdir(tmp_path / "origen")
+    monkeypatch.setenv("LC_ALL", "C")
+    ejecutar_git = poc.git
+    refs = ejecutar_git(Path.cwd(), "show-ref").stdout
+
+    def avanzar_remoto(cwd, *args, **kwargs):
+        if args[0] != "push":
+            return ejecutar_git(cwd, *args, **kwargs)
+        remoto = Path(args[-2])
+        ref = "refs/heads/trabajo"
+        anterior = ejecutar_git(remoto, "rev-parse", ref).stdout.decode().strip()
+        arbol = ejecutar_git(remoto, "rev-parse", f"{anterior}^{{tree}}").stdout.decode().strip()
+        ajeno = ejecutar_git(remoto, "commit-tree", arbol, "-p", anterior, "-m", "avance ajeno")
+        sha_ajeno = ajeno.stdout.decode().strip()
+        ejecutar_git(remoto, "update-ref", ref, sha_ajeno, anterior)
+        assert args[-1].endswith(f":{ref}")
+        assert not any(arg.startswith(("--force", "+")) for arg in args)
+        resultado = ejecutar_git(cwd, *args, **kwargs)
+        assert ejecutar_git(remoto, "rev-parse", ref).stdout == ajeno.stdout
+        return resultado
+
+    monkeypatch.setattr(poc, "git", avanzar_remoto)
+    monkeypatch.setattr(sys, "argv", [
+        "poc", "trabajo", "main", "--nombre", "trabajo", "--pruebas", sys.executable, "-c", "pass",
+    ])
+    poc.main()
+    resultado = json.loads(capfd.readouterr().out)
+    assert resultado["estado"] == "revision"
+    assert resultado["mensaje"] == "arq377_push_rechazado"
+    assert "non-fast-forward" in resultado["detalle"] or "fetch first" in resultado["detalle"]
+    assert ejecutar_git(Path.cwd(), "show-ref").stdout == refs
+    assert not list(Path.cwd().glob(".arq377-*"))
+
+
+def test_muestra_continua_tras_referencia_ilegible(tmp_path, monkeypatch, capsys):
+    origen = tmp_path / "origen"
+    crear_repositorio(origen, {"VERSION": "mecanico"}, None)
+    monkeypatch.chdir(origen)
+    monkeypatch.setattr(sys, "argv", [
+        "poc", "diagnostic/pr999", "trabajo", "main", "--nombre", "trabajo",
+    ])
+    poc.main()
+    ausente, valido = json.loads(capsys.readouterr().out)
+    assert ausente["rama"] == ausente["referencia"] == "diagnostic/pr999"
+    assert ausente["estado"] == "no_medida"
+    assert ausente["mensaje"] == "arq377_referencia_ilegible"
+    assert ausente["conflictos"] == []
+    assert valido["rama"] == "trabajo"
+    assert valido["estado"] == "candidato"
+    assert [dato["ruta"] for dato in valido["conflictos"]] == ["VERSION"]

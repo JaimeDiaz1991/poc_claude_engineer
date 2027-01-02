@@ -15,5 +15,7 @@
   "arq377_desconocido": "Ruta sin regla de resolución. Examina el origen y el formato de los cambios.",
   "arq377_verificacion": "La verificación del diff o de los datos falló. Revisa las etapas del conflicto y las fuentes.",
   "arq377_tests_rojos": "Falló el comando de pruebas. Reprodúcelo en una copia aislada y revisa el fallo.",
-  "arq377_tests_no_completados": "Las pruebas no se pudieron completar. Revisa el comando y el entorno de ejecución."
+  "arq377_tests_no_completados": "Las pruebas no se pudieron completar. Revisa el comando y el entorno de ejecución.",
+  "arq377_referencia_ilegible": "Git no pudo leer la referencia como commit. Comprueba que esté disponible antes de volver a medir.",
+  "arq377_push_rechazado": "Falló el push al remoto local. Revisa el motivo de Git y vuelve a comprobar el estado de la rama."
 }

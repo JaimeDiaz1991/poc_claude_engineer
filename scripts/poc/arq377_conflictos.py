@@ -105,10 +105,15 @@ def resolver(copia, temporal, rutas, rama, main):
 
 def analizar(origen, rama, main, nombre, pruebas=()):
     """Con pruebas, intenta reproducir el flujo completo en un remoto local efímero."""
-    rama, main = [
-        git(origen, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}").stdout.decode().strip()
-        for rev in (rama, main)
-    ]
+    revisiones = []
+    for rev in (rama, main):
+        lectura = git(origen, "rev-parse", "--verify", "--end-of-options",
+                      rev + "^{commit}", check=False)
+        if lectura.returncode:
+            return {"estado": "no_medida", "conflictos": [], "referencia": rev,
+                    "mensaje": "arq377_referencia_ilegible"}
+        revisiones.append(lectura.stdout.decode().strip())
+    rama, main = revisiones
     ref = f"refs/heads/{nombre}"
     git(origen, "check-ref-format", ref)
     with tempfile.TemporaryDirectory(prefix=".arq377-", dir=Path.cwd()) as directorio:
@@ -158,18 +163,29 @@ def analizar(origen, rama, main, nombre, pruebas=()):
         commit = git(copia, "rev-parse", "HEAD").stdout.decode().strip()
         for padre in (rama, main):
             git(copia, "merge-base", "--is-ancestor", padre, commit)
-        git(copia, "push", "--porcelain", str(remoto), f"{commit}:{ref}")
+        push = git(copia, "push", "--porcelain", str(remoto), f"{commit}:{ref}", check=False)
+        if push.returncode:
+            detalle = b"\n".join((push.stdout.strip(), push.stderr.strip()))
+            return dict(resultado, estado="revision", mensaje="arq377_push_rechazado",
+                        codigo=push.returncode, detalle=detalle.decode(errors="replace").strip())
         return dict(resultado, estado="publicado_local", commit=commit)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("rama")
-    parser.add_argument("principal")
+    parser.add_argument("ramas", nargs="+", help="Referencias de la muestra, en orden")
+    parser.add_argument("principal", help="Referencia principal común a todos los casos")
     parser.add_argument("--nombre", required=True)
     parser.add_argument("--pruebas", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    print(json.dumps(analizar(Path.cwd(), args.rama, args.principal, args.nombre, args.pruebas)))
+    resultados = [
+        analizar(Path.cwd(), rama, args.principal, args.nombre, args.pruebas)
+        for rama in args.ramas
+    ]
+    if len(resultados) == 1:
+        print(json.dumps(resultados[0]))
+    else:
+        print(json.dumps([dict(caso, rama=rama) for rama, caso in zip(args.ramas, resultados)]))
 
 
 if __name__ == "__main__":
