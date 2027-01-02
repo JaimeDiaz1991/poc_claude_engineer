@@ -35,7 +35,7 @@ Fuente: [`config/despachador.json`](../../config/despachador.json)
 
 | Configuración del repo | Orden |
 |---|---|
-| motores_auto | `codex` → `claude` → `opencode` |
+| motores_auto | `codex` → `claude` |
 
 ## Límites de encadenado
 

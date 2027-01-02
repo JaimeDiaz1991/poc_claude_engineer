@@ -35,7 +35,7 @@ PERFILES = {
               "cuota_5h": None, "cuota_semana": None},
 }
 PLAN_POR_DEFECTO = "pro"
-MOTORES_AUTO_POR_DEFECTO = ("codex", "claude", "opencode")  # ARQ-355: aprovecha cuota de Codex primero
+MOTORES_AUTO_POR_DEFECTO = ("codex", "claude")  # ARQ-355: Codex primero; ARQ-429: opencode solo a mano
 CLAVES = ("motores_auto", "aprovechar_cuota_horas", "plan", "presupuestos", "reinicio", "descanso_minutos", "modelo", "tareas",
           "franjas", "reserva_pct", "pausa_sesion_interactiva", "aceptar_talla_auto",
           "notificar", "ticket_tracker", "reserva_sesion_pct", "reserva_codex_sesion_pct",

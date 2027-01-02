@@ -959,13 +959,21 @@ def test_fusion_listo_solo_consulta_motor_si_recalcula_version(f, monkeypatch, o
     assert not atender_pr._leer_registro(d.LOGS)[pr["url"]].get("espera_persona")
 
 
-def test_enganche_auto_no_usa_motor_retirado(monkeypatch, tmp_path):
+@pytest.mark.parametrize("libres,esperado", [(("claude",), "claude"), (("codex", "claude"), "codex"),
+                                            ((), "codex")])
+def test_enganche_auto_releva_motor_retirado(monkeypatch, tmp_path, libres, esperado):
     from types import SimpleNamespace
-    monkeypatch.setattr(d, "motor_del_ticket", lambda *a: "codex")
-    monkeypatch.setattr(d, "cargar_config", lambda: SimpleNamespace(motores_auto=("claude", "opencode")))
-    monkeypatch.setattr(d, "preparar_motor_auto", lambda *a: pytest.fail("motor retirado"))
+    monkeypatch.setattr(d, "motor_del_ticket", lambda *a: "opencode")
+    monkeypatch.setattr(d, "cargar_config", lambda: SimpleNamespace(motores_auto=("codex", "claude")))
+    monkeypatch.setattr(d, "orden_auto", lambda motores, p, *a: (list(motores), p))
+
+    def preparar(motor, p, *a):
+        assert motor != "opencode"
+        return p, "" if motor in libres else "sin cuota"
+    monkeypatch.setattr(d, "preparar_motor_auto", preparar)
     t, motivo = enganche(monkeypatch, tmp_path, "auto")
-    assert t["motor"] == "codex" and "fuera de motores_auto" in motivo
+    assert t["motor"] == esperado and t["modo_auto"]
+    assert ("sin cuota" in motivo) == (not libres)
 
 
 def test_enganche_claude_recalibra_talla_pr_sin_muestras_codex(monkeypatch, tmp_path):
