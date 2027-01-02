@@ -806,6 +806,56 @@ def test_oficina_auto_pide_iniciar_sesion_aunque_haya_siguiente_ticket(
     assert "titulo_motores_en_espera" not in cola
 
 
+
+@pytest.mark.parametrize("estado,pausa_global,codex_admisible", [
+    ("cerrada", False, False),
+    ("cerrada", False, True),
+    ("cerrada", True, False),
+    ("disponible", False, False),
+    ("desconocido", False, False),
+])
+def test_oficina_auto_claude_pausado_no_oculta_sesion(
+        monkeypatch, oficina_con_cola, estado, pausa_global, codex_admisible):
+    # ARQ-420: pausa de cuota y sesión cerrada a la vez; el freno no cambia.
+    d.PAUSA.write_text((AHORA + dt.timedelta(hours=1)).isoformat())
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10 if codex_admisible else 100, 10))
+    if pausa_global:
+        monkeypatch.setattr(d, "motivo_de_pausa", lambda *a: "Pausa manual")
+    if codex_admisible:
+        tickets = oficina_con_cola.parsear_tickets([{"key": "ARQ-2", "fields": {
+            "status": {"name": "Tareas por hacer"},
+            "labels": ["talla-s", "spec-ok"],
+            "priority": {"name": "Medium"},
+        }}])
+        monkeypatch.setattr(oficina_con_cola, "_snapshot_tickets",
+                            lambda: {"tickets": tickets, "consumo": "", "freno": ""})
+    detalle = {
+        "cerrada": d._TEXTOS_DESPACHADOR["claude_auth_titulo"],
+        "disponible": "",
+        "desconocido": d._TEXTOS_DESPACHADOR["claude_auth_sin_estado"],
+    }[estado]
+    llamadas = []
+    def diagnosticar():
+        llamadas.append(True)
+        return motores.DiagnosticoMotor(estado == "disponible", detalle)
+    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, motores.CONTRATOS["claude"].adaptador,
+                        SimpleNamespace(diagnosticar=diagnosticar))
+    cola = oficina_con_cola.estado(AHORA)["cola"]
+    avisos = [m for m in cola.get("motores_en_espera", []) if m["motor"] == "claude"]
+    assert d.leer_pausa(d.PAUSA) == AHORA + dt.timedelta(hours=1)
+    assert llamadas
+    if estado == "cerrada":
+        aviso, = avisos
+        assert detalle in aviso["motivo"] and "límite de uso hasta" in aviso["motivo"]
+        assert "claude auth login" in aviso["accion"]
+    else:
+        assert all("accion" not in a for a in avisos)
+    if codex_admisible:
+        assert (cola["siguiente"], cola["motor"]) == ("ARQ-2", "codex")
+    else:
+        assert cola["siguiente"] is None
+
+
 @pytest.mark.parametrize("atascado,sin_sesion", [
     (False, ("claude", "codex")),
     (True, ("claude", "codex")),

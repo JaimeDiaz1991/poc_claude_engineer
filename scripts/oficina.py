@@ -634,6 +634,24 @@ def _motivo_motor(motor: str, motivo: str) -> dict:
     return entrada
 
 
+
+def _motivo_motor_auto(motor: str, motivo: str) -> dict:
+    """La pausa impide ejecutar, pero no oculta una sesión de Claude cerrada confirmada."""
+    entrada = _motivo_motor(motor, motivo)
+    if motor != "claude" or not motivo.startswith("límite de uso hasta "):
+        return entrada
+    d = motor_cola
+    adaptador = d.ADAPTADORES_EJECUCION.get(d.contrato_motores.CONTRATOS["claude"].adaptador)
+    if adaptador is None or d.claude_vetado():
+        return entrada
+    diagnostico = adaptador.diagnosticar()
+    if not diagnostico.disponible:
+        sesion = _motivo_motor("claude", diagnostico.detalle)
+        if sesion.get("accion"):
+            return {**entrada, "motivo": f"{motivo} · {sesion['motivo']}", "accion": sesion["accion"]}
+    return entrada
+
+
 def _sin_motor(cola: dict, motivos: list[dict]) -> dict:
     return {**cola, "motores_en_espera": motivos,
             "titulo_motores_en_espera": motor_cola._TEXTOS_DESPACHADOR["oficina_motores_en_espera"]}
@@ -687,7 +705,8 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                 else:
                     diagnostico = d.diagnosticar_motor("claude")
                     detalle = "" if diagnostico.disponible else diagnostico.detalle
-                entrada = _motivo_motor("claude", detalle)
+                entrada = (_motivo_motor_auto("claude", detalle) if motor == "auto"
+                           else _motivo_motor("claude", detalle))
                 if entrada.get("accion"):
                     acciones.append(entrada)
             if acciones:
@@ -707,7 +726,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                         if agotada:
                             fuera = d._TEXTOS_DESPACHADOR["oficina_cuota_y_pausa"].format(
                                 cuota=agotada, pausa=fuera)
-                    entrada = _motivo_motor(candidato, fuera)
+                    entrada = _motivo_motor_auto(candidato, fuera)
                     if candidato == "codex" and sesion_codex.get("accion") and not entrada.get("accion"):
                         entrada["motivo"] = f"{fuera} · {sesion_codex['motivo']}"
                         entrada["accion"] = sesion_codex["accion"]
@@ -725,7 +744,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                     if sesion_codex.get("accion") and not any(a["motor"] == "codex" for a in acciones):
                         acciones.append(sesion_codex)
                     if "claude" in orden[indice + 1:]:
-                        entrada = _motivo_motor("claude", d.motor_fuera("claude", ahora))
+                        entrada = _motivo_motor_auto("claude", d.motor_fuera("claude", ahora))
                         if entrada.get("accion"):
                             acciones.append(entrada)
                     return {**cola, "motor": previsto,
