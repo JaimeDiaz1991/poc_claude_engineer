@@ -586,3 +586,7 @@ Para aprobarlo: revisa la rama, añade la etiqueta `seguridad-aprobada` y quita 
 - No hay retrospectiva (sus lecciones acaban en un PR público), no se refinan (sin criterios quedan en `manual`) y opencode no los coge.
 - Con un PR ya abierto y sin aprobación, el despachador no lo continúa. La puesta al día de PR abiertos (ARQ-336) no mira esta etiqueta: ese código ya es público.
 - El texto del ticket en Jira no se toca, y el PR que se abre tras aprobar lleva la descripción y el resumen como cualquier otro: revísalos antes de aprobar.
+
+## Ficha del canario (ARQ-439)
+
+Al cerrar la pasada, bajo el cerrojo, el despachador comenta en ARQ-426 como mucho una ficha agregada por ventana de 6 h: ver [Supervisor operativo](supervisor-operativo.md#ficha-agregada-en-jira-arq-439).
