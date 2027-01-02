@@ -1,4 +1,9 @@
 {
+  "fusion_aceptacion_bloqueada": "{clave}: fusión diferida detenida por {contexto} en {sha} ({causa}) en {url}",
+  "fusion_aceptacion_sin_cabeza": "SHA de la cabeza ausente",
+  "fusion_aceptacion_ilegible": "status no verificable",
+  "fusion_aceptacion_sin_status": "status ausente o desconocido",
+  "fusion_aceptacion_cabeza_movida": "{clave}: fusión diferida detenida porque la cabeza cambió de {esperado} a {actual} en {url}",
   "tests_python_pytest": "Entorno de pruebas: {interprete} no puede importar el módulo pytest.",
   "tests_python_version_error": "Entorno de pruebas: no se pudo consultar la versión de {interprete}.",
   "tests_python_version": "{clave}: Python de verificación: {versiones}",

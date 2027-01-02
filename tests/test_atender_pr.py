@@ -637,6 +637,7 @@ class Fusion:
     def listo(self, numero, registrar=True, sha=None, **extra):
         pr = self.m.pr(numero, {f"f{numero}.txt": "a\n"}, mergeable="MERGEABLE", **extra)
         pr["headRefOid"] = self.m.punta(numero)
+        self.m.status[pr["headRefOid"]] = _status("success")
         if registrar:
             atender_pr.anotar_registro(d.LOGS, pr["url"], sha=sha or pr["headRefOid"], validacion="ok",
                                        validacion_nota="", veredicto="APROBADO", talla=d.TALLAS["talla-s"].nombre)
@@ -659,6 +660,103 @@ def test_listo_se_fusiona_publica_y_cierra_de_uno_en_uno(f):
     assert f.fusiones[0][2]["con_permiso"] is True
     assert f.publicados == f.cerrados == [uno["url"]]
     assert not any(a[0] == "git" and "--force" in a for a in f.m.gh) and list(f.m.raiz.iterdir()) == []
+
+
+@pytest.mark.parametrize("con_status_context", [False, True])
+def test_arq440_pr462_checks_verdes_status_rojo(f, monkeypatch, con_status_context):
+    evidencia = json.loads((Path(__file__).parent / "fixtures" / "arq440-pr462.json").read_text())
+    pr = f.listo(evidencia["number"])
+    sha = evidencia["headRefOid"]
+    pr["headRefOid"] = sha
+    # Permiso local simulado para aislar la puerta de aceptación del resto de puertas.
+    atender_pr.anotar_registro(d.LOGS, pr["url"], sha=sha)
+    atender_pr._guardar_estado(d, {pr["url"]: {"validacion_vista": sha}})
+    f.m.status[sha] = evidencia["statuses"]
+    checks = [
+        {"name": n, "bucket": "pass", "workflow": d.WORKFLOW_DE_CHECK.get(n, ""),
+         "startedAt": "2027-01-02T11:50:30Z"} for n in evidencia["checks"]
+    ]
+    if con_status_context:
+        checks.append({"name": atender_pr.validador.CONTEXTO, "bucket": "fail", "workflow": ""})
+    monkeypatch.setattr(atender_pr, "_checks", lambda *a: checks)
+    preflights_superados = []
+    monkeypatch.setattr(atender_pr, "_fusionar", lambda *a: preflights_superados.append(sha) or True)
+
+    f.pasada()
+
+    assert preflights_superados == []
+    assert any("validacion-aceptacion" in x and "failure" in x and sha in x for x in f.m.logs)
+    assert f.m.publicados == []
+    atender_pr.estado_abiertos(d, None)
+    fila, = json.loads((d.LOGS / atender_pr.ABIERTOS).read_text())["prs"]
+    assert fila["depende_de"] == "despachador"
+    assert "listo para fusionar" not in fila["causa"]
+    assert all(x in fila["causa"] for x in ("validacion-aceptacion", "failure", sha))
+
+    # Comparación con el comportamiento previo en el mismo escenario.
+    monkeypatch.setattr(atender_pr, "_motivo_aceptacion", lambda *a: "")
+    f.pasada()
+    assert preflights_superados == ([] if con_status_context else [sha])
+
+
+@pytest.mark.parametrize("estado", [None, "pending", "error", "failure", "ilegible"])
+def test_preflight_solo_admite_success_del_sha_actual(f, estado):
+    pr = f.listo(1)
+    sha = pr["headRefOid"]
+    # Ya existe un verde anterior. El estado de la cabeza se consulta incluso si se vio en otra pasada.
+    f.m.status["0" * 40] = _status("success")
+    atender_pr._guardar_estado(d, {pr["url"]: {"validacion_vista": sha}})
+    f.m.status[sha] = _status(estado) if estado not in (None, "ilegible") else []
+    f.m.falla_status = "leer" if estado == "ilegible" else ""
+    if estado in ("failure", "error"):
+        f.m.rojo, f.m.en_main = atender_pr.validador.CONTEXTO, "neutral"
+
+    for _ in range(2):
+        f.m.atender(resolver=False)
+        f.pasada()
+
+    assert f.fusiones == [] and f.publicados == []
+    assert f.m.correcciones == [] and f.m.publicados == []
+    assert any("validacion-aceptacion" in x and sha in x for x in f.m.logs)
+    fila, = atender_pr.estado_abiertos(d, None)["prs"]
+    assert fila["depende_de"] == "despachador"
+    assert all(x in fila["causa"] for x in ("validacion-aceptacion", sha))
+
+    f.m.falla_status = ""
+    f.m.rojo = ""
+    f.m.status[sha] = _status("success")
+    fila, = atender_pr.estado_abiertos(d, None)["prs"]
+    assert fila["causa"] == "listo para fusionar"
+
+
+def test_error_publicado_despues_del_ok_local_no_repite_correccion(f, monkeypatch):
+    pr = f.listo(1)
+    sha = pr["headRefOid"]
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    with pytest.raises(d.ErrorValidacionRechaza):
+        d.publicar_validacion({"clave": "ARQ-1", "validacion": "error"}, f.m.repo,
+                              pr["headRefName"], pr["url"], sha)
+    f.m.rojo, f.m.en_main = atender_pr.validador.CONTEXTO, "neutral"
+
+    for _ in range(2):
+        f.m.atender(resolver=False)
+        f.pasada()
+
+    assert f.m.publicados == [(sha, "error", "")]
+    assert f.m.correcciones == [] and f.fusiones == []
+
+
+def test_preflight_no_fusiona_si_la_rama_avanza(f):
+    pr = f.listo(1)
+    anterior = pr["headRefOid"]
+    git(f.m.repo, "checkout", "-b", "avance", "origin/ARQ-1-algo")
+    escribir(f.m.repo, {"nuevo.txt": "cambio concurrente\n"}, "ARQ-1: avance")
+    git(f.m.repo, "push", "origin", "avance:ARQ-1-algo")
+
+    f.pasada()
+
+    assert f.fusiones == [] and f.m.publicados == []
+    assert any(anterior in x and f.m.punta(1) in x for x in f.m.logs)
 
 
 @pytest.mark.parametrize("caso", [
@@ -936,10 +1034,11 @@ def test_incompleta_en_la_fusion_diferida_avisa_con_la_lista(f, monkeypatch):  #
 def test_fusion_listo_solo_consulta_motor_si_recalcula_version(f, monkeypatch, ocupada, motivo):
     pr = f.listo(1)
     recalculos, validados, consultas = [], [], []
-    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: "https://example.test/preview")
+    monkeypatch.setattr(d.config_proyecto, "url_preview", lambda *a: None)
     monkeypatch.setattr(d, "desactivar_automerge", lambda *a: {"state": "OPEN", "autoMergeRequest": None})
     monkeypatch.setattr(d, "recalcular_version", lambda *a: recalculos.append(1) or "n" * 40)
-    monkeypatch.setattr(d, "revalidar_antes_de_fusionar", lambda *a: validados.append(a[-1]))
+    monkeypatch.setattr(d, "validar", lambda t, ruta, sha: (validados.append(sha) or "ok", []))
+    monkeypatch.setattr(d, "publicar_validacion", lambda *a: None)
     # Simula la colisión llamando al callback antes de cambiar el SHA.
     def version(t, ruta, rama, url, sha, fusionar, revalidar, *, antes_recalcular):
         if ocupada:
@@ -957,6 +1056,28 @@ def test_fusion_listo_solo_consulta_motor_si_recalcula_version(f, monkeypatch, o
     assert bool(f.fusiones) == (not ocupada or not motivo)
     assert bool(f.publicados) == bool(f.fusiones)
     assert not atender_pr._leer_registro(d.LOGS)[pr["url"]].get("espera_persona")
+
+
+def test_version_recalculada_no_reutiliza_el_verde_del_sha_anterior(f, monkeypatch):
+    pr = f.listo(1)
+    nuevo = "1" * 40
+    validados = []
+    monkeypatch.setattr(d, "validar", lambda t, ruta, sha: (validados.append(sha) or "fallo", []))
+    monkeypatch.setattr(d, "anotar_fallo_validacion", lambda *a: "")
+    monkeypatch.setattr(d, "anotar_sin_comprobar", lambda *a: None)
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+
+    def version(t, ruta, rama, url, sha, fusionar, revalidar):
+        revalidar(nuevo)
+        return fusionar(nuevo, {})
+
+    monkeypatch.setattr(d, "fusionar_con_version_propia", version)
+    f.pasada()
+
+    assert validados == [nuevo]
+    assert f.m.status[nuevo][0]["state"] == "failure"
+    assert f.m.status[pr["headRefOid"]][0]["state"] == "success"
+    assert f.fusiones == [] and f.publicados == []
 
 
 @pytest.mark.parametrize("libres,esperado", [(("claude",), "claude"), (("codex", "claude"), "codex"),

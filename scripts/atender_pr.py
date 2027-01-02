@@ -250,6 +250,37 @@ def _ultimo_status(d, proyecto, url: str, sha: str) -> Optional[dict]:
     return next((s for s in json.loads(salida) if s.get("context") == validador.CONTEXTO), None)
 
 
+def _motivo_aceptacion(d, proyecto, pr: dict) -> str:
+    """Motivo del bloqueo, o vacío si el status de la cabeza confirma la aceptación."""
+    sha = pr.get("headRefOid")
+    if not sha:
+        return d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_cabeza"]
+    try:
+        status = _ultimo_status(d, proyecto, pr["url"], sha)
+        estado = (status or {}).get("state")
+    except Exception:
+        return d._TEXTOS_DESPACHADOR["fusion_aceptacion_ilegible"]
+    if estado == "success":
+        return ""
+    if estado in ("failure", "error", "pending"):
+        return estado
+    return d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_status"]
+
+
+def _aceptacion_para_fusion(d, proyecto, pr: dict) -> bool:
+    causa = _motivo_aceptacion(d, proyecto, pr)
+    if not causa:
+        return True
+    _registrar_bloqueo_aceptacion(d, pr, causa)
+    return False
+
+
+def _registrar_bloqueo_aceptacion(d, pr: dict, causa: str) -> None:
+    d.log(d._TEXTOS_DESPACHADOR["fusion_aceptacion_bloqueada"].format(
+        clave=pr["clave"], contexto=validador.CONTEXTO, sha=pr.get("headRefOid") or "—",
+        causa=causa, url=pr["url"]))
+
+
 def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
     """ARQ-348: un push sin validar no puede perder el rojo de validacion-aceptacion. Si el último status de la
     rama es rojo y no está en la cabeza, se republica en ella; el verde nunca se copia. False si se acaba de
@@ -409,7 +440,8 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
     clave, datos = pr["clave"], estado.get(pr["url"], {})
     if datos.get("revalidar_orden") is not None:
         return False
-    if _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_auth"):
+    registro = _leer_registro(d.LOGS).get(pr["url"], {})
+    if registro.get("validacion_auth"):
         t = detalle(clave)
         if puede_modelo(t):
             return False
@@ -435,25 +467,32 @@ def _atender(d, proyecto, pr: dict, estado: dict, detalle: Callable, corregir: C
     rojos, review, arreglados, main = [], None, [], {}
     if not conflicto:
         cambios = pr.get("reviewDecision") == "CHANGES_REQUESTED"
-        if pr["rojos"]:
+        fallidos = pr["fallidos"]
+        # Si esta cabeza ya tenía permiso por aceptación, el rojo revoca la fusión
+        # pero no abre por sí solo un nuevo ciclo de corrección.
+        sha = pr.get("headRefOid")
+        if sha and registro.get("sha") == sha and registro.get("validacion") == "ok":
+            fallidos = [c for c in fallidos if c["name"] != validador.CONTEXTO]
+        nombres = [c["name"] for c in fallidos]
+        if nombres:
             main = conclusiones_main(d, proyecto, pr["url"])
         if not cambios:
-            arreglados = [n for n in pr["rojos"] if n not in datos.get("repetidos", []) and main.get(n) == "success"]
+            arreglados = [n for n in nombres if n not in datos.get("repetidos", []) and main.get(n) == "success"]
         review = _review(d, proyecto, pr) if cambios else None
         # la validación la lleva ARQ-311 mientras tenga turno, o pendiente si aquí aún no se gastó nada: con un
         # intento de atender_pr nadie pone «bloqueado» y ese pendiente no se liberaría nunca
         previo = validador.leer_reintento(d.LOGS, clave) or {}
         de_arq311 = d.reintento_vivo(previo) and bool(previo.get("turno") or not datos.get("intentos"))
         # lo que también falla en main no es del diff
-        rojos = [c for c in pr["fallidos"] if c["name"] != d.CHECK_REVISION and main.get(c["name"]) != "failure"
+        rojos = [c for c in fallidos if c["name"] != d.CHECK_REVISION and main.get(c["name"]) != "failure"
                  and not (c["name"] == validador.CONTEXTO
-                          and (de_arq311 or _leer_registro(d.LOGS).get(pr["url"], {}).get("validacion_incompleta")))]
-        if d.CHECK_REVISION in pr["rojos"] and not rojos and not review and not arreglados:
-            revision = next(c for c in pr["fallidos"] if c["name"] == d.CHECK_REVISION)
+                          and (de_arq311 or registro.get("validacion_incompleta")))]
+        if d.CHECK_REVISION in nombres and not rojos and not review and not arreglados:
+            revision = next(c for c in fallidos if c["name"] == d.CHECK_REVISION)
             sin_veredicto = cambios or not _review(d, proyecto, pr)
             return sin_veredicto and _relanzar_revision(d, proyecto, pr, revision, estado)
         if not (arreglados or rojos or review):
-            _esperar_main(d, estado, pr, [c for c in pr["fallidos"] if main.get(c["name"]) == "failure"])
+            _esperar_main(d, estado, pr, [c for c in fallidos if main.get(c["name"]) == "failure"])
             return False
     estado.get(pr["url"], {}).pop("en_main", None)
     propia = ruta is None
@@ -634,11 +673,15 @@ def motivo_persona(d, pr: dict, registro: dict) -> str:
 
 
 def _situacion(d, proyecto, pr: dict) -> tuple[str, str]:
-    """(causa, de quién depende) según GitHub: «despachador», «ci» o «listo»."""
+    """Devuelve la causa y la situación de los checks, incluido el bloqueo por aceptación."""
     checks = _checks(d, proyecto, pr["url"])
     rojos = [c["name"] for c in rojos_de(d, checks, proyecto.checks)]
     if pr.get("mergeable") == "CONFLICTING":
         return "conflicto con main", "despachador"
+    if validador.CONTEXTO in rojos:
+        motivo = _motivo_aceptacion(d, proyecto, pr)
+        if motivo:
+            return motivo, "aceptacion"
     if rojos:
         return "checks en rojo: " + ", ".join(rojos), "despachador"
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
@@ -680,8 +723,16 @@ def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = Non
             for pr in _propios_calculados(d, proyecto, dormir or time.sleep):
                 datos = estado.get(pr["url"], {})
                 causa, depende = _situacion(d, proyecto, pr)
-                if depende == "listo" and datos.get("status_pendiente"):
+                if depende == "aceptacion":
+                    sha = pr.get("headRefOid") or "—"
+                    causa, depende = f"{validador.CONTEXTO} en {sha} ({causa})", "despachador"
+                elif depende == "listo" and datos.get("status_pendiente"):
                     causa, depende = f"sin poder comprobar {validador.CONTEXTO}", "despachador"
+                elif depende == "listo":
+                    motivo_aceptacion = _motivo_aceptacion(d, proyecto, pr)
+                    if motivo_aceptacion:
+                        sha = pr.get("headRefOid") or "—"
+                        causa = f"{validador.CONTEXTO} en {sha} ({motivo_aceptacion})"
                 if datos.get("agotado"):
                     causa, depende = f"intentos agotados ({causa})", "persona"
                 elif depende == "listo":
@@ -726,6 +777,8 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict, puede_modelo: Optiona
     try:
         sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
         if sha != datos["sha"]:
+            d.log(d._TEXTOS_DESPACHADOR["fusion_aceptacion_cabeza_movida"].format(
+                clave=clave, esperado=datos["sha"], actual=sha, url=url))
             return False  # entró un commit entre medias
         t["talla"] = next((x for x in d.TALLAS.values() if x.nombre == datos.get("talla")), None)
         t.update(veredicto=datos.get("veredicto", ""), sin_revisor_interno=datos.get("sin_revisor_interno", False),
@@ -744,13 +797,12 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict, puede_modelo: Optiona
                 requeridos = tuple(dict.fromkeys((*requeridos, d.CHECK_REVISION)))
 
             def revalidar(nuevo: str) -> None:
-                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo)
+                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo, desde_cero=True)
 
             def antes_recalcular() -> None:
-                # ARQ-355: solo si cambiar VERSION obliga a validar de nuevo con un modelo.
-                if (puede_modelo is not None and t.get("modo_auto") and t.get("validacion") == "ok"
-                        and d.tiene_criterios(t.get("descripcion"))
-                        and d.config_proyecto.url_preview(proyecto, int(pr["number"]))):
+                # Cambiar VERSION invalida la aceptación del SHA anterior, incluso sin preview.
+                if (puede_modelo is not None and t.get("modo_auto")
+                        and d.tiene_criterios(t.get("descripcion"))):
                     motivo = puede_modelo(t)
                     if motivo:
                         raise RuntimeError(f"revalidación tras recalcular VERSION en espera: {motivo}")
@@ -801,11 +853,16 @@ def fusionar_listos(d, *, detalle: Callable, puede_modelo: Optional[Callable] = 
             try:
                 # con auto-merge activo ya se encarga GitHub
                 if (estado.get(pr["url"], {}).get("agotado") or pr.get("autoMergeRequest")
-                        or motivo_persona(d, pr, registro) or _situacion(d, proyecto, pr)[1] != "listo"):
+                        or motivo_persona(d, pr, registro)):
+                    continue
+                causa, situacion = _situacion(d, proyecto, pr)
+                if situacion == "aceptacion":
+                    _registrar_bloqueo_aceptacion(d, pr, causa)
+                if situacion != "listo":
                     continue
                 al_dia = arrastrar_validacion(d, proyecto, pr, estado)
                 _guardar_estado(d, estado)
-                if not al_dia:
+                if not al_dia or not _aceptacion_para_fusion(d, proyecto, pr):
                     continue
                 t = detalle(pr["clave"])
                 apartado = sorted(set(t.get("etiquetas") or []) & set(d.ETIQUETAS_EN_ESPERA))
