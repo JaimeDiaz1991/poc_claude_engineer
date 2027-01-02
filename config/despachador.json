@@ -26,6 +26,7 @@
   },
   "nitro_horas": null,
   "max_pr_abiertos": 3,
+  "aviso_cola_minimo": 5,
   "tope_diario": {"total": 12, "por_proyecto": {}},
   "pesos_proyectos": {"ARQ": 1, "BOLO": 1},
   "reintentos": {"max": 3, "espera_base_s": 30, "factor": 4},

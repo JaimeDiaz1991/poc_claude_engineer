@@ -191,6 +191,17 @@ class TestAplicar(unittest.TestCase):
         m.update(talla=d.TALLAS["talla-m"], etiquetas=["talla-m", d.ETIQUETA_OPENCODE])
         self.assertIsNone(self.aplicar(m))
 
+    def test_opencode_tras_timeout_no_se_reintroduce_por_coste(self):
+        costes = {"claude": 2.0, "opencode": 0.1}
+        filas = [r for m in costes for r in registros(m, 5, 5, dias=30)]
+        filas.append({"clave": "ARQ-2", "motor": "opencode", "resultado": "fallo",
+                      "devuelto_motor": True, "causa_fallo": "tiempo"})
+        self.datos(costes, filas)
+        t = self.ticket(etiquetas=["talla-s", d.ETIQUETA_OPENCODE],
+                        descripcion=" ".join(d.SECCIONES_OPENCODE))
+        self.assertIsNone(self.aplicar(t))
+        self.assertTrue(any("ya agotó su tiempo" in c.args[0] for c in self.log.call_args_list))
+
     def test_preflight_fallido(self):
         self.preflight.side_effect = d.contrato_motores.ErrorPreflightMotor("sin presupuesto")
         self.assertIsNone(self.aplicar(self.ticket()))
