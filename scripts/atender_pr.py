@@ -250,6 +250,26 @@ def _ultimo_status(d, proyecto, url: str, sha: str) -> Optional[dict]:
     return next((s for s in json.loads(salida) if s.get("context") == validador.CONTEXTO), None)
 
 
+def _aceptacion_para_fusion(d, proyecto, pr: dict) -> bool:
+    sha = pr.get("headRefOid")
+    if not sha:
+        causa = d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_cabeza"]
+    else:
+        try:
+            status = _ultimo_status(d, proyecto, pr["url"], sha)
+        except Exception:
+            causa = d._TEXTOS_DESPACHADOR["fusion_aceptacion_ilegible"]
+        else:
+            estado = (status or {}).get("state")
+            if estado == "success":
+                return True
+            causa = estado if estado in ("failure", "error", "pending") else (
+                d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_status"])
+    d.log(d._TEXTOS_DESPACHADOR["fusion_aceptacion_bloqueada"].format(
+        clave=pr["clave"], contexto=validador.CONTEXTO, sha=sha or "—", causa=causa, url=pr["url"]))
+    return False
+
+
 def arrastrar_validacion(d, proyecto, pr: dict, estado: dict) -> bool:
     """ARQ-348: un push sin validar no puede perder el rojo de validacion-aceptacion. Si el último status de la
     rama es rojo y no está en la cabeza, se republica en ella; el verde nunca se copia. False si se acaba de
@@ -726,6 +746,8 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict, puede_modelo: Optiona
     try:
         sha = d.sh("git", "rev-parse", "HEAD", cwd=ruta)
         if sha != datos["sha"]:
+            d.log(d._TEXTOS_DESPACHADOR["fusion_aceptacion_cabeza_movida"].format(
+                clave=clave, esperado=datos["sha"], actual=sha, url=url))
             return False  # entró un commit entre medias
         t["talla"] = next((x for x in d.TALLAS.values() if x.nombre == datos.get("talla")), None)
         t.update(veredicto=datos.get("veredicto", ""), sin_revisor_interno=datos.get("sin_revisor_interno", False),
@@ -744,13 +766,12 @@ def _fusionar(d, proyecto, pr: dict, t: dict, datos: dict, puede_modelo: Optiona
                 requeridos = tuple(dict.fromkeys((*requeridos, d.CHECK_REVISION)))
 
             def revalidar(nuevo: str) -> None:
-                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo)
+                d.revalidar_antes_de_fusionar(t, ruta, rama, url, nuevo, desde_cero=True)
 
             def antes_recalcular() -> None:
-                # ARQ-355: solo si cambiar VERSION obliga a validar de nuevo con un modelo.
-                if (puede_modelo is not None and t.get("modo_auto") and t.get("validacion") == "ok"
-                        and d.tiene_criterios(t.get("descripcion"))
-                        and d.config_proyecto.url_preview(proyecto, int(pr["number"]))):
+                # Cambiar VERSION invalida la aceptación del SHA anterior, incluso sin preview.
+                if (puede_modelo is not None and t.get("modo_auto")
+                        and d.tiene_criterios(t.get("descripcion"))):
                     motivo = puede_modelo(t)
                     if motivo:
                         raise RuntimeError(f"revalidación tras recalcular VERSION en espera: {motivo}")
@@ -805,7 +826,7 @@ def fusionar_listos(d, *, detalle: Callable, puede_modelo: Optional[Callable] = 
                     continue
                 al_dia = arrastrar_validacion(d, proyecto, pr, estado)
                 _guardar_estado(d, estado)
-                if not al_dia:
+                if not al_dia or not _aceptacion_para_fusion(d, proyecto, pr):
                     continue
                 t = detalle(pr["clave"])
                 apartado = sorted(set(t.get("etiquetas") or []) & set(d.ETIQUETAS_EN_ESPERA))

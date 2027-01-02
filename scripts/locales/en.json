@@ -1,4 +1,9 @@
 {
+  "fusion_aceptacion_bloqueada": "{clave}: deferred merge blocked by {contexto} at {sha} ({causa}) in {url}",
+  "fusion_aceptacion_sin_cabeza": "head SHA missing",
+  "fusion_aceptacion_ilegible": "status could not be verified",
+  "fusion_aceptacion_sin_status": "missing or unknown status",
+  "fusion_aceptacion_cabeza_movida": "{clave}: deferred merge blocked because the head moved from {esperado} to {actual} in {url}",
   "tests_python_pytest": "Test environment: {interprete} cannot import the pytest module.",
   "tests_python_version_error": "Test environment: could not read the version of {interprete}.",
   "tests_python_version": "{clave}: verification Python: {versiones}",

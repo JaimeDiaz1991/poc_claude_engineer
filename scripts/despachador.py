@@ -7959,11 +7959,12 @@ def validar_pr(t: dict, ruta: Path, rama: str, url_pr: str, sha: str, *, desde_c
         raise
 
 
-def revalidar_antes_de_fusionar(t: dict, ruta: Path, rama: str, url_pr: str, sha: str) -> None:
+def revalidar_antes_de_fusionar(t: dict, ruta: Path, rama: str, url_pr: str, sha: str, *,
+                               desde_cero: bool = False) -> None:
     """Valida un SHA nuevo cuando la puerta de riesgo ya pasó: aquí «sin comprobar» (ARQ-237) frena la fusión."""
-    if "validacion" not in t:
+    if "validacion" not in t and not desde_cero:
         return
-    validar_pr(t, ruta, rama, url_pr, sha)
+    validar_pr(t, ruta, rama, url_pr, sha, desde_cero=desde_cero)
     if t["validacion"] == "sin_comprobar":
         t["pr_abierto"] = (url_pr, rama)
         sh("gh", "pr", "edit", url_pr, "--add-label", riesgo.ETIQUETA_HUMANO, cwd=ruta, check=False)

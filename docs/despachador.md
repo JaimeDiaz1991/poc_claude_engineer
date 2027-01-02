@@ -206,11 +206,37 @@ Si un conflicto requiere al programador, la reparación se aplaza mientras el mo
 
 **Fusionar.** Antes de poner PR al día, cada pasada fusiona como mucho uno por proyecto que esté en verde, sin conflicto y sin cambios pedidos. Al pasar la puerta de riesgo se guarda en `logs/pr-registro.json`, por URL, el commit, la validación, el veredicto y la talla. Solo se fusiona si el commit del PR sigue siendo ese; la puerta se vuelve a evaluar y la fusión usa `--match-head-commit`, sin auto-merge: un fallo deja el PR abierto para una persona. Después publica, cierra el ticket y quita `bloqueado`.
 
-La pausa por cuota permite fusionar un PR listo si supera las puertas de fusión. En Auto, si hay que recalcular `VERSION` y el nuevo SHA exige repetir la validación con modelo (validación previa `ok`, criterios de aceptación y preview configurada), la fusión espera a que el motor del ticket esté disponible.
+En la fusión diferida, tras comprobar el registro local y los checks, se exige que el último commit status `validacion-aceptacion` del SHA de la cabeza sea `success` (ARQ-440). Un status ausente, ilegible, pendiente o en rojo detiene ese intento y el log registra la causa y el SHA. La comprobación no publica statuses ni consume un reintento de corrección. La comparación con la cabeza descargada y `--match-head-commit` mantienen la protección frente a un push concurrente.
+
+La pausa por cuota permite fusionar un PR listo si supera las puertas de fusión. Si hay que recalcular `VERSION`, se valida el SHA nuevo desde cero. En Auto, cuando hay criterios de aceptación, primero se comprueba que el motor del ticket esté disponible, aunque el proyecto no tenga preview.
 
 No se fusiona (espera a una persona): PR sin registro (los anteriores a este cambio), con el commit cambiado (también al integrar `main`: la validación anterior no vale), con la etiqueta `revision-humana`, en borrador, que la puerta no permita o de un ticket `manual`/`aplazado`. Con auto-merge activo lo fusiona GitHub. La etiqueta `bloqueado` no lo impide (el despachador la pone también ante fallos de CI): para retener un PR, ponle `revision-humana` o déjalo en borrador.
 
 **Límite.** `max_pr_abiertos` en `config/despachador.json` (3 por defecto; `null` = sin límite). Con **más** PR que el límite no se coge ningún ticket (tampoco al encadenar ni con opencode) y el latido dice cuáles son y por qué esperan. No cuentan los que solo esperan a una persona ni los que agotaron sus intentos. Tras un cambio en `main`, GitHub responde `mergeable: UNKNOWN` mientras recalcula los conflictos: antes de contar se vuelve a consultar (3 intentos, 3 s de espera cada uno) y, si sigue sin calcularse, un PR con los checks en verde y la etiqueta `revision-humana` tampoco cuenta (ARQ-379). Un PR en `UNKNOWN` nunca se da por listo ni se fusiona. El estado de cada PR (causa, antigüedad, intentos y de quién depende) queda en `logs/pr-abiertos.json`, para la Oficina.
+
+### Incidente de aceptación ARQ-431
+
+El 02/01/2027, el PR #462 tenía los checks técnicos en verde y el commit status `validacion-aceptacion=failure` sobre `b4368cb7ac065e79b1dfb95d542f7ec482c5de7a`. Fallaron dos escenarios, registrados en los comentarios Jira 13870 y 13871. El merge `32f610b6e5a457fd0c5dd2b8e6353ec0d890b802` a las 12:50:15 UTC quedó incluido en v1.233.1. El PR de versión #469 asignó después v1.234.0 a ese merge. El incidente sigue siendo de aceptación fallida. [ARQ-431](https://jaime-is-a-dev.atlassian.net/browse/ARQ-431) · [ARQ-440](https://jaime-is-a-dev.atlassian.net/browse/ARQ-440)
+
+Para reproducir el diagnóstico con el histórico local del Mac, desde la raíz del checkout principal:
+
+```sh
+rg 'PR abierto ARQ-431|BLOQUEADO ARQ-431|ARQ-431: su PR ya está fusionado' logs/despachador.log
+rg -A 2 '/pull/462"' logs/atender-pr.json
+rg -n 'ARQ-431|b4368cb7' logs/acciones-humanas.jsonl
+git show -s --format='%H %cI %s' 32f610b 58200ad 18c6cdc
+git merge-base --is-ancestor 32f610b 58200ad
+```
+
+La traza del despachador muestra el bloqueo a las 12:50:33 local (11:50:33 UTC) y la detección del PR ya fusionado a las 14:53:47 local (13:53:47 UTC). El registro de acciones humanas consultado carece de entradas para ese ticket y SHA. La instantánea del reconciliador tiene `validacion_vista` para esa cabeza y la del registro de riesgo carece de una entrada para #462. Son instantáneas posteriores al incidente. La cuenta que devuelve la API de GitHub no distingue entre cliente manual, script externo y automatización. La vía histórica queda sin acreditar.
+
+La [prueba de regresión](../tests/test_atender_pr.py) combina los [datos observados en #462](../tests/fixtures/arq440-pr462.json) con un permiso local simulado para ese SHA, condición que necesita la reconciliación para intentar fusionar. Antes del cambio la prueba entraba en la ruta de fusión pese al status rojo. Ahora se detiene antes de entrar y deja la causa y el SHA en el log. El comando reproducible es `python3 -m pytest -q tests/test_atender_pr.py`. Las pruebas usan Git local y GitHub simulado, con coste de modelos cero. La ejecución del incidente registró 2,0832 USD de Codex entre implementación, correcciones y validaciones. El coste del turno de ARQ-440 queda en la contabilidad de la factoría.
+
+El seguimiento de protección para entradas ajenas a este preflight corresponde a [ARQ-270](https://jaime-is-a-dev.atlassian.net/browse/ARQ-270), aplazado. La ruleset 28566222 exigía `tests` y `revision-claude`, por lo que un cliente que dependa solo de esa ruleset podía superar la puerta con aceptación roja. Cualquier cambio de protecciones o permisos requiere revisión separada. La reparación del comportamiento entregado en #462 se recoge en el [seguimiento funcional de ARQ-431](#seguimiento-funcional-de-arq-431).
+
+#### Seguimiento funcional de ARQ-431
+
+Conservar los motivos explícitos de `BLOQUEADO` y `RECHAZADO` de OpenCode en el comentario de Jira, además del veredicto y la referencia al log. La validación del incidente encontró que el flujo fijo descartaba el motivo al construir el error. La prueba de reparación debe comprobar el motivo en Jira para ambos veredictos y preservar la precedencia de la decisión sobre el relevo. El seguimiento requiere un PR nuevo con su propia aceptación.
 
 ## Intérprete de las pruebas locales
 
