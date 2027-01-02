@@ -1,4 +1,12 @@
 {
+  "codex_auth_titulo": "Codex session expired or signed out",
+  "codex_auth_aviso": "Sign in again on the Mac with codex login.",
+  "oficina_accion_pendiente": "Action required. {aviso}",
+  "oficina_sin_tickets_admisibles": "No eligible tickets",
+  "oficina_motores_en_espera": "No engine can pick up a ticket right now.",
+  "oficina_cuota_y_pausa": "{cuota} · safety cooldown due to {pausa}",
+  "cuota_agotada": "exhausted",
+  "oficina_cuota_reinicio": "{motivo}; resets {reinicio}",
   "fusion_aceptacion_bloqueada": "{clave}: deferred merge blocked by {contexto} at {sha} ({causa}) in {url}",
   "fusion_aceptacion_sin_cabeza": "head SHA missing",
   "fusion_aceptacion_ilegible": "status could not be verified",

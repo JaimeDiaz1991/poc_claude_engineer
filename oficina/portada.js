@@ -37,14 +37,18 @@ function frase(ok){
  if(ds.modo==="bloqueado")return[`${ds.ticket||"El último ticket"} se ha bloqueado y ha vuelto a la cola.`,m.replace(/^BLOQUEADO [A-Z0-9-]+:\s*/,"")];
  if(ds.modo==="ocupado")return["Hay otra pasada en marcha.",""];
  if(ds.modo==="desconocido")return["Sin dato de lo que hace el despachador.",""];
+ if(S.cola?.titulo_motores_en_espera)return[S.cola.titulo_motores_en_espera,""];
  return["En reposo.",S.cola&&S.cola.siguiente?"":"No hay ningún ticket que pueda coger ahora."];
 }
 function pintarSaludo(ok=true){
  const[f,d]=frase(ok),a=S.atencion||{},n=a.total||0,c=S.cola||{},v=viajeActual();
  const partes=[["bloqueados","bloqueado","bloqueados"],["humanos","PR espera tu visto bueno","PR esperan tu visto bueno"],["tallas","talla por confirmar","tallas por confirmar"],["xl","XL por partir","XL por partir"]]
   .filter(([k])=>(a[k]||[]).length).map(([k,una,varias])=>cuantas(a[k].length,una,varias));
+ const mostrarTodos=!enCurso()&&!c.siguiente;
+ const motivos=ok?(c.motores_en_espera||[]).filter(m=>mostrarTodos||m.accion):[];
  poner($("saludo"),`<p class="frase">${esc(f)}</p>${d?`<p class="porque">${esc(d)}</p>`:""}
-  <p class="pendiente">${n?`<a id="te-espera" href="#atencion">${cuantas(n,"cosa te espera","cosas te esperan")}</a>${partes.length?" <span>"+partes.join(" · ")+"</span>":""}`:"Nada te espera."}</p>
+  ${motivos.length?`<ul>${motivos.map(({motor,motivo,accion})=>`<li><strong>${esc(NOMBRE_MOTOR[motor]||motor)}</strong> · ${esc(motivo)}${accion?`<br>${esc(accion)}`:""}</li>`).join("")}</ul>`:""}
+  ${n?`<p class="pendiente"><a id="te-espera" href="#atencion">${cuantas(n,"cosa te espera","cosas te esperan")}</a>${partes.length?" <span>"+partes.join(" · ")+"</span>":""}</p>`:motivos.some(m=>m.accion)?"":'<p class="pendiente">Nada te espera.</p>'}
   ${v&&v.en_curso?"":`<p class="proximo">Siguiente previsto: <strong>${esc(c.siguiente||"ninguno elegible")}</strong>. Próxima pasada a las ${hhmm(S.despachador.siguiente)}.</p>`}`);
  atr($("banda"),"class",ok?"":"apagada");
 }

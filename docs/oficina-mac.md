@@ -39,9 +39,8 @@ El selector de motor incluye Codex solo cuando la CLI está disponible y el
 diagnóstico local del app-server confirma una sesión y un sandbox válidos. El
 diagnóstico no inicia turnos. Si falla, `/estado.json` muestra el motivo y la
 Oficina bloquea la selección; el despachador también falla cerrado antes de
-reclamar tickets. La selección se guarda en `logs/motor`; si
-`DESPACHADOR_MOTOR` está definido para el servicio del despachador, ese valor
-mantiene la precedencia.
+reclamar tickets. La Oficina lee la selección guardada en `logs/motor`.
+`DESPACHADOR_MOTOR` tiene precedencia en el servicio del despachador.
 
 La previsión en Auto comparte el orden y las comprobaciones de disponibilidad
 del despachador, incluida la lectura de las dos ventanas de Codex sin iniciar
@@ -49,6 +48,22 @@ turnos. Si falta cuota verificable o un motor queda fuera, la cola indica el
 motivo y prueba la siguiente opción. `cola.motor` en `/estado.json` identifica
 el motor previsto para el siguiente ticket cuando se puede determinar. El
 motor efectivo se registra después del enrutado por coste.
+
+Si ningún motor puede coger un ticket, la portada enumera los motivos por motor.
+En Auto incluye los motores configurados para ese modo. Muestra cuándo se
+reinicia la cuota si se conoce la hora, incluso si solo hay datos de la ventana
+de 5 horas de Codex. Si coincide con una pausa de seguridad, indica ambas horas.
+Una sesión cerrada detectada durante la previsión aparece como acción pendiente
+con el comando correspondiente, `claude auth login` o `codex login`, aunque
+otro motor pueda coger el siguiente ticket o la factoría esté en pausa manual.
+Si se confirma el cierre de sesión de Claude o Codex durante una pausa de
+cuota, la portada muestra tanto el fin de la pausa como el comando de recuperación.
+La pausa no se levanta y una sesión no verificable no se anuncia como cerrada.
+La previsión evalúa todas las páginas cargadas de Jira y excluye los tickets
+con la etiqueta `atasco`, igual que el despachador.
+`cola.motores_en_espera` contiene las entradas `motor`, `motivo` y, cuando hay
+que iniciar sesión, `accion`. Los paros generales, como el horario o una
+consulta incompleta de Jira, conservan su propio diagnóstico.
 
 El primer arranque puede tardar mientras se consulta Jira. El comando de
 estado comprueba la respuesta y muestra el número de tickets. Si Jira no

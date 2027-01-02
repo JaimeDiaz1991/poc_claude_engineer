@@ -1,4 +1,12 @@
 {
+  "codex_auth_titulo": "Sesión de Codex caducada o cerrada",
+  "codex_auth_aviso": "Vuelve a iniciar sesión en el Mac con codex login.",
+  "oficina_accion_pendiente": "Acción pendiente. {aviso}",
+  "oficina_sin_tickets_admisibles": "Sin tickets admisibles",
+  "oficina_motores_en_espera": "Ningún motor puede coger un ticket ahora.",
+  "oficina_cuota_y_pausa": "{cuota} · pausa de seguridad por {pausa}",
+  "cuota_agotada": "agotada",
+  "oficina_cuota_reinicio": "{motivo}; se reinicia {reinicio}",
   "fusion_aceptacion_bloqueada": "{clave}: fusión diferida detenida por {contexto} en {sha} ({causa}) en {url}",
   "fusion_aceptacion_sin_cabeza": "SHA de la cabeza ausente",
   "fusion_aceptacion_ilegible": "status no verificable",
