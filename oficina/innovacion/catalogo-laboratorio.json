@@ -2,6 +2,60 @@
   "schema_version": 1,
   "experimentos": [
     {
+      "id": "arq-433",
+      "ticket": "ARQ-433",
+      "titulo": "Un permiso de fusión con fecha de caducidad",
+      "fecha": "2027-01-02",
+      "pregunta": "¿Cuánta espera de aprobación ahorraría un permiso anticipado y temporal para cambios pequeños no reservados?",
+      "decision_registro": "ajustar",
+      "puntos": 18,
+      "leccion": "El evaluador deniega por defecto. En la muestra no hubo ningún PR elegible y no se guardaba la evidencia para medir el ahorro.",
+      "siguiente": "Registrar cuándo queda todo en verde y con qué versión del código, sin activar ningún permiso.",
+      "ficha": "docs/innovacion/poc/ARQ-433-permiso-temporal.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Aprobar lo mismo muchas veces frena",
+          "texto": "Se busca más autonomía sin debilitar las protecciones."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Un permiso simulado",
+          "texto": "No fusiona ni escribe nada: solo dice si un cambio cumpliría.",
+          "pasos": [
+            "Comprobar que el permiso sigue vigente",
+            "Descartar rutas reservadas",
+            "Exigir pruebas sobre la misma versión"
+          ]
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "Ninguno elegible",
+          "texto": "De 15 cambios reales, solo uno pasaba el filtro de ficheros y le faltaba evidencia.",
+          "casillas": {
+            "logradas": 0,
+            "total": 15
+          }
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "El ahorro no se pudo medir",
+          "texto": "No se ejecuta ningún modelo al evaluar.",
+          "cifras": [
+            {
+              "valor": "0",
+              "etiqueta": "llamadas a modelos al evaluar"
+            },
+            {
+              "valor": null,
+              "etiqueta": "minutos evitables"
+            }
+          ]
+        }
+      ],
+      "puntos_nota": "provisional; simulación"
+    },
+    {
       "id": "arq-377",
       "ticket": "ARQ-377",
       "titulo": "Resolver conflictos simples al integrar main",

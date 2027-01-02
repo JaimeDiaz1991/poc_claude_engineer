@@ -565,6 +565,8 @@ Solo cuando el resolutor deja un bloqueo como `sin_receta` (con su motivo en `lo
 
 **Proyectos añadidos desde la Oficina (ARQ-352):** el despachador abre sus PR, pero nunca los fusiona ni activa el auto-merge, con ningún motor. Vale también para el [PR de versión](publicacion.md#el-pr-de-versión-revisión-y-esperas-arq-347).
 
+**Autorización temporal (ARQ-433, sin activar).** Hay una [PoC en modo sombra](innovacion/poc/ARQ-433-permiso-temporal.md) de un permiso del propietario con caducidad. El despachador no la usa: las reglas de esta sección no cambian.
+
 ## Tope de talla agotado (ARQ-343)
 
 Agotar el tope no tira el trabajo, y el motivo en Jira empieza por «Tope agotado», distinto de un fallo del código.
