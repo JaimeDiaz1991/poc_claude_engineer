@@ -37,12 +37,23 @@ def intento(pasada, repo, monkeypatch):
 
 
 @pytest.mark.parametrize("con_cambios", [True, False])
-@pytest.mark.parametrize("via", ["auto", "fijo", "respaldo"])
+@pytest.mark.parametrize("via,pr_cerrado", [
+    ("auto", False), ("fijo", False), ("respaldo", False), ("auto", True),
+])
 @pytest.mark.parametrize("con_fallos_previos", [False, True])
 def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(
-    intento, repo, monkeypatch, con_cambios, via, con_fallos_previos,
+    intento, repo, monkeypatch, con_cambios, via, pr_cerrado, con_fallos_previos,
 ):
     p = intento
+    if pr_cerrado:
+        # Git consulta el remoto local sin la rama del intento anterior.
+        def consultar(*args, **kwargs):
+            if args[0] == "gh":
+                estado = args[args.index("--state") + 1]
+                return 0, '[{"url":"pr-cerrado"}]' if estado == "all" else "[]", ""
+            return EJECUTAR(*args, **kwargs)
+
+        monkeypatch.setattr(d, "sh_resultado", consultar)
     if con_fallos_previos:
         # Combina muestras reales de un fallo ordinario y de una devolución de motor.
         d.CONSUMO.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +121,28 @@ def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(
             assert elegido["clave"] == CLAVE
         else:
             assert elegido is None
+
+
+@pytest.mark.parametrize("estado,consulta", [
+    ("open", (0, '[{"url":"pr-abierto"}]', "")),
+    ("merged", (0, '[{"url":"pr-fusionado"}]', "")),
+    ("merged", (1, "", "error de consulta")),
+])
+def test_sin_commit_exige_descartar_pr_abierto_o_fusionado(intento, monkeypatch, estado, consulta):
+    p = intento
+    (p.ruta / "f.txt").write_text("avance sin commit")
+
+    def consultar(*args, **kwargs):
+        if args[0] == "gh":
+            return consulta if args[args.index("--state") + 1] == estado else (0, "[]", "")
+        return EJECUTAR(*args, **kwargs)
+
+    monkeypatch.setattr(d, "sh_resultado", consultar)
+    d.procesar_ticket(p.ticket, p.config, [])
+    assert call("issue", "edit", CLAVE, "--label", d.ETIQUETA_BLOQUEO, "--no-input") in d.jira.call_args_list
+    assert not p.ticket.get("devuelto_motor")
+    assert not p.ticket.get("rescates")
+    assert (p.ruta / "f.txt").read_text() == "avance sin commit"
 
 
 def test_si_falla_el_rescate_se_bloquea_y_conserva_el_worktree(intento, repo):

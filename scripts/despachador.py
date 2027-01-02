@@ -2783,9 +2783,10 @@ def hallazgos_de_pr(e: ErrorCambiosPedidos, url_pr: str, cwd: Path, ejecutar: Op
 
 
 def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = None, *,
-                          estricto: bool = False) -> None:
+                          estricto: bool = False, permitir_pr_cerrado: bool = False) -> None:
     """Impide reintentar si hay rama remota o PR abierto de un intento anterior.
-    En modo estricto exige comprobar la ausencia de ambos y consulta todos los estados del PR.
+    En modo estricto exige comprobar la ausencia de ambos y también de PR fusionados.
+    Por defecto el modo estricto impide además el relevo si hay PR cerrados sin fusionar.
     En modo normal registra los errores de consulta y permite continuar."""
     ejecutar = ejecutar or (lambda *a, **k: sh_resultado(*a, **k))
     codigo, salida, error = ejecutar("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=cwd)
@@ -2796,16 +2797,19 @@ def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = 
         if estricto:
             raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
         log(f"No pude comprobar la rama remota {rama}: {error[-200:]}")
-    estado = "all" if estricto else "open"
-    codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", estado, "--json", "url", cwd=cwd)
-    lista = _leer_json(codigo, salida, error, "los PR" if estricto else "los PR abiertos") if codigo == 0 else None
+    estados = ("open",)
     if estricto:
-        if not isinstance(lista, list) or lista:
-            raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
-        return
-    if isinstance(lista, list) and lista:
-        raise ErrorRamaPrevia(f"Ya hay un PR abierto de un intento anterior ({lista[0].get('url', '?')}). "
-                              "Ciérralo o resuélvelo a mano antes de reintentar.")
+        estados = ("open", "merged") if permitir_pr_cerrado else ("all",)
+    for estado in estados:
+        codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", estado,
+                                         "--json", "url", cwd=cwd)
+        lista = _leer_json(codigo, salida, error, "los PR" if estricto else "los PR abiertos") if codigo == 0 else None
+        if estricto:
+            if not isinstance(lista, list) or lista:
+                raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
+        elif isinstance(lista, list) and lista:
+            raise ErrorRamaPrevia(f"Ya hay un PR abierto de un intento anterior ({lista[0].get('url', '?')}). "
+                                  "Ciérralo o resuélvelo a mano antes de reintentar.")
 
 
 # --- Publicación en GitHub Actions ---------------------------------------------------------
@@ -8946,7 +8950,7 @@ def resolver_relevo_opencode(t: dict, error: ErrorTiempoAgenteOpencode | ErrorSi
               if sin_commit else str(error))
     aviso = ""
     try:
-        exigir_sin_rama_previa(rama, ruta, estricto=True)
+        exigir_sin_rama_previa(rama, ruta, estricto=True, permitir_pr_cerrado=sin_commit)
     except (ErrorRamaPrevia, OSError, subprocess.SubprocessError):
         motivo = f"{motivo}. {_TEXTOS_DESPACHADOR['opencode_tiempo_verificacion']}"
         _marca("bloqueado", motivo, t["clave"])
