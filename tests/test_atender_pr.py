@@ -662,7 +662,8 @@ def test_listo_se_fusiona_publica_y_cierra_de_uno_en_uno(f):
     assert not any(a[0] == "git" and "--force" in a for a in f.m.gh) and list(f.m.raiz.iterdir()) == []
 
 
-def test_arq440_pr462_checks_verdes_status_rojo(f, monkeypatch):
+@pytest.mark.parametrize("con_status_context", [False, True])
+def test_arq440_pr462_checks_verdes_status_rojo(f, monkeypatch, con_status_context):
     evidencia = json.loads((Path(__file__).parent / "fixtures" / "arq440-pr462.json").read_text())
     pr = f.listo(evidencia["number"])
     sha = evidencia["headRefOid"]
@@ -671,10 +672,13 @@ def test_arq440_pr462_checks_verdes_status_rojo(f, monkeypatch):
     atender_pr.anotar_registro(d.LOGS, pr["url"], sha=sha)
     atender_pr._guardar_estado(d, {pr["url"]: {"validacion_vista": sha}})
     f.m.status[sha] = evidencia["statuses"]
-    monkeypatch.setattr(atender_pr, "_checks", lambda *a: [
+    checks = [
         {"name": n, "bucket": "pass", "workflow": d.WORKFLOW_DE_CHECK.get(n, ""),
          "startedAt": "2027-01-02T11:50:30Z"} for n in evidencia["checks"]
-    ])
+    ]
+    if con_status_context:
+        checks.append({"name": atender_pr.validador.CONTEXTO, "bucket": "fail", "workflow": ""})
+    monkeypatch.setattr(atender_pr, "_checks", lambda *a: checks)
     preflights_superados = []
     monkeypatch.setattr(atender_pr, "_fusionar", lambda *a: preflights_superados.append(sha) or True)
 
@@ -690,9 +694,9 @@ def test_arq440_pr462_checks_verdes_status_rojo(f, monkeypatch):
     assert all(x in fila["causa"] for x in ("validacion-aceptacion", "failure", sha))
 
     # Comparación con el comportamiento previo en el mismo escenario.
-    monkeypatch.setattr(atender_pr, "_aceptacion_para_fusion", lambda *a: True)
+    monkeypatch.setattr(atender_pr, "_motivo_aceptacion", lambda *a: "")
     f.pasada()
-    assert preflights_superados == [sha]
+    assert preflights_superados == ([] if con_status_context else [sha])
 
 
 @pytest.mark.parametrize("estado", [None, "pending", "error", "failure", "ilegible"])
@@ -704,19 +708,42 @@ def test_preflight_solo_admite_success_del_sha_actual(f, estado):
     atender_pr._guardar_estado(d, {pr["url"]: {"validacion_vista": sha}})
     f.m.status[sha] = _status(estado) if estado not in (None, "ilegible") else []
     f.m.falla_status = "leer" if estado == "ilegible" else ""
+    if estado in ("failure", "error"):
+        f.m.rojo, f.m.en_main = atender_pr.validador.CONTEXTO, "neutral"
 
-    f.pasada()
+    for _ in range(2):
+        f.m.atender(resolver=False)
+        f.pasada()
 
-    assert f.fusiones == [] and f.m.publicados == []
+    assert f.fusiones == [] and f.publicados == []
+    assert f.m.correcciones == [] and f.m.publicados == []
     assert any("validacion-aceptacion" in x and sha in x for x in f.m.logs)
     fila, = atender_pr.estado_abiertos(d, None)["prs"]
     assert fila["depende_de"] == "despachador"
     assert all(x in fila["causa"] for x in ("validacion-aceptacion", sha))
 
     f.m.falla_status = ""
+    f.m.rojo = ""
     f.m.status[sha] = _status("success")
     fila, = atender_pr.estado_abiertos(d, None)["prs"]
     assert fila["causa"] == "listo para fusionar"
+
+
+def test_error_publicado_despues_del_ok_local_no_repite_correccion(f, monkeypatch):
+    pr = f.listo(1)
+    sha = pr["headRefOid"]
+    monkeypatch.setattr(d, "comentar_info", lambda *a: None)
+    with pytest.raises(d.ErrorValidacionRechaza):
+        d.publicar_validacion({"clave": "ARQ-1", "validacion": "error"}, f.m.repo,
+                              pr["headRefName"], pr["url"], sha)
+    f.m.rojo, f.m.en_main = atender_pr.validador.CONTEXTO, "neutral"
+
+    for _ in range(2):
+        f.m.atender(resolver=False)
+        f.pasada()
+
+    assert f.m.publicados == [(sha, "error", "")]
+    assert f.m.correcciones == [] and f.fusiones == []
 
 
 def test_preflight_no_fusiona_si_la_rama_avanza(f):
