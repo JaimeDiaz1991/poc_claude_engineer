@@ -14,6 +14,7 @@
   "claude_auth_sin_estado": "Could not verify the Claude Code session",
   "claude_auth_error_cola": "Could not return {clave} to the queue after the Claude session failed.",
   "claude_auth_orden_sin_cambios": "The branch no longer contains the changes from the command.",
+  "talla_propuesta_confirmada": "🤖 Size {talla} accepted automatically. The ticket has a description and the pending proposal {propuesta} is eligible for automatic confirmation.",
   "rescate_otro_repo": "Worktree {ruta} belongs to a different repository than {repo}.",
   "rescate_destino_ocupado": "The destination worktree {ruta} is already occupied.",
   "rescate_checkpoint_archivado": "Checkpoint archived in {carpeta}. Rescue branches: {rescates}. Backup path if the worktree existed: {copia}.",

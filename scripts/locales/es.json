@@ -14,6 +14,7 @@
   "claude_auth_sin_estado": "No se pudo verificar la sesión de Claude Code",
   "claude_auth_error_cola": "No pude devolver {clave} a la cola tras fallar la sesión de Claude.",
   "claude_auth_orden_sin_cambios": "La rama ya no contiene los cambios de la orden.",
+  "talla_propuesta_confirmada": "🤖 Talla {talla} aceptada automáticamente. Motivo: el ticket tiene descripción y la propuesta pendiente {propuesta} es de una talla que admite confirmación automática.",
   "rescate_otro_repo": "El worktree {ruta} pertenece a otro repositorio distinto de {repo}.",
   "rescate_destino_ocupado": "El worktree de destino {ruta} ya está ocupado.",
   "rescate_checkpoint_archivado": "Checkpoint archivado en {carpeta}. Ramas de rescate: {rescates}. Ruta de la copia del worktree, si existía: {copia}.",

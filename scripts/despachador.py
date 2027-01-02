@@ -3749,12 +3749,19 @@ def proponer_division(t: dict) -> None:
 
 
 def proponer_tallas(aceptar_auto: bool) -> None:
-    """Paso previo (ARQ-26): propone talla a los pendientes que no la tienen. Un fallo aquí
-    se anota y no detiene el despacho."""
-    etiquetas_talla = [*TALLAS, ETIQUETA_XL,
-                       *(estimar_talla.PREFIJO_PROPUESTA + t for t in ("xs", "s", "m", "l", "xl"))]
+    """Estima tallas y, si está activado, confirma también las propuestas XS/S pendientes."""
+    propuestas = {estimar_talla.PREFIJO_PROPUESTA + t.lower(): t for t in estimar_talla.ORDEN}
+    automaticas = [p for p, t in propuestas.items() if t in estimar_talla.TALLAS_AUTO]
+    confirmadas = [*TALLAS, ETIQUETA_XL]
+    vetos = (ETIQUETA_BLOQUEO, *ETIQUETAS_EN_ESPERA)
+    sin_talla = ", ".join([*confirmadas, *propuestas, ETIQUETA_BLOQUEO])
+    pendientes = ""
+    if aceptar_auto:
+        excluidas = ", ".join([*confirmadas, *vetos, *(p for p in propuestas if p not in automaticas)])
+        pendientes = (f' OR (labels IN ({", ".join(automaticas)}) AND labels NOT IN ({excluidas})'
+                      ' AND description IS NOT EMPTY)')
     jql = (f'project IN ({", ".join(PROYECTOS)}) AND status = "To Do" AND (labels IS EMPTY OR '
-           f'labels NOT IN ({", ".join([*etiquetas_talla, ETIQUETA_BLOQUEO])})) ORDER BY created ASC')
+           f'labels NOT IN ({sin_talla}){pendientes}) ORDER BY created ASC')
     try:
         issues = api("GET", "/rest/api/2/search/jql", params={
             "jql": jql, "fields": "summary,description,labels", "maxResults": "50"})["issues"]
@@ -3763,19 +3770,37 @@ def proponer_tallas(aceptar_auto: bool) -> None:
         return
     for i in issues:
         clave, f = i["key"], i["fields"]
-        if not estimar_talla.necesita_estimacion(f.get("labels"), ETIQUETA_BLOQUEO):
+        etiquetas = f.get("labels") or []
+        descripcion = f.get("description")
+        puede_confirmar = aceptar_auto and not any(e.lower() in vetos for e in etiquetas)
+        propuesta = None
+        if estimar_talla.necesita_estimacion(etiquetas, ETIQUETA_BLOQUEO):
+            etiqueta, comentario = estimar_talla.decidir(
+                estimar_talla.estimar(f.get("summary"), descripcion,
+                                      len(validador.leer_escenarios(LOGS, clave))), puede_confirmar)
+        elif puede_confirmar and (descripcion or "").strip():
+            tallas = [e for e in etiquetas if e.lower().startswith("talla-")]
+            if len(tallas) != 1 or tallas[0].lower() not in automaticas:
+                continue
+            propuesta = tallas[0]
+            talla = propuestas[propuesta.lower()]
+            etiqueta = f"talla-{talla.lower()}"
+            comentario = _TEXTOS_DESPACHADOR["talla_propuesta_confirmada"].format(talla=talla, propuesta=propuesta)
+        else:
             continue
-        etiqueta, comentario = estimar_talla.decidir(
-            estimar_talla.estimar(f.get("summary"), f.get("description"),
-                                  len(validador.leer_escenarios(LOGS, clave))), aceptar_auto)
+        cambios = [{"add": etiqueta}]
+        deshacer = [{"remove": etiqueta}]
+        if propuesta:
+            cambios.insert(0, {"remove": propuesta})
+            deshacer.append({"add": propuesta})
         ruta = f"/rest/api/2/issue/{clave}"
         try:
             # Primero la etiqueta: evita repetir el comentario en cada pasada.
-            api("PUT", ruta, {"update": {"labels": [{"add": etiqueta}]}})
+            api("PUT", ruta, {"update": {"labels": cambios}})
             try:
                 api("POST", f"{ruta}/comment", {"body": comentario})
             except Exception:
-                api("PUT", ruta, {"update": {"labels": [{"remove": etiqueta}]}})
+                api("PUT", ruta, {"update": {"labels": deshacer}})
                 raise
             log(f"{clave}: {etiqueta}.")
         except Exception as e:
