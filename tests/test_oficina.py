@@ -487,11 +487,14 @@ def test_tope_de_finalizadas():
 
 
 def test_jira_incompleto_no_equivale_a_cola_vacia(monkeypatch):
-    monkeypatch.setattr(oficina, "_entorno_jira", lambda: {})
-    monkeypatch.setattr(oficina, "_buscar_jira", lambda *a, **kw: (_ for _ in ()).throw(OSError("sin red")))
-    monkeypatch.setattr(oficina.subprocess, "run", lambda *a, **kw: oficina.subprocess.CompletedProcess([], 1))
-    lote = oficina.leer_tickets()
+    with monkeypatch.context() as jira:
+        jira.setattr(oficina, "_entorno_jira", lambda: {})
+        jira.setattr(oficina, "_buscar_jira", lambda *a, **kw: (_ for _ in ()).throw(OSError("sin red")))
+        jira.setattr(oficina.subprocess, "run", lambda *a, **kw: oficina.subprocess.CompletedProcess([], 1))
+        lote = oficina.leer_tickets()
     assert lote.incompleto and not lote
+    diagnostico = oficina.motor_cola.contrato_motores.DiagnosticoMotor(True, "")
+    monkeypatch.setattr(oficina.motor_cola, "diagnosticar_motor", lambda motor: diagnostico)
     cola = oficina._prevision(lote, dt.datetime.now(), "claude", False, False, set(), lote.incompleto)
     assert "Jira" in cola["motivo"] and cola["siguiente"] is None
 
