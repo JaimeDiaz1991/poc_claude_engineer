@@ -311,6 +311,14 @@ Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva e
 
 La devolución se registra como `causa_fallo: tiempo` con `devuelto_motor: true`. Cuenta para el tope de devoluciones del motor del mismo ticket y conserva los topes habituales de intentos. Si hay una rama remota o un PR, o no se puede comprobar su ausencia, el ticket se bloquea para proteger ese trabajo. Los tiempos agotados en Jira, Git, pruebas, validación auxiliar, Claude y Codex siguen su tratamiento habitual.
 
+### Ramas discordantes (ARQ-422)
+
+Antes de seleccionar el ticket o preparar su reanudación o relevo, el despachador compara la rama activa del worktree registrado con la rama del checkpoint. Exige coincidencia exacta. Si difieren, aparta el intento por identidad pendiente antes de tocar las refs, el índice o los archivos, y conserva `incompleta.json`. Esto se aplica con Claude, Codex y OpenCode, también en Auto y con Nitro.
+
+El diagnóstico indica ambas ramas y la evidencia que requiere revisión. La última evidencia queda en `logs/ejecuciones/CLAVE/ID/identidad-pendiente.json` para evitar repetir el diagnóstico en otras pasadas o con otro motor. Un cambio en las ramas, la ruta, los directorios Git o el SHA observado o registrado provoca una nueva clasificación. Si el worktree deja de ser verificable tras detectar la discordancia, se mantiene el apartamiento. Cuando vuelve a verificarse la coincidencia exacta, el despachador retira la marca y vuelve a aplicar las comprobaciones normales.
+
+La recuperación de una discordancia queda para una segunda fase. Antes de archivar el puntero habrá que acreditar la identidad del ticket, repositorio, worktree y SHA, verificar la ausencia de un PR ajeno y de un propietario humano, y conservar una copia verificable del trabajo y del índice. El relevo de ARQ-416 y la confirmación de cambios de ARQ-408 conservan sus comprobaciones. Cualquier relanzamiento de ARQ-376 requiere revisar primero la evidencia real.
+
 ## Worktrees persistentes (ARQ-244)
 
 En local, la ruta `~/.agentes-lab-worktrees/<repo>-<huella>/local` se mantiene entre reinicios. La huella de 12 caracteres de SHA-256 sobre la ruta resuelta del checkout distingue repositorios con el mismo nombre. Las carpetas dedicadas pertenecen al usuario y tienen permisos `0700`. El despachador rechaza raíces con contenido ajeno sin marcador válido. En GitHub Actions se mantiene `RUNNER_TEMP`, efímero al job.

@@ -122,3 +122,10 @@ def test_fallo_de_jira_al_listar_pendientes_de_persona(entorno, monkeypatch):
     monkeypatch.setattr(d, "_issues_jira", mock.Mock(side_effect=d.ErrorBusquedaParcial()))
     assert "cola" not in pasada(config)
     assert avisos == []
+
+
+def test_un_checkpoint_apartado_no_cuenta_como_disponible(monkeypatch):
+    """ARQ-422 con ARQ-428: el recuento de la cola no pasa `salida` y aun así descarta el ticket apartado."""
+    monkeypatch.setattr(d, "motivo_checkpoint_apartado", lambda clave: "pendiente" if clave == "ARQ-1" else "")
+    issues = [{"key": k, "fields": {"labels": ["talla-s"]}} for k in ("ARQ-1", "ARQ-2")]
+    assert [c["clave"] for c in d._sin_dependencias(issues)[0]] == ["ARQ-2"]
