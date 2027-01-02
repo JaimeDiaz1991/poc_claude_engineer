@@ -153,8 +153,13 @@ def _interior_wrapper_shell(command: str) -> str:
     return command
 
 
-def _tipo_comando_test(command: str) -> str | None:
+def _tipo_comando_test(command: str, interpretes: tuple[str, ...] = ()) -> str | None:
     interior = _interior_wrapper_shell(command)
+    for interprete in interpretes:
+        prefijo = shlex.quote(interprete)
+        if interior.startswith(prefijo + " "):
+            interior = "python3" + interior[len(prefijo):]
+            break
     if any(character in _SHELL_METACARACTERES for character in interior):
         return None
     try:
@@ -189,13 +194,13 @@ def _comando_normalizado(command: str) -> str:
     return " ".join(shlex.split(_interior_wrapper_shell(command)))
 
 
-def _evento_test_coincide(event: object, esperado: str) -> bool:
+def _evento_test_coincide(event: object, esperado: str, interpretes: tuple[str, ...]) -> bool:
     if not isinstance(event, dict):
         return False
     command, output = event.get("command"), event.get("output")
     if (event.get("status") != "completed" or type(event.get("exit_code")) is not int
             or event["exit_code"] != 0 or not isinstance(output, str) or not output.strip()
-            or not isinstance(command, str) or _tipo_comando_test(command) is None):
+            or not isinstance(command, str) or _tipo_comando_test(command, interpretes) is None):
         return False
     try:
         return _comando_normalizado(command) == esperado
@@ -215,9 +220,10 @@ def _salida_test_exitosa(runner: str, output: str) -> bool:
     return counters.get("tests", 0) >= 1 and counters.get("pass", 0) >= 1 and counters.get("fail") == 0
 
 
-def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]]) -> str:
+def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]],
+                               interpretes: tuple[str, ...]) -> str:
     """Diagnóstico seguro: solo identifica runner y motivo, nunca imprime comando ni salida."""
-    runner = _tipo_comando_test(command)
+    runner = _tipo_comando_test(command, interpretes)
     if runner is None:
         return "tipo=desconocido; motivo=comando_no_compatible"
     try:
@@ -226,7 +232,7 @@ def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]]) 
         return f"tipo={runner}; motivo=comando_mal_formado"
     mismo = [event for event in eventos if isinstance(event, dict)
              and isinstance(event.get("command"), str)
-             and _tipo_comando_test(event["command"]) is not None
+             and _tipo_comando_test(event["command"], interpretes) is not None
              and _comando_normalizado(event["command"]) == esperado]
     if not mismo:
         return f"tipo={runner}; motivo=evento_verificable_ausente"
@@ -238,7 +244,8 @@ def _diagnostico_evidencia_test(command: str, eventos: list[dict[str, object]]) 
 
 
 def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
-                             command_executions: list[dict[str, object]] | None = None
+                             command_executions: list[dict[str, object]] | None = None,
+                             interpretes_tests: tuple[str, ...] = (),
                              ) -> dict[str, object]:
     try:
         data = json.loads(output)
@@ -270,7 +277,7 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
             eventos_disponibles = list(command_executions)
             for test in pruebas_pasadas:
                 command = test["command"]
-                runner = _tipo_comando_test(command)
+                runner = _tipo_comando_test(command, interpretes_tests)
                 if runner is None:
                     raise GuardError("evidencia app-server no contiene un comando de pruebas compatible")
                 try:
@@ -278,9 +285,9 @@ def validar_y_guardar_salida(output: str, fase: str, resultado: object, *,
                 except ValueError as exc:
                     raise GuardError("comando de prueba mal formado") from exc
                 coincidencia = next((index for index, event in enumerate(eventos_disponibles)
-                                     if _evento_test_coincide(event, esperado)), None)
+                                     if _evento_test_coincide(event, esperado, interpretes_tests)), None)
                 if coincidencia is None:
-                    diagnostico = _diagnostico_evidencia_test(command, eventos_disponibles)
+                    diagnostico = _diagnostico_evidencia_test(command, eventos_disponibles, interpretes_tests)
                     raise GuardError(f"evidencia app-server rechazada ({diagnostico})")
                 evento = eventos_disponibles.pop(coincidencia)
                 if (not isinstance(evento, dict) or not isinstance(evento.get("output"), str)
@@ -689,7 +696,8 @@ class CodexAppServerAdapter(AdaptadorMotor):
             if not respuesta_cruda.strip():
                 raise GuardError("Codex completó el turno sin salida de agente")
             data = validar_y_guardar_salida(salida["output"], fase, ruta_resultado,
-                                            command_executions=salida["command_executions"])
+                                            command_executions=salida["command_executions"],
+                                            interpretes_tests=contexto.get("interpretes_tests", ()))
             uso = {"rol": rol, "modelo": modelo, "thread_id": thread_id, "turn_id": salida["turn_id"],
                    "contadores": asdict(salida["usage"]), "model_context_window": CONTEXT_WINDOW,
                    "coste_calculado_desde_tokens": True}

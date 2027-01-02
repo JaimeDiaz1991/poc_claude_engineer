@@ -2,6 +2,7 @@
 
 import json
 import io
+import shlex
 from collections import deque
 from decimal import Decimal
 from types import SimpleNamespace
@@ -431,6 +432,22 @@ def test_approval_accepts_real_pytest_output_and_wrapper(tmp_path):
         json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}])),
         "completa", tmp_path / "resultado.json", command_executions=event)
     assert data["resultado"] == "ok"
+
+
+@pytest.mark.parametrize("runner", ["python", "python3", "/entorno/bin/python3.12", "/mi entorno/bin/python"])
+def test_approval_accepts_configured_python(tmp_path, runner):
+    command = f"{shlex.quote(runner)} -m pytest -q tests/test_a.py"
+    output = json.dumps(completa(tests=[{"name": "pytest", "command": command, "status": "passed"}]))
+    events = evidencia(shlex.join(["/bin/zsh", "-lc", command]))
+    interpretes = (runner,) if runner.startswith("/") else ()
+
+    data = validar_y_guardar_salida(output, "completa", tmp_path / "r.json",
+                                    command_executions=events, interpretes_tests=interpretes)
+    assert data["resultado"] == "ok"
+
+    if interpretes:
+        with pytest.raises(GuardError, match="comando de pruebas compatible"):
+            validar_y_guardar_salida(output, "completa", tmp_path / "r.json", command_executions=events)
 
 
 def test_approval_accepts_pytest_file_test_selector_from_simulated_app_server(tmp_path):

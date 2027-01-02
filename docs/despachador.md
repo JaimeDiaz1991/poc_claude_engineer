@@ -209,6 +209,12 @@ No se fusiona (espera a una persona): PR sin registro (los anteriores a este cam
 
 **Límite.** `max_pr_abiertos` en `config/despachador.json` (3 por defecto; `null` = sin límite). Con **más** PR que el límite no se coge ningún ticket (tampoco al encadenar ni con opencode) y el latido dice cuáles son y por qué esperan. No cuentan los que solo esperan a una persona ni los que agotaron sus intentos. Tras un cambio en `main`, GitHub responde `mergeable: UNKNOWN` mientras recalcula los conflictos: antes de contar se vuelve a consultar (3 intentos, 3 s de espera cada uno) y, si sigue sin calcularse, un PR con los checks en verde y la etiqueta `revision-humana` tampoco cuenta (ARQ-379). Un PR en `UNKNOWN` nunca se da por listo ni se fusiona. El estado de cada PR (causa, antigüedad, intentos y de quién depende) queda en `logs/pr-abiertos.json`, para la Oficina.
 
+## Intérprete de las pruebas locales
+
+Los comandos de `proyectos[].tests` que empiezan por `python` o `python3` usan `sys.executable`, el Python con el que arrancó el despachador (3.12 en el Mac cuando el runtime usa esa versión). Esto se aplica a ARQ, BOLO y cualquier otro proyecto con esos comandos. Si ese intérprete no puede importar `pytest`, el diagnóstico identifica la ruta y el módulo. Se tramita como fallo de entorno por la vía de fallos del motor (ARQ-227), sin pedir una corrección de código.
+
+Un proyecto con un intérprete absoluto en su comando, como el de la `.venv` de THERMO, conserva esa ruta. `npm` y `node` se ejecutan según la configuración del proyecto. El programador, las correcciones y la verificación usan los mismos comandos efectivos. Codex valida la evidencia tanto de los comandos simples como de los que usan los intérpretes autorizados para el proyecto, conservando la coincidencia entre lo declarado y lo ejecutado. El log anota la ruta y la versión de Python una vez por ticket en cada ejecución del despachador, incluidas las comprobaciones para el revisor de OpenCode.
+
 ## E2E antes del PR (ARQ-243)
 
 Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por defecto `web/`, `web-pyodide/`, `worker/`, `tokens/`, `*.html` y `*.css`). Hay e2e si el proyecto declara `e2e` en `config/proyecto.json` o su `package.json` tiene `test:e2e`. Sin cambios de interfaz no se lanzan.

@@ -1,4 +1,7 @@
 {
+  "tests_python_pytest": "Entorno de pruebas: {interprete} no puede importar el módulo pytest.",
+  "tests_python_version_error": "Entorno de pruebas: no se pudo consultar la versión de {interprete}.",
+  "tests_python_version": "{clave}: Python de verificación: {versiones}",
   "selector_busqueda_parcial": "Búsqueda parcial de tickets en el proveedor.",
   "selector_motor_en_espera": "Motor auto: {motor}: {motivo}. Aplazo {clave}.",
   "claude_auth_titulo": "Sesión de Claude Code caducada o cerrada",

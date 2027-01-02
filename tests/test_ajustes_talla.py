@@ -128,6 +128,7 @@ def _ejecutar(tmp_path, salida, ajustes=None, returncode=0):
     registros = []
     t = {"clave": "ARQ-1", "ajustes": ajustes or {}}
     with mock.patch.object(d.subprocess, "run", side_effect=falso) as run, \
+            mock.patch.object(d, "comprobar_pytest"), \
             mock.patch.object(d, "motor_de", return_value="claude"), \
             mock.patch.object(d, "anotar_consumo", side_effect=lambda _, r: registros.append(r)), \
             mock.patch.object(d, "leer_consumo", return_value=[]), \

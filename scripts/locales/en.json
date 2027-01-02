@@ -1,4 +1,7 @@
 {
+  "tests_python_pytest": "Test environment: {interprete} cannot import the pytest module.",
+  "tests_python_version_error": "Test environment: could not read the version of {interprete}.",
+  "tests_python_version": "{clave}: verification Python: {versiones}",
   "selector_busqueda_parcial": "Partial ticket search in the provider.",
   "selector_motor_en_espera": "Auto engine: {motor}: {motivo}. Deferring {clave}.",
   "claude_auth_titulo": "Claude Code session expired or signed out",
