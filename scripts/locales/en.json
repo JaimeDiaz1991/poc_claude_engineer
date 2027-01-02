@@ -1,4 +1,7 @@
 {
+  "tests_python_pytest": "Test environment: {interprete} cannot import the pytest module.",
+  "tests_python_version_error": "Test environment: could not read the version of {interprete}.",
+  "tests_python_version": "{clave}: verification Python: {versiones}",
   "opencode_tiempo_motivo": "opencode reached its {minutos}-minute timeout",
   "opencode_tiempo_salto": "Skipping {clave} with opencode because it previously timed out",
   "opencode_tiempo_verificacion": "Could not confirm the ticket has no remote branch or PR.",

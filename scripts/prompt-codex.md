@@ -26,11 +26,9 @@ No se aplican sus partes sobre Jira, modo autónomo y despachador, orquestación
 <!-- /BLOQUE:web -->
 
 ## Pruebas
-Ejecuta los ficheros de tests que cubren el código que tocas, incluidos los que ya existían y usan lo que cambias. Ejemplos de la única forma de comando que la factoría acepta como prueba:
-- `python3 -m pytest -q tests/test_modulo.py`
-- `python3 -m pytest -q tests/test_modulo.py tests/test_otro.py`
-- `node --test web/tests-js/modulo.test.js`
-Un comando por ejecución, desde la raíz del worktree: sin `cd`, tuberías, redirecciones, `&&`, variables, comillas, `*` ni corchetes. En `tests`, `command` es exactamente el comando que ejecutaste. Para dar el trabajo por bueno hace falta al menos una prueba en `passed`.
+Ejecuta los ficheros de tests que cubren el código que tocas, incluidos los que ya existían y usan lo que cambias.
+Comandos del proyecto: {verificacion}. Usa el intérprete indicado y limita la ejecución a los ficheros afectados, por ejemplo pasando `tests/test_modulo.py` a pytest o `web/tests-js/modulo.test.js` a `node --test`.
+Ejecuta un comando cada vez desde la raíz del worktree, sin `cd`, tuberías, redirecciones, `&&`, variables, `*` ni corchetes. Conserva las comillas del ejecutable si aparecen en el comando del proyecto. En `tests`, `command` es exactamente el comando que ejecutaste. Para dar el trabajo por bueno hace falta al menos una prueba en `passed`.
 
 ## Respuesta
 Tu respuesta final es el objeto JSON del esquema: `plan` (breve), `resumen` (2-4 frases, incluye lo que el ticket excluya), `veredicto` de tu revisión y `hallazgos`. Si no puedes completar el ticket (ambiguo, imposible, contrario a la misión, tests que no consigues arreglar), `resultado` es `bloqueado` con el `motivo`. Excepciones, también con `motivo`: `manual` si el ticket necesita una persona (compras, cuentas, secretos, pasos manuales) y `aplazado` si faltan datos o evidencia (di cuáles). Un fallo del motor, de los tests o de una herramienta es `bloqueado`.
@@ -64,10 +62,9 @@ No se aplican sus partes sobre Jira, modo autónomo y despachador, orquestación
 Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan.
 
 ## Pruebas
-Si modificas tests de Python, lee la guía de la factoría en `{skill_python}`. Ejecuta los ficheros de tests relacionados con los hallazgos. Ejemplos de la forma de comando:
-- `python3 -m pytest -q tests/test_modulo.py`
-- `node --test web/tests-js/modulo.test.js`
-Un comando por ejecución, desde la raíz del worktree: sin `cd`, tuberías, redirecciones, `&&`, variables, comillas, `*` ni corchetes.
+Si modificas tests de Python, lee la guía de la factoría en `{skill_python}`. Ejecuta los ficheros de tests relacionados con los hallazgos.
+Comandos del proyecto: {verificacion}. Usa el intérprete indicado y pasa al runner los ficheros pertinentes.
+Ejecuta un comando cada vez desde la raíz del worktree, sin `cd`, tuberías, redirecciones, `&&`, variables, `*` ni corchetes. Conserva las comillas del ejecutable si aparecen en el comando del proyecto.
 
 ## Respuesta
 Tu respuesta final es el objeto JSON del esquema. `resultado`: `ok` si corregiste (con `resumen` de 1-3 frases), `rechazado` si TODOS los hallazgos contradicen el ticket y no cambias nada, o `bloqueado` con `motivo` si no puedes. Cada hallazgo que rechaces va en `rechazados` con su motivo.

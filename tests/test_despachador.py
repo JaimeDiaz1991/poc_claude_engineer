@@ -1540,6 +1540,7 @@ class TestEntornoAgente(unittest.TestCase):
                     mock.patch.object(d, "CONSUMO", ruta / "consumo.jsonl"), \
                     mock.patch.object(d, "LOGS", ruta / "logs"), \
                     mock.patch.object(d, "exigir_guardarrailes"), \
+                    mock.patch.object(d, "comprobar_pytest"), \
                     mock.patch.object(d, "comentar"), \
                     mock.patch.object(d.subprocess, "run", side_effect=falso) as run:
                 d.lanzar_agente(t, ruta, resultado, ruta / "a.log",
@@ -1690,7 +1691,8 @@ class TestRegistroDeEjecucion(unittest.TestCase):
 
             dobles = {n: mock.DEFAULT for n in (
                 "comentar", "cargar_token", "reclamar", "anotar_presupuesto", "cerrar_en_jira", "log",
-                "bloquear", "anotar_coste_real", "limpiar", "exigir_sin_rama_previa", "exigir_guardarrailes")}
+                "bloquear", "anotar_coste_real", "limpiar", "exigir_sin_rama_previa", "exigir_guardarrailes",
+                "comprobar_pytest")}
             with mock.patch.multiple(d, LOGS=ruta, CONSUMO=ruta / "c.jsonl", PAUSA=ruta / "p", **dobles), \
                     mock.patch.object(d, "RUTA_PROMPT_AGENTE", ruta / "scripts" / "prompt-agente.md"), \
                     mock.patch.object(d, "siguiente_ticket", side_effect=[t, None]), \

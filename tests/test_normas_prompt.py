@@ -1,5 +1,6 @@
 """ARQ-168: normas de consumo y prompt coherentes."""
 import re
+import shlex
 import sys
 from pathlib import Path
 from unittest import mock
@@ -27,7 +28,7 @@ def test_prompt_sin_cli_jira():
 def test_normas_sin_tests_no_es_no_ejecutar():
     n = d.normas_de_consumo(_talla())
     assert "NO ESCRIBIR tests nuevos" in n
-    assert "python3 -m pytest -q" in n and "npm test" in n and "SIEMPRE" in n
+    assert f"{shlex.quote(sys.executable)} -m pytest -q" in n and "npm test" in n and "SIEMPRE" in n
 
 
 def test_normas_web_segun_etiqueta():
@@ -71,10 +72,11 @@ def test_codex_no_crece(modo):
 
 
 @pytest.mark.parametrize("modo", ["completo", "correccion"])
-def test_codex_ejemplos_de_prueba_los_acepta_el_validador(modo):
+def test_codex_comandos_de_prueba_los_acepta_el_validador(modo):
     seccion = _codex()[modo].split("## Pruebas")[1].split("## Respuesta")[0]
-    ejemplos = re.findall(r"(?m)^- `([^`]+)`$", seccion)
-    assert {motor_codex._tipo_comando_test(c) for c in ejemplos} == {"pytest", "node"}
+    comando = f"{shlex.quote(sys.executable)} -m pytest -q"
+    assert f"`{comando}`" in seccion
+    assert motor_codex._tipo_comando_test(comando + " tests/test_modulo.py", (sys.executable,)) == "pytest"
 
 
 def test_codex_conserva_reglas_de_codigo_y_mision():

@@ -1,4 +1,7 @@
 {
+  "tests_python_pytest": "Entorno de pruebas: {interprete} no puede importar el módulo pytest.",
+  "tests_python_version_error": "Entorno de pruebas: no se pudo consultar la versión de {interprete}.",
+  "tests_python_version": "{clave}: Python de verificación: {versiones}",
   "opencode_tiempo_motivo": "opencode agotó los {minutos} minutos",
   "opencode_tiempo_salto": "Salto {clave} con opencode porque ya agotó su tiempo",
   "opencode_tiempo_verificacion": "No se pudo confirmar que el ticket esté sin rama remota ni PR.",

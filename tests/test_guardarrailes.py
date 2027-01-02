@@ -103,6 +103,7 @@ class Guardarrailes(unittest.TestCase):
         self.escribir("scripts/prompt-agente.md", "hola")
         revisar = d.revisar_claude.revisar
         with mock.patch.object(d.subprocess, "run", side_effect=RuntimeError("parar")) as run, \
+                mock.patch.object(d, "comprobar_pytest"), \
                 mock.patch.object(d.revisar_claude, "revisar",
                                   side_effect=lambda base: [] if Path(base).resolve() == d.RAIZ_DESPACHADOR.resolve()
                                   else revisar(base)), \

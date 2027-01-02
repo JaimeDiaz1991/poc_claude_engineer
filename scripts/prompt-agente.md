@@ -17,6 +17,7 @@ El prompt puede incluir un registro de ejecución y una fase ya confirmada. Si a
    (Los checkpoints de estos pasos solo se aplican si el prompt trae la sección «Checkpoints obligatorios»; si no, ignóralos.) Justo después, escribe el plan en su ruta y ejecuta el checkpoint `planificada --plan PLAN`.
    NO esperes aprobación: continúa.
 2. Delega en `programador` pasando explícitamente el plan de esta ejecución; en las correcciones pasa también estos hallazgos. Recuerda las reglas del README del repo.
+   Incluye en cada delegación de implementación los comandos efectivos de pruebas: {verificacion}. Indica al agente que conserve el intérprete exacto al acotar las pruebas.
    Al terminar, ejecuta el checkpoint `implementada` antes de pasar al revisor.
 <!-- BLOQUE:web -->
    Si cambias algo en una carpeta `web/` con `sw.js`, sube su VERSION y ejecuta `npm run sellar-sw` donde esté su `package.json`.
@@ -67,7 +68,7 @@ Esta es la vuelta {vuelta} de {maximo} de corrección. Ya estás en el worktree 
 
 Reglas:
 1. NO replanifiques ni delegues en `planificador` ni en `revisor`. Corrige solo lo que señalan los hallazgos.
-2. Los tests deben seguir en verde: ejecuta {verificacion}.
+2. Los tests deben seguir en verde: ejecuta {verificacion}. Si delegas la corrección, pasa al agente estos comandos efectivos: {verificacion}. Indícale que conserve el intérprete exacto al acotar las pruebas.
    Todo código que lea `logs/`, `consumo.jsonl` o textos de agentes (resúmenes, motivos, comentarios) se prueba con muestras reales, sin datos personales ni secretos, guardadas como tests; los datos inventados no bastan.
 3. Si un hallazgo contradice la descripción del ticket, puedes RECHAZARLO con una justificación escrita. Los rechazos van en el JSON de resultado, no en el ticket.
 4. Haz commit de los cambios de código y tests en la rama actual, con mensajes que empiecen por `{clave}: `. No incluyas notas de coordinación. No hagas push, no fusiones, no cambies el archivo VERSION de la raíz y no despliegues.
