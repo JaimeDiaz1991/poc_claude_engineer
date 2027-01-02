@@ -18,15 +18,21 @@ MARCAS_APARTADO = {"⏸️ Aplazado: faltan datos o evidencia.": "aplazado",
 CAUSA_DEPENDENCIAS = "dependencias"
 _CLAVE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 # El motivo tiene que EMPEZAR por la espera: una clave citada más adelante no basta.
+_K = r"[A-Z][A-Z0-9]+-\d+"
+_KS = rf"{_K}(?:(?:\s*,\s*|\s+y\s+){_K})*"          # claves unidas por coma o «y», y nada más
 _ESPERA = re.compile(r"(?:falta[n]? (?:la |las )?dependencias?|depende[n]? de|bloquead[oa] por|pendiente de|"
                      r"(?:a la )?espera(?:ndo)? (?:de|a))\s+(?:que (?:se )?(?:fusione|publique|termine)n? )?"
-                     r"(?:l[ao]s? tickets? )?[A-Z][A-Z0-9]+-\d+"
-                     # La primera frase es solo la espera: claves unidas por coma o «y», y nada más.
-                     r"(?:(?:\s*,\s*|\s+y\s+)[A-Z][A-Z0-9]+-\d+)*\s*(?=[.:;\n]|$)(?!\.\.)", re.I)
-# En el resto del motivo, cualquier indicio de otra espera (o de un rango de claves) lo hace ambiguo.
-_OTRA_FALTA = re.compile(r"\badem[áa]s\b|\btambién\b|\btampoco\b|\bantes\b|\bfalta|\bnecesit|\bhay que\b|"
-                         r"\bcredencial|\bclave de api\b|\btoken\b|\bsecreto|\bpermiso|\bfuente|\baprob|"
-                         r"\baprue|\bspec\b|\bpresupuesto|\d\.\.+\d", re.I)
+                     rf"(?:l[ao]s? tickets? )?{_KS}\s*(?:[.:;\n]|$)(?!\.)", re.I)
+# Lista blanca: lo que sigue a la espera solo puede ser una de estas frases, tomadas de motivos reales.
+# Una lista de palabras prohibidas deja pasar cualquier otra decisión pendiente.
+_FRASES = tuple(re.compile(p, re.I) for p in (
+    rf"{_KS} (?:sí )?(?:ya )?están? (?:fusionad|terminad|publicad)[oa]s?\.?",
+    rf"[^,;:?]{{1,80}} usa lo que (?:ella|él) cre[ae], y en [^,;:?]{{1,80}} no hay ningún commit de {_K}"
+    r"(?: ni mecanismo de [^,;:?]{1,80})?\.?",
+    rf"una persona debe fusionar {_KS} y enlazarl[oa]s? como bloqueantes?"
+    r"(?:, o decidir sacar [^,;:?]{1,80} de este ticket)?\.?",
+    r"conviene resolver a la vez las preguntas de «Contexto»\.?",
+))
 MAX_MOTIVO = 1500          # el despachador recorta ahí: un motivo tan largo puede haber perdido claves
 
 # Marca real de tiempo agotado (no vale cualquier «timeout» de un nombre de variable o de un mensaje).
@@ -67,11 +73,14 @@ def motivo_apartado(comentario: str) -> Optional[tuple[str, str]]:
 
 def claves_en_espera(motivo: str, propia: str) -> list[str]:
     """Claves que hay que ver terminadas: todas las que cita un motivo que empieza esperando dependencias.
-    Vacío si el motivo es ambiguo, pide algo más o puede estar recortado."""
+    Vacío si alguna frase posterior no es reconocida o si el motivo puede estar recortado."""
     motivo = (motivo or "").strip()
     inicio = _ESPERA.match(motivo)
-    if len(motivo) >= MAX_MOTIVO or not inicio or _OTRA_FALTA.search(motivo, inicio.end()):
+    if len(motivo) >= MAX_MOTIVO or not inicio:
         return []
+    for frase in re.split(r"(?<=[.;])\s+|\n+", motivo[inicio.end():].strip()):
+        if frase and not any(p.fullmatch(frase) for p in (_ESPERA, *_FRASES)):
+            return []
     return [k for k in dict.fromkeys(_CLAVE.findall(motivo)) if k != propia]
 
 

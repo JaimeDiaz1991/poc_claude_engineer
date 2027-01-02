@@ -332,6 +332,20 @@ def test_ante_la_duda_no_toca(espera, cambio):
     assert espera["comandos"] == [] and espera["comentarios"] == []
 
 
+# Motivos reales recortados (BOLO-181, BOLO-239, ARQ-110) y los dos de la validación, sin nombres.
+@pytest.mark.parametrize("motivo", [
+    "Depende de ARQ-328. La persona responsable debe decidir el formato de salida.",
+    "Depende de ARQ-328. Los criterios son contradictorios.",
+    "Depende de ARQ-328: hay que elegir entre dos formatos.",
+    "Depende de ARQ-328. ARQ-326 sí está fusionado. No está claro qué dispara el envío.",
+    "Faltan decisiones que debe tomar el responsable del producto: (1) si la validación legal está aprobada.",
+    "Faltan la dependencia y las decisiones de las que parte el ticket: (1) el esquema de BOLO-229.",
+    "Falta que una persona confirme (entre paréntesis, mi propuesta): 1) Cuenta, público, idioma y tono.",
+])
+def test_motivo_que_pide_algo_mas_no_es_espera(motivo):
+    assert r.claves_en_espera(motivo, "ARQ-331") == []
+
+
 def test_limite_total_por_ticket(espera):
     filas = [linea("ARQ-331", horas=h) for h in (50, 60)]
     (espera["logs"] / "resolutor.jsonl").write_text("".join(json.dumps(f) + "\n" for f in filas))
