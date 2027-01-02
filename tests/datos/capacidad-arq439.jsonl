@@ -1,0 +1,58 @@
+{"v": 1, "tipo": "ocupada", "pasada": "464f020be5f1", "seq": 3, "ts": "2027-01-02T10:53:20.837+00:00", "mono": 681886.351, "version": "1.226.0", "motor": "codex"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 4, "ts": "2027-01-02T10:53:30.553+00:00", "mono": 681896.067, "version": "1.226.0", "fase": "agente"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 5, "ts": "2027-01-02T10:54:01.006+00:00", "mono": 681926.519, "version": "1.226.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 6, "ts": "2027-01-02T10:58:20.982+00:00", "mono": 682186.497, "version": "1.226.0"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 7, "ts": "2027-01-02T11:03:21.131+00:00", "mono": 682486.648, "version": "1.226.0"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 8, "ts": "2027-01-02T11:05:14.708+00:00", "mono": 682600.225, "version": "1.226.0", "fase": "bloqueado"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 9, "ts": "2027-01-02T11:05:14.744+00:00", "mono": 682600.262, "version": "1.226.0", "fase": "bloqueado"}
+{"v": 1, "tipo": "libre", "pasada": "464f020be5f1", "seq": 10, "ts": "2027-01-02T11:05:16.557+00:00", "mono": 682602.074, "version": "1.226.0", "cierre": "hecho"}
+{"v": 1, "tipo": "evaluacion", "pasada": "464f020be5f1", "seq": 11, "ts": "2027-01-02T11:05:35.800+00:00", "mono": 682621.317, "version": "1.226.0", "modo": "auto", "freno": "ninguno", "motores": {"codex": "apto", "claude": "desconocido", "opencode": "desconocido"}, "politica": "62700e6134ab"}
+{"v": 1, "tipo": "ocupada", "pasada": "464f020be5f1", "seq": 12, "ts": "2027-01-02T11:05:35.802+00:00", "mono": 682621.319, "version": "1.226.0", "motor": "codex"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 13, "ts": "2027-01-02T11:05:44.636+00:00", "mono": 682630.153, "version": "1.226.0", "fase": "agente"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 14, "ts": "2027-01-02T11:10:35.940+00:00", "mono": 682921.459, "version": "1.226.0"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 15, "ts": "2027-01-02T11:11:35.670+00:00", "mono": 682981.189, "version": "1.226.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 16, "ts": "2027-01-02T11:15:36.080+00:00", "mono": 683221.601, "version": "1.226.0"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 17, "ts": "2027-01-02T11:19:10.803+00:00", "mono": 683436.325, "version": "1.226.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 18, "ts": "2027-01-02T11:20:36.229+00:00", "mono": 683521.752, "version": "1.226.0"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 19, "ts": "2027-01-02T11:23:14.264+00:00", "mono": 683679.787, "version": "1.226.0", "fase": "agente"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 20, "ts": "2027-01-02T11:24:57.040+00:00", "mono": 683782.563, "version": "1.226.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 21, "ts": "2027-01-02T11:25:36.361+00:00", "mono": 683821.885, "version": "1.226.0"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 22, "ts": "2027-01-02T11:30:36.477+00:00", "mono": 684122.002, "version": "1.226.0"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 23, "ts": "2027-01-02T11:35:36.626+00:00", "mono": 684422.153, "version": "1.226.0"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 24, "ts": "2027-01-02T11:37:27.610+00:00", "mono": 684533.138, "version": "1.226.0", "fase": "agente"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 25, "ts": "2027-01-02T11:39:03.007+00:00", "mono": 684628.532, "version": "1.226.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 26, "ts": "2027-01-02T11:40:36.769+00:00", "mono": 684722.295, "version": "1.226.0"}
+{"v": 1, "tipo": "pulso", "pasada": "464f020be5f1", "seq": 27, "ts": "2027-01-02T11:45:36.841+00:00", "mono": 685022.368, "version": "1.226.0"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 28, "ts": "2027-01-02T11:50:25.587+00:00", "mono": 685311.115, "version": "1.226.0", "fase": "pr"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 29, "ts": "2027-01-02T11:50:30.574+00:00", "mono": 685316.102, "version": "1.226.0", "fase": "pr"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 30, "ts": "2027-01-02T11:50:30.604+00:00", "mono": 685316.133, "version": "1.226.0", "fase": "verificacion"}
+{"v": 1, "tipo": "fase", "pasada": "464f020be5f1", "seq": 31, "ts": "2027-01-02T11:50:33.442+00:00", "mono": 685318.971, "version": "1.226.0", "fase": "bloqueado"}
+{"v": 1, "tipo": "libre", "pasada": "464f020be5f1", "seq": 32, "ts": "2027-01-02T11:50:36.611+00:00", "mono": 685322.139, "version": "1.226.0", "cierre": "bloqueado"}
+{"v": 1, "tipo": "fin", "pasada": "464f020be5f1", "seq": 33, "ts": "2027-01-02T11:50:36.613+00:00", "mono": 685322.142, "version": "1.226.0"}
+{"v": 1, "tipo": "inicio", "pasada": "92c0c71f4923", "seq": 1, "ts": "2027-01-02T12:04:21.298+00:00", "mono": 686146.828, "version": "1.229.0"}
+{"v": 1, "tipo": "evaluacion", "pasada": "92c0c71f4923", "seq": 2, "ts": "2027-01-02T12:26:20.034+00:00", "mono": 687465.569, "version": "1.229.0", "modo": "auto", "freno": "ninguno", "motores": {"codex": "cuota", "claude": "apto", "opencode": "desconocido"}, "politica": "4d281da00ab9"}
+{"v": 1, "tipo": "ocupada", "pasada": "92c0c71f4923", "seq": 3, "ts": "2027-01-02T12:26:20.036+00:00", "mono": 687465.571, "version": "1.229.0", "motor": "claude"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 4, "ts": "2027-01-02T12:26:26.316+00:00", "mono": 687471.851, "version": "1.229.0", "fase": "agente"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 5, "ts": "2027-01-02T12:31:20.135+00:00", "mono": 687765.672, "version": "1.229.0"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 6, "ts": "2027-01-02T12:36:20.262+00:00", "mono": 688065.8, "version": "1.229.0"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 7, "ts": "2027-01-02T12:41:20.331+00:00", "mono": 688365.87, "version": "1.229.0"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 8, "ts": "2027-01-02T12:44:00.403+00:00", "mono": 688525.942, "version": "1.229.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 9, "ts": "2027-01-02T12:46:20.371+00:00", "mono": 688665.912, "version": "1.229.0"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 10, "ts": "2027-01-02T12:51:20.436+00:00", "mono": 688965.976, "version": "1.229.0"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 11, "ts": "2027-01-02T12:51:23.578+00:00", "mono": 688969.118, "version": "1.229.0", "fase": "verificacion"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 12, "ts": "2027-01-02T12:52:26.800+00:00", "mono": 689032.341, "version": "1.229.0", "fase": "agente"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 13, "ts": "2027-01-02T12:56:20.464+00:00", "mono": 689266.006, "version": "1.229.0"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 14, "ts": "2027-01-02T12:57:33.603+00:00", "mono": 689339.145, "version": "1.229.0", "fase": "verificacion"}
+{"v": 1, "tipo": "pulso", "pasada": "92c0c71f4923", "seq": 15, "ts": "2027-01-02T13:01:20.470+00:00", "mono": 689566.012, "version": "1.229.0"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 16, "ts": "2027-01-02T13:05:52.254+00:00", "mono": 689837.798, "version": "1.229.0", "fase": "pr"}
+{"v": 1, "tipo": "fase", "pasada": "92c0c71f4923", "seq": 17, "ts": "2027-01-02T13:05:59.920+00:00", "mono": 689845.464, "version": "1.229.0", "fase": "bloqueado"}
+{"v": 1, "tipo": "libre", "pasada": "92c0c71f4923", "seq": 18, "ts": "2027-01-02T13:06:04.032+00:00", "mono": 689849.577, "version": "1.229.0", "cierre": "bloqueado"}
+{"v": 1, "tipo": "evaluacion", "pasada": "92c0c71f4923", "seq": 19, "ts": "2027-01-02T13:06:13.596+00:00", "mono": 689859.14, "version": "1.229.0", "modo": "auto", "freno": "ninguno", "motores": {"codex": "cuota", "claude": "apto", "opencode": "desconocido"}, "politica": "4d281da00ab9"}
+{"v": 1, "tipo": "ocupada", "pasada": "92c0c71f4923", "seq": 20, "ts": "2027-01-02T13:06:13.597+00:00", "mono": 689859.141, "version": "1.229.0", "motor": "claude"}
+{"v": 1, "tipo": "libre", "pasada": "92c0c71f4923", "seq": 21, "ts": "2027-01-02T13:07:09.120+00:00", "mono": 689914.664, "version": "1.229.0", "cierre": "hecho"}
+{"v": 1, "tipo": "fin", "pasada": "92c0c71f4923", "seq": 22, "ts": "2027-01-02T13:07:09.126+00:00", "mono": 689914.671, "version": "1.229.0"}
+{"v": 1, "tipo": "inicio", "pasada": "16d3485f717b", "seq": 1, "ts": "2027-01-02T13:20:58.469+00:00", "mono": 690744.014, "version": "1.232.0"}
+{"v": 1, "tipo": "evaluacion", "pasada": "16d3485f717b", "seq": 2, "ts": "2027-01-02T13:29:19.030+00:00", "mono": 691244.577, "version": "1.232.0", "modo": "auto", "freno": "ninguno", "motores": {"codex": "cuota", "claude": "apto"}, "politica": "f1a68d7bcbb2"}
+{"v": 1, "tipo": "ocupada", "pasada": "16d3485f717b", "seq": 3, "ts": "2027-01-02T13:29:19.031+00:00", "mono": 691244.578, "version": "1.232.0", "motor": "claude"}
+{"v": 1, "tipo": "fase", "pasada": "16d3485f717b", "seq": 4, "ts": "2027-01-02T13:29:25.838+00:00", "mono": 691251.384, "version": "1.232.0", "fase": "agente"}
+{"v": 1, "tipo": "pulso", "pasada": "16d3485f717b", "seq": 5, "ts": "2027-01-02T13:34:19.096+00:00", "mono": 691544.641, "version": "1.232.0"}

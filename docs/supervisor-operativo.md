@@ -62,7 +62,7 @@ Una entrada estructuralmente inválida se rechaza (código 2, sin eco de datos).
 
 ## Productor en sombra (ARQ-425)
 
-[`scripts/telemetria_capacidad.py`](../scripts/telemetria_capacidad.py) apunta las decisiones que el despachador ya ha tomado y las convierte en el contrato anterior. No decide nada: no consulta motores ni Jira, no llama a modelos y, si falla, la pasada sigue igual.
+[`scripts/telemetria_capacidad.py`](../scripts/telemetria_capacidad.py) apunta las decisiones que el despachador ya ha tomado y las convierte en el contrato anterior. No decide nada: no consulta motores ni Jira (la ficha de más abajo sí escribe en Jira), no llama a modelos y, si falla, la pasada sigue igual.
 
 ```mermaid
 flowchart LR
@@ -116,6 +116,19 @@ En Auto, la evaluación se detiene en el primer motor con ticket: los siguientes
 - **Tamaño**: un fichero por día UTC, máximo 2 MB por día y 14 días. Al llegar al máximo deja de escribir y el resto del día queda desconocido.
 - **Permisos**: escribe con `0600` en `logs/capacidad/`, fuera de Git. Un solo escritor: la pasada que tiene el cerrojo. `--simular` no escribe.
 - **Reloj**: la detección de reposo supone que el reloj monotónico se para con el equipo dormido, como en macOS y Linux. Hay que comprobarlo en el canario.
+
+### Ficha agregada en Jira (ARQ-439)
+
+Al cerrar cada pasada, el despachador (bajo su cerrojo) resume con [`scripts/ficha_canario.py`](../scripts/ficha_canario.py) la última ventana UTC cerrada de 6 h y la comenta en el ticket privado ARQ-426, sin acceso manual al Mac. No llama a modelos ni sube logs.
+
+- **Contenido** (lista cerrada): versión instalada y versión medida, UTC desde/hasta, segundos observados y desconocidos, cobertura, ocupada, ocio evitable, espera legítima, bloqueada por sesión o preflight, evaluaciones y cuántas tenían un motor con fallo, trabajos por motor, cierres y número de eventos. `recuperaciones` e `intervenciones` salen `desconocido`: la telemetría no las registra. Se mide una sola versión, la del último evento de la ventana (`version_medida`); lo de otras queda desconocido. Con cobertura parcial, un recuento sin casos es `desconocido`.
+- **Sin datos**: sin versión instalada o sin eventos en la ventana no se publica, así que no declara el inicio del canario. Un valor que no se puede medir es `desconocido`, no 0.
+- **Una vez por ventana**: el intento se anota en `logs/capacidad/ficha.json` antes de enviar. Si Jira falla, no se reintenta ni se da por publicada; la copia queda en `logs/capacidad/ficha-ultima.json`. Una ventana sin ninguna pasada posterior antes de cerrarse la siguiente se pierde.
+- **Destino**: solo si el ticket responde con credenciales y deniega la lectura anónima (401, 403 o 404). Ante la duda, queda en local y se anota en el log.
+- **Apagar solo la publicación**: `touch logs/capacidad/sin-publicar`. `desactivado` apaga también la telemetría.
+- **Ensayar en seco** (no escribe ni publica): `python3 scripts/ficha_canario.py --logs RUTA`.
+
+ARQ-426 no se cierra hasta tener 48 h comparables reales y evidencia de mejora.
 
 ### Canario
 

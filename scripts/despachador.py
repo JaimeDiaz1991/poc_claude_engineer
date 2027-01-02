@@ -149,6 +149,7 @@ from motor_codex import CodexAppServerAdapter, GuardError, leer_limites_codex  #
 import revision_opencode  # noqa: E402
 import enrutado_coste  # noqa: E402
 import innovacion_github  # noqa: E402
+import ficha_canario  # noqa: E402
 import telemetria_capacidad  # noqa: E402
 from resumen_fallo import resumir_salida_tests  # noqa: E402
 
@@ -10214,7 +10215,22 @@ def main(reloj: Optional[Callable[[], dt.datetime]] = None) -> int:
         try:
             return _pasada_con_cerrojo(momento, ahora, cerrojo.fileno())
         finally:
+            medida = telemetria_capacidad.activa()
             telemetria_capacidad.terminar()
+            if medida:
+                publicar_ficha_canario()
+
+
+def publicar_ficha_canario() -> None:
+    """ARQ-439: ficha agregada en ARQ-426, bajo el cerrojo. Sin ARQ atendido, nada."""
+    if "ARQ" not in PROYECTOS:
+        return
+
+    def api_con_token(*args, **opciones):
+        cargar_token()  # las pasadas en pausa terminan antes de cargarlo; sin token queda en local
+        return api(*args, **opciones)
+
+    ficha_canario.publicar(LOGS, version_runtime(), JIRA, api_con_token, log=log)
 
 
 def _pasada_con_cerrojo(momento: dt.datetime, ahora: dt.datetime, fd_cerrojo: int) -> int:
