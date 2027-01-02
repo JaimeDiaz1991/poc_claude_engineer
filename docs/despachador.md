@@ -427,6 +427,18 @@ En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos 
 - Si no hay nada cogible durante más de 2 pasadas seguidas, avisa en el Mac (`notificar`), una vez por episodio (no cuenta si solo quedan tickets `manual` o `aplazado`). El estado queda en `logs/vigia.json`.
 - Sin candidatos, el log solo dice `No hay tickets pendientes.` si no queda ningún ticket abierto; si no, `Nada que despachar: N abiertos (…)`.
 
+### Aviso de cola baja (ARQ-428)
+
+Al terminar la revisión del vigía, si quedan menos de `aviso_cola_minimo` tickets disponibles (5 por defecto), sale una notificación en el Mac con cuántos quedan y cuántas specs, tallas e ideas esperan a una persona.
+
+- **Disponible**: pasa las reglas de admisión de la selección (estado, etiquetas, talla confirmada, criterios o `spec-ok`, dependencias, enfoque y peso de proyecto). No cuentan la cuota, los topes diarios ni `main` en rojo: frenan el ritmo, no vacían la cola.
+- **Esperan a una persona**: specs `spec-propuesta` sin `spec-ok` ni criterios, tallas `talla-propuesta-*` sin confirmar e ideas, que son los tickets con la etiqueta `decision`.
+- Avisa una vez por bajada y se rearma al volver a tener el mínimo o más. El estado está en `logs/vigia.json` y sobrevive a reinicios. Si en la misma pasada tocara también «Despachador atascado», solo sale este.
+- Mientras la cola esté baja, la Oficina muestra el número y las claves, enlazadas a Jira, en «Necesita tu atención».
+- Si Jira no responde, no avisa ni cambia el estado.
+
+**Cambiar el umbral**: `aviso_cola_minimo` en `config/despachador.json` (entero de 0 o más; `0` desactiva el aviso). La notificación del Mac requiere además `"notificar": true`; sin ello solo se ve en la Oficina.
+
 `scripts/despachador.py --atascos` muestra el diagnóstico sin escribir nada. `--simular` comprueba la selección sin reclamar tickets, aplicar los cambios del vigía ni reconciliar PR. Toma el cerrojo local `logs/despachador.lock` y, si llega al recuento de PR abiertos, actualiza `logs/pr-abiertos.json`. Si está definida `GITHUB_OUTPUT`, la usa para escribir `hay_ticket` y, si encuentra un candidato, su `clave`.
 
 ## Estado por ticket (ARQ-156)

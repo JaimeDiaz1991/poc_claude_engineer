@@ -343,6 +343,7 @@ ETIQUETAS_EN_ESPERA = ("manual", "aplazado")               # ARQ-223: nunca se d
 ETIQUETA_ATASCO = vigia.ETIQUETA_ATASCO                   # ARQ-132: en un ciclo de bloqueos; la gestiona el vigía
 ETIQUETA_SPEC_PROPUESTA = "spec-propuesta"               # ARQ-93: espera la aprobación humana
 ETIQUETA_SPEC_OK = "spec-ok"                             # ARQ-93: spec aprobada, se construye
+ETIQUETA_DECISION = "decision"                           # ARQ-428: idea que espera una respuesta
 MARCA_SPEC = "📝 Spec propuesta"                          # primera línea del comentario con la spec
 MAX_SPEC = 8000
 MAX_DESCRIPCION_CONTEXTO = 4000  # ARQ-351: por ticket de contexto (épica o bloqueante)
@@ -3153,7 +3154,7 @@ def tiene_criterios(descripcion) -> bool:
     return all(any(re.match(p + r"\b", l) for l in lineas) for p in ("dado", "cuando", "entonces"))
 
 
-def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[dict]:
+def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool, registrar: bool = True) -> list[dict]:
     """Deja los listos y, si `refina`, marca para refinar los que no tienen criterios ni spec."""
     salida, esperan = [], []
     for c in candidatos:
@@ -3164,7 +3165,7 @@ def aplicar_definicion_de_listo(candidatos: list[dict], refina: bool) -> list[di
             esperan.append(c["clave"])
         elif refina:
             salida.append({**c, "refinar": True})
-    if esperan:
+    if esperan and registrar:
         log(f"Esperan «{ETIQUETA_SPEC_OK}»: {', '.join(esperan)}"[:300])
     return salida
 
@@ -3405,6 +3406,68 @@ def _leer_estado_vigia() -> dict:
         return {}
 
 
+# --- Aviso de cola baja (ARQ-428) ------------------------------------------------------------
+def tickets_disponibles(config) -> list[str]:
+    """Claves que la factoría puede coger ahora, con las reglas de admisión de la selección.
+    No cuentan la cuota, los topes diarios ni main en rojo: frenan el ritmo, no vacían la cola."""
+    candidatos, _ = _sin_dependencias(list(_issues_pendientes()))
+    candidatos = aplicar_definicion_de_listo(
+        [c for c in candidatos if talla_de(c["etiquetas"])], refina=False, registrar=False)
+    candidatos = [c for c in candidatos if config.pesos_proyectos.get(proyecto_de_clave(c["clave"]), 1) > 0]
+    return [c["clave"] for c in aplicar_enfoque(candidatos, enfoque_configurado())]
+
+
+def pendientes_de_persona() -> dict:
+    """Specs por aprobar, tallas por confirmar e ideas (etiqueta «decision») por responder."""
+    propuestas = [vigia.PREFIJO_PROPUESTA + t.split("-", 1)[1] for t in (*TALLAS, vigia.ETIQUETA_XL)]
+    etiquetas = [ETIQUETA_SPEC_PROPUESTA, ETIQUETA_DECISION, *propuestas]
+    issues = _issues_jira({"jql": f"project IN ({', '.join(PROYECTOS)}) AND statusCategory != Done "
+                                  f"AND labels IN ({', '.join(etiquetas)})",
+                           "fields": "status,labels,description,issuetype"})
+    salida: dict = {"specs": [], "tallas": [], "ideas": []}
+    for i in issues:
+        campos = i["fields"]
+        marcas = set(campos.get("labels") or [])
+        if (campos.get("issuetype") or {}).get("name", "").lower() in vigia.TIPOS_EPICA:
+            continue
+        if ETIQUETA_DECISION in marcas:
+            salida["ideas"].append(i["key"])
+        if marcas & set(vigia.ETIQUETAS_EN_ESPERA):
+            continue
+        if (ETIQUETA_SPEC_PROPUESTA in marcas and ETIQUETA_SPEC_OK not in marcas
+                and (campos.get("status") or {}).get("name", "").lower() in vigia.ESTADOS_POR_HACER
+                and not tiene_criterios(campos.get("description"))):
+            salida["specs"].append(i["key"])
+        if marcas & set(propuestas) and talla_de(marcas) is None and vigia.ETIQUETA_XL not in marcas:
+            salida["tallas"].append(i["key"])
+    return salida
+
+
+def _revisar_cola(config, estado: dict) -> bool:
+    """Actualiza `estado` y avisa una vez por bajada. True si ha salido la notificación."""
+    umbral = config.aviso_cola_minimo
+    if not umbral:
+        estado.pop("cola", None)
+        estado.pop("cola_avisada", None)
+        return False
+    try:
+        disponibles = len(tickets_disponibles(config))
+        bajo = disponibles < umbral
+        pendientes = pendientes_de_persona() if bajo else {}
+    except Exception as e:  # sin Jira no se avisa ni cambia el estado
+        log(f"Vigía: no pude contar la cola: {e}")
+        return False
+    estado["cola"] = {"disponibles": disponibles, "umbral": umbral, **pendientes}
+    avisar = bajo and not estado.get("cola_avisada")
+    estado["cola_avisada"] = bajo
+    if avisar:
+        import informe_consumo
+        cuantos = ", ".join(f"{len(pendientes[k])} {k}" for k in ("specs", "tallas", "ideas"))
+        informe_consumo.notificar("Quedan pocos tickets",
+                                  f"{disponibles} disponibles. Esperan tu sí: {cuantos}.", config.notificar)
+    return avisar
+
+
 def vigilar_atascos(config, escribir: bool = True) -> None:
     """Una pasada del vigía: arreglos seguros, etiqueta, comentarios y aviso. Nunca tumba la pasada."""
     def intentar(que: str, accion: Callable) -> bool:
@@ -3444,18 +3507,20 @@ def vigilar_atascos(config, escribir: bool = True) -> None:
             if cabeza["clave"] not in comentadas and intentar(
                     f"comentar {cabeza['clave']}", lambda: _comentar_cabeza(cabeza)):
                 comentadas.append(cabeza["clave"])
+        cola_avisada = _revisar_cola(config, estado)
         atasco = plan["atasco"]
         if atasco is None or atasco["codigo"] in ("vacio", "solo_manuales"):  # no son aviso
             ciclos, avisado = 0, False
         else:
             ciclos, avisado = int(estado.get("ciclos_atasco") or 0) + 1, bool(estado.get("avisado"))
             if ciclos >= CICLOS_AVISO and not avisado:
-                import informe_consumo
-                informe_consumo.notificar("Despachador atascado",
-                                          f"Nada que despachar: {atasco['codigo']}", config.notificar)
+                if not cola_avisada:  # ARQ-428: una sola notificación por pasada
+                    import informe_consumo
+                    informe_consumo.notificar("Despachador atascado",
+                                              f"Nada que despachar: {atasco['codigo']}", config.notificar)
                 avisado = True
-        estado = {"ciclos_atasco": ciclos, "avisado": avisado, "comentadas": comentadas}
-        if estado != previo and (previo or ciclos or comentadas):
+        estado.update(ciclos_atasco=ciclos, avisado=avisado, comentadas=comentadas)
+        if estado != previo and (previo or ciclos or comentadas or "cola" in estado):
             VIGIA_ESTADO.parent.mkdir(parents=True, exist_ok=True)
             VIGIA_ESTADO.write_text(json.dumps(estado))
     except Exception as e:
@@ -3536,9 +3601,8 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     return None
 
 
-def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
-                      exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar):
-    """Aplica las políticas existentes a una tanda ordenable de candidatos."""
+def _sin_dependencias(issues, excluidos=frozenset()) -> tuple[list[dict], list[str]]:
+    """Candidatos sin épicas ni dependencias pendientes, y los saltados por dependencias."""
     candidatos = []
     saltados: list[str] = []
     for i in issues:
@@ -3553,6 +3617,13 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
             candidatos.append({"clave": i["key"], "etiquetas": i["fields"].get("labels", []),
                                "descripcion": i["fields"].get("description"),
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
+    return candidatos, saltados
+
+
+def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
+                      exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar):
+    """Aplica las políticas existentes a una tanda ordenable de candidatos."""
+    candidatos, saltados = _sin_dependencias(issues, excluidos)
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
     if solo_opencode or (motor or motor_de(os.environ)) == "opencode":
