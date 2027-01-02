@@ -2781,19 +2781,27 @@ def hallazgos_de_pr(e: ErrorCambiosPedidos, url_pr: str, cwd: Path, ejecutar: Op
     return acotar(texto)
 
 
-def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = None) -> None:
-    """Mitigación del riesgo de reintentar con un PR/rama remota de un intento anterior (límite de uso,
-    revisión rechazada...): se bloquea con un aviso claro en vez de fallar en el push. Si gh/git no
-    responden no se bloquea (se registra)."""
+def exigir_sin_rama_previa(rama: str, cwd: Path, ejecutar: Optional[Callable] = None, *,
+                          estricto: bool = False) -> None:
+    """Impide reintentar si hay rama remota o PR abierto de un intento anterior.
+    En modo estricto exige comprobar la ausencia de ambos y consulta todos los estados del PR.
+    En modo normal registra los errores de consulta y permite continuar."""
     ejecutar = ejecutar or (lambda *a, **k: sh_resultado(*a, **k))
     codigo, salida, error = ejecutar("git", "ls-remote", "--heads", "origin", f"refs/heads/{rama}", cwd=cwd)
     if codigo == 0 and salida.strip():
         raise ErrorRamaPrevia(f"Ya existe la rama remota {rama} de un intento anterior. Cierra su PR (si lo hay) "
                               "y borra la rama a mano antes de reintentar.")
     if codigo != 0:
+        if estricto:
+            raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
         log(f"No pude comprobar la rama remota {rama}: {error[-200:]}")
-    codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", "open", "--json", "url", cwd=cwd)
-    lista = _leer_json(codigo, salida, error, "los PR abiertos") if codigo == 0 else None
+    estado = "all" if estricto else "open"
+    codigo, salida, error = ejecutar("gh", "pr", "list", "--head", rama, "--state", estado, "--json", "url", cwd=cwd)
+    lista = _leer_json(codigo, salida, error, "los PR" if estricto else "los PR abiertos") if codigo == 0 else None
+    if estricto:
+        if not isinstance(lista, list) or lista:
+            raise ErrorRamaPrevia(_TEXTOS_DESPACHADOR["opencode_tiempo_verificacion"])
+        return
     if isinstance(lista, list) and lista:
         raise ErrorRamaPrevia(f"Ya hay un PR abierto de un intento anterior ({lista[0].get('url', '?')}). "
                               "Ciérralo o resuélvelo a mano antes de reintentar.")
@@ -3547,6 +3555,12 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
+    if solo_opencode or (motor or motor_de(os.environ)) == "opencode":
+        agotados = tickets_agotados_opencode(registros)
+        for c in candidatos:
+            if c["clave"] in agotados:
+                log(_TEXTOS_DESPACHADOR["opencode_tiempo_salto"].format(clave=c["clave"]))
+        candidatos = [c for c in candidatos if c["clave"] not in agotados]
     if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
         propios = []
         for c in candidatos:
@@ -4856,14 +4870,26 @@ def opencode_sin_modelo(lineas) -> bool:
     return sin_ruta
 
 
+class ErrorTiempoAgenteOpencode(TimeoutError):
+    """Venció el plazo del proceso de un rol del equipo OpenCode."""
+
+    def __init__(self):
+        super().__init__(_TEXTOS_DESPACHADOR["opencode_tiempo_motivo"].format(minutos=round(TIEMPO_MAX_AGENTE / 60)))
+
+
 def correr_opencode(correr: Callable, argv: list[str], salida, rol: str, *, cwd: Path, env: Mapping[str, str]):
     """Lanza opencode sobre `salida` (abierta en w+) y repite solo si arrancó sin el modelo.
     Devuelve el proceso y la posición donde empieza la salida del último intento."""
     intento = 0
     while True:
         inicio = salida.tell()
-        r = correr(argv, cwd=cwd, stdout=salida, stderr=subprocess.STDOUT, text=True,
-                   timeout=TIEMPO_MAX_AGENTE, env=env)
+        try:
+            r = correr(argv, cwd=cwd, stdout=salida, stderr=subprocess.STDOUT, text=True,
+                       timeout=TIEMPO_MAX_AGENTE, env=env)
+        except subprocess.TimeoutExpired:
+            if rol in ("planificador", "programador", "revisor"):
+                raise ErrorTiempoAgenteOpencode() from None
+            raise
         if r.returncode == 0 or intento == REINTENTOS_SIN_MODELO:
             return r, inicio
         salida.flush()
@@ -6418,6 +6444,12 @@ def motor_del_ticket(clave: str, registros: list[dict]) -> str:
     return motor_empezado(clave, registros) or "claude"
 
 
+def tickets_agotados_opencode(registros: list[dict]) -> set[str]:
+    return {r["clave"] for r in registros
+            if r.get("clave") and r.get("motor") == "opencode" and r.get("causa_fallo") == "tiempo"
+            and r.get("devuelto_motor") is True}
+
+
 def en_pausa_o_vetado(motor: str, ahora: dt.datetime) -> bool:
     pausa = leer_pausa(ruta_pausa_motor(motor))
     return bool((motor == "claude" and claude_vetado()) or (pausa and ahora < pausa))
@@ -6837,7 +6869,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         log(f"Sin Claude disponible: intento {t['clave']} con opencode.")
         log_agente = LOGS / f"{t['clave']}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
         resultado = ruta_resultado(t["clave"])
-        ruta, rama, final, verificado = None, "", "fallo", False
+        ruta, rama, final, verificado, causa = None, "", "fallo", False, ""
         if cortar_reintentos(t):
             return 0
         if reclamar_seguro(t):
@@ -6918,6 +6950,10 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         apartar(t, e, log_agente)
         limpiar(t, ruta, rama)
         return 0
+    except ErrorTiempoAgenteOpencode as e:
+        causa = "tiempo"
+        resolver_tiempo_opencode(t, e, ruta, rama, log_agente)
+        return 0
     except Exception as e:
         if es_fallo_motor(t, e):
             devolver_por_motor(t, str(e), log_agente)
@@ -6928,7 +6964,7 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         return 0
     finally:
         _cerrar_gasto(t, final, registros)
-        anotar_resultado(t, final, verificado, registros, "motor" if t.get("devuelto_motor") else "")
+        anotar_resultado(t, final, verificado, registros, causa or ("motor" if t.get("devuelto_motor") else ""))
         if final == "fallo":
             cortar_reintentos(t)
         if ruta is not None and final == "ok":
@@ -8697,6 +8733,22 @@ def devolver_por_motor(t: dict, motivo: str, log_agente: Path) -> None:
                               f"{motivo[:1500]}\n\n{descripcion_log(log_agente, os.environ)}")
 
 
+def resolver_tiempo_opencode(t: dict, error: ErrorTiempoAgenteOpencode, ruta: Path, rama: str,
+                            log_agente: Path) -> None:
+    try:
+        exigir_sin_rama_previa(rama, ruta, estricto=True)
+    except (ErrorRamaPrevia, OSError, subprocess.SubprocessError):
+        motivo = f"{error}. {_TEXTOS_DESPACHADOR['opencode_tiempo_verificacion']}"
+        _marca("bloqueado", motivo, t["clave"])
+        cerrar_turno_reintento(t["clave"], sin_contar=False)
+        bloquear(t, motivo, log_agente)
+        return
+    _marca("espera", str(error), t["clave"])
+    cerrar_turno_reintento(t["clave"], sin_contar=True)
+    ruta_motor_ticket(t["clave"]).unlink(missing_ok=True)
+    devolver_por_motor(t, str(error), log_agente)
+
+
 def freno_motor(registros: list[dict]) -> str:
     """ARQ-227: motivo para no coger tickets si los últimos MAX_FALLOS_MOTOR intentos fallaron por el
     motor; cadena vacía si no. «--reanudar» descarta lo anterior (logs/motor-rearme)."""
@@ -10260,10 +10312,14 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
         if not enrutado_coste.comparable(stats.get(actual), minimo):
             return
         candidatos = []
+        agotados = tickets_agotados_opencode(registros)
         for m in enrutado_coste.PERMITIDOS[actual]:
             if m == actual or not enrutado_coste.comparable(stats.get(m), minimo):
                 continue
             if not elegibles_para_motor([t], m):
+                continue
+            if m == "opencode" and t["clave"] in agotados:
+                log(_TEXTOS_DESPACHADOR["opencode_tiempo_salto"].format(clave=t["clave"]))
                 continue
             if auto:
                 if m not in config.motores_auto:
@@ -10455,6 +10511,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             t["conservar_rama"] = True
             guardar_trabajo_tope(t, ruta, rama)
         apartar(t, e, log_agente)
+    except ErrorTiempoAgenteOpencode as e:
+        causa = "tiempo"
+        resolver_tiempo_opencode(t, e, ruta, rama, log_agente)
+        return 1, True
     except Exception as e:
         fallo = str(e)
         if t["clave"] not in CLAVES_SENSIBLES:

@@ -184,6 +184,7 @@ def test_cambios_sin_commit_se_dicen(entorno):
         lanzar(ruta, Motor("Plan", "Editado"))
 
 
-def test_sin_git_es_fallo_del_motor(tmp_path):
+def test_sin_git_es_fallo_del_motor(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     with pytest.raises(d.ErrorMotorRevisor):
         d.diff_de_la_rama(tmp_path)
