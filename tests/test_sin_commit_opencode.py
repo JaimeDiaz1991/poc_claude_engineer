@@ -1,6 +1,7 @@
 """ARQ-431: OpenCode y Jira simulados, worktree y rescates reales."""
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import call
 
@@ -37,8 +38,22 @@ def intento(pasada, repo, monkeypatch):
 
 @pytest.mark.parametrize("con_cambios", [True, False])
 @pytest.mark.parametrize("via", ["auto", "fijo", "respaldo"])
-def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(intento, repo, monkeypatch, con_cambios, via):
+@pytest.mark.parametrize("con_fallos_previos", [False, True])
+def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(
+    intento, repo, monkeypatch, con_cambios, via, con_fallos_previos,
+):
     p = intento
+    if con_fallos_previos:
+        # Combina muestras reales de un fallo ordinario y de una devolución de motor.
+        d.CONSUMO.parent.mkdir(parents=True, exist_ok=True)
+        fallo, = d.leer_consumo(RAIZ / "fixtures" / "consumo_opencode_bolo258.jsonl")
+        devuelto, = d.leer_consumo(RAIZ / "datos" / "consumo-arq-415.jsonl")
+        d.anotar_consumo(d.CONSUMO, dict(fallo, clave=CLAVE))
+        for indice in range(1, d.MAX_REINTENTOS_MOTOR):
+            d.anotar_consumo(d.CONSUMO, dict(devuelto, clave=CLAVE, inicio=f"2026-12-28T00:00:0{indice}"))
+    previos = d.leer_consumo(d.CONSUMO)
+    racha_previa = d.racha_del_ticket(previos, CLAVE)
+    assert len(racha_previa) == int(con_fallos_previos)
     if con_cambios:
         (p.ruta / "f.txt").write_text("índice")
         git(p.ruta, "add", "f.txt")
@@ -58,11 +73,11 @@ def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(intento, repo, mon
 
     d.jira.side_effect = comprobar_rescate_al_devolver
     if via == "respaldo":
-        assert d.intentar_con_opencode(p.config, [], AHORA) == 0
+        assert d.intentar_con_opencode(p.config, previos, AHORA) == 0
     else:
         p.ticket["modo_auto"] = via == "auto"
         monkeypatch.setattr(d, "motor_fuera", lambda *a: "")
-        assert d.procesar_ticket(p.ticket, p.config, []) == (1, True)
+        assert d.procesar_ticket(p.ticket, p.config, previos) == (1, True)
 
     d.jira.assert_called_once_with("issue", "move", CLAVE, d.T_POR_HACER)
     comentario = d.comentar_info.call_args.args[1]
@@ -76,18 +91,21 @@ def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(intento, repo, mon
     assert not list(d.LOGS.rglob("incompleta.json"))
     assert list(d.LOGS.rglob("huerfana-*.json"))
     registros = d.leer_consumo(d.CONSUMO)
-    fila, = registros
+    fila, = registros[len(previos):]
     assert fila["causa_fallo"] == "sin_commit" and fila["devuelto_motor"] is True
-    assert d.racha_del_ticket(registros, CLAVE) == []
+    assert "corte_reintentos" not in fila
+    assert d.racha_del_ticket(registros, CLAVE) == racha_previa
     assert d.motor_empezado(CLAVE, registros) == ""
     d.cerrar_turno_reintento.assert_called_once_with(CLAVE, sin_contar=True)
 
     monkeypatch.setattr(d, "filtrar_main_en_rojo", lambda candidatos: candidatos)
     monkeypatch.setattr(d, "enfoque_configurado", lambda: ())
     monkeypatch.setattr(d, "dependencias_textuales_pendientes", lambda *a: [])
+    # Comprueba el enrutado una vez transcurrida la pausa global por fallos.
+    siguiente_pasada = datetime.fromisoformat(fila["inicio"]) + timedelta(seconds=d.PAUSA_POR_FALLOS)
     for motor, solo in (("opencode", False), (None, True), ("codex", False), ("claude", False)):
-        elegido = d._elegir_de_issues([issue(9)], registros, d.Presupuesto(), AHORA, True, solo, {}, False,
-                                      True, frozenset(), motor, False, None)
+        elegido = d._elegir_de_issues([issue(9)], registros, d.Presupuesto(), siguiente_pasada,
+                                      True, solo, {}, False, True, frozenset(), motor, False, None)
         if motor in ("codex", "claude"):
             assert elegido["clave"] == CLAVE
         else:

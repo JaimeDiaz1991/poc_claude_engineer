@@ -8913,18 +8913,20 @@ def anotar_fallo_motor(t: dict, motivo: str) -> None:
         log(f"No pude anotar el fallo de motor de {t['clave']}: {e}")
 
 
-def devolver_por_motor(t: dict, motivo: str, log_agente: Path, *, aviso: str = "") -> None:
-    """ARQ-227: el ticket vuelve a «Tareas por hacer» SIN etiqueta de bloqueo. Si falla el motor con él
-    MAX_REINTENTOS_MOTOR veces seguidas (sin que salte el freno global), o Jira no deja moverlo, se bloquea."""
+def devolver_por_motor(t: dict, motivo: str, log_agente: Path, *, aviso: str = "",
+                       aplicar_tope: bool = True) -> None:
+    """ARQ-227: devuelve el ticket a «Tareas por hacer». Bloquea si Jira no permite moverlo
+    o si se alcanza MAX_REINTENTOS_MOTOR y corresponde aplicar el tope."""
     anotar_fallo_motor(t, motivo)
-    seguidos = 1  # este intento aún no tiene resultado anotado
-    for r in leer_consumo(CONSUMO):
-        if r.get("clave") == t["clave"] and r.get("resultado") and not r.get("fallo_autenticacion"):
-            seguidos = seguidos + 1 if r.get("devuelto_motor") and not r.get("corte_reintentos") else 1
-    if seguidos >= MAX_REINTENTOS_MOTOR:
-        t["corte_motor"] = True
-        bloquear(t, f"{seguidos} fallos del motor seguidos con este ticket. {motivo}", log_agente)
-        return
+    if aplicar_tope:
+        seguidos = 1  # este intento aún no tiene resultado anotado
+        for r in leer_consumo(CONSUMO):
+            if r.get("clave") == t["clave"] and r.get("resultado") and not r.get("fallo_autenticacion"):
+                seguidos = seguidos + 1 if r.get("devuelto_motor") and not r.get("corte_reintentos") else 1
+        if seguidos >= MAX_REINTENTOS_MOTOR:
+            t["corte_motor"] = True
+            bloquear(t, f"{seguidos} fallos del motor seguidos con este ticket. {motivo}", log_agente)
+            return
     log(f"Fallo del motor con {t['clave']}; lo devuelvo a la cola sin bloquearlo: {motivo[:160]}")
     anotar_estado(t, "bloqueado", "devuelto a la cola por fallo del motor", motivo=motivo)
     try:
@@ -8970,7 +8972,7 @@ def resolver_relevo_opencode(t: dict, error: ErrorTiempoAgenteOpencode | ErrorSi
     _marca("espera", motivo, t["clave"])
     cerrar_turno_reintento(t["clave"], sin_contar=True)
     ruta_motor_ticket(t["clave"]).unlink(missing_ok=True)
-    devolver_por_motor(t, motivo, log_agente, aviso=aviso)
+    devolver_por_motor(t, motivo, log_agente, aviso=aviso, aplicar_tope=not sin_commit)
     return True
 
 
