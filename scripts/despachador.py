@@ -3496,6 +3496,7 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     grupos = (issues,) if opencode_frenado and not solo_opencode else (
         grupo for _, grupo in groupby(issues, key=lambda i: (i["fields"].get("priority") or {}).get("name")))
     espera: dict = {}
+    hay_apartados = False
     vistos: set[str] = set()
     try:
         for grupo in grupos:
@@ -3507,11 +3508,9 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
             estado: dict = {}
             elegido = _elegir_de_issues(tanda, registros, p, ahora, nitro, solo_opencode, estado,
                                         exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar)
+            hay_apartados = bool(estado.pop("apartado", False)) or hay_apartados
             if estado.get("hay_candidatos") or elegido:
-                estado.pop("apartado", None)
                 espera = estado
-            elif not espera and estado.get("apartado"):
-                espera = {"motivo": _TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"], "apartado": True}
             if elegido or (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO):
                 if salida is not None:
                     salida.update(espera)
@@ -3522,7 +3521,9 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
         if salida is not None:
             salida.update(motivo=motivo, parcial=True, hay_candidatos=False)
         return None
-    if not espera and not solo_opencode and motor is None:
+    if hay_apartados:
+        espera.update(motivo=_TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"], apartado=True)
+    elif not espera and not solo_opencode and motor is None:
         mensaje = mensaje_sin_candidatos()
         log(mensaje)
         espera["motivo"] = "" if mensaje == SIN_PENDIENTES else mensaje

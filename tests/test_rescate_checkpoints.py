@@ -258,17 +258,21 @@ def test_discordancia_aparta_antes_de_preparar_git(repo, checkpoint_discordante,
 
 
 @pytest.mark.parametrize("nitro", [False, True])
-def test_selector_aparta_entre_motores_y_reclasifica(repo, checkpoint_discordante, nitro, monkeypatch):
+@pytest.mark.parametrize("peso_cero", [False, True])
+def test_selector_aparta_entre_motores_y_reclasifica(repo, checkpoint_discordante, nitro, peso_cero, monkeypatch):
     ticket, ruta, rama, carpeta = checkpoint_discordante
     issue = {"key": ticket["clave"], "fields": {"labels": ["talla-s", "spec-ok", "motor-opencode"],
-                                               "description": "OBJETIVO: x\nFICHEROS: f.txt\nHECHO CUANDO: y"}}
+                                               "description": "OBJETIVO: x\nFICHEROS: f.txt\nHECHO CUANDO: y",
+                                               "priority": {"name": "High"}}}
     pendiente = {"key": "ARQ-10", "fields": {"labels": ["talla-s", "spec-propuesta"]}}
+    if peso_cero:
+        pendiente["fields"] = {**issue["fields"], "priority": {"name": "Low"}}
     motivo_identidad = d._TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"]
     puntero = carpeta.parent / "incompleta.json"
     puntero_original = puntero.read_bytes()
     aceptar = mock.Mock(return_value="")
     config = SimpleNamespace(motores_auto=("claude", "codex", "opencode"))
-    presupuesto = d.Presupuesto()
+    presupuesto = d.Presupuesto(pesos_proyectos={"ARQ": 0} if peso_cero else {})
 
     def api_jira(_metodo, _ruta, *, params, **_):
         if params.get("nextPageToken") == "segunda":
@@ -286,7 +290,7 @@ def test_selector_aparta_entre_motores_y_reclasifica(repo, checkpoint_discordant
     def seleccionar(motor, *, auto=False, local=False):
         monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
         salida = {}
-        elegido = d.siguiente_ticket(exigir_spec=True, nitro=nitro, solo_opencode=local,
+        elegido = d.siguiente_ticket(p=presupuesto, exigir_spec=True, nitro=nitro, solo_opencode=local,
                                      motor=motor if auto else None, aceptar=aceptar, salida=salida)
         assert salida.get("motivo") == motivo_identidad
         return elegido
