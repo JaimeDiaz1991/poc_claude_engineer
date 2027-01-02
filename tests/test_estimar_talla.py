@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import config_despachador  # noqa: E402
 import despachador as d  # noqa: E402
@@ -106,6 +108,126 @@ class TestProponer(unittest.TestCase):
 
     def test_configuracion(self):
         self.assertFalse(config_despachador.cargar(None, {}).aceptar_talla_auto)
+        ruta = Path(__file__).resolve().parents[1] / "config" / "despachador.json"
+        self.assertTrue(config_despachador.cargar(ruta, {}).aceptar_talla_auto)
+
+
+@pytest.fixture
+def jira_tallas(monkeypatch):
+    campos = {"summary": "Añadir la escala Rankine", "description": "Nueva escala en el conversor.",
+              "labels": ["otra"]}
+    buscar = mock.Mock()
+    comentar = mock.Mock()
+
+    def api(metodo, ruta, cuerpo=None, params=None):
+        if metodo == "GET":
+            buscar(params["jql"])
+            return {"issues": [{"key": "ARQ-1", "fields": campos}]}
+        if metodo == "POST":
+            comentar(cuerpo["body"])
+        if metodo == "PUT":
+            for operacion in cuerpo["update"]["labels"]:
+                if "remove" in operacion:
+                    campos["labels"].remove(operacion["remove"])
+                else:
+                    campos["labels"].append(operacion["add"])
+
+    monkeypatch.setattr(d, "api", api)
+    monkeypatch.setattr(d, "log", mock.Mock())
+    monkeypatch.setattr(d.validador, "leer_escenarios", mock.Mock(return_value=[]))
+    return campos, buscar, comentar
+
+
+@pytest.mark.parametrize("puntos,talla,etiqueta", [
+    (1, "XS", "talla-xs"), (2, "S", "talla-s"), (8, "M", "talla-propuesta-m"),
+    (12, "L", "talla-propuesta-l"), (18, "XL", "talla-propuesta-xl"),
+])
+def test_etiqueta_y_explica_estimacion(jira_tallas, puntos, talla, etiqueta):
+    campos, _, comentar = jira_tallas
+    campos["description"] = "\n".join(["* Cambio"] * puntos)
+    d.proponer_tallas(True)
+    assert campos["labels"] == ["otra", etiqueta]
+    comentar.assert_called_once()
+    assert talla in comentar.call_args.args[0]
+    assert "Motivo:" in comentar.call_args.args[0]
+
+
+@pytest.mark.parametrize("talla", ["xs", "s"])
+def test_confirma_propuesta_existente_una_vez(jira_tallas, talla):
+    campos, buscar, comentar = jira_tallas
+    propuesta = f"talla-propuesta-{talla}"
+    campos["labels"].append(propuesta)
+    d.proponer_tallas(True)
+    d.proponer_tallas(True)
+    assert "labels IN (talla-propuesta-xs, talla-propuesta-s)" in buscar.call_args.args[0]
+    assert campos["labels"] == ["otra", f"talla-{talla}"]
+    comentar.assert_called_once()
+    assert propuesta in comentar.call_args.args[0]
+    d.validador.leer_escenarios.assert_not_called()
+
+
+@pytest.mark.parametrize("etiquetas,descripcion,activar,esperadas", [
+    (["talla-propuesta-m"], "Cambio.", True, ["talla-propuesta-m"]),
+    (["talla-propuesta-l"], "Cambio.", True, ["talla-propuesta-l"]),
+    (["talla-propuesta-xl"], "Cambio.", True, ["talla-propuesta-xl"]),
+    (["talla-propuesta-s"], " \n ", True, ["talla-propuesta-s"]),
+    ([], None, True, ["talla-propuesta-s"]),
+    (["talla-m", "talla-propuesta-s"], "Cambio.", True, ["talla-m", "talla-propuesta-s"]),
+    (["talla-s"], "Cambio.", True, ["talla-s"]),
+    (["talla-propuesta-xs", "talla-propuesta-s"], "Cambio.", True,
+     ["talla-propuesta-xs", "talla-propuesta-s"]),
+    (["talla-propuesta-xs"], "Cambio.", False, ["talla-propuesta-xs"]),
+    (["talla-propuesta-s"], "Cambio.", False, ["talla-propuesta-s"]),
+    ([], "Cambio.", False, ["talla-propuesta-xs"]),
+])
+def test_tallas_que_siguen_sujetas_a_confirmacion_humana(
+        jira_tallas, etiquetas, descripcion, activar, esperadas):
+    campos, buscar, comentar = jira_tallas
+    campos.update(labels=etiquetas.copy(), description=descripcion)
+    d.proponer_tallas(activar)
+    assert campos["labels"] == esperadas
+    assert comentar.call_count == int(not etiquetas)
+    if not activar:
+        assert " OR labels IN " not in buscar.call_args.args[0]
+
+
+@pytest.mark.parametrize("veto", ["manual", "aplazado", "bloqueado"])
+@pytest.mark.parametrize("propuesta", [[], ["talla-propuesta-s"]])
+def test_vetos_impiden_confirmacion(jira_tallas, veto, propuesta):
+    campos, _, comentar = jira_tallas
+    campos["labels"] = [veto, *propuesta]
+    d.proponer_tallas(True)
+    esperadas = propuesta or ([] if veto == "bloqueado" else ["talla-propuesta-xs"])
+    assert campos["labels"] == [veto, *esperadas]
+    assert comentar.call_count == int(not propuesta and veto != "bloqueado")
+
+
+def test_error_al_comentar_restaura_propuesta(jira_tallas):
+    campos, _, comentar = jira_tallas
+    campos["labels"].append("talla-propuesta-s")
+    comentar.side_effect = OSError("sin red")
+    d.proponer_tallas(True)
+    comentar.assert_called_once()
+    assert campos["labels"] == ["otra", "talla-propuesta-s"]
+
+
+@pytest.mark.parametrize("spec,dependencias,refina", [
+    ([], [], True), (["spec-propuesta"], [], None), (["spec-ok"], ["ARQ-2"], None),
+    (["spec-ok"], [], False),
+])
+def test_confirmar_talla_conserva_filtros_de_seleccion(jira_tallas, monkeypatch, spec, dependencias, refina):
+    campos, _, _ = jira_tallas
+    campos["labels"] = ["talla-propuesta-s", *spec]
+    d.proponer_tallas(True)
+    assert campos["labels"] == [*spec, "talla-s"]
+    monkeypatch.setattr(d, "dependencias_textuales_pendientes", lambda *_: dependencias)
+    monkeypatch.setattr(d, "filtrar_main_en_rojo", lambda candidatos: candidatos)
+    monkeypatch.setattr(d, "enfoque_configurado", lambda: [])
+    monkeypatch.setattr(d, "motor_de", lambda _: "claude")
+    monkeypatch.setattr(d, "_detalle_ticket", lambda elegido, _: elegido)
+    elegido = d.siguiente_ticket(issues=[{"key": "ARQ-1", "fields": campos}],
+                                 exigir_spec=True, nitro=True, motor="claude")
+    assert (elegido.get("refinar", False) if elegido else None) is refina
 
 
 class TestSenalesDeCarga(unittest.TestCase):

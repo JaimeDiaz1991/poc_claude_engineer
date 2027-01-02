@@ -515,7 +515,8 @@ def motivo_no_elegible(t: dict, todos: list[dict]) -> str:
 
 def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, ahora=None,
                      motor="claude", pausa="", nitro=False, rojos=(), limite="", ollama=False,
-                     sin_marcar=(), auto=False, opencode_frenado=False, con_topes=True) -> dict:
+                     sin_marcar=(), auto=False, opencode_frenado=False, con_topes=True,
+                     motores_auto=None) -> dict:
     """Previsión sin reclamar, refinar ni consultar Jira por ticket."""
     d = motor_cola
     ahora = ahora or dt.datetime.now()
@@ -553,10 +554,12 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
                    "Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
     motivo = pausa or sin_tickets
     if auto:
+        if motores_auto is None:
+            motores_auto = d.cargar_config().motores_auto
         # La reserva web para Claude prevalece sobre la afinidad del ticket.
         candidatos = [c for c in candidatos
                       if (motor == "claude" if d.requiere_claude_web(c)
-                          else d.motor_empezado(c["clave"], registros) in ("", motor))
+                          else d.afinidad_auto(c["clave"], registros, motores_auto) in ("", motor))
                       and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
     # ARQ-241: como el despachador, lo frenado por el tope diario no puede ser el siguiente.
     con_cupo = candidatos
@@ -711,6 +714,7 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                     motivos.append(entrada)
                     continue
                 cola = cola_despachador(tickets, presupuesto=p_motor, motor=candidato, auto=True,
+                                        motores_auto=config.motores_auto,
                                         opencode_frenado=candidato != "opencode" and "opencode" in frenados,
                                         **opciones)
                 if cola["siguiente"] or cola["motivo"].startswith(d.MOTIVO_DESCANSO):
