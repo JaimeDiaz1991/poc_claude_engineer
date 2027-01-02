@@ -3605,15 +3605,16 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
     return None
 
 
-def _sin_dependencias(issues, excluidos=frozenset()) -> tuple[list[dict], list[str]]:
-    """Candidatos sin épicas ni dependencias pendientes, y los saltados por dependencias."""
+def _sin_dependencias(issues, excluidos=frozenset(), salida: Optional[dict] = None) -> tuple[list[dict], list[str]]:
+    """Candidatos sin épicas, checkpoints apartados ni dependencias pendientes, y los saltados por dependencias."""
     candidatos = []
     saltados: list[str] = []
     for i in issues:
         if i["key"] in excluidos or (i["fields"].get("issuetype") or {}).get("name") == "Epic":
             continue
         if motivo_checkpoint_apartado(i["key"]):
-            salida["apartado"] = True
+            if salida is not None:
+                salida["apartado"] = True
             continue
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
         if not bloqueantes:
@@ -3630,7 +3631,7 @@ def _sin_dependencias(issues, excluidos=frozenset()) -> tuple[list[dict], list[s
 def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
                       exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar):
     """Aplica las políticas existentes a una tanda ordenable de candidatos."""
-    candidatos, saltados = _sin_dependencias(issues, excluidos)
+    candidatos, saltados = _sin_dependencias(issues, excluidos, salida)
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
     if salida.get("apartado") and not candidatos:
