@@ -555,7 +555,7 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     motivo = pausa or ("Ningún ticket se puede coger ahora" if orden else "No hay tickets por hacer")
     if auto:
         candidatos = [c for c in candidatos
-                      if d.motor_empezado(c["clave"], registros) in ("", motor)
+                      if d.afinidad_auto(c["clave"], registros, d.cargar_config().motores_auto) in ("", motor)
                       and presupuesto.pesos_proyectos.get(d.proyecto_de_clave(c["clave"]), 1) > 0]
     # ARQ-241: como el despachador, lo frenado por el tope diario no puede ser el siguiente.
     con_cupo = candidatos
@@ -762,11 +762,26 @@ def atencion(tickets: list[dict], con_pr: Optional[set] = None, rechazos: Option
             "specs": specs, "decisiones": decisiones, "total": len(avisos)}
 
 
+def cola_baja() -> Optional[dict]:
+    """ARQ-428: lo que dejó el vigía si la cola está bajo el umbral; la cuenta no se repite aquí."""
+    try:
+        cola = json.loads(motor_cola.VIGIA_ESTADO.read_text())["cola"]
+        if cola["disponibles"] >= cola["umbral"]:
+            return None
+        return {"disponibles": cola["disponibles"],
+                **{k: [{"clave": c, "jira": _url_jira(c)} for c in cola.get(k, [])]
+                   for k in ("specs", "tallas", "ideas")}}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _atencion_con_pr(tickets: list[dict]) -> dict:
     """ARQ-339: la bandeja, con la situación en GitHub de cada PR que espera a una persona."""
     con_pr = claves_con_pr_abierta()
     etiquetados_gh = con_pr & _prs_abiertas.get("humanos", set()) if con_pr is not None else set()
     a = atencion(tickets, con_pr, acciones_oficina.rechazos_en_seguimiento(), etiquetados_gh)
+    if cola := cola_baja():
+        a["cola"] = cola
     registros = leer_consumo_seguro(CONSUMO)[0]
     for x in a["bloqueados"]:
         if x.get("accion") == "reintentar":

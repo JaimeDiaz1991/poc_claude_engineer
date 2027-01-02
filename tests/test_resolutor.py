@@ -130,7 +130,7 @@ def test_parsear_arranque():
 def jira(tmp_path, monkeypatch):
     """Jira falso: bloqueados por red; guarda los comandos que escriben."""
     estado = {"claves": ["ARQ-1"], "motor": [], "comandos": [], "comentarios": [], "labels": ["bloqueado"],
-              "hilo": [("yo", f"⛔ No pude.\n\n{RED}")]}
+              "hilo": [("yo", f"⛔ No pude.\n\n{RED}")], "dependencias": {}}
     hace_una_hora = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
     def api(metodo, ruta, cuerpo=None, params=None):
@@ -139,6 +139,12 @@ def jira(tmp_path, monkeypatch):
         if ruta.endswith("/comment"):
             return {"comments": [{"created": hace_una_hora, "body": texto, "author": {"accountId": autor}}
                                  for autor, texto in estado["hilo"]]}
+        if "/issue/" in ruta:
+            clave = ruta.rsplit("/", 1)[1]
+            fin = estado["dependencias"][clave]  # sin entrada: Jira falla
+            return {"key": estado.get("alias", {}).get(clave, clave),
+                    "fields": {"status": {"statusCategory": {"key": fin}},
+                               "statuscategorychangedate": "2026-12-27T10:00:00.000+0000"}}
         if "arregla-motor" in params["jql"]:
             return {"issues": estado["motor"]}
         return {"issues": [{"key": k, "fields": {"labels": estado["labels"],
@@ -257,3 +263,101 @@ def test_arregla_motor_abierto_frena_tras_24h(jira):
     jira["motor"] = [{"key": "ARQ-99", "fields": {"labels": ["arregla-motor", "causa-red"], "description": ""}}]
     assert [a.receta for a in d.resolver_atascos()] == ["escalar"]
     assert [k for k, _ in jira["comentarios"]] == ["ARQ-99"] and jira["comandos"] == []
+
+
+# --- ARQ-427: apartados que esperaban dependencias ---
+
+# Motivo real de ARQ-331 (26/12/2026), tal como lo publica apartar().
+MOTIVO_331 = ("Falta la dependencia ARQ-328: /pausa usa lo que ella cree, y en la referencia local de origin/main "
+              "(25/12/2026) no hay ningún commit de ARQ-328 ni mecanismo de pausa o interruptor en "
+              "plantillas/redaccion. ARQ-326 sí está fusionado. Una persona debe fusionar ARQ-328 y enlazarlo como "
+              "bloqueante, o decidir sacar /pausa y /reanudar de este ticket. Conviene resolver a la vez las "
+              "preguntas de «Contexto».")
+
+
+def apartado(motivo=MOTIVO_331, cabecera="⏸️ Aplazado: faltan datos o evidencia."):
+    return ("yo", f"{cabecera}\n\n{motivo}\n\nLog: /ruta/log\nCuando esté resuelto, quita la etiqueta.")
+
+
+@pytest.fixture
+def espera(jira):
+    jira.update(claves=["ARQ-331"], labels=["aplazado", "talla-s"], hilo=[apartado()],
+                dependencias={"ARQ-328": "done", "ARQ-326": "done"})
+    return jira
+
+
+def test_arq331_antes_y_despues(espera):
+    espera["dependencias"]["ARQ-328"] = "indeterminate"
+    assert d.resolver_atascos() == [] and espera["comandos"] == []
+    espera["dependencias"]["ARQ-328"] = "done"
+    d.resolver_atascos()
+    assert espera["comandos"] == [("issue", "edit", "ARQ-331", "--label", "-aplazado", "--no-input")]
+    assert "ARQ-328, ARQ-326" in espera["comentarios"][0][1]
+    fila = espera["registro"]()[0]
+    assert fila["causa"] == "dependencias" and fila["dependencias_terminadas"].startswith("2026-12-27")
+    d.resolver_atascos()  # el mismo apartado no se devuelve dos veces
+    assert len(espera["comandos"]) == 1 and len(espera["registro"]()) == 1
+
+
+def test_bloqueado_por_dependencia_quita_solo_bloqueado(espera):
+    espera.update(labels=["bloqueado", "talla-s"], hilo=[
+        ("yo", "🔁 Retrospectiva: nada"),
+        apartado("Depende de ARQ-328.", "⛔ El equipo de agentes no pudo completar este ticket.")])
+    d.resolver_atascos()
+    assert espera["comandos"] == [("issue", "edit", "ARQ-331", "--label", "-bloqueado", "--no-input")]
+
+
+@pytest.mark.parametrize("cambio", [
+    {"dependencias": {"ARQ-328": "done"}},  # ARQ-326 no consultable
+    {"alias": {"ARQ-328": "ARQ-999"}},
+    {"hilo": [("yo", MOTIVO_331)]},  # sin marca automática
+    {"hilo": [("yo", "Esperad, no lo cojáis"), apartado()]},  # comentario posterior, misma cuenta
+    {"hilo": [apartado("No hay fuente; ver ARQ-328.")]},
+    {"hilo": [apartado("Depende de ARQ-328 y además falta la fuente.")]},
+    {"hilo": [apartado("Depende de ARQ-328. " + "x" * 1500)]},
+    {"labels": ["aplazado", "bloqueado"]},
+    *({"hilo": [apartado(m)]} for m in (
+        "Depende de ARQ-328 y de que una persona apruebe el gasto.",
+        "Depende de ARQ-328; antes hay que decidir el proveedor.",
+        "Pendiente de ARQ-328 y de la clave de API de Cloudflare.",
+        "Falta la dependencia ARQ-328 y las credenciales de Instagram.",
+        "Falta la dependencia ARQ-328 y la spec no está aprobada.",
+        "Depende de ARQ-328. La spec no está aprobada.",
+        "Depende de ARQ-328 y ARQ-326..330.")),
+    *({"labels": ["aplazado", e]} for e in ("manual", "revision-humana", "atasco", "arregla-motor", "seguridad")),
+])
+def test_ante_la_duda_no_toca(espera, cambio):
+    espera.update(cambio)
+    d.resolver_atascos()
+    assert espera["comandos"] == [] and espera["comentarios"] == []
+
+
+# Motivos reales recortados (BOLO-181, BOLO-239, ARQ-110) y los dos de la validación, sin nombres.
+@pytest.mark.parametrize("motivo", [
+    "Depende de ARQ-328. La persona responsable debe decidir el formato de salida.",
+    "Depende de ARQ-328. Los criterios son contradictorios.",
+    "Depende de ARQ-328: hay que elegir entre dos formatos.",
+    "Depende de ARQ-328. ARQ-326 sí está fusionado. No está claro qué dispara el envío.",
+    "Faltan decisiones que debe tomar el responsable del producto: (1) si la validación legal está aprobada.",
+    "Faltan la dependencia y las decisiones de las que parte el ticket: (1) el esquema de BOLO-229.",
+    "Falta que una persona confirme (entre paréntesis, mi propuesta): 1) Cuenta, público, idioma y tono.",
+])
+def test_motivo_que_pide_algo_mas_no_es_espera(motivo):
+    assert r.claves_en_espera(motivo, "ARQ-331") == []
+
+
+def test_limite_total_por_ticket(espera):
+    filas = [linea("ARQ-331", horas=h) for h in (50, 60)]
+    (espera["logs"] / "resolutor.jsonl").write_text("".join(json.dumps(f) + "\n" for f in filas))
+    assert [a.resultado for a in d.resolver_atascos()] == ["tope agotado"]
+    assert d.resolver_atascos() == [] and espera["comandos"] == []
+    assert espera["registro"]()[:2] == filas
+
+
+def test_simular_dependencias(espera, monkeypatch):
+    mensajes = []
+    monkeypatch.setattr(d, "log", mensajes.append)
+    d.resolver_atascos(simular=True)
+    assert "quitaría «aplazado» (terminadas: ARQ-328, ARQ-326)" in mensajes[-1]
+    assert espera["comandos"] == [] and espera["comentarios"] == []
+    assert not (espera["logs"] / "resolutor.jsonl").exists()

@@ -78,7 +78,10 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 | `reserva_codex_sesion_pct` / `reserva_codex_semana_pct` | % de las ventanas de 5 h y semanal de Codex que se deja libre (solo motor Codex; ver `ritmo-y-presupuesto.md`) | 15 / 40 |
 | `aprovechar_cuota_horas` | Plazo final de la semana en que se gasta primero la cuota que caduca (0 a 168; 0 lo desactiva). En el repositorio, 36 | 0 |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
+| `aceptar_talla_auto` | Confirma estimaciones y propuestas pendientes XS/S en «Por hacer» cuando hay descripción. Está en `true` en el repositorio. | `false` si se omite |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
+
+Con `aceptar_talla_auto` activo, el despachador cambia la propuesta XS o S por `talla-xs` o `talla-s` y comenta el motivo una vez. Conserva las tallas ya confirmadas. M, L, XL y los tickets sin descripción requieren confirmación humana, igual que los marcados con `manual`, `aplazado` o `bloqueado`. Los criterios, la política de `spec-ok`, las dependencias y la revisión del PR siguen aplicándose. Con `false`, el despachador solo propone tallas para tickets que aún no tienen etiqueta de talla.
 
 **Frenos del ritmo (ARQ-165)**, en el orden en que se aplican (`--estado` muestra «Freno actual» con el que manda):
 
@@ -230,6 +233,8 @@ Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por def
 
 `auto` en `logs/motor`, en `DESPACHADOR_MOTOR` o con el radio «Auto» del panel «Control» de la Oficina hace que en cada ticket (también al encadenar) se use el primer motor disponible de `motores_auto` ([preferencia del repo](generado/inventario.md#preferencia-en-auto)). La configuración existente solo cambia la prioridad del modo auto, no las selecciones explícitas.
 
+**opencode fuera de Auto (ARQ-429)**. Entre el 26-12-2026 y el 01-01-2027 opencode no entregó ninguno de los 8 tickets que intentó, y varios acabaron bloqueados por fallos del motor y no del ticket (ARQ-376, ARQ-377, BOLO-250), lo que vació la cola. Por eso `motores_auto` es `["codex", "claude"]`: sin cuota en ambos, la factoría espera al reinicio. opencode sigue instalado y se elige a mano (selector «Motor», `motor opencode`, `DESPACHADOR_MOTOR=opencode` o la alternativa `motor-opencode` del modo fijo). Para devolverlo a Auto, añade `"opencode"` al final de `motores_auto` en `config/despachador.json` y regenera la documentación con `python3 scripts/documentacion.py generar`.
+
 - **Codex primero**: antes de consultar candidatos se realiza el preflight y se leen las ventanas reales de 5 h y semanal (`account/rateLimits/read`, sin turno de modelo). Solo se usa cuando ambas tienen porcentajes válidos y margen por encima de las reservas personales (15 % y 40 % por defecto). Con Nitro solo frenan las ventanas al 100 %; un dato desconocido sigue descartando Codex en Auto. Se vuelve a leer en la siguiente elección y recupera prioridad cuando se libera cuota.
 - Implementado: Auto conserva las pausas por motor y la afinidad de trabajos empezados, con las excepciones de autenticación y reserva web descritas abajo. Pendiente: canario real de extremo a extremo (ARQ-310).
 
@@ -239,8 +244,8 @@ Tras los tests, `verificar` ejecuta los e2e si el diff toca la interfaz (por def
 - Tras el enrutado por coste, el log («Motor: X (auto)»), el campo `motor` de `logs/latido.json` y `logs/consumo.jsonl` registran el motor efectivo del ticket.
 - **Ticket empezado**: su motor queda en `logs/motor-ticket/CLAVE` hasta que termina (y, sin ese fichero, se deduce de `logs/consumo.jsonl`, también tras un fallo); si se suelta por límite, veto o red, solo lo retoma ese motor (aunque Claude esté vetado, espera).
 - **Pausas**: `logs/pausa-hasta` es la de Claude; un límite de otro motor en `auto` se anota en `logs/pausa-hasta-<motor>` y no pausa a Claude.
-- **Veto**: el botón «Vetar Claude» del panel «Control» crea `logs/veto-claude`; solo una persona lo quita (con confirmación). Mientras exista, el despachador no lanza Claude para construir, validar, corregir ni en la retrospectiva (con motor `claude` solo avanza la alternativa `motor-opencode`). Un veto durante una corrección deja el PR abierto. El reconciliador respeta el veto y la cuota al evaluar si puede volver a llamar al motor. Un veto antes de validar contra la preview deja el PR para revisión humana. Un ticket ligado a un motor que ya no está en `motores_auto` espera: añade ese motor a la lista o vuelve a un modo manual. Borrar `logs/motor-ticket/CLAVE` no basta, porque el motor también se deduce de `logs/consumo.jsonl`. No cubre la revisión de PR en GitHub Actions (`revision-claude`) ni la evaluación manual (`scripts/evaluar_factoria.py`).
-- **PR abiertos**. En Auto, las correcciones y validaciones que requieren un modelo usan el motor con el que se empezó el ticket (`logs/motor-ticket/` o `logs/consumo.jsonl`) y esperan si ese motor queda fuera. Un PR ya listo puede avanzar sin consultar la cuota del motor, siempre que pase las puertas de fusión. En esa ruta se comprueba la disponibilidad del motor si hay que recalcular `VERSION` y el nuevo SHA requiere repetir una validación con modelo (validación previa `ok`, criterios de aceptación y preview configurada).
+- **Veto**: el botón «Vetar Claude» del panel «Control» crea `logs/veto-claude`; solo una persona lo quita (con confirmación). Mientras exista, el despachador no lanza Claude para construir, validar, corregir ni en la retrospectiva (con motor `claude` solo avanza la alternativa `motor-opencode`). Un veto durante una corrección deja el PR abierto. El reconciliador respeta el veto y la cuota al evaluar si puede volver a llamar al motor. Un veto antes de validar contra la preview deja el PR para revisión humana. Un ticket empezado por un motor que ya no está en `motores_auto` queda libre y lo releva otro motor de la lista. No cubre la revisión de PR en GitHub Actions (`revision-claude`) ni la evaluación manual (`scripts/evaluar_factoria.py`).
+- **PR abiertos**. En Auto, las correcciones y validaciones que requieren un modelo usan el motor con el que se empezó el ticket (`logs/motor-ticket/` o `logs/consumo.jsonl`) y esperan si no está disponible. Si ese motor ya no está en `motores_auto` (ARQ-429), el PR lo releva el primer motor disponible de la lista. Un PR ya listo puede avanzar sin consultar la cuota del motor, siempre que pase las puertas de fusión. En esa ruta se comprueba la disponibilidad del motor si hay que recalcular `VERSION` y el nuevo SHA requiere repetir una validación con modelo (validación previa `ok`, criterios de aceptación y preview configurada).
 - El enrutado por coste experimental (ARQ-253), apagado por defecto, solo elige entre motores disponibles de `motores_auto`; un motor frenado por gasto perdido (ARQ-254) se prueba el último.
 - **Sesión de Claude Code (ARQ-409)**. En auto se consulta `claude auth status` antes de usar Claude. Si la sesión está caducada o cerrada, se prueba el siguiente motor de `motores_auto`. Se registra un aviso por incidencia y se usa el canal de notificación configurado. Para recuperar Claude, inicia sesión en el Mac con `claude auth login`. Una comprobación válida vuelve a habilitar el motor y permite avisar de una incidencia posterior.
 - Si la autenticación falla durante el refinado, la implementación, la corrección, la validación o la retrospectiva, se registra como fallo del motor. El ticket queda disponible en la cola sin etiqueta `bloqueado` y sin gastar un intento. Si ya hay un PR que requiere validación, esta se reanuda sobre el commit vigente antes de poder proseguir con la fusión. Las salidas de autenticación se descartan y solo se conserva el diagnóstico fijo.
@@ -311,7 +316,19 @@ No hay orden para aprobar: aprobar es pulsar «Squash and merge».
 
 **Relevo a Codex (ARQ-416).** Los registros nuevos guardan su motor de origen. Cuando Codex recibe un ticket con un checkpoint incompleto de OpenCode o Claude, guarda los commits, el índice y los cambios sin commit en una rama local `rescate/`. Mueve el worktree antiguo a un directorio hermano `.rescate-CLAVE-ID` para conservar también los archivos ignorados. El puntero `incompleta.json` queda archivado como `interrumpida-cambio-motor.json` en la carpeta de la ejecución, junto al estado y sus artefactos. Codex empieza una ejecución desde `origin/main`.
 
-Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva el registro y el trabajo. Para atribuir a OpenCode un checkpoint antiguo con su configuración de roles, se comprueba el primer cierre cercano del libro de gasto. Si falta el cierre, se consulta la traza más reciente del mismo ticket iniciada antes del checkpoint. Puede bastar un evento de inicio de fase de OpenCode dentro de los 61 minutos previos al checkpoint, aunque la ejecución completa haya durado más. El historial de `consumo.jsonl` también puede identificar el motor si la duración registrada abarca el checkpoint o el fallo del motor se anotó poco después, y los intentos compatibles coinciden en el motor. Los registros de origen indeterminado y los propios de Codex conservan el tratamiento anterior. El relevo tampoco cambia cómo se bloquea un ticket al agotar el tiempo.
+Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva el registro y el trabajo. Para atribuir a OpenCode un checkpoint antiguo con su configuración de roles, se comprueba el primer cierre cercano del libro de gasto. Si falta el cierre, se consulta la traza más reciente del mismo ticket iniciada antes del checkpoint. Puede bastar un evento de inicio de fase de OpenCode dentro de los 61 minutos previos al checkpoint, aunque la ejecución completa haya durado más. El historial de `consumo.jsonl` también puede identificar el motor si la duración registrada abarca el checkpoint o el fallo del motor se anotó poco después, y los intentos compatibles coinciden en el motor. Los registros de origen indeterminado y los propios de Codex conservan el tratamiento anterior.
+
+**Tiempo agotado en OpenCode (ARQ-415).** Si un turno del equipo OpenCode alcanza los 60 minutos y el despachador confirma que no hay rama remota ni PR, devuelve el ticket a «Tareas por hacer» sin `bloqueado`. Guarda y comenta «opencode agotó los 60 minutos», sin incluir el prompt. Conserva el trabajo local para el relevo. Claude y Codex pueden seleccionar el ticket según sus reglas habituales. OpenCode lo salta y lo registra en el log mientras se conserve el intento devuelto en el historial.
+
+La devolución se registra como `causa_fallo: tiempo` con `devuelto_motor: true`. Cuenta para el tope de devoluciones del motor del mismo ticket y conserva los topes habituales de intentos. Si hay una rama remota o un PR, o no se puede comprobar su ausencia, el ticket se bloquea para proteger ese trabajo. Los tiempos agotados en Jira, Git, pruebas, validación auxiliar, Claude y Codex siguen su tratamiento habitual.
+
+### Ramas discordantes (ARQ-422)
+
+Antes de seleccionar el ticket o preparar su reanudación o relevo, el despachador compara la rama activa del worktree registrado con la rama del checkpoint. Exige coincidencia exacta. Si difieren, aparta el intento por identidad pendiente antes de tocar las refs, el índice o los archivos, y conserva `incompleta.json`. Esto se aplica con Claude, Codex y OpenCode, también en Auto y con Nitro.
+
+El diagnóstico indica ambas ramas y la evidencia que requiere revisión. La última evidencia queda en `logs/ejecuciones/CLAVE/ID/identidad-pendiente.json` para evitar repetir el diagnóstico en otras pasadas o con otro motor. Un cambio en las ramas, la ruta, los directorios Git o el SHA observado o registrado provoca una nueva clasificación. Si el worktree deja de ser verificable tras detectar la discordancia, se mantiene el apartamiento. Cuando vuelve a verificarse la coincidencia exacta, el despachador retira la marca y vuelve a aplicar las comprobaciones normales.
+
+La recuperación de una discordancia queda para una segunda fase. Antes de archivar el puntero habrá que acreditar la identidad del ticket, repositorio, worktree y SHA, verificar la ausencia de un PR ajeno y de un propietario humano, y conservar una copia verificable del trabajo y del índice. El relevo de ARQ-416 y la confirmación de cambios de ARQ-408 conservan sus comprobaciones. Cualquier relanzamiento de ARQ-376 requiere revisar primero la evidencia real.
 
 ## Worktrees persistentes (ARQ-244)
 
@@ -431,6 +448,18 @@ En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos 
 - Si no hay nada cogible durante más de 2 pasadas seguidas, avisa en el Mac (`notificar`), una vez por episodio (no cuenta si solo quedan tickets `manual` o `aplazado`). El estado queda en `logs/vigia.json`.
 - Sin candidatos, el log solo dice `No hay tickets pendientes.` si no queda ningún ticket abierto; si no, `Nada que despachar: N abiertos (…)`.
 
+### Aviso de cola baja (ARQ-428)
+
+Al terminar la revisión del vigía, si quedan menos de `aviso_cola_minimo` tickets disponibles (5 por defecto), sale una notificación en el Mac con cuántos quedan y cuántas specs, tallas e ideas esperan a una persona.
+
+- **Disponible**: pasa las reglas de admisión de la selección (estado, etiquetas, talla confirmada, criterios o `spec-ok`, dependencias, enfoque y peso de proyecto). No cuentan la cuota, los topes diarios ni `main` en rojo: frenan el ritmo, no vacían la cola.
+- **Esperan a una persona**: specs `spec-propuesta` sin `spec-ok` ni criterios, tallas `talla-propuesta-*` sin confirmar e ideas, que son los tickets con la etiqueta `decision`.
+- Avisa una vez por bajada y se rearma al volver a tener el mínimo o más. El estado está en `logs/vigia.json` y sobrevive a reinicios. Si en la misma pasada tocara también «Despachador atascado», solo sale este.
+- Mientras la cola esté baja, la Oficina muestra el número y las claves, enlazadas a Jira, en «Necesita tu atención».
+- Si Jira no responde, no avisa ni cambia el estado.
+
+**Cambiar el umbral**: `aviso_cola_minimo` en `config/despachador.json` (entero de 0 o más; `0` desactiva el aviso). La notificación del Mac requiere además `"notificar": true`; sin ello solo se ve en la Oficina.
+
 `scripts/despachador.py --atascos` muestra el diagnóstico sin escribir nada. `--simular` comprueba la selección sin reclamar tickets, aplicar los cambios del vigía ni reconciliar PR. Toma el cerrojo local `logs/despachador.lock` y, si llega al recuento de PR abiertos, actualiza `logs/pr-abiertos.json`. Si está definida `GITHUB_OUTPUT`, la usa para escribir `hay_ticket` y, si encuentra un candidato, su `clave`.
 
 ## Estado por ticket (ARQ-156)
@@ -463,8 +492,22 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 - La misma causa en 3 tickets distintos en 24 h deja de reintentarse y crea (o comenta) un ticket con `arregla-motor`, `causa-<causa>` y `manual`. Mientras ese ticket siga abierto, la causa no se reintenta aunque pasen las 24 h.
 - El motivo sale del último comentario `⛔` de la cuenta del despachador; si hay después otro comentario (salvo la retrospectiva o el vigía), no se toca. Un bloqueo ya devuelto que alguien vuelve a marcar `bloqueado` tampoco.
 - `tiempo_test` exige la marca de tiempo agotado en la línea del test; con aserciones fallidas u otros tests fallidos no hay receta.
-- No toca tickets con `manual`, `revision-humana`, `aplazado`, `atasco` o `arregla-motor`, con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
+- No toca tickets con `manual`, `revision-humana`, `atasco` o `arregla-motor`, ni con `aplazado` salvo por la regla de dependencias, ni con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
 - Registro: `logs/resolutor.jsonl` (ticket, causa, receta, intento, resultado). Es también el contador de intentos.
+
+### Tickets que esperaban dependencias (ARQ-427)
+
+Un ticket en «Tareas por hacer», `aplazado` o `bloqueado`, vuelve a la cola si se cumple todo:
+
+- Su último comentario (sin contar retrospectiva, diagnóstico y vigía) empieza por la marca con la que el despachador aparta (`⏸️ Aplazado…` o `⛔ El equipo de agentes…`). La cuenta autora no basta como prueba, porque la comparte una persona.
+- El motivo **empieza** por una espera de claves («Falta la dependencia X-1», «Depende de», «Bloqueado por», «Pendiente de», «Esperando a»). La primera frase es solo la espera y las claves (unidas por coma o «y»). Después solo se admiten las frases reconocidas en `resolutor._FRASES` (lista blanca tomada de motivos reales, como el de ARQ-331) u otra espera de claves; cualquier otra frase, o un motivo de 1500 caracteres o más (puede estar recortado), lo deja como está.
+- **Todas** las claves citadas en el motivo están terminadas en Jira. Con una abierta, no consultable o que Jira devuelva con otra clave, no se toca. Con `seguridad`, tampoco. Son reglas de texto deliberadamente estrictas: un motivo redactado de otra forma se queda apartado.
+
+Quita solo la etiqueta de ese apartado (si el ticket tiene `aplazado` y `bloqueado` a la vez, no toca nada) y comenta la causa. Cuenta para el máximo de 2 devoluciones, el mismo apartado no se devuelve dos veces y nunca escala a `arregla-motor`.
+
+**Simulación**: `--simular` indica qué etiqueta quitaría y por qué dependencias, sin escribir en Jira ni en el registro.
+
+**Medición**: cada línea de `logs/resolutor.jsonl` con `causa: "dependencias"` guarda `dependencias` y `dependencias_terminadas`. Los episodios son las huellas distintas; la espera hasta ser elegible es `fecha` menos `dependencias_terminadas`; las líneas `devolver` con `ok` son las intervenciones evitadas. La cobertura no sale solo del registro: hay que compararla con los tickets que siguen apartados. Los tests no prueban impacto real.
 
 ## Diagnóstico con modelo de los fallos sin receta (ARQ-320)
 
