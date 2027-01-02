@@ -9323,7 +9323,9 @@ def _anotar_resolutor(a: "resolutor.Accion", resultado: str) -> None:
         f.write(json.dumps({"fecha": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                             "ticket": a.ticket, "causa": a.causa, "receta": a.receta, "intento": a.intento,
                             "resultado": resultado, "evento": a.evento, "huella": a.huella,
-                            **({"motivo": diagnostico.limpiar(a.motivo)} if a.motivo else {})},
+                            **({"motivo": diagnostico.limpiar(a.motivo)} if a.motivo else {}),
+                            **({"dependencias": list(a.claves), "dependencias_terminadas": a.terminadas}
+                               if a.claves else {})},
                            ensure_ascii=False) + "\n")
 
 
@@ -9340,12 +9342,30 @@ def _diff_del_ticket(clave: str) -> Optional[list[str]]:
     return sorted(ficheros) or None
 
 
+def _fin_dependencia(clave: str) -> Optional[str]:
+    """Cuándo terminó la dependencia (o "" si Jira no lo dice). None si sigue abierta, no se puede
+    consultar o Jira responde con otro ticket."""
+    try:
+        issue = api("GET", f"/rest/api/3/issue/{clave}", params={"fields": "status,statuscategorychangedate"})
+        campos = issue["fields"]
+        if issue["key"] != clave or campos["status"]["statusCategory"]["key"] != "done":
+            return None
+    except Exception as e:  # noqa: BLE001 - sin verificar no se toca
+        log(f"Resolutor: no pude verificar la dependencia {clave}: {e}")
+        return None
+    fecha = _fecha_jira(campos.get("statuscategorychangedate"))
+    return fecha.isoformat() if fecha else ""
+
+
 def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> dict:
     clave, campos = issue["key"], issue["fields"]
     categoria = ((campos.get("status") or {}).get("statusCategory") or {}).get("key")
     t = {"clave": clave, "etiquetas": campos.get("labels") or [],
          "estado": {"new": "por_hacer", "indeterminate": "en_curso"}.get(categoria)}
-    if set(t["etiquetas"]) & resolutor.ETIQUETAS_INTOCABLES:
+    intocables = resolutor.ETIQUETAS_INTOCABLES
+    if t["estado"] == "por_hacer":
+        intocables = intocables - {"aplazado"}  # ARQ-427: puede estar esperando dependencias
+    if set(t["etiquetas"]) & intocables:
         return t
     if t["estado"] == "en_curso" and ETIQUETA_BLOQUEO not in t["etiquetas"]:
         t["mio"] = (campos.get("assignee") or {}).get("accountId") == cuenta
@@ -9365,6 +9385,12 @@ def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> 
                 break
             if texto.startswith(("🔁 Retrospectiva", MARCA_DIAGNOSTICO, MARCA_VIGIA)):
                 continue
+            apartado = resolutor.motivo_apartado(texto)
+            if apartado:
+                t["apartado"] = apartado[0]
+                t["espera"] = resolutor.claves_en_espera(apartado[1], clave)
+                fecha = _fecha_jira(c.get("created"))
+                t["fecha"] = fecha.isoformat() if fecha else ""
             if texto.startswith("⛔"):
                 fecha = _fecha_jira(c.get("created"))
                 t["fecha"] = fecha.isoformat() if fecha else ""
@@ -9375,7 +9401,9 @@ def _datos_atasco(issue: dict, cuenta: str, arranque: Optional[dt.datetime]) -> 
             break
         if resolutor.tests_con_tiempo_agotado(t.get("motivo", "")):
             t["diff"] = _diff_del_ticket(clave)
-        if resolutor.clasificar(t):
+        if t.get("espera"):
+            t["dependencias"] = {k: _fin_dependencia(k) for k in t["espera"]}
+        if resolutor.clasificar(t) or t.get("espera"):
             t["pr"] = pr_abierto_de(clave)
             t["reintento"] = reintento_vivo(validador.leer_reintento(LOGS, clave))
     return t
@@ -9441,10 +9469,16 @@ def resolver_atascos(simular: bool = False) -> list:
         ahora = dt.datetime.now(dt.timezone.utc)
         historial = _historial_resolutor()
         arranque = resolutor.parsear_arranque(sh_resultado("sysctl", "-n", "kern.boottime")[1])
-        issues = api("GET", "/rest/api/3/search/jql", params={
-            "jql": f'project IN ({", ".join(PROYECTOS)}) AND (labels = "{ETIQUETA_BLOQUEO}" AND statusCategory '
-                   '!= Done OR status = "In Progress" AND assignee = currentUser())',
-            "fields": "status,labels,assignee", "maxResults": "100"})["issues"]
+        consulta = {
+            "jql": f'project IN ({", ".join(PROYECTOS)}) AND (labels IN ("{ETIQUETA_BLOQUEO}", "aplazado") AND '
+                   'statusCategory != Done OR status = "In Progress" AND assignee = currentUser())',
+            "fields": "status,labels,assignee", "maxResults": "100"}
+        pagina = api("GET", "/rest/api/3/search/jql", params=consulta)
+        issues = list(pagina["issues"])
+        while pagina.get("nextPageToken"):
+            pagina = api("GET", "/rest/api/3/search/jql",
+                         params={**consulta, "nextPageToken": pagina["nextPageToken"]})
+            issues += pagina["issues"]
         cuenta = api("GET", "/rest/api/3/myself")["accountId"] if issues else None
         tickets = []
         for issue in issues:
@@ -9459,13 +9493,18 @@ def resolver_atascos(simular: bool = False) -> list:
     motor: dict[str, object] = {}  # causa → resultado de crear o actualizar su ticket
     for a in acciones:
         if simular:
-            log(f"Resolutor (simulado): {a.ticket} · {a.causa or 'sin causa'} · {a.receta}")
+            cambio = (f" · quitaría «{a.etiqueta}» (terminadas: {', '.join(a.claves)}) y comentaría"
+                      if a.claves and a.receta == "devolver" else "")
+            log(f"Resolutor (simulado): {a.ticket} · {a.causa or 'sin causa'} · {a.receta}{cambio}")
             continue
         try:
             resultado = a.resultado
             if a.receta == "devolver":
-                jira("issue", "edit", a.ticket, "--label", f"-{ETIQUETA_BLOQUEO}", "--no-input")
+                jira("issue", "edit", a.ticket, "--label", f"-{a.etiqueta}", "--no-input")
                 resultado = "ok"
+                if a.claves:
+                    comentar_info(a.ticket, f"Resolutor: ya terminaron las dependencias que esperaba "
+                                            f"({', '.join(a.claves)}). Quito «{a.etiqueta}» y vuelve a la cola.")
             elif a.receta == "huerfano":
                 resultado = _recoger_tras_reinicio(a.ticket)
             elif a.receta == "escalar":

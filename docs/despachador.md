@@ -459,8 +459,22 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 - La misma causa en 3 tickets distintos en 24 h deja de reintentarse y crea (o comenta) un ticket con `arregla-motor`, `causa-<causa>` y `manual`. Mientras ese ticket siga abierto, la causa no se reintenta aunque pasen las 24 h.
 - El motivo sale del último comentario `⛔` de la cuenta del despachador; si hay después otro comentario (salvo la retrospectiva o el vigía), no se toca. Un bloqueo ya devuelto que alguien vuelve a marcar `bloqueado` tampoco.
 - `tiempo_test` exige la marca de tiempo agotado en la línea del test; con aserciones fallidas u otros tests fallidos no hay receta.
-- No toca tickets con `manual`, `revision-humana`, `aplazado`, `atasco` o `arregla-motor`, con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
+- No toca tickets con `manual`, `revision-humana`, `atasco` o `arregla-motor`, ni con `aplazado` salvo por la regla de dependencias, ni con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
 - Registro: `logs/resolutor.jsonl` (ticket, causa, receta, intento, resultado). Es también el contador de intentos.
+
+### Tickets que esperaban dependencias (ARQ-427)
+
+Un ticket en «Tareas por hacer», `aplazado` o `bloqueado`, vuelve a la cola si se cumple todo:
+
+- Su último comentario (sin contar retrospectiva, diagnóstico y vigía) empieza por la marca con la que el despachador aparta (`⏸️ Aplazado…` o `⛔ El equipo de agentes…`). La cuenta autora no basta como prueba, porque la comparte una persona.
+- El motivo **empieza** por una espera de claves («Falta la dependencia X-1», «Depende de», «Bloqueado por», «Pendiente de», «Esperando a»). La primera frase es solo la espera y las claves (unidas por coma o «y»). Después solo se admiten las frases reconocidas en `resolutor._FRASES` (lista blanca tomada de motivos reales, como el de ARQ-331) u otra espera de claves; cualquier otra frase, o un motivo de 1500 caracteres o más (puede estar recortado), lo deja como está.
+- **Todas** las claves citadas en el motivo están terminadas en Jira. Con una abierta, no consultable o que Jira devuelva con otra clave, no se toca. Con `seguridad`, tampoco. Son reglas de texto deliberadamente estrictas: un motivo redactado de otra forma se queda apartado.
+
+Quita solo la etiqueta de ese apartado (si el ticket tiene `aplazado` y `bloqueado` a la vez, no toca nada) y comenta la causa. Cuenta para el máximo de 2 devoluciones, el mismo apartado no se devuelve dos veces y nunca escala a `arregla-motor`.
+
+**Simulación**: `--simular` indica qué etiqueta quitaría y por qué dependencias, sin escribir en Jira ni en el registro.
+
+**Medición**: cada línea de `logs/resolutor.jsonl` con `causa: "dependencias"` guarda `dependencias` y `dependencias_terminadas`. Los episodios son las huellas distintas; la espera hasta ser elegible es `fecha` menos `dependencias_terminadas`; las líneas `devolver` con `ok` son las intervenciones evitadas. La cobertura no sale solo del registro: hay que compararla con los tickets que siguen apartados. Los tests no prueban impacto real.
 
 ## Diagnóstico con modelo de los fallos sin receta (ARQ-320)
 
