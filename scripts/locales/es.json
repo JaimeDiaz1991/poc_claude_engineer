@@ -1,4 +1,9 @@
 {
+  "checkpoint_identidad_pendiente": "Intento apartado por identidad Git pendiente.",
+  "checkpoint_rama_discordante": "{clave}: intento apartado por identidad pendiente en {ruta}. Rama registrada «{registrada}», rama activa «{activa}». Revisa la relación entre ticket, repositorio, worktree y SHA, y comprueba la titularidad del trabajo y de cualquier PR.",
+  "checkpoint_rama_no_verificable": "sin verificar",
+  "checkpoint_head_desacoplado": "HEAD desacoplado",
+  "checkpoint_error_devolucion": "No pude devolver {clave} a la cola tras apartar el checkpoint: {error}",
   "selector_busqueda_parcial": "Búsqueda parcial de tickets en el proveedor.",
   "selector_motor_en_espera": "Motor auto: {motor}: {motivo}. Aplazo {clave}.",
   "claude_auth_titulo": "Sesión de Claude Code caducada o cerrada",

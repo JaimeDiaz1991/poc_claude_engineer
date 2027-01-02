@@ -305,6 +305,14 @@ No hay orden para aprobar: aprobar es pulsar «Squash and merge».
 
 Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva el registro y el trabajo. Para atribuir a OpenCode un checkpoint antiguo con su configuración de roles, se comprueba el primer cierre cercano del libro de gasto. Si falta el cierre, se consulta la traza más reciente del mismo ticket iniciada antes del checkpoint. Puede bastar un evento de inicio de fase de OpenCode dentro de los 61 minutos previos al checkpoint, aunque la ejecución completa haya durado más. El historial de `consumo.jsonl` también puede identificar el motor si la duración registrada abarca el checkpoint o el fallo del motor se anotó poco después, y los intentos compatibles coinciden en el motor. Los registros de origen indeterminado y los propios de Codex conservan el tratamiento anterior. El relevo tampoco cambia cómo se bloquea un ticket al agotar el tiempo.
 
+### Ramas discordantes (ARQ-422)
+
+Antes de seleccionar el ticket o preparar su reanudación o relevo, el despachador compara la rama activa del worktree registrado con la rama del checkpoint. Exige coincidencia exacta. Si difieren, aparta el intento por identidad pendiente antes de tocar las refs, el índice o los archivos, y conserva `incompleta.json`. Esto se aplica con Claude, Codex y OpenCode, también en Auto y con Nitro.
+
+El diagnóstico indica ambas ramas y la evidencia que requiere revisión. La última evidencia queda en `logs/ejecuciones/CLAVE/ID/identidad-pendiente.json` para evitar repetir el diagnóstico en otras pasadas o con otro motor. Un cambio en las ramas, la ruta, los directorios Git o el SHA observado o registrado provoca una nueva clasificación. Si el worktree deja de ser verificable tras detectar la discordancia, se mantiene el apartamiento. Cuando vuelve a verificarse la coincidencia exacta, el despachador retira la marca y vuelve a aplicar las comprobaciones normales.
+
+La recuperación de una discordancia queda para una segunda fase. Antes de archivar el puntero habrá que acreditar la identidad del ticket, repositorio, worktree y SHA, verificar la ausencia de un PR ajeno y de un propietario humano, y conservar una copia verificable del trabajo y del índice. El relevo de ARQ-416 y la confirmación de cambios de ARQ-408 conservan sus comprobaciones. Cualquier relanzamiento de ARQ-376 requiere revisar primero la evidencia real.
+
 ## Worktrees persistentes (ARQ-244)
 
 En local, la ruta `~/.agentes-lab-worktrees/<repo>-<huella>/local` se mantiene entre reinicios. La huella de 12 caracteres de SHA-256 sobre la ruta resuelta del checkout distingue repositorios con el mismo nombre. Las carpetas dedicadas pertenecen al usuario y tienen permisos `0700`. El despachador rechaza raíces con contenido ajeno sin marcador válido. En GitHub Actions se mantiene `RUNNER_TEMP`, efímero al job.
