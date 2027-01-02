@@ -60,6 +60,14 @@ test("la portada muestra cada motor y la acción para recuperar la sesión", () 
     assert.match(elementos.saludo, /Codex<\/strong> · límite de uso hasta .*Sesión cerrada<br>Acción pendiente.*codex login/);
     delete S.despachador.franjas;
 
+    const [dia, hora] = new Date(Date.now() + 3600000).toISOString().slice(0, 16).split("T");
+    S.despachador.motivo = `pausa manual hasta ${dia} ${hora}Z`;
+    S.cola.motores_en_espera[0].motivo = "Sesión cerrada";
+    vm.runInContext("pintarSaludo()", contexto);
+    assert.match(elementos.saludo, /Está en pausa manual/);
+    assert.match(elementos.saludo, /Codex<\/strong> · Sesión cerrada<br>Acción pendiente.*codex login/);
+    delete S.despachador.motivo;
+
     S.cola = {siguiente: "ARQ-1"};
     vm.runInContext("pintarSaludo()", contexto);
     assert.match(elementos.saludo, /Siguiente previsto: <strong>ARQ-1/);

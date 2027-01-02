@@ -526,18 +526,12 @@ def cola_despachador(tickets: list[dict], *, registros=(), presupuesto=None, aho
     orden = sorted((t for t in tickets if t["estado"] == "por_hacer" and not t.get("epica")),
                    key=lambda t: (PRIORIDADES.get(t.get("prioridad"), 2), t["creado"]))
     esperando, candidatos = [], []
-    consultados = 0
-    etiquetas_excluidas = {d.ETIQUETA_BLOQUEO, *d.ETIQUETAS_EN_ESPERA, d.ETIQUETA_ATASCO}
     for t in orden:
         etiquetas = t["etiquetas"]
         if t["clave"].rsplit("-", 1)[0] in sin_marcar:  # ARQ-352: el despachador ni lo consulta
             esperando.append({"clave": t["clave"], "motivo": "proyecto sin marcar en Control"})
             continue
         motivo = motivo_no_elegible(t, tickets)
-        if d.talla_de(etiquetas) and etiquetas_excluidas.isdisjoint(etiquetas):
-            consultados += 1
-            if consultados > 100:
-                motivo = "Fuera de los primeros 100 resultados del despachador"
         if not motivo and t["clave"].rsplit("-", 1)[0] in rojos and d.ETIQUETA_ARREGLA_MAIN not in etiquetas:
             motivo = "CI de main en rojo"
         candidato = t
@@ -666,17 +660,38 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
         registros = d.leer_consumo(d.CONSUMO)
         opciones = dict(registros=registros, ahora=ahora, nitro=nitro, rojos=rojos,
                         ollama=ollama, sin_marcar=locales_sin_marcar())
+        motores_activos = config.motores_auto if motor == "auto" else (motor,)
+        sesion_codex = {}
+        if "codex" in motores_activos and codex and not codex.get("disponible"):
+            sesion_codex = _motivo_motor("codex", codex.get("detalle", ""))
         if motor == "auto":
-            cola = {"siguiente": None, "esperando": [], "motivo": pausa or d.freno_motor(registros), "motor": None}
-            sesion_codex = {}
-            if "codex" in config.motores_auto and codex and not codex.get("disponible"):
-                sesion_codex = _motivo_motor("codex", codex.get("detalle", ""))
-            if cola["motivo"]:
-                pausa_codex = d.leer_pausa(d.ruta_pausa_motor("codex")) if sesion_codex.get("accion") else None
+            pausa = pausa or d.freno_motor(registros)
+        if pausa:
+            if motor == "auto":
+                cola = {"siguiente": None, "esperando": [], "motivo": pausa, "motor": None}
+            else:
+                cola = cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, **opciones)
+            acciones = []
+            if sesion_codex.get("accion"):
+                pausa_codex = d.leer_pausa(d.ruta_pausa_motor("codex"))
                 if pausa_codex and ahora < pausa_codex:
                     motivo = f"límite de uso hasta {pausa_codex:%Y-%m-%d %H:%M} · {sesion_codex['motivo']}"
-                    cola["motores_en_espera"] = [{**sesion_codex, "motivo": motivo}]
-                return cola
+                    sesion_codex = {**sesion_codex, "motivo": motivo}
+                acciones.append(sesion_codex)
+            if "claude" in motores_activos:
+                if motor == "auto":
+                    detalle = d.motor_fuera("claude", ahora)
+                else:
+                    diagnostico = d.diagnosticar_motor("claude")
+                    detalle = "" if diagnostico.disponible else diagnostico.detalle
+                entrada = _motivo_motor("claude", detalle)
+                if entrada.get("accion"):
+                    acciones.append(entrada)
+            if acciones:
+                cola["motores_en_espera"] = acciones
+            return cola
+        if motor == "auto":
+            cola = {"siguiente": None, "esperando": [], "motivo": "", "motor": None}
             frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
             motivos = []
             orden, p_orden = d.orden_auto(config.motores_auto, p, ahora, frenados)
@@ -716,8 +731,6 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                 motivos.append(_motivo_motor(candidato, cuota or cola["motivo"]))
             resumen = " · ".join(f"{entrada['motor']}: {entrada['motivo']}" for entrada in motivos)
             return _sin_motor({**cola, "motor": None, "motivo": resumen}, motivos)
-        if pausa:
-            return cola_despachador(tickets, presupuesto=p, motor=motor, pausa=pausa, **opciones)
         sesion = ""
         if motor not in MOTORES:
             pausa = "Motor no válido"
