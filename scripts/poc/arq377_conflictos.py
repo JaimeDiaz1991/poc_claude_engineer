@@ -29,7 +29,7 @@ def clasificar(ruta):
 def git(cwd, *args, check=True):
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=PoC",
-         "-c", "user.email=poc@example.invalid", *args],
+         "-c", "user.email=poc", *args],
         cwd=cwd, check=check, capture_output=True, timeout=180,
     )
 
