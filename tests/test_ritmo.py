@@ -231,6 +231,7 @@ class TestLimiteDeUso(unittest.TestCase):
         consumo = ruta / "consumo.jsonl"
         with mock.patch.object(d.subprocess, "run", side_effect=falso) as run, \
                 mock.patch.object(d, "exigir_guardarrailes"), \
+                mock.patch.object(d, "comprobar_pytest"), \
                 mock.patch.object(d, "LOGS", ruta / "logs"), \
                 mock.patch.object(d, "CONSUMO", consumo), mock.patch.object(d, "comentar") as com:
             try:

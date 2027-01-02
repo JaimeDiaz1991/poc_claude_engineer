@@ -1,6 +1,12 @@
 {
+  "tests_python_pytest": "Test environment: {interprete} cannot import the pytest module.",
+  "tests_python_version_error": "Test environment: could not read the version of {interprete}.",
+  "tests_python_version": "{clave}: verification Python: {versiones}",
   "opencode_tiempo_motivo": "opencode reached its {minutos}-minute timeout",
-  "opencode_tiempo_salto": "Skipping {clave} with opencode because it previously timed out",
+  "opencode_relevo_salto": "Skipping {clave} with opencode because it was requeued for another engine",
+  "opencode_sin_commit_motivo": "opencode finished without a commit: {error}",
+  "opencode_sin_commit_rescate": "Work saved in local branch: {rama}",
+  "opencode_sin_commit_fallo_rescate": "Could not complete the rescue under rescate/: {error}",
   "opencode_tiempo_verificacion": "Could not confirm the ticket has no remote branch or PR.",
   "selector_busqueda_parcial": "Partial ticket search in the provider.",
   "selector_motor_en_espera": "Auto engine: {motor}: {motivo}. Deferring {clave}.",
@@ -18,5 +24,13 @@
   "rescate_otro_repo": "Worktree {ruta} belongs to a different repository than {repo}.",
   "rescate_destino_ocupado": "The destination worktree {ruta} is already occupied.",
   "rescate_checkpoint_archivado": "Checkpoint archived in {carpeta}. Rescue branches: {rescates}. Backup path if the worktree existed: {copia}.",
-  "rescate_checkpoint_fallo": "Could not complete the handoff to Codex with the rescue of {ruta} under rescue branches (rescate/): {error}"
+  "rescate_checkpoint_fallo": "Could not complete the handoff to Codex with the rescue of {ruta} under rescue branches (rescate/): {error}",
+  "arq377_mecanico": "Allowlisted path. Validate the inputs before resolving.",
+  "arq377_semantico": "Code or editorial content. Reconcile both sides manually.",
+  "arq377_desconocido": "No resolution rule for this path. Inspect the origin and format of the changes.",
+  "arq377_verificacion": "Diff or input validation failed. Review the conflict stages and sources.",
+  "arq377_tests_rojos": "The test command failed. Reproduce it in an isolated copy and inspect the failure.",
+  "arq377_tests_no_completados": "The tests could not complete. Check the command and execution environment.",
+  "arq377_referencia_ilegible": "Git could not read the revision as a commit. Check that it is available before measuring again.",
+  "arq377_push_rechazado": "The push to the local remote failed. Check Git's reason and verify the branch state again."
 }

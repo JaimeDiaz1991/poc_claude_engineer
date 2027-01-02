@@ -11,6 +11,7 @@ Una fila por PoC terminada, la más reciente arriba. La ficha de cada una (hipó
 | Fecha | PoC | Hipótesis | Total | Gasto / tope ($eq) | Decisión | Ficha |
 |---|---|---|---|---|---|---|
 | 2027-01-02 | ARQ-433 autorización temporal de fusiones | Un permiso anticipado de 72 h como máximo evita parte de la espera de aprobación de PR no reservados | 18 (provisional) | sin medida / 1,80 | ajustar: ahorro no demostrado, no activar | [ficha](poc/ARQ-433-permiso-temporal.md) |
+| 2027-01-02 | ARQ-377 conflictos con main | Resolver conflictos reproducibles de archivos generados sobre la misma rama | 17 | Sin dato / 1,00 (PoC sin modelos) | ajustar, falta medir casos reales regenerables | [ficha](poc/ARQ-377-conflictos.md) |
 | 2027-01-01 | ARQ-424 supervisor operativo | Clasificar oportunidades con cobertura sin sumar motores ni confundir espera legítima | 20 (provisional) | 0,00 / 0,00 (ejecución offline; desarrollo sin medida) | ajustar: productor y canario pendientes, no activar | [ficha](poc/ARQ-424-supervisor.md) |
 | 2027-01-01 | ARQ-412 reconciliación por etapas | Ceder el turno durante esperas externas reduce la cola de otro ticket independiente | 16 | 0,00 / 0,00 (simulación; construcción aparte) | ajustar: canario aislado tras ARQ-394, no activar | [ficha](poc/ARQ-412-reconciliacion.md) |
 | 2026-12-30 | ARQ-410 selector Auto | Probar más candidatos y completar la prioridad recupera dos selecciones simuladas de Codex | 20 | 0,00 / 0,00 (simulación) | adoptar con Jira y revisión humana | [ficha](poc/ARQ-410-selector.md) |
