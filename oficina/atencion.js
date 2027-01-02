@@ -70,6 +70,13 @@ function bandeja(a,esperando){
   lista("decisiones","Decisiones",a.decisiones||[],"Responde a la pregunta",x=>filaDecision(x,esperas))];
  return grupos.filter(g=>g.claves.length).map(g=>({...g,peso:desbloquea(g,todas)})).sort((x,y)=>y.peso-x.peso||(y.titulo.startsWith("Fallo de CI")-x.titulo.startsWith("Fallo de CI")));
 }
+// ARQ-428: la cola se está vaciando; con qué rellenarla
+function avisoCola(q){
+ if(!q)return"";
+ const claves=xs=>xs.length?xs.map(x=>x.jira?`<a href="${esc(x.jira)}" target="_blank" rel="noopener">${esc(x.clave)}</a>`:esc(x.clave)).join(", "):"ninguna";
+ return`<div class="cola-baja" data-key="cola-baja"><p><strong>Tickets disponibles: ${q.disponibles}</strong></p>
+  <ul>${[["Specs por aprobar",q.specs],["Tallas por confirmar",q.tallas],["Ideas por decidir",q.ideas]].map(([t,xs])=>`<li>${t}: ${claves(xs)}</li>`).join("")}</ul></div>`;
+}
 function paneles(){
  const a=S.atencion||{bloqueados:[],tallas:[],xl:[],total:0},c=S.cola||{siguiente:null,esperando:[]};
  // Lo que ya está en Atención no se repite como «en espera»
@@ -79,10 +86,10 @@ function paneles(){
   <a id="prevision-atencion" href="#atencion">${a.total} avisos</a><a id="prevision-cola" href="#cola">${enEspera.length} en espera</a>
   <span class="mut">${esc(c.motivo||"Previsión actual")}</span>`);
  const grupos=bandeja(a,c.esperando);
- $("atencion").classList.toggle("vacia",!grupos.length);
- poner($("atencion"),`<h2 id="h-atencion">Necesita tu atención</h2>`+
+ $("atencion").classList.toggle("vacia",!grupos.length&&!a.cola);
+ poner($("atencion"),`<h2 id="h-atencion">Necesita tu atención</h2>`+avisoCola(a.cola)+
   (grupos.length?grupos.map(g=>`<section class="grupo" id="${g.id}" data-key="${g.id}" aria-labelledby="grupo-${g.id}"><h3 id="grupo-${g.id}" tabindex="-1">${g.titulo} <b>${g.claves.length}</b></h3>
-   <p class="siguiente">Siguiente: ${esc(g.siguiente)}${g.peso>g.claves.length?` · desbloquea ${g.peso} tickets`:""}</p><ul id="lista-${g.id}">${g.filas.join("")}</ul></section>`).join(""):`<p id="nada">🎉 Nada pendiente: no te necesito.</p>`));
+   <p class="siguiente">Siguiente: ${esc(g.siguiente)}${g.peso>g.claves.length?` · desbloquea ${g.peso} tickets`:""}</p><ul id="lista-${g.id}">${g.filas.join("")}</ul></section>`).join(""):a.cola?"":`<p id="nada">🎉 Nada pendiente: no te necesito.</p>`));
  pintarCola();
  const titulo=a.total?`(${a.total}) ⚠ Oficina`:"Oficina";if(document.title!==titulo)document.title=titulo;
 }

@@ -12,6 +12,29 @@ TICKETS_PARA_ESCALAR = 3
 VENTANA = dt.timedelta(hours=24)
 ETIQUETAS_INTOCABLES = {"manual", "revision-humana", "aplazado", "atasco", "arregla-motor"}
 
+# ARQ-427: primera línea de los comentarios con los que el despachador aparta un ticket → etiqueta que puso.
+MARCAS_APARTADO = {"⏸️ Aplazado: faltan datos o evidencia.": "aplazado",
+                   "⛔ El equipo de agentes no pudo completar este ticket.": "bloqueado"}
+CAUSA_DEPENDENCIAS = "dependencias"
+_CLAVE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+# El motivo tiene que EMPEZAR por la espera: una clave citada más adelante no basta.
+_K = r"[A-Z][A-Z0-9]+-\d+"
+_KS = rf"{_K}(?:(?:\s*,\s*|\s+y\s+){_K})*"          # claves unidas por coma o «y», y nada más
+_ESPERA = re.compile(r"(?:falta[n]? (?:la |las )?dependencias?|depende[n]? de|bloquead[oa] por|pendiente de|"
+                     r"(?:a la )?espera(?:ndo)? (?:de|a))\s+(?:que (?:se )?(?:fusione|publique|termine)n? )?"
+                     rf"(?:l[ao]s? tickets? )?{_KS}\s*(?:[.:;\n]|$)(?!\.)", re.I)
+# Lista blanca: lo que sigue a la espera solo puede ser una de estas frases, tomadas de motivos reales.
+# Una lista de palabras prohibidas deja pasar cualquier otra decisión pendiente.
+_FRASES = tuple(re.compile(p, re.I) for p in (
+    rf"{_KS} (?:sí )?(?:ya )?están? (?:fusionad|terminad|publicad)[oa]s?\.?",
+    rf"[^,;:?]{{1,80}} usa lo que (?:ella|él) cre[ae], y en [^,;:?]{{1,80}} no hay ningún commit de {_K}"
+    r"(?: ni mecanismo de [^,;:?]{1,80})?\.?",
+    rf"una persona debe fusionar {_KS} y enlazarl[oa]s? como bloqueantes?"
+    r"(?:, o decidir sacar [^,;:?]{1,80} de este ticket)?\.?",
+    r"conviene resolver a la vez las preguntas de «Contexto»\.?",
+))
+MAX_MOTIVO = 1500          # el despachador recorta ahí: un motivo tan largo puede haber perdido claves
+
 # Marca real de tiempo agotado (no vale cualquier «timeout» de un nombre de variable o de un mensaje).
 _TIEMPO = re.compile(r"tiempo agotado|timed out|TimeoutExpired|Failed: Timeout|\+ Timeout \+|\bTimeout\s*(?:[>(]|$)", re.I)
 _ASERCION = re.compile(r"AssertionError|ERR_ASSERTION|(?:^E?\s*|\s-\s)assert\b", re.M)
@@ -28,10 +51,37 @@ class Accion:
     resultado: str = ""    # solo en sin_receta; las demás lo ponen al ejecutarse
     evento: str = ""       # fecha del bloqueo que la origina (huella y ventana de 24 h)
     motivo: str = ""       # ARQ-320: solo en sin_receta, para diagnosticarlo
+    etiqueta: str = "bloqueado"   # la que quita «devolver»
+    claves: tuple = ()     # ARQ-427: dependencias terminadas
+    terminadas: str = ""   # ARQ-427: cuándo terminó la última, para medir la espera
 
     @property
     def huella(self) -> str:
         return f"{self.ticket}|{self.receta}|{self.causa}|{self.evento}"
+
+
+def motivo_apartado(comentario: str) -> Optional[tuple[str, str]]:
+    """(etiqueta, motivo) si el comentario lleva una marca automática de apartado; si no, None."""
+    cabecera, _, resto = (comentario or "").strip().partition("\n")
+    etiqueta = MARCAS_APARTADO.get(cabecera.strip())
+    if not etiqueta:
+        return None
+    motivo = re.split(r"\n\n(?:Log(?: \(artefacto del run\))?: |Trabajo guardado en |El PR |"
+                      r"Para reintentarlo|Cuando esté resuelto)", resto)[0]
+    return etiqueta, motivo.strip()
+
+
+def claves_en_espera(motivo: str, propia: str) -> list[str]:
+    """Claves que hay que ver terminadas: todas las que cita un motivo que empieza esperando dependencias.
+    Vacío si alguna frase posterior no es reconocida o si el motivo puede estar recortado."""
+    motivo = (motivo or "").strip()
+    inicio = _ESPERA.match(motivo)
+    if len(motivo) >= MAX_MOTIVO or not inicio:
+        return []
+    for frase in re.split(r"(?<=[.;])\s+|\n+", motivo[inicio.end():].strip()):
+        if frase and not any(p.fullmatch(frase) for p in (_ESPERA, *_FRASES)):
+            return []
+    return [k for k in dict.fromkeys(_CLAVE.findall(motivo)) if k != propia]
 
 
 def parsear_arranque(salida: str) -> Optional[dt.datetime]:
@@ -97,7 +147,7 @@ def _fecha(texto) -> Optional[dt.datetime]:
 def planificar(tickets: list[dict], historial: list[dict], ahora: dt.datetime,
                arranque: Optional[dt.datetime], abiertas: frozenset = frozenset()) -> list[Accion]:
     """tickets: {clave, estado ("por_hacer"|"en_curso"), etiquetas, motivo, fecha, diff, causa_consumo,
-    pr, reintento, mio, reclamo, estado_local}. historial: líneas de logs/resolutor.jsonl.
+    pr, reintento, mio, reclamo, estado_local, apartado, espera, dependencias: {clave: fecha fin o None}}. historial: líneas de logs/resolutor.jsonl.
     abiertas: causas con un arregla-motor sin cerrar."""
     huellas = {h.get("huella") for h in historial}
     motivos = {t["clave"]: t.get("motivo") or "" for t in tickets}
@@ -120,7 +170,15 @@ def planificar(tickets: list[dict], historial: list[dict], ahora: dt.datetime,
     bloqueados: list[Accion] = []
     for t in tickets:
         clave, etiquetas = t["clave"], set(t.get("etiquetas") or ())
-        if etiquetas & ETIQUETAS_INTOCABLES or t.get("pr") or t.get("reintento"):
+        # «aplazado» solo se levanta por dependencias terminadas; el resto de intocables, nunca.
+        if etiquetas & (ETIQUETAS_INTOCABLES - {"aplazado"}) or t.get("pr") or t.get("reintento"):
+            continue
+        if t.get("espera") and t.get("estado") == "por_hacer":
+            accion = _por_dependencias(t, etiquetas, devueltos.get(clave, 0), historial)
+            if accion and not (accion.receta == "sin_receta" and accion.huella in huellas):
+                acciones.append(accion)
+            continue
+        if "aplazado" in etiquetas:
             continue
         if t.get("estado") == "en_curso":
             # En curso + bloqueado es una publicación fallida: no se toca.
@@ -155,6 +213,26 @@ def planificar(tickets: list[dict], historial: list[dict], ahora: dt.datetime,
             a.motivo = motivos.get(a.ticket, "")
         acciones.append(a)
     return acciones
+
+
+def _por_dependencias(t: dict, etiquetas: set, devueltos: int, historial: list[dict]) -> Optional[Accion]:
+    """ARQ-427: None si no se toca. Nunca escala: esperar a otro ticket no es un fallo del motor."""
+    clave, etiqueta, evento = t["clave"], t.get("apartado"), t.get("fecha") or ""
+    estados = t.get("dependencias") or {}
+    otra = {"aplazado", "bloqueado"} - {etiqueta}
+    if (not evento or etiqueta not in etiquetas or etiquetas & (otra | {"seguridad"})
+            or not all(estados.get(k) is not None for k in t["espera"])):
+        return None
+    if any(h.get("ticket") == clave and h.get("evento") == evento and h.get("receta") == "devolver"
+           and h.get("resultado") == "ok" for h in historial):
+        return None
+    accion = Accion(clave, "devolver", CAUSA_DEPENDENCIAS, devueltos + 1, evento=evento, etiqueta=etiqueta,
+                    claves=tuple(t["espera"]),
+                    # Sin todas las fechas no se sabe cuándo terminó la última.
+                    terminadas=max(fines) if all(fines := [estados[k] for k in t["espera"]]) else "")
+    if accion.intento > MAX_DEVOLUCIONES:
+        accion.receta, accion.intento, accion.resultado = "sin_receta", devueltos, "tope agotado"
+    return accion
 
 
 def afectados_de(causa: str, historial: list[dict], acciones: list[Accion], ahora: dt.datetime) -> list[str]:

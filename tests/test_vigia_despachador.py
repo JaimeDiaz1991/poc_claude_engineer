@@ -58,6 +58,7 @@ def entorno(tmp_path, monkeypatch):
 
 class Config:
     notificar = True
+    aviso_cola_minimo = 0  # ARQ-428: el aviso de cola se prueba en test_aviso_cola
 
 
 ATASCADOS = [
