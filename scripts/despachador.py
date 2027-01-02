@@ -3627,11 +3627,11 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
     if solo_opencode or (motor or motor_de(os.environ)) == "opencode":
-        agotados = tickets_agotados_opencode(registros)
+        devueltos = tickets_devueltos_opencode(registros)
         for c in candidatos:
-            if c["clave"] in agotados:
-                log(_TEXTOS_DESPACHADOR["opencode_tiempo_salto"].format(clave=c["clave"]))
-        candidatos = [c for c in candidatos if c["clave"] not in agotados]
+            if c["clave"] in devueltos:
+                log(_TEXTOS_DESPACHADOR["opencode_relevo_salto"].format(clave=c["clave"]))
+        candidatos = [c for c in candidatos if c["clave"] not in devueltos]
     if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
         propios = []
         for c in candidatos:
@@ -5239,27 +5239,29 @@ def lanzar_opencode(prompt: str, ruta: Path, log_agente: Path, correr=subprocess
             salida.seek(inicio_fase)
             mensaje = texto_final_opencode(salida)
             salida.seek(fin_fase)
+            decision = bloqueo_opencode(mensaje, incluir_aplazado=True)
             if ticket_auto:
-                decision = bloqueo_opencode(mensaje, incluir_aplazado=True)
                 try:
                     exigir_relevo_web(ticket_auto, {"resultado": (decision or "").lower(), "motivo": mensaje})
                 except ErrorRelevoWeb:
                     archivar_registro_huerfano(puntero)
                     raise
             if agente in ("planificador", "programador"):
-                bloqueo = bloqueo_opencode(mensaje)
-                if bloqueo or not mensaje:
-                    motivo = bloqueo or "sin respuesta final"
-                    raise RuntimeError(f"opencode ({agente}): {motivo}. Ver {log_agente}")
+                if decision == "APLAZADO":
+                    raise ErrorEnEspera("aplazado", mensaje)
+                if decision:
+                    raise RuntimeError(f"opencode ({agente}): {decision}. Ver {log_agente}")
+                if agente == "programador" and "revisor" in cola and not diff_de_la_rama(ruta):
+                    pendiente = sh_resultado("git", "status", "--porcelain", cwd=ruta)[1]
+                    error = ErrorSinCommitOpencode if fases is None else ErrorSinCambios
+                    raise error(sin_cambios + (" (dejó cambios sin commit)" if pendiente else ""))
+                if not mensaje:
+                    raise RuntimeError(f"opencode ({agente}): sin respuesta final. Ver {log_agente}")
             cuenta[agente] = cuenta.get(agente, 0) + 1
             if agente == "planificador":
                 plan.write_text(mensaje, encoding="utf-8")
                 registro = almacen.guardar(registro, "planificada", plan=mensaje, validar=True)
             elif agente == "programador":
-                if "revisor" in cola and not diff_de_la_rama(ruta):
-                    # sin fijar «implementada»: se reintenta programando
-                    pendiente = sh_resultado("git", "status", "--porcelain", cwd=ruta)[1]
-                    raise ErrorSinCambios(sin_cambios + (" (dejó cambios sin commit)" if pendiente else ""))
                 resumen = mensaje
                 registro = almacen.guardar({**registro, "resumen": resumen}, "implementada")
             if agente != "revisor":
@@ -6246,6 +6248,10 @@ class ErrorSinCambios(RuntimeError):
     """El programador no cambió nada (rechazó todos los hallazgos o no hizo commit)."""
 
 
+class ErrorSinCommitOpencode(ErrorSinCambios):
+    """El programador de OpenCode terminó sin dejar un diff confirmado."""
+
+
 class ErrorTestsTrasCorreccion(RuntimeError):
     """ARQ-414: el programador hizo su commit, pero la verificación posterior falla."""
 
@@ -6534,9 +6540,9 @@ def motor_relevo(clave: str, registros: list[dict], motores_auto: Iterable[str],
     return next((m for m in orden if not preparar_motor_auto(m, presupuesto, ahora, nitro)[1]), orden[0])
 
 
-def tickets_agotados_opencode(registros: list[dict]) -> set[str]:
+def tickets_devueltos_opencode(registros: list[dict]) -> set[str]:
     return {r["clave"] for r in registros
-            if r.get("clave") and r.get("motor") == "opencode" and r.get("causa_fallo") == "tiempo"
+            if r.get("clave") and r.get("motor") == "opencode" and r.get("causa_fallo") in ("tiempo", "sin_commit")
             and r.get("devuelto_motor") is True}
 
 
@@ -7040,9 +7046,14 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         apartar(t, e, log_agente)
         limpiar(t, ruta, rama)
         return 0
-    except ErrorTiempoAgenteOpencode as e:
-        causa = "tiempo"
-        resolver_tiempo_opencode(t, e, ruta, rama, log_agente)
+    except ErrorEnEspera as e:
+        final = "espera"
+        apartar(t, e, log_agente)
+        return 0
+    except (ErrorTiempoAgenteOpencode, ErrorSinCommitOpencode) as e:
+        causa = causa_de_fallo(e)
+        if not resolver_relevo_opencode(t, e, ruta, rama, log_agente) and causa == "sin_commit":
+            ruta = None  # el bloqueo conserva el worktree original
         return 0
     except Exception as e:
         if es_fallo_motor(t, e):
@@ -7057,8 +7068,11 @@ def intentar_con_opencode(config, registros: list[dict], ahora: dt.datetime,
         anotar_resultado(t, final, verificado, registros, causa or ("motor" if t.get("devuelto_motor") else ""))
         if final == "fallo":
             cortar_reintentos(t)
-        if ruta is not None and final == "ok":
-            limpiar(t, ruta, rama)
+        if ruta is not None:
+            if final == "ok":
+                limpiar(t, ruta, rama)
+            elif causa == "sin_commit":
+                limpiar(t, ruta, rama, rescatar=True)
     return 0
 
 
@@ -8798,7 +8812,7 @@ def anotar_fallo_motor(t: dict, motivo: str) -> None:
         log(f"No pude anotar el fallo de motor de {t['clave']}: {e}")
 
 
-def devolver_por_motor(t: dict, motivo: str, log_agente: Path) -> None:
+def devolver_por_motor(t: dict, motivo: str, log_agente: Path, *, aviso: str = "") -> None:
     """ARQ-227: el ticket vuelve a «Tareas por hacer» SIN etiqueta de bloqueo. Si falla el motor con él
     MAX_REINTENTOS_MOTOR veces seguidas (sin que salte el freno global), o Jira no deja moverlo, se bloquea."""
     anotar_fallo_motor(t, motivo)
@@ -8819,23 +8833,44 @@ def devolver_por_motor(t: dict, motivo: str, log_agente: Path) -> None:
         bloquear(t, motivo, log_agente)
         return
     comentar_info(t["clave"], "⚠️ Fallo del motor, no del ticket: vuelve a «Tareas por hacer» sin bloquear.\n\n"
-                              f"{motivo[:1500]}\n\n{descripcion_log(log_agente, os.environ)}")
+                              f"{motivo[:1500]}\n\n{aviso}{descripcion_log(log_agente, os.environ)}")
 
 
-def resolver_tiempo_opencode(t: dict, error: ErrorTiempoAgenteOpencode, ruta: Path, rama: str,
-                            log_agente: Path) -> None:
+def resolver_relevo_opencode(t: dict, error: ErrorTiempoAgenteOpencode | ErrorSinCommitOpencode,
+                             ruta: Path, rama: str, log_agente: Path) -> bool:
+    sin_commit = isinstance(error, ErrorSinCommitOpencode)
+    motivo = (_TEXTOS_DESPACHADOR["opencode_sin_commit_motivo"].format(error=error)
+              if sin_commit else str(error))
+    aviso = ""
     try:
         exigir_sin_rama_previa(rama, ruta, estricto=True)
     except (ErrorRamaPrevia, OSError, subprocess.SubprocessError):
-        motivo = f"{error}. {_TEXTOS_DESPACHADOR['opencode_tiempo_verificacion']}"
+        motivo = f"{motivo}. {_TEXTOS_DESPACHADOR['opencode_tiempo_verificacion']}"
         _marca("bloqueado", motivo, t["clave"])
         cerrar_turno_reintento(t["clave"], sin_contar=False)
         bloquear(t, motivo, log_agente)
-        return
-    _marca("espera", str(error), t["clave"])
+        return False
+    try:
+        if sin_commit:
+            repo = proyecto_de(t["clave"]).repo
+            if sh("git", "status", "--porcelain", "--untracked-files=all", cwd=ruta):
+                rescate = liberar_worktree_ajeno(ruta, rama, repo)
+                t.setdefault("rescates", []).append(rescate)
+                aviso = _TEXTOS_DESPACHADOR["opencode_sin_commit_rescate"].format(rama=rescate) + "\n\n"
+            puntero = LOGS / "ejecuciones" / t["clave"] / "incompleta.json"
+            if puntero.exists():
+                archivar_registro_huerfano(puntero)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        motivo = f"{motivo}. " + _TEXTOS_DESPACHADOR["opencode_sin_commit_fallo_rescate"].format(error=e)
+        _marca("bloqueado", motivo, t["clave"])
+        cerrar_turno_reintento(t["clave"], sin_contar=False)
+        bloquear(t, motivo, log_agente)
+        return False
+    _marca("espera", motivo, t["clave"])
     cerrar_turno_reintento(t["clave"], sin_contar=True)
     ruta_motor_ticket(t["clave"]).unlink(missing_ok=True)
-    devolver_por_motor(t, str(error), log_agente)
+    devolver_por_motor(t, motivo, log_agente, aviso=aviso)
+    return True
 
 
 def freno_motor(registros: list[dict]) -> str:
@@ -8995,6 +9030,8 @@ def causa_de_fallo(e: BaseException) -> str:
         return "limite_uso"
     if isinstance(e, ErrorTope):
         return "tope"
+    if isinstance(e, ErrorSinCommitOpencode):
+        return "sin_commit"
     if isinstance(e, (subprocess.TimeoutExpired, TimeoutError)):
         return "tiempo"
     if isinstance(e, ErrorCI):
@@ -10440,14 +10477,14 @@ def aplicar_enrutado_coste(t: dict, config, ahora: Optional[dt.datetime] = None)
         if not enrutado_coste.comparable(stats.get(actual), minimo):
             return
         candidatos = []
-        agotados = tickets_agotados_opencode(registros)
+        devueltos = tickets_devueltos_opencode(registros)
         for m in enrutado_coste.PERMITIDOS[actual]:
             if m == actual or not enrutado_coste.comparable(stats.get(m), minimo):
                 continue
             if not elegibles_para_motor([t], m):
                 continue
-            if m == "opencode" and t["clave"] in agotados:
-                log(_TEXTOS_DESPACHADOR["opencode_tiempo_salto"].format(clave=t["clave"]))
+            if m == "opencode" and t["clave"] in devueltos:
+                log(_TEXTOS_DESPACHADOR["opencode_relevo_salto"].format(clave=t["clave"]))
                 continue
             if auto:
                 if m not in config.motores_auto:
@@ -10639,9 +10676,10 @@ def procesar_ticket(t: dict, config: config_despachador.Config, registros: list[
             t["conservar_rama"] = True
             guardar_trabajo_tope(t, ruta, rama)
         apartar(t, e, log_agente)
-    except ErrorTiempoAgenteOpencode as e:
-        causa = "tiempo"
-        resolver_tiempo_opencode(t, e, ruta, rama, log_agente)
+    except (ErrorTiempoAgenteOpencode, ErrorSinCommitOpencode) as e:
+        causa = causa_de_fallo(e)
+        if not resolver_relevo_opencode(t, e, ruta, rama, log_agente) and causa == "sin_commit":
+            ruta = None
         return 1, True
     except Exception as e:
         fallo = str(e)

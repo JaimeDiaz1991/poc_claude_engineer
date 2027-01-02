@@ -1,0 +1,137 @@
+"""ARQ-431: OpenCode y Jira simulados, worktree y rescates reales."""
+
+import json
+from pathlib import Path
+from unittest.mock import call
+
+import pytest
+
+from tests.test_opencode_evidencia import Motor
+from tests.test_rescate_checkpoints import RAMA, repo, git  # noqa: F401
+from tests.test_selector_auto import issue
+from tests.test_tiempo_opencode import AHORA, CLAVE, d, pasada  # noqa: F401
+
+LIMPIAR = d.limpiar
+EJECUTAR = d.sh_resultado
+RAIZ = Path(__file__).parent
+# Mensaje final del programador en ARQ-377, extraído de su log del 31 de diciembre.
+RESPUESTA = (RAIZ / "datos" / "opencode-arq-377.txt").read_text()
+
+
+def programar(_ticket, ruta, _resultado, log, respuesta=RESPUESTA):
+    return d.lanzar_opencode("P", ruta, log, correr=Motor("Plan", respuesta))
+
+
+@pytest.fixture
+def intento(pasada, repo, monkeypatch):
+    p = pasada
+    p.ruta.rmdir()
+    git(repo, "worktree", "add", "-b", RAMA, str(p.ruta), "origin/main")
+    p.ticket.update(motor="opencode", descripcion="")
+    monkeypatch.setattr(d, "limpiar", LIMPIAR)
+    monkeypatch.setattr(d, "sh_resultado",
+                        lambda *a, **k: (0, "[]", "") if a[0] == "gh" else EJECUTAR(*a, **k))
+    p.lanzar.side_effect = programar
+    return p
+
+
+@pytest.mark.parametrize("con_cambios", [True, False])
+@pytest.mark.parametrize("via", ["auto", "fijo", "respaldo"])
+def test_sin_commit_se_devuelve_y_se_rescata_antes_de_limpiar(intento, repo, monkeypatch, con_cambios, via):
+    p = intento
+    if con_cambios:
+        (p.ruta / "f.txt").write_text("índice")
+        git(p.ruta, "add", "f.txt")
+        (p.ruta / "f.txt").write_text("worktree")
+        (p.ruta / "nuevo.txt").write_text("nuevo")
+
+    def comprobar_rescate_al_devolver(*_args):
+        ramas = git(repo, "branch", "--list", "rescate/*", "--format=%(refname:short)").splitlines()
+        if con_cambios:
+            rama, = ramas
+            assert git(repo, "show", f"{rama}^:f.txt") == "índice"
+            assert git(repo, "show", f"{rama}:f.txt") == "worktree"
+            assert git(repo, "show", f"{rama}:nuevo.txt") == "nuevo"
+            assert git(repo, "rev-parse", RAMA) == git(repo, "rev-parse", "origin/main")
+        else:
+            assert ramas == []
+
+    d.jira.side_effect = comprobar_rescate_al_devolver
+    if via == "respaldo":
+        assert d.intentar_con_opencode(p.config, [], AHORA) == 0
+    else:
+        p.ticket["modo_auto"] = via == "auto"
+        monkeypatch.setattr(d, "motor_fuera", lambda *a: "")
+        assert d.procesar_ticket(p.ticket, p.config, []) == (1, True)
+
+    d.jira.assert_called_once_with("issue", "move", CLAVE, d.T_POR_HACER)
+    comentario = d.comentar_info.call_args.args[1]
+    assert "opencode terminó sin commit" in comentario
+    if con_cambios:
+        rescate, = p.ticket["rescates"]
+        assert rescate in comentario
+    else:
+        assert "rescate/" not in comentario
+    assert not p.ruta.exists()
+    assert not list(d.LOGS.rglob("incompleta.json"))
+    assert list(d.LOGS.rglob("huerfana-*.json"))
+    registros = d.leer_consumo(d.CONSUMO)
+    fila, = registros
+    assert fila["causa_fallo"] == "sin_commit" and fila["devuelto_motor"] is True
+    assert d.racha_del_ticket(registros, CLAVE) == []
+    assert d.motor_empezado(CLAVE, registros) == ""
+    d.cerrar_turno_reintento.assert_called_once_with(CLAVE, sin_contar=True)
+
+    monkeypatch.setattr(d, "filtrar_main_en_rojo", lambda candidatos: candidatos)
+    monkeypatch.setattr(d, "enfoque_configurado", lambda: ())
+    monkeypatch.setattr(d, "dependencias_textuales_pendientes", lambda *a: [])
+    for motor, solo in (("opencode", False), (None, True), ("codex", False), ("claude", False)):
+        elegido = d._elegir_de_issues([issue(9)], registros, d.Presupuesto(), AHORA, True, solo, {}, False,
+                                      True, frozenset(), motor, False, None)
+        if motor in ("codex", "claude"):
+            assert elegido["clave"] == CLAVE
+        else:
+            assert elegido is None
+
+
+def test_si_falla_el_rescate_se_bloquea_y_conserva_el_worktree(intento, repo):
+    p = intento
+    git(repo, "branch", "rescate", "main")
+    (p.ruta / "nuevo.txt").write_text("todavía aquí")
+    d.procesar_ticket(p.ticket, p.config, [])
+    assert call("issue", "edit", CLAVE, "--label", d.ETIQUETA_BLOQUEO, "--no-input") in d.jira.call_args_list
+    assert "No pude completar el rescate en rescate/" in d.comentar.call_args.args[1]
+    d.comentar_info.assert_not_called()
+    assert (p.ruta / "nuevo.txt").read_text() == "todavía aquí"
+    assert list(d.LOGS.rglob("incompleta.json"))
+
+
+@pytest.mark.parametrize("motor", ["codex", "claude"])
+def test_si_el_motor_siguiente_no_hace_cambios_se_bloquea(intento, motor):
+    p = intento
+    d.procesar_ticket(p.ticket, p.config, [])
+    registros = d.leer_consumo(d.CONSUMO)
+    d.jira.reset_mock()
+    d.comentar_info.reset_mock()
+    p.lanzar.side_effect = d.ErrorSinCambios("El agente no hizo cambios")
+    ticket = {"clave": CLAVE, "motor": motor, "talla": p.ticket["talla"], "resumen": "algo"}
+    d.procesar_ticket(ticket, p.config, registros)
+    assert call("issue", "edit", CLAVE, "--label", d.ETIQUETA_BLOQUEO, "--no-input") in d.jira.call_args_list
+    d.comentar_info.assert_not_called()
+    assert not ticket.get("devuelto_motor")
+
+
+@pytest.mark.parametrize("decision", ["BLOQUEADO", "RECHAZADO", "APLAZADO"])
+def test_decision_explicita_tiene_precedencia(intento, decision):
+    p = intento
+    # Motivo real de BOLO-259. Se varía el estado para comprobar su precedencia.
+    motivo = json.loads((RAIZ / "fixtures" / "motivos_web_arq360.json").read_text())["BOLO-259"]
+    p.lanzar.side_effect = lambda *args: programar(*args, respuesta=f"{decision}\n{motivo}")
+    d.procesar_ticket(p.ticket, p.config, [])
+    assert not p.ticket.get("devuelto_motor")
+    if decision == "APLAZADO":
+        assert call("issue", "edit", CLAVE, "--label", "aplazado", "--no-input") in d.jira.call_args_list
+        assert motivo in d.comentar_info.call_args.args[1]
+    else:
+        assert call("issue", "edit", CLAVE, "--label", d.ETIQUETA_BLOQUEO, "--no-input") in d.jira.call_args_list
+        assert decision in d.comentar.call_args.args[1]

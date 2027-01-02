@@ -92,6 +92,7 @@ En la [instantánea de consumo](../costes.md#de-dónde-salen-los-datos) hay 3 ej
 |---|---|---|
 | `git fetch` o Jira, momentáneamente | Reintenta con esperas crecientes | Todo |
 | Red caída durante el ticket | Lo devuelve a la cola; al tercer fallo seguido, `bloqueado` | Worktree y checkpoints si el agente no había terminado; si había terminado, los commits en `rescate/…` |
+| El programador de OpenCode termina sin commit | Si confirma que no hay rama remota ni PR y completa el rescate, devuelve el ticket a la cola para otro motor | Rama local en `rescate/…` si hay cambios y registro archivado. Si el rescate falla, conserva el worktree y bloquea el ticket |
 | Tests en rojo | Relanza al programador con el fallo, máx. 2 vueltas | Worktree |
 | Validación o revisión del PR | Vuelve al programador con los hallazgos, máx. 2 vueltas | PR abierto |
 | Se cae el despachador | Retoma según la [traza](../traza.md#reanudación) | Worktree y checkpoints |

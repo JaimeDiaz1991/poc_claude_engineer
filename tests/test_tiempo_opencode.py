@@ -96,7 +96,7 @@ def test_devuelve_y_filtra_solo_opencode(pasada, monkeypatch, via):
             assert elegido["clave"] == CLAVE
         else:
             assert elegido is None
-    assert sum("ya agotó su tiempo" in c.args[0] for c in d.log.call_args_list) == 3
+    assert sum("ya fue devuelto para otro motor" in c.args[0] for c in d.log.call_args_list) == 3
 
 
 @pytest.mark.parametrize("respuestas", [[(0, "rama", "")], [(0, "", ""), (0, '[{"url":"pr"}]', "")],
@@ -147,7 +147,7 @@ def test_fallo_real_de_motor_opencode_no_activa_el_filtro():
     # Proyección de los campos usados de la fila de ARQ-376 del consumo local.
     filas = d.leer_consumo(Path(__file__).parent / "datos" / "consumo-arq-415.jsonl")
     assert filas[0]["devuelto_motor"] is True
-    assert d.tickets_agotados_opencode(filas) == set()
+    assert d.tickets_devueltos_opencode(filas) == set()
 
 
 def test_codex_recibe_checkpoint_preservado(repo, monkeypatch):
@@ -164,7 +164,7 @@ def test_codex_recibe_checkpoint_preservado(repo, monkeypatch):
     monkeypatch.setattr(d, "sh_resultado", lambda *a, **k: (0, "[]", "") if a[0] == "gh" else ejecutar(*a, **k))
     with pytest.raises(d.ErrorTiempoAgenteOpencode) as fallo:
         agotar(ruta, d.LOGS / "opencode.log")
-    d.resolver_tiempo_opencode(ticket, fallo.value, ruta, rama, d.LOGS / "opencode.log")
+    d.resolver_relevo_opencode(ticket, fallo.value, ruta, rama, d.LOGS / "opencode.log")
     d.anotar_resultado(ticket, "fallo", False, [], "tiempo")
     d.limpiar(ticket, ruta, rama, rescatar=True)
     assert (ruta / "f.txt").read_text() == "avance sin commit"

@@ -75,7 +75,7 @@ El único acoplamiento es el [contrato de proyecto](../config-proyecto.md). `ini
 | Puerta de riesgo | Implementada en el ciclo normal. En la vía automática de OpenCode aplica con `fusion_automatica` o en proyectos añadidos desde la Oficina | [Límite conocido](motores-y-recuperacion.md#límites-conocidos) |
 | Planificar y programar en un solo agente | Experimental, desactivado (`esquema_agentes`) | [PoC ARQ-176](../innovacion/poc/ARQ-176-informe-comparativo.md) |
 | Coste por rol dentro de una ejecución | Experimental: estimado en Claude, sin dato en Codex | [Detalle](../ritmo-y-presupuesto.md#coste-por-rol-dentro-de-la-ejecución-arq-252-fase-5a) |
-| Relevo general y automático entre los tres motores | Pendiente (ARQ-206). Existe una vía limitada entre Claude fijo y OpenCode | [Límites](motores-y-recuperacion.md#límites-conocidos) |
+| Relevo general y automático entre los tres motores | Pendiente (ARQ-206). Hay relevos específicos desde Claude fijo y desde OpenCode | [Límites](motores-y-recuperacion.md#límites-conocidos) |
 | Supervisor operativo e I+D dirigido por incidencias | Clasificador offline y telemetría en sombra del despachador; canario pendiente, sin acciones | [Supervisor](../supervisor-operativo.md) |
 | Varios tickets en paralelo | Planificado: solo está la base | [Traza](../traza.md#paralelismo-base-preparada) |
 | Selección de motor para tickets nuevos en Auto | Implementada | [Preferencia y disponibilidad](../despachador.md#modo-auto-y-veto-a-claude-arq-291) |
