@@ -2,6 +2,50 @@
   "schema_version": 1,
   "experimentos": [
     {
+      "id": "arq-377",
+      "ticket": "ARQ-377",
+      "titulo": "Resolver conflictos simples al integrar main",
+      "fecha": "2027-01-02",
+      "pregunta": "¿Cuántos conflictos puede resolver la factoría de forma automática con una lista explícita de rutas?",
+      "decision_registro": "ajustar",
+      "puntos": 17,
+      "leccion": "La PoC acertó en 36 de 36 rutas reales, pero las tres rutas mecánicas estaban en ramas con otros conflictos y ninguna se pudo publicar.",
+      "siguiente": "Ampliar la muestra con conflictos reales en salidas regeneradas y comprobar las resoluciones con el check completo de CI.",
+      "ficha": "docs/innovacion/poc/ARQ-377-conflictos.md",
+      "historia": [
+        {
+          "momento": "Por qué",
+          "titulo": "Los conflictos pueden detener un PR",
+          "texto": "La factoría ya resuelve los choques aislados de VERSION. Queríamos medir si también podía resolver conflictos en archivos regenerados."
+        },
+        {
+          "momento": "Qué probamos",
+          "titulo": "Trece referencias reales y once casos sintéticos",
+          "texto": "La PoC clasificó los conflictos por ruta. En los ensayos de resolución, comprobó el diff y ejecutó las pruebas antes de publicar en un remoto local desechable."
+        },
+        {
+          "momento": "Qué pasó",
+          "titulo": "La resolución quedó por debajo del objetivo del 60 %",
+          "texto": "Se resolvieron y publicaron 4 de 9 rutas mecánicas sintéticas y 0 de 3 reales. Las tres rutas reales eran de VERSION y estaban acompañadas de conflictos fuera de la lista permitida."
+        },
+        {
+          "momento": "Qué costó",
+          "titulo": "La PoC se ejecutó sin modelos",
+          "texto": "El tope era de 1 $eq. El gasto real del ticket, el tiempo hasta resolver y las intervenciones humanas quedaron sin medir.",
+          "cifras": [
+            {
+              "valor": "0 $eq",
+              "etiqueta": "gasto de modelo de la PoC"
+            },
+            {
+              "valor": null,
+              "etiqueta": "gasto real del ticket"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "arq-424",
       "ticket": "ARQ-424",
       "titulo": "Medir la ociosidad de la factoría",

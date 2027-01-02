@@ -21,5 +21,13 @@
   "rescate_otro_repo": "El worktree {ruta} pertenece a otro repositorio distinto de {repo}.",
   "rescate_destino_ocupado": "El worktree de destino {ruta} ya está ocupado.",
   "rescate_checkpoint_archivado": "Checkpoint archivado en {carpeta}. Ramas de rescate: {rescates}. Ruta de la copia del worktree, si existía: {copia}.",
-  "rescate_checkpoint_fallo": "No pude completar el relevo a Codex con el rescate en rescate/ de {ruta}: {error}"
+  "rescate_checkpoint_fallo": "No pude completar el relevo a Codex con el rescate en rescate/ de {ruta}: {error}",
+  "arq377_mecanico": "Ruta permitida. Comprueba los datos antes de resolver.",
+  "arq377_semantico": "Ruta con código o contenido editorial. Concilia los cambios de ambos lados.",
+  "arq377_desconocido": "Ruta sin regla de resolución. Examina el origen y el formato de los cambios.",
+  "arq377_verificacion": "La verificación del diff o de los datos falló. Revisa las etapas del conflicto y las fuentes.",
+  "arq377_tests_rojos": "Falló el comando de pruebas. Reprodúcelo en una copia aislada y revisa el fallo.",
+  "arq377_tests_no_completados": "Las pruebas no se pudieron completar. Revisa el comando y el entorno de ejecución.",
+  "arq377_referencia_ilegible": "Git no pudo leer la referencia como commit. Comprueba que esté disponible antes de volver a medir.",
+  "arq377_push_rechazado": "Falló el push al remoto local. Revisa el motivo de Git y vuelve a comprobar el estado de la rama."
 }

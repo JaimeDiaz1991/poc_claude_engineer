@@ -1,0 +1,117 @@
+{
+  "main": "c74d16030578cbe5de5a86570d315fab62340f30",
+  "casos": [
+    {
+      "caso": "R01",
+      "rama": "6bfa024568e88cee14120ac637718d514aed22f8",
+      "esperado": {
+        "docs/despachador.md": "semántico",
+        "scripts/atender_pr.py": "semántico",
+        "scripts/config_despachador.py": "semántico",
+        "scripts/ordenes_pr.py": "semántico",
+        "tests/test_ordenes_pr.py": "semántico"
+      }
+    },
+    {
+      "caso": "R02",
+      "rama": "1bacbc85c489b943fb2a14d4dc0b25a06a5c1328",
+      "esperado": {
+        "docs/despachador.md": "semántico",
+        "scripts/despachador.py": "semántico"
+      }
+    },
+    {
+      "caso": "R03",
+      "rama": "d2c3348d7425d7715a46c95d0b0384e59868a301",
+      "esperado": {
+        "scripts/doctor.py": "semántico",
+        "tests/test_init_doctor.py": "semántico"
+      }
+    },
+    {
+      "caso": "R04",
+      "rama": "75007a0fe9377f1069de8a79e89f7375df5462fd",
+      "esperado": {
+        "docs/flujo-de-trabajo.md": "semántico"
+      }
+    },
+    {
+      "caso": "R05",
+      "rama": "7643857b8f0cac7147716e23a7ed79d960a159bf",
+      "esperado": {
+        "docs/despachador.md": "semántico",
+        "scripts/oficina.py": "semántico",
+        "tests/test_alta_proyecto.py": "semántico",
+        "tests/test_oficina.py": "semántico"
+      }
+    },
+    {
+      "caso": "R06",
+      "rama": "d36167d64c4dfc3d449fa4a4f75a1ee25ca81c79",
+      "esperado": {
+        "docs/despachador.md": "semántico",
+        "scripts/despachador.py": "semántico",
+        "scripts/oficina.py": "semántico",
+        "tests/test_alta_proyecto.py": "semántico",
+        "tests/test_motor_auto.py": "semántico"
+      }
+    },
+    {
+      "caso": "R07",
+      "rama": "3fa099edf47d949054768527aa6023d01c8d9f2e",
+      "esperado": {
+        "VERSION": "mecánico",
+        "scripts/despachador.py": "semántico"
+      }
+    },
+    {
+      "caso": "R08",
+      "rama": "120b2d300cff0500799aa01d211434e66feb29e9",
+      "esperado": {
+        "docs/despachador.md": "semántico",
+        "scripts/despachador.py": "semántico",
+        "tests/test_alta_proyecto.py": "semántico",
+        "tests/test_diagnostico.py": "semántico",
+        "tests/test_motor_auto.py": "semántico"
+      }
+    },
+    {
+      "caso": "R09",
+      "rama": "05d668d2bc57a328c99193a8263d339e20a887a7",
+      "esperado": {
+        "VERSION": "mecánico",
+        "docs/rrss.md": "semántico",
+        "plantillas/redaccion/src/control.js": "semántico",
+        "plantillas/redaccion/tests/control.test.js": "semántico"
+      }
+    },
+    {
+      "caso": "R10",
+      "rama": "7b9103da333d41be0f3f6912951df01b56b2af1b",
+      "esperado": {
+        "docs/rrss.md": "semántico"
+      }
+    },
+    {
+      "caso": "R11",
+      "rama": "f600207b5f9045ea82859a881db398c633c3b530",
+      "esperado": {}
+    },
+    {
+      "caso": "R12",
+      "rama": "c9fa60bb15d51e1a10ffce19047ce1ea98a6664e",
+      "esperado": {
+        "VERSION": "mecánico",
+        "oficina/historico.js": "semántico",
+        "oficina/index.html": "semántico",
+        "scripts/oficina.py": "semántico",
+        "tests/datos/eventos_despachador.txt": "desconocido"
+      }
+    },
+    {
+      "caso": "R13",
+      "rama": "36ec8957b73885cf30487badaff0263b87c5f166",
+      "esperado": {}
+    }
+  ]
+}
