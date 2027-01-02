@@ -3507,8 +3507,11 @@ def siguiente_ticket(registros: list[dict] = (), p: Presupuesto = Presupuesto(),
             estado: dict = {}
             elegido = _elegir_de_issues(tanda, registros, p, ahora, nitro, solo_opencode, estado,
                                         exigir_spec, sin_cuota_claude, excluidos, motor, opencode_frenado, aceptar)
-            if estado.get("hay_candidatos") or elegido or (not espera and estado.get("apartado")):
+            if estado.get("hay_candidatos") or elegido:
+                estado.pop("apartado", None)
                 espera = estado
+            elif not espera and estado.get("apartado"):
+                espera = {"motivo": _TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"], "apartado": True}
             if elegido or (espera.get("motivo") or "").startswith(MOTIVO_DESCANSO):
                 if salida is not None:
                     salida.update(espera)
@@ -3533,12 +3536,11 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
     """Aplica las políticas existentes a una tanda ordenable de candidatos."""
     candidatos = []
     saltados: list[str] = []
-    apartado = False
     for i in issues:
         if i["key"] in excluidos or (i["fields"].get("issuetype") or {}).get("name") == "Epic":
             continue
         if motivo_checkpoint_apartado(i["key"]):
-            apartado = True
+            salida["apartado"] = True
             continue
         bloqueantes = bloqueantes_pendientes(i["fields"].get("issuelinks"))
         if not bloqueantes:
@@ -3551,8 +3553,7 @@ def _elegir_de_issues(issues, registros, p, ahora, nitro, solo_opencode, salida,
                                "prioridad": (i["fields"].get("priority") or {}).get("name")})
     if saltados:  # ARQ-163: una sola línea por pasada
         log(f"Salto {len(saltados)} tickets con dependencias pendientes: {', '.join(saltados)}"[:300])
-    if apartado and not candidatos:
-        salida.update(motivo=_TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"], apartado=True)
+    if salida.get("apartado") and not candidatos:
         return None
     if motor:  # ARQ-291: un ticket ya empezado solo lo sigue su motor
         propios = []

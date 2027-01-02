@@ -262,10 +262,21 @@ def test_selector_aparta_entre_motores_y_reclasifica(repo, checkpoint_discordant
     ticket, ruta, rama, carpeta = checkpoint_discordante
     issue = {"key": ticket["clave"], "fields": {"labels": ["talla-s", "spec-ok", "motor-opencode"],
                                                "description": "OBJETIVO: x\nFICHEROS: f.txt\nHECHO CUANDO: y"}}
+    pendiente = {"key": "ARQ-10", "fields": {"labels": ["talla-s", "spec-propuesta"]}}
+    motivo_identidad = d._TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"]
+    puntero = carpeta.parent / "incompleta.json"
+    puntero_original = puntero.read_bytes()
     aceptar = mock.Mock(return_value="")
     config = SimpleNamespace(motores_auto=("claude", "codex", "opencode"))
     presupuesto = d.Presupuesto()
-    monkeypatch.setattr(d, "_issues_pendientes", lambda: iter([issue]))
+
+    def api_jira(_metodo, _ruta, *, params, **_):
+        if params.get("nextPageToken") == "segunda":
+            return {"issues": [pendiente], "isLast": True}
+        return {"issues": [issue], "nextPageToken": "segunda", "isLast": False}
+
+    monkeypatch.setattr(d, "api", api_jira)
+    monkeypatch.setattr(d, "main_en_rojo", lambda *_: "")
     monkeypatch.setattr(d, "nitro_activo", lambda: nitro)
     monkeypatch.setattr(d, "motores_frenados", lambda *_: {})
     monkeypatch.setattr(d, "orden_auto", lambda *_: (config.motores_auto, presupuesto))
@@ -274,8 +285,11 @@ def test_selector_aparta_entre_motores_y_reclasifica(repo, checkpoint_discordant
 
     def seleccionar(motor, *, auto=False, local=False):
         monkeypatch.setenv("DESPACHADOR_MOTOR", motor)
-        return d.siguiente_ticket(issues=[issue], exigir_spec=True, nitro=nitro, solo_opencode=local,
-                                  motor=motor if auto else None, aceptar=aceptar)
+        salida = {}
+        elegido = d.siguiente_ticket(exigir_spec=True, nitro=nitro, solo_opencode=local,
+                                     motor=motor if auto else None, aceptar=aceptar, salida=salida)
+        assert salida.get("motivo") == motivo_identidad
+        return elegido
 
     with mock.patch.object(d, "_detalle_ticket", side_effect=lambda t, _: t) as detalle, \
             mock.patch.object(d, "log") as log, mock.patch.object(d, "preflight_ticket_motor") as preflight:
@@ -284,13 +298,14 @@ def test_selector_aparta_entre_motores_y_reclasifica(repo, checkpoint_discordant
             assert seleccionar(motor, auto=True) is None
         elegido, motor, motivo, espera = d.elegir_auto(config, [], presupuesto, d.dt.datetime.now())
         assert elegido is None and not motor and espera
-        assert motivo == d._TEXTOS_DESPACHADOR["checkpoint_identidad_pendiente"]
+        assert motivo == motivo_identidad
         assert seleccionar("claude", local=True) is None
         assert d.procesar_ticket(ticket.copy(), mock.Mock(), []) == (0, True)
         detalle.assert_not_called()
         aceptar.assert_not_called()
         preflight.assert_not_called()
         assert sum("identidad pendiente" in c.args[0] for c in log.call_args_list) == 1
+        assert puntero.read_bytes() == puntero_original
 
         git(ruta, "commit", "--allow-empty", "-qm", "cambio de HEAD")
         assert seleccionar("codex", auto=True) is None
