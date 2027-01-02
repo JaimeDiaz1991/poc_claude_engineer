@@ -662,6 +662,7 @@ class TestTrabajoAjeno(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(d, "LOGS", Path(tmp) / "logs"), \
                 mock.patch.dict(d.PROYECTOS, {"ARQ": d.Proyecto("ARQ", Path(tmp) / "r", "https://x")}), \
+                mock.patch.object(d, "preparar_raiz_worktrees", return_value=Path(tmp)), \
                 mock.patch.object(d, "sh", falso):
             d.preparar_worktree({"clave": "ARQ-9", "resumen": "algo"})
         add = [a for a in llamadas if a[:3] == ("git", "worktree", "add")][0]
