@@ -78,7 +78,10 @@ El selector «Motor» del panel «Control» de la oficina (se marca y se pulsa �
 | `reserva_codex_sesion_pct` / `reserva_codex_semana_pct` | % de las ventanas de 5 h y semanal de Codex que se deja libre (solo motor Codex; ver `ritmo-y-presupuesto.md`) | 15 / 40 |
 | `aprovechar_cuota_horas` | Plazo final de la semana en que se gasta primero la cuota que caduca (0 a 168; 0 lo desactiva). En el repositorio, 36 | 0 |
 | `modelo` | `sonnet`, `haiku` o `claude-sonnet-*`/`claude-haiku-*` (nunca Opus) | `sonnet` |
+| `aceptar_talla_auto` | Confirma estimaciones y propuestas pendientes XS/S en «Por hacer» cuando hay descripción. Está en `true` en el repositorio. | `false` si se omite |
 | `tareas` | Otras tareas: `{"nombre": {"horario": "08:30", "tope": 0.5}}`. De momento solo se valida; ninguna tarea lo usa aún | `{}` |
+
+Con `aceptar_talla_auto` activo, el despachador cambia la propuesta XS o S por `talla-xs` o `talla-s` y comenta el motivo una vez. Conserva las tallas ya confirmadas. M, L, XL y los tickets sin descripción requieren confirmación humana, igual que los marcados con `manual`, `aplazado` o `bloqueado`. Los criterios, la política de `spec-ok`, las dependencias y la revisión del PR siguen aplicándose. Con `false`, el despachador solo propone tallas para tickets que aún no tienen etiqueta de talla.
 
 **Frenos del ritmo (ARQ-165)**, en el orden en que se aplican (`--estado` muestra «Freno actual» con el que manda):
 

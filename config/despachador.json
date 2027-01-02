@@ -34,7 +34,7 @@
   "franjas": {},
   "reserva_pct": 40,
   "pausa_sesion_interactiva": false,
-  "aceptar_talla_auto": false,
+  "aceptar_talla_auto": true,
   "enfoque": ["innovacion", "investigacion"],
   "esquema_agentes": "tres_agentes",
   "cuentas_revision": ["JaimeDiaz1991"],
