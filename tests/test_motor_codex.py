@@ -5,6 +5,7 @@ import io
 import shlex
 from collections import deque
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -540,6 +541,35 @@ def test_approval_accepts_node_or_npm_test_summary(tmp_path, command, output):
         json.dumps(completa(tests=[{"name": "node", "command": command, "status": "passed"}])),
         "completa", tmp_path / "resultado.json", command_executions=evidencia(command, output))
     assert result["resultado"] == "ok"
+
+
+def test_approval_accepts_configured_arq_node_glob(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    command = next(command for command in json.loads(
+        (root / "config/proyecto.json").read_text(encoding="utf-8")
+    )["proyectos"][0]["tests"] if command.startswith("node --test "))
+    output = (root / "tests/datos/node-conversor-resumen.txt").read_text(encoding="utf-8")
+    result = validar_y_guardar_salida(
+        json.dumps(completa(tests=[{"name": "node", "command": command, "status": "passed"}])),
+        "completa", tmp_path / "resultado.json",
+        command_executions=evidencia(shlex.join(["/bin/zsh", "-lc", command]), output),
+    )
+    assert result["resultado"] == "ok"
+
+
+@pytest.mark.parametrize("command", [
+    "node --test tests/*.test.js; true",
+    "node --test tests/*.test.js --help",
+    "node --test tests/**/*.test.js",
+    "node --test tests/*",
+    "python3 -m pytest tests/*.test.js",
+])
+def test_approval_rejects_globs_outside_simple_node_test_paths(tmp_path, command):
+    with pytest.raises(GuardError, match="comando de pruebas compatible"):
+        validar_y_guardar_salida(
+            json.dumps(completa(tests=[{"name": "test", "command": command, "status": "passed"}])),
+            "completa", tmp_path / "resultado.json", command_executions=[],
+        )
 
 
 def test_rejected_answer_is_returned_for_the_log(tmp_path):

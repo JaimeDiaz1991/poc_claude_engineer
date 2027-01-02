@@ -134,7 +134,8 @@ _RESULTADO_OK_CONTRADICCIONES = re.compile(
     r"|\bno (?:se )?(?:ejecutaron|se corrieron) (?:los )?(?:tests|pruebas)\b"
     r"|\btests? (?:were )?not run\b"
 )
-_SHELL_METACARACTERES = frozenset(";|&<>\\$`\n\r*?[]{}()~#!'\"")
+_SHELL_METACARACTERES = frozenset(";|&<>\\$`\n\r?[]{}()~#!'\"")
+_GLOB_NODE_TEST = re.compile(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*\*\.test\.js")
 _OPCIONES_CONSULTA_COMUNES = {
     "--help", "-h", "-?", "--version", "-V",
     "--collect-only", "--collectonly", "--co", "--setup-plan",
@@ -163,10 +164,16 @@ def _tipo_comando_test(command: str, interpretes: tuple[str, ...] = ()) -> str |
     if any(character in _SHELL_METACARACTERES for character in interior):
         return None
     try:
-        words = [part.casefold() for part in shlex.split(interior)]
+        partes = shlex.split(interior)
     except ValueError:
         return None
+    words = [part.casefold() for part in partes]
     if not words:
+        return None
+    if "*" in interior and (
+        words[:2] != ["node", "--test"]
+        or any("*" in arg and not _GLOB_NODE_TEST.fullmatch(arg) for arg in partes[2:])
+    ):
         return None
     runner = None
     runner_args = []

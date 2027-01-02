@@ -47,6 +47,46 @@ def test_verifica_y_revisa_sin_usar_el_python_del_path(proyecto, monkeypatch, no
     assert sys.version.split()[0] in d.log.call_args.args[0]
 
 
+@pytest.mark.parametrize("esquema", ["tres_agentes", "constructor"])
+def test_claude_traspasa_comandos_efectivos_al_delegar(proyecto, esquema):
+    ruta, config = proyecto
+    config.tests = ("python3 -m pytest -q",)
+    ticket = dict(clave=ruta.name, tipo="Error", resumen="", descripcion="", comentarios="")
+    plantilla = d.RUTA_PROMPT_AGENTE.read_text(encoding="utf-8")
+    completa = d.plantilla_de(plantilla, "completo")
+    if esquema == "constructor":
+        completa = d.prompt_constructor(completa)
+    efectivo = d.texto_verificacion(ruta.name)
+    prompt = completa.format(**ticket, resultado=ruta / "r.json", verificacion=efectivo)
+    assert f"Incluye en cada delegación de implementación los comandos efectivos de pruebas: {efectivo}." in prompt
+
+    for correccion in (d.plantilla_de(plantilla, "hallazgos"), d.PROMPT_HALLAZGOS_POR_DEFECTO):
+        prompt = d.prompt_hallazgos(correccion, ticket, "hallazgo", "tests", 1, ruta / "r.json")
+        assert f"Si delegas la corrección, pasa al agente estos comandos efectivos: {efectivo}." in prompt
+
+
+@pytest.mark.parametrize("fase", ["completa", "correccion"])
+def test_opencode_traspasa_comandos_efectivos_al_programador(proyecto, monkeypatch, fase):
+    ruta, config = proyecto
+    config.repo = ruta
+    config.tests = ("python3 -m pytest -q",)
+    lanzar = mock.Mock(return_value={"plan": "Plan", "resumen": "", "veredicto": "APROBADO"})
+    monkeypatch.setattr(d, "lanzar_opencode", lanzar)
+    d._ejecutar_opencode_legacy({
+        "ticket": {"clave": ruta.name, "plan": "Plan"}, "ruta": ruta, "fase": fase,
+        "prompt": "", "log_agente": ruta / "agente.log", "resultado": ruta / "r.json",
+    })
+    prompt = lanzar.call_args.args[0]
+    assert f"comandos efectivos de pruebas del proyecto: {d.texto_verificacion(ruta.name)}." in prompt
+    if fase == "correccion":
+        assert lanzar.call_args.kwargs["fases"][0] == "programador"
+
+    config_dir = d.preparar_agentes_opencode(ruta)
+    rol = (config_dir / "agents/factory-programador.md").read_text(encoding="utf-8")
+    assert "Usa los comandos efectivos de pruebas del encargo" in rol
+    assert "python3 -m" not in rol
+
+
 def test_pytest_ausente_es_un_fallo_de_entorno_sin_correccion(proyecto, monkeypatch):
     ruta, config = proyecto
     config.tests = ("python3 -m pytest -q",)
