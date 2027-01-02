@@ -681,6 +681,31 @@ def test_oficina_codex_seleccionado_pide_iniciar_sesion(monkeypatch, oficina_con
     assert "codex login" in aviso["accion"]
 
 
+def test_oficina_auto_muestra_login_de_codex_pausado_fuera_de_horario(monkeypatch, oficina_con_cola):
+    monkeypatch.setattr(d, "leer_limites_codex", lambda: cuota(10, 10))
+    monkeypatch.setattr(informe_consumo, "notificar", lambda *a: None)
+    error = d.error_limite_uso("Límite de uso", "codex", AHORA)
+    d.soltar_por_limite({"clave": "ARQ-1", "motor": "codex", "modo_auto": True}, error, mover=False)
+    hasta = d.leer_pausa(d.ruta_pausa_motor("codex"))
+    assert hasta is not None and hasta > AHORA
+    fuera_de_horario = "Fuera de franja: no arranco nada."
+    monkeypatch.setattr(d, "motivo_de_pausa", lambda *a: fuera_de_horario)
+    detalle = d._TEXTOS_DESPACHADOR["codex_auth_titulo"]
+    monkeypatch.setitem(d.ADAPTADORES_EJECUCION, motores.CONTRATOS["codex"].adaptador,
+                        SimpleNamespace(diagnosticar=lambda: motores.DiagnosticoMotor(False, detalle)))
+
+    cola = oficina_con_cola.estado(AHORA)["cola"]
+
+    assert cola["siguiente"] is None
+    assert cola["motivo"] == fuera_de_horario
+    aviso, = cola["motores_en_espera"]
+    assert aviso["motor"] == "codex"
+    assert detalle in aviso["motivo"]
+    assert f"límite de uso hasta {hasta:%Y-%m-%d %H:%M}" in aviso["motivo"]
+    assert "Acción pendiente" in aviso["accion"]
+    assert "codex login" in aviso["accion"]
+
+
 @pytest.mark.parametrize("disponible,sin_sesion,comando,pausa_codex", [
     ("claude", "codex", "codex login", False),
     ("claude", "codex", "codex login", True),

@@ -49,6 +49,17 @@ test("la portada muestra cada motor y la acción para recuperar la sesión", () 
     assert.match(elementos.saludo, /Acción pendiente.*codex login/);
     assert.doesNotMatch(elementos.saludo, /Ningún motor puede coger un ticket ahora|Nada te espera/);
 
+    S.despachador.franjas = {fuera: true};
+    S.cola.siguiente = null;
+    S.cola.motores_en_espera = [{
+        ...S.cola.motores_en_espera[1],
+        motivo: "límite de uso hasta 2026-12-31 13:05 · Sesión cerrada",
+    }];
+    vm.runInContext("pintarSaludo()", contexto);
+    assert.match(elementos.saludo, /Esperando: fuera de horario/);
+    assert.match(elementos.saludo, /Codex<\/strong> · límite de uso hasta .*Sesión cerrada<br>Acción pendiente.*codex login/);
+    delete S.despachador.franjas;
+
     S.cola = {siguiente: "ARQ-1"};
     vm.runInContext("pintarSaludo()", contexto);
     assert.match(elementos.saludo, /Siguiente previsto: <strong>ARQ-1/);

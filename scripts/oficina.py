@@ -668,7 +668,14 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                         ollama=ollama, sin_marcar=locales_sin_marcar())
         if motor == "auto":
             cola = {"siguiente": None, "esperando": [], "motivo": pausa or d.freno_motor(registros), "motor": None}
+            sesion_codex = {}
+            if "codex" in config.motores_auto and codex and not codex.get("disponible"):
+                sesion_codex = _motivo_motor("codex", codex.get("detalle", ""))
             if cola["motivo"]:
+                pausa_codex = d.leer_pausa(d.ruta_pausa_motor("codex")) if sesion_codex.get("accion") else None
+                if pausa_codex and ahora < pausa_codex:
+                    motivo = f"límite de uso hasta {pausa_codex:%Y-%m-%d %H:%M} · {sesion_codex['motivo']}"
+                    cola["motores_en_espera"] = [{**sesion_codex, "motivo": motivo}]
                 return cola
             frenados = d.motores_frenados(config, registros, ahora, solo_lectura=True)
             motivos = []
@@ -683,13 +690,9 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                             fuera = d._TEXTOS_DESPACHADOR["oficina_cuota_y_pausa"].format(
                                 cuota=agotada, pausa=fuera)
                     entrada = _motivo_motor(candidato, fuera)
-                    # El preflight de Oficina es independiente de la pausa de seguridad.
-                    # Mantener el freno y su motivo, sin ocultar una sesión realmente cerrada.
-                    if candidato == "codex" and codex and not codex.get("disponible"):
-                        sesion = _motivo_motor(candidato, codex.get("detalle", ""))
-                        if sesion.get("accion") and not entrada.get("accion"):
-                            entrada["motivo"] = " · ".join([fuera, sesion["motivo"]])
-                            entrada["accion"] = sesion["accion"]
+                    if candidato == "codex" and sesion_codex.get("accion") and not entrada.get("accion"):
+                        entrada["motivo"] = f"{fuera} · {sesion_codex['motivo']}"
+                        entrada["accion"] = sesion_codex["accion"]
                     motivos.append(entrada)
                     continue
                 cola = cola_despachador(tickets, presupuesto=p_motor, motor=candidato, auto=True,
@@ -700,10 +703,8 @@ def _prevision(tickets, ahora, motor, ollama, nitro, rojos, incompleto, codex=No
                     previsto = candidato if cola["siguiente"] else None
                     acciones = [entrada for entrada in motivos if entrada.get("accion")]
                     # Una sesión cerrada requiere atención aunque ya haya un motor previsto.
-                    if "codex" in orden and codex and not codex.get("disponible"):
-                        entrada = _motivo_motor("codex", codex.get("detalle", ""))
-                        if entrada.get("accion") and not any(a["motor"] == "codex" for a in acciones):
-                            acciones.append(entrada)
+                    if sesion_codex.get("accion") and not any(a["motor"] == "codex" for a in acciones):
+                        acciones.append(sesion_codex)
                     if "claude" in orden[indice + 1:]:
                         entrada = _motivo_motor("claude", d.motor_fuera("claude", ahora))
                         if entrada.get("accion"):
