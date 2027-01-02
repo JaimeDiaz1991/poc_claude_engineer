@@ -1,4 +1,5 @@
 {
+  "talla_propuesta_confirmada": "🤖 Talla {talla} aceptada automáticamente. Motivo: el ticket tiene descripción y la propuesta pendiente {propuesta} es de una talla que admite confirmación automática.",
   "selector_busqueda_parcial": "Búsqueda parcial de tickets en el proveedor.",
   "selector_motor_en_espera": "Motor auto: {motor}: {motivo}. Aplazo {clave}.",
   "claude_auth_titulo": "Sesión de Claude Code caducada o cerrada",

@@ -1,4 +1,5 @@
 {
+  "talla_propuesta_confirmada": "🤖 Size {talla} accepted automatically. The ticket has a description and the pending proposal {propuesta} is eligible for automatic confirmation.",
   "selector_busqueda_parcial": "Partial ticket search in the provider.",
   "selector_motor_en_espera": "Auto engine: {motor}: {motivo}. Deferring {clave}.",
   "claude_auth_titulo": "Claude Code session expired or signed out",
