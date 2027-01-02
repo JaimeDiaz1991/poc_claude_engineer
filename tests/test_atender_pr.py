@@ -683,6 +683,16 @@ def test_arq440_pr462_checks_verdes_status_rojo(f, monkeypatch):
     assert preflights_superados == []
     assert any("validacion-aceptacion" in x and "failure" in x and sha in x for x in f.m.logs)
     assert f.m.publicados == []
+    atender_pr.estado_abiertos(d, None)
+    fila, = json.loads((d.LOGS / atender_pr.ABIERTOS).read_text())["prs"]
+    assert fila["depende_de"] == "despachador"
+    assert "listo para fusionar" not in fila["causa"]
+    assert all(x in fila["causa"] for x in ("validacion-aceptacion", "failure", sha))
+
+    # Comparación con el comportamiento previo en el mismo escenario.
+    monkeypatch.setattr(atender_pr, "_aceptacion_para_fusion", lambda *a: True)
+    f.pasada()
+    assert preflights_superados == [sha]
 
 
 @pytest.mark.parametrize("estado", [None, "pending", "error", "failure", "ilegible"])
@@ -699,6 +709,14 @@ def test_preflight_solo_admite_success_del_sha_actual(f, estado):
 
     assert f.fusiones == [] and f.m.publicados == []
     assert any("validacion-aceptacion" in x and sha in x for x in f.m.logs)
+    fila, = atender_pr.estado_abiertos(d, None)["prs"]
+    assert fila["depende_de"] == "despachador"
+    assert all(x in fila["causa"] for x in ("validacion-aceptacion", sha))
+
+    f.m.falla_status = ""
+    f.m.status[sha] = _status("success")
+    fila, = atender_pr.estado_abiertos(d, None)["prs"]
+    assert fila["causa"] == "listo para fusionar"
 
 
 def test_preflight_no_fusiona_si_la_rama_avanza(f):

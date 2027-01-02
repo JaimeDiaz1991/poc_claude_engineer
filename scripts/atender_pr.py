@@ -250,23 +250,30 @@ def _ultimo_status(d, proyecto, url: str, sha: str) -> Optional[dict]:
     return next((s for s in json.loads(salida) if s.get("context") == validador.CONTEXTO), None)
 
 
-def _aceptacion_para_fusion(d, proyecto, pr: dict) -> bool:
+def _motivo_aceptacion(d, proyecto, pr: dict) -> str:
+    """Motivo del bloqueo, o vacío si el status de la cabeza confirma la aceptación."""
     sha = pr.get("headRefOid")
     if not sha:
-        causa = d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_cabeza"]
-    else:
-        try:
-            status = _ultimo_status(d, proyecto, pr["url"], sha)
-        except Exception:
-            causa = d._TEXTOS_DESPACHADOR["fusion_aceptacion_ilegible"]
-        else:
-            estado = (status or {}).get("state")
-            if estado == "success":
-                return True
-            causa = estado if estado in ("failure", "error", "pending") else (
-                d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_status"])
+        return d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_cabeza"]
+    try:
+        status = _ultimo_status(d, proyecto, pr["url"], sha)
+        estado = (status or {}).get("state")
+    except Exception:
+        return d._TEXTOS_DESPACHADOR["fusion_aceptacion_ilegible"]
+    if estado == "success":
+        return ""
+    if estado in ("failure", "error", "pending"):
+        return estado
+    return d._TEXTOS_DESPACHADOR["fusion_aceptacion_sin_status"]
+
+
+def _aceptacion_para_fusion(d, proyecto, pr: dict) -> bool:
+    causa = _motivo_aceptacion(d, proyecto, pr)
+    if not causa:
+        return True
     d.log(d._TEXTOS_DESPACHADOR["fusion_aceptacion_bloqueada"].format(
-        clave=pr["clave"], contexto=validador.CONTEXTO, sha=sha or "—", causa=causa, url=pr["url"]))
+        clave=pr["clave"], contexto=validador.CONTEXTO, sha=pr.get("headRefOid") or "—",
+        causa=causa, url=pr["url"]))
     return False
 
 
@@ -702,6 +709,11 @@ def estado_abiertos(d, limite: Optional[int], ahora: Optional[dt.datetime] = Non
                 causa, depende = _situacion(d, proyecto, pr)
                 if depende == "listo" and datos.get("status_pendiente"):
                     causa, depende = f"sin poder comprobar {validador.CONTEXTO}", "despachador"
+                elif depende == "listo":
+                    motivo_aceptacion = _motivo_aceptacion(d, proyecto, pr)
+                    if motivo_aceptacion:
+                        sha = pr.get("headRefOid") or "—"
+                        causa = f"{validador.CONTEXTO} en {sha} ({motivo_aceptacion})"
                 if datos.get("agotado"):
                     causa, depende = f"intentos agotados ({causa})", "persona"
                 elif depende == "listo":

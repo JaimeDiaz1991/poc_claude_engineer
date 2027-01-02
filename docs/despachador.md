@@ -208,6 +208,8 @@ Si un conflicto requiere al programador, la reparación se aplaza mientras el mo
 
 En la fusión diferida, tras comprobar el registro local y los checks, se exige que el último commit status `validacion-aceptacion` del SHA de la cabeza sea `success` (ARQ-440). Un status ausente, ilegible, pendiente o en rojo detiene ese intento y el log registra la causa y el SHA. La comprobación no publica statuses ni consume un reintento de corrección. La comparación con la cabeza descargada y `--match-head-commit` mantienen la protección frente a un push concurrente.
 
+El informe de PR abiertos que usa la Oficina consulta el mismo status cuando las comprobaciones técnicas dan el PR por listo. Si falta la confirmación de aceptación, el informe muestra la causa y el SHA consultado en lugar de «listo para fusionar». Los PR que esperan a una persona o han agotado sus intentos siguen fuera del límite de entrada.
+
 La pausa por cuota permite fusionar un PR listo si supera las puertas de fusión. Si hay que recalcular `VERSION`, se valida el SHA nuevo desde cero. En Auto, cuando hay criterios de aceptación, primero se comprueba que el motor del ticket esté disponible, aunque el proyecto no tenga preview.
 
 No se fusiona (espera a una persona): PR sin registro (los anteriores a este cambio), con el commit cambiado (también al integrar `main`: la validación anterior no vale), con la etiqueta `revision-humana`, en borrador, que la puerta no permita o de un ticket `manual`/`aplazado`. Con auto-merge activo lo fusiona GitHub. La etiqueta `bloqueado` no lo impide (el despachador la pone también ante fallos de CI): para retener un PR, ponle `revision-humana` o déjalo en borrador.
