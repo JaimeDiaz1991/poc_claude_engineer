@@ -303,7 +303,11 @@ No hay orden para aprobar: aprobar es pulsar «Squash and merge».
 
 **Relevo a Codex (ARQ-416).** Los registros nuevos guardan su motor de origen. Cuando Codex recibe un ticket con un checkpoint incompleto de OpenCode o Claude, guarda los commits, el índice y los cambios sin commit en una rama local `rescate/`. Mueve el worktree antiguo a un directorio hermano `.rescate-CLAVE-ID` para conservar también los archivos ignorados. El puntero `incompleta.json` queda archivado como `interrumpida-cambio-motor.json` en la carpeta de la ejecución, junto al estado y sus artefactos. Codex empieza una ejecución desde `origin/main`.
 
-Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva el registro y el trabajo. Para atribuir a OpenCode un checkpoint antiguo con su configuración de roles, se comprueba el primer cierre cercano del libro de gasto. Si falta el cierre, se consulta la traza más reciente del mismo ticket iniciada antes del checkpoint. Puede bastar un evento de inicio de fase de OpenCode dentro de los 61 minutos previos al checkpoint, aunque la ejecución completa haya durado más. El historial de `consumo.jsonl` también puede identificar el motor si la duración registrada abarca el checkpoint o el fallo del motor se anotó poco después, y los intentos compatibles coinciden en el motor. Los registros de origen indeterminado y los propios de Codex conservan el tratamiento anterior. El relevo tampoco cambia cómo se bloquea un ticket al agotar el tiempo.
+Si falla el rescate, el despachador bloquea el ticket con el motivo y conserva el registro y el trabajo. Para atribuir a OpenCode un checkpoint antiguo con su configuración de roles, se comprueba el primer cierre cercano del libro de gasto. Si falta el cierre, se consulta la traza más reciente del mismo ticket iniciada antes del checkpoint. Puede bastar un evento de inicio de fase de OpenCode dentro de los 61 minutos previos al checkpoint, aunque la ejecución completa haya durado más. El historial de `consumo.jsonl` también puede identificar el motor si la duración registrada abarca el checkpoint o el fallo del motor se anotó poco después, y los intentos compatibles coinciden en el motor. Los registros de origen indeterminado y los propios de Codex conservan el tratamiento anterior.
+
+**Tiempo agotado en OpenCode (ARQ-415).** Si un turno del equipo OpenCode alcanza los 60 minutos y el despachador confirma que no hay rama remota ni PR, devuelve el ticket a «Tareas por hacer» sin `bloqueado`. Guarda y comenta «opencode agotó los 60 minutos», sin incluir el prompt. Conserva el trabajo local para el relevo. Claude y Codex pueden seleccionar el ticket según sus reglas habituales. OpenCode lo salta y lo registra en el log mientras se conserve el intento devuelto en el historial.
+
+La devolución se registra como `causa_fallo: tiempo` con `devuelto_motor: true`. Cuenta para el tope de devoluciones del motor del mismo ticket y conserva los topes habituales de intentos. Si hay una rama remota o un PR, o no se puede comprobar su ausencia, el ticket se bloquea para proteger ese trabajo. Los tiempos agotados en Jira, Git, pruebas, validación auxiliar, Claude y Codex siguen su tratamiento habitual.
 
 ### Ramas discordantes (ARQ-422)
 
@@ -431,6 +435,18 @@ En cada pasada (ARQ-132), sobre los tickets sin terminar de todos los proyectos 
 - Si no hay nada cogible durante más de 2 pasadas seguidas, avisa en el Mac (`notificar`), una vez por episodio (no cuenta si solo quedan tickets `manual` o `aplazado`). El estado queda en `logs/vigia.json`.
 - Sin candidatos, el log solo dice `No hay tickets pendientes.` si no queda ningún ticket abierto; si no, `Nada que despachar: N abiertos (…)`.
 
+### Aviso de cola baja (ARQ-428)
+
+Al terminar la revisión del vigía, si quedan menos de `aviso_cola_minimo` tickets disponibles (5 por defecto), sale una notificación en el Mac con cuántos quedan y cuántas specs, tallas e ideas esperan a una persona.
+
+- **Disponible**: pasa las reglas de admisión de la selección (estado, etiquetas, talla confirmada, criterios o `spec-ok`, dependencias, enfoque y peso de proyecto). No cuentan la cuota, los topes diarios ni `main` en rojo: frenan el ritmo, no vacían la cola.
+- **Esperan a una persona**: specs `spec-propuesta` sin `spec-ok` ni criterios, tallas `talla-propuesta-*` sin confirmar e ideas, que son los tickets con la etiqueta `decision`.
+- Avisa una vez por bajada y se rearma al volver a tener el mínimo o más. El estado está en `logs/vigia.json` y sobrevive a reinicios. Si en la misma pasada tocara también «Despachador atascado», solo sale este.
+- Mientras la cola esté baja, la Oficina muestra el número y las claves, enlazadas a Jira, en «Necesita tu atención».
+- Si Jira no responde, no avisa ni cambia el estado.
+
+**Cambiar el umbral**: `aviso_cola_minimo` en `config/despachador.json` (entero de 0 o más; `0` desactiva el aviso). La notificación del Mac requiere además `"notificar": true`; sin ello solo se ve en la Oficina.
+
 `scripts/despachador.py --atascos` muestra el diagnóstico sin escribir nada. `--simular` comprueba la selección sin reclamar tickets, aplicar los cambios del vigía ni reconciliar PR. Toma el cerrojo local `logs/despachador.lock` y, si llega al recuento de PR abiertos, actualiza `logs/pr-abiertos.json`. Si está definida `GITHUB_OUTPUT`, la usa para escribir `hay_ticket` y, si encuentra un candidato, su `clave`.
 
 ## Estado por ticket (ARQ-156)
@@ -463,8 +479,22 @@ Al principio de cada pasada `resolver_atascos` clasifica los tickets bloqueados 
 - La misma causa en 3 tickets distintos en 24 h deja de reintentarse y crea (o comenta) un ticket con `arregla-motor`, `causa-<causa>` y `manual`. Mientras ese ticket siga abierto, la causa no se reintenta aunque pasen las 24 h.
 - El motivo sale del último comentario `⛔` de la cuenta del despachador; si hay después otro comentario (salvo la retrospectiva o el vigía), no se toca. Un bloqueo ya devuelto que alguien vuelve a marcar `bloqueado` tampoco.
 - `tiempo_test` exige la marca de tiempo agotado en la línea del test; con aserciones fallidas u otros tests fallidos no hay receta.
-- No toca tickets con `manual`, `revision-humana`, `aplazado`, `atasco` o `arregla-motor`, con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
+- No toca tickets con `manual`, `revision-humana`, `atasco` o `arregla-motor`, ni con `aplazado` salvo por la regla de dependencias, ni con PR abierto o reintento de validación vivo, ni publicaciones fallidas. Nunca fusiona, borra ramas ni hace push.
 - Registro: `logs/resolutor.jsonl` (ticket, causa, receta, intento, resultado). Es también el contador de intentos.
+
+### Tickets que esperaban dependencias (ARQ-427)
+
+Un ticket en «Tareas por hacer», `aplazado` o `bloqueado`, vuelve a la cola si se cumple todo:
+
+- Su último comentario (sin contar retrospectiva, diagnóstico y vigía) empieza por la marca con la que el despachador aparta (`⏸️ Aplazado…` o `⛔ El equipo de agentes…`). La cuenta autora no basta como prueba, porque la comparte una persona.
+- El motivo **empieza** por una espera de claves («Falta la dependencia X-1», «Depende de», «Bloqueado por», «Pendiente de», «Esperando a»). La primera frase es solo la espera y las claves (unidas por coma o «y»). Después solo se admiten las frases reconocidas en `resolutor._FRASES` (lista blanca tomada de motivos reales, como el de ARQ-331) u otra espera de claves; cualquier otra frase, o un motivo de 1500 caracteres o más (puede estar recortado), lo deja como está.
+- **Todas** las claves citadas en el motivo están terminadas en Jira. Con una abierta, no consultable o que Jira devuelva con otra clave, no se toca. Con `seguridad`, tampoco. Son reglas de texto deliberadamente estrictas: un motivo redactado de otra forma se queda apartado.
+
+Quita solo la etiqueta de ese apartado (si el ticket tiene `aplazado` y `bloqueado` a la vez, no toca nada) y comenta la causa. Cuenta para el máximo de 2 devoluciones, el mismo apartado no se devuelve dos veces y nunca escala a `arregla-motor`.
+
+**Simulación**: `--simular` indica qué etiqueta quitaría y por qué dependencias, sin escribir en Jira ni en el registro.
+
+**Medición**: cada línea de `logs/resolutor.jsonl` con `causa: "dependencias"` guarda `dependencias` y `dependencias_terminadas`. Los episodios son las huellas distintas; la espera hasta ser elegible es `fecha` menos `dependencias_terminadas`; las líneas `devolver` con `ok` son las intervenciones evitadas. La cobertura no sale solo del registro: hay que compararla con los tickets que siguen apartados. Los tests no prueban impacto real.
 
 ## Diagnóstico con modelo de los fallos sin receta (ARQ-320)
 

@@ -68,6 +68,7 @@ nav a:focus-visible,summary:focus-visible,details ul:focus-visible{outline:3px s
 @keyframes cae{to{transform:translateY(120px) rotate(540deg);opacity:0}}
 @media(prefers-reduced-motion:no-preference){.confeti{display:block;animation:cae 2.4s ease-in forwards}}
 /* ARQ-278: bandeja, tablero compacto y detalle */
+#atencion .cola-baja{border-top:1px solid var(--linea);padding:var(--e2) 0;overflow-wrap:anywhere}#atencion .cola-baja p{margin:0}
 #atencion.vacia{background:none;border:0;padding:0;box-shadow:none}#nada{margin:0}#atencion.vacia h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #atencion .grupo{border-top:1px solid var(--linea);padding:var(--e2) 0}#atencion .grupo h3{margin:0;font-size:var(--t2);overflow-wrap:anywhere}
 .siguiente{margin:var(--e1) 0;font-size:var(--t1);color:var(--suave)}
